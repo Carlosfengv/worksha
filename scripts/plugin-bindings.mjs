@@ -1,234 +1,289 @@
 // Generate TypeScript from the same schemars output used by the Rust contract test.
 import fs from "node:fs";
 import assert from "node:assert/strict";
-const builtin = process.argv.includes("--builtin");
-const platform = process.argv.includes("--platform");
-const contributions = process.argv.includes("--contributions");
-const objectSummary = process.argv.includes("--object-summary");
-const requestExport = process.argv.includes("--request-export");
-const objectContributions = process.argv.includes("--object-contributions");
-const domain = process.argv.includes("--domain");
-const facts = process.argv.includes("--facts");
-const provider = process.argv.includes("--provider");
-const config = process.argv.includes("--config");
-const protocol = process.argv.includes("--protocol");
-const providerAccess = process.argv.includes("--provider-access");
-const providerConnection = process.argv.includes("--provider-connection");
-const providerSourceOperation = process.argv.includes(
-  "--provider-source-operation",
-);
-const presets = process.argv.includes("--provider-presets");
-const pluginPolicy = process.argv.includes("--policy");
-const routingPolicy = process.argv.includes("--routing-policy");
-const policyRecovery = process.argv.includes("--policy-recovery");
-const draftRecovery = process.argv.includes("--provider-draft-recovery");
-const draftGrant = process.argv.includes("--provider-draft-grant");
-const draftCatalog = process.argv.includes("--provider-draft-catalog");
-const providerSource = process.argv.includes("--provider-source");
-const sourcePlugins = process.argv.includes("--sources");
-const root = platform ? "contracts/plugins/platform" : builtin ? "contracts/plugins/builtin" : policyRecovery
-  ? "contracts/domain/routing-policy-recovery"
-  : requestExport
-    ? "contracts/domain/request-export"
-    : objectSummary
-      ? "contracts/domain/object-summary"
-      : objectContributions
-        ? "contracts/plugins/objects"
-        : pluginPolicy
-          ? "contracts/plugins/routing"
-          : routingPolicy
-            ? "contracts/domain/routing-policy"
-            : presets
-              ? "contracts/domain/provider-presets"
-              : draftRecovery
-                ? "contracts/domain/provider-draft-recovery"
-                : draftGrant
-                  ? "contracts/domain/provider-draft-grant"
-                  : draftCatalog
-                    ? "contracts/domain/provider-draft-catalog"
-                    : providerSourceOperation
-                      ? "contracts/domain/provider-source-operation"
-                      : providerSource
-                        ? "contracts/domain/provider-source"
-                        : providerConnection
-                          ? "contracts/domain/provider-connection"
-                          : providerAccess
-                            ? "contracts/domain/provider-access"
-                            : protocol
-                              ? "contracts/domain/protocol"
-                              : config
-                                ? "contracts/domain/config"
-                                : provider
-                                  ? "contracts/domain/provider"
-                                  : sourcePlugins
-                                    ? "contracts/plugins/sources"
-                                    : facts
-                                      ? "contracts/domain/facts"
-                                      : domain
-                                        ? "contracts/domain"
-                                        : contributions
-                                          ? "contracts/plugins/contributions"
-                                          : process.argv.includes("--extensions")
-                                            ? "contracts/plugins/extensions"
-                                            : "contracts/plugins";
-const schemas = fs
-  .readdirSync(root)
-  .filter((n) => n.endsWith(".schema.json"))
-  .sort()
-  .map((n) => JSON.parse(fs.readFileSync(`${root}/${n}`, "utf8")));
-assert(
-  schemas.length >=
-    (platform ? 7 : builtin ? 6 : policyRecovery
-      ? 4
-      : requestExport
-        ? 6
-        : objectSummary
-          ? 2
-          : objectContributions
-            ? 4
-            : pluginPolicy
-              ? 9
-              : routingPolicy || presets
-                ? 4
-                : draftRecovery
-                  ? 4
-                  : draftGrant
-                    ? 4
-                    : draftCatalog
-                      ? 4
-                      : providerSourceOperation
-                        ? 3
-                        : providerSource
-                          ? 4
-                          : providerConnection
-                            ? 3
-                            : providerAccess
-                              ? 8
-                              : protocol
-                                ? 4
-                                : config || provider
-                                  ? 5
-                                  : sourcePlugins
-                                    ? 8
-                                    : facts
-                                      ? 3
-                                      : domain
-                                        ? 8
-                                        : contributions
-                                          ? 2
-                                          : process.argv.includes("--extensions")
-                                            ? 8
-                                            : 19),
-  "Generate schemas with the SDK tool first",
-);
-const declarations = new Map();
-for (const schema of schemas) {
-  for (const [name, definition] of Object.entries(schema.$defs ?? {})) {
-    const previous = declarations.get(name);
-    assert(
-      !previous || JSON.stringify(previous) === JSON.stringify(definition),
-      `Conflicting definition ${name}`,
-    );
-    declarations.set(name, definition);
-  }
-}
-for (const schema of schemas) {
-  const { $schema, title, $defs, ...definition } = schema;
-  void $schema;
-  void $defs;
-  if (!declarations.has(title)) declarations.set(title, definition);
-}
-function type(s) {
-  if (s === true) return "unknown";
-  if (s === false) return "never";
-  if (s.$ref) {
-    assert(s.$ref.startsWith("#/$defs/"));
-    return s.$ref.slice(8);
-  }
-  if (s.const !== undefined) return JSON.stringify(s.const);
-  if (s.enum) return s.enum.map((v) => JSON.stringify(v)).join(" | ");
-  if (s.oneOf || s.anyOf)
-    return `(${(s.oneOf ?? s.anyOf).map(type).join(" | ")})`;
-  if (s.allOf) return `(${s.allOf.map(type).join(" & ")})`;
-  if (Array.isArray(s.type))
-    return `(${s.type.map((t) => type({ ...s, type: t })).join(" | ")})`;
-  if (s.type === "null") return "null";
-  if (s.type === "string") return "string";
-  if (s.type === "boolean") return "boolean";
-  if (s.type === "integer" || s.type === "number") return "number";
-  if (s.type === "array") return `Array<${type(s.items ?? true)}>`;
-  if (s.type === "object" || s.properties) {
-    const fields = Object.entries(s.properties ?? {}).map(
-      ([key, value]) =>
-        `${JSON.stringify(key)}${s.required?.includes(key) ? "" : "?"}: ${type(value)};`,
-    );
-    if ((platform && s.additionalProperties === true) || (s.additionalProperties && typeof s.additionalProperties === "object"))
-      fields.push(`[key: string]: ${type(s.additionalProperties)};`);
-    return `{ ${fields.join(" ")} }`;
-  }
-  throw new Error(`Unsupported schema: ${JSON.stringify(s)}`);
-}
-const text = `// Generated from ${root}/*.schema.json. Do not edit.\n${[
-  ...declarations,
-]
-  .sort(([a], [b]) => a.localeCompare(b))
-  .map(([name, schema]) => `export type ${name} = ${type(schema)};`)
-  .join("\n")}\n`;
-const target = `${root}/types.ts`;
-if (process.argv.includes("--write")) fs.writeFileSync(target, text);
-else
-  assert.equal(fs.readFileSync(target, "utf8"), text, "Plugin bindings drift");
-if (
-  !platform &&
-  !builtin &&
-  !objectSummary &&
-  !requestExport &&
-  !objectContributions &&
-  !pluginPolicy &&
-  !routingPolicy &&
-  !policyRecovery &&
-  !presets &&
-  !draftRecovery &&
-  !draftGrant &&
-  !draftCatalog &&
-  !providerSourceOperation &&
-  !providerSource &&
-  !providerConnection &&
-  !providerAccess &&
-  !protocol &&
-  !config &&
-  !provider &&
-  !contributions &&
-  !domain &&
-  !facts
-)
-  assert.equal(
-    fs.readFileSync(`${root}/plugin.wit`, "utf8"),
-    fs.readFileSync("sdk/plugins/wit/plugin.wit", "utf8"),
-    "SDK WIT drift",
+
+const TARGETS = [
+  {
+    flag: "--platform",
+    group: "plugins",
+    root: "contracts/plugins/platform",
+    minSchemas: 7,
+    allowTrueAdditionalProperties: true,
+    label: "contribution",
+  },
+  {
+    flag: "--builtin",
+    group: "plugins",
+    root: "contracts/plugins/builtin",
+    minSchemas: 6,
+    label: "builtin host",
+  },
+  {
+    flag: "--policy-recovery",
+    group: "domain",
+    root: "contracts/domain/routing-policy-recovery",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--request-export",
+    group: "domain",
+    root: "contracts/domain/request-export",
+    minSchemas: 6,
+    label: "domain",
+  },
+  {
+    flag: "--object-summary",
+    group: "domain",
+    root: "contracts/domain/object-summary",
+    minSchemas: 2,
+    label: "domain",
+  },
+  {
+    flag: "--object-contributions",
+    group: "plugins",
+    root: "contracts/plugins/objects",
+    minSchemas: 4,
+    label: "contribution",
+  },
+  {
+    flag: "--policy",
+    group: "plugins",
+    root: "contracts/plugins/routing",
+    minSchemas: 9,
+    label: "pure policy",
+  },
+  {
+    flag: "--routing-policy",
+    group: "domain",
+    root: "contracts/domain/routing-policy",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--provider-presets",
+    group: "domain",
+    root: "contracts/domain/provider-presets",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--provider-draft-recovery",
+    group: "domain",
+    root: "contracts/domain/provider-draft-recovery",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--provider-draft-grant",
+    group: "domain",
+    root: "contracts/domain/provider-draft-grant",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--provider-draft-catalog",
+    group: "domain",
+    root: "contracts/domain/provider-draft-catalog",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--provider-source-operation",
+    group: "domain",
+    root: "contracts/domain/provider-source-operation",
+    minSchemas: 3,
+    label: "domain",
+  },
+  {
+    flag: "--provider-source",
+    group: "domain",
+    root: "contracts/domain/provider-source",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--provider-connection",
+    group: "domain",
+    root: "contracts/domain/provider-connection",
+    minSchemas: 3,
+    label: "domain",
+  },
+  {
+    flag: "--provider-access",
+    group: "domain",
+    root: "contracts/domain/provider-access",
+    minSchemas: 8,
+    label: "domain",
+  },
+  {
+    flag: "--protocol",
+    group: "domain",
+    root: "contracts/domain/protocol",
+    minSchemas: 4,
+    label: "domain",
+  },
+  {
+    flag: "--config",
+    group: "domain",
+    root: "contracts/domain/config",
+    minSchemas: 5,
+    label: "domain",
+  },
+  {
+    flag: "--provider",
+    group: "domain",
+    root: "contracts/domain/provider",
+    minSchemas: 5,
+    label: "domain",
+  },
+  {
+    flag: "--sources",
+    group: "plugins",
+    root: "contracts/plugins/sources",
+    minSchemas: 8,
+    checkWit: true,
+    label: "plugin",
+  },
+  {
+    flag: "--facts",
+    group: "domain",
+    root: "contracts/domain/facts",
+    minSchemas: 3,
+    label: "domain",
+  },
+  {
+    flag: "--domain",
+    group: "domain",
+    root: "contracts/domain",
+    minSchemas: 8,
+    label: "domain",
+  },
+  {
+    flag: "--contributions",
+    group: "plugins",
+    root: "contracts/plugins/contributions",
+    minSchemas: 2,
+    label: "contribution",
+  },
+  {
+    flag: "--extensions",
+    group: "plugins",
+    root: "contracts/plugins/extensions",
+    minSchemas: 8,
+    checkWit: true,
+    label: "plugin",
+  },
+  {
+    flag: null,
+    group: "plugins",
+    root: "contracts/plugins",
+    minSchemas: 19,
+    checkWit: true,
+    label: "plugin",
+  },
+];
+
+function runTarget(target, write) {
+  const { root, minSchemas, allowTrueAdditionalProperties, checkWit, label } =
+    target;
+  const schemas = fs
+    .readdirSync(root)
+    .filter((n) => n.endsWith(".schema.json"))
+    .sort()
+    .map((n) => JSON.parse(fs.readFileSync(`${root}/${n}`, "utf8")));
+  assert(
+    schemas.length >= minSchemas,
+    "Generate schemas with the SDK tool first",
   );
-console.log(
-  builtin ? `${schemas.length} builtin host schemas and TypeScript bindings agree` : pluginPolicy
-    ? `${schemas.length} pure policy schemas and TypeScript bindings agree`
-    : policyRecovery ||
-        requestExport ||
-        objectSummary ||
-        routingPolicy ||
-        presets ||
-        draftRecovery ||
-        draftGrant ||
-        draftCatalog ||
-        providerSourceOperation ||
-        providerSource ||
-        providerConnection ||
-        providerAccess ||
-        protocol ||
-        config ||
-        provider ||
-        domain ||
-        facts
-      ? `${schemas.length} domain schemas and TypeScript bindings agree`
-      : contributions || objectContributions || platform
-        ? `${schemas.length} contribution schemas and TypeScript bindings agree`
-        : `${schemas.length} plugin schemas, TypeScript bindings and SDK WIT agree`,
-);
+  const declarations = new Map();
+  for (const schema of schemas) {
+    for (const [name, definition] of Object.entries(schema.$defs ?? {})) {
+      const previous = declarations.get(name);
+      assert(
+        !previous || JSON.stringify(previous) === JSON.stringify(definition),
+        `Conflicting definition ${name}`,
+      );
+      declarations.set(name, definition);
+    }
+  }
+  for (const schema of schemas) {
+    const { $schema, title, $defs, ...definition } = schema;
+    void $schema;
+    void $defs;
+    if (!declarations.has(title)) declarations.set(title, definition);
+  }
+  function type(s) {
+    if (s === true) return "unknown";
+    if (s === false) return "never";
+    if (s.$ref) {
+      assert(s.$ref.startsWith("#/$defs/"));
+      return s.$ref.slice(8);
+    }
+    if (s.const !== undefined) return JSON.stringify(s.const);
+    if (s.enum) return s.enum.map((v) => JSON.stringify(v)).join(" | ");
+    if (s.oneOf || s.anyOf)
+      return `(${(s.oneOf ?? s.anyOf).map(type).join(" | ")})`;
+    if (s.allOf) return `(${s.allOf.map(type).join(" & ")})`;
+    if (Array.isArray(s.type))
+      return `(${s.type.map((t) => type({ ...s, type: t })).join(" | ")})`;
+    if (s.type === "null") return "null";
+    if (s.type === "string") return "string";
+    if (s.type === "boolean") return "boolean";
+    if (s.type === "integer" || s.type === "number") return "number";
+    if (s.type === "array") return `Array<${type(s.items ?? true)}>`;
+    if (s.type === "object" || s.properties) {
+      const fields = Object.entries(s.properties ?? {}).map(
+        ([key, value]) =>
+          `${JSON.stringify(key)}${s.required?.includes(key) ? "" : "?"}: ${type(value)};`,
+      );
+      if (
+        (allowTrueAdditionalProperties && s.additionalProperties === true) ||
+        (s.additionalProperties && typeof s.additionalProperties === "object")
+      )
+        fields.push(`[key: string]: ${type(s.additionalProperties)};`);
+      return `{ ${fields.join(" ")} }`;
+    }
+    throw new Error(`Unsupported schema: ${JSON.stringify(s)}`);
+  }
+  const text = `// Generated from ${root}/*.schema.json. Do not edit.\n${[
+    ...declarations,
+  ]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, schema]) => `export type ${name} = ${type(schema)};`)
+    .join("\n")}\n`;
+  const output = `${root}/types.ts`;
+  if (write) fs.writeFileSync(output, text);
+  else
+    assert.equal(fs.readFileSync(output, "utf8"), text, "Plugin bindings drift");
+  if (checkWit)
+    assert.equal(
+      fs.readFileSync(`${root}/plugin.wit`, "utf8"),
+      fs.readFileSync("sdk/plugins/wit/plugin.wit", "utf8"),
+      "SDK WIT drift",
+    );
+  console.log(
+    checkWit
+      ? `${schemas.length} plugin schemas, TypeScript bindings and SDK WIT agree`
+      : `${schemas.length} ${label} schemas and TypeScript bindings agree`,
+  );
+}
+
+const args = process.argv.slice(2);
+const write = args.includes("--write");
+const allDomain = args.includes("--all-domain");
+const allPlugins = args.includes("--all-plugins");
+
+if (allDomain || allPlugins) {
+  const selected = TARGETS.filter(
+    (target) =>
+      (allDomain && target.group === "domain") ||
+      (allPlugins && target.group === "plugins"),
+  );
+  for (const target of selected) runTarget(target, write);
+} else {
+  const matched =
+    TARGETS.find((target) => target.flag && args.includes(target.flag)) ??
+    TARGETS.find((target) => target.flag === null);
+  runTarget(matched, write);
+}

@@ -7,8 +7,9 @@ const args=["build","--offline","--locked","--manifest-path","sdk/plugins/Cargo.
 run("cargo",[...args,"-p","pure-policy-plugin"]);
 run(binary,["--plugin-sdk","componentize","sdk/plugins/target/wasm32-unknown-unknown/release/pure_policy_plugin.wasm","sdk/plugins/examples/pure-policy/package/plugin.wasm"]);
 const root=".work/domain-d5-policy-fixtures";fs.mkdirSync(root,{recursive:true});
-for(const feature of ["duplicate","foreign","stale","host-call","loop","memory","empty","configured"]){
+const features = ["duplicate","foreign","stale","host-call","loop","memory","empty","configured","isolation"];
+for(const feature of features){
  run("cargo",[...args,"-p","policy-hostile-fixture","--no-default-features","--features",feature]);
  run(binary,["--plugin-sdk","componentize","sdk/plugins/target/wasm32-unknown-unknown/release/policy_hostile_fixture.wasm",`${root}/${feature}.wasm`]);
 }
-console.log(JSON.stringify({complete:true,root,variants:8}));
+console.log(JSON.stringify({complete:true,root,variants:features.length}));

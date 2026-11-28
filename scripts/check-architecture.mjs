@@ -136,290 +136,78 @@ function visit(file, trail = []) {
   visited.add(file);
 }
 for (const file of graph.keys()) visit(file);
-const original = JSON.parse(fs.readFileSync("tests/ipc-contract.json", "utf8"));
-const extensions = JSON.parse(
-  fs.readFileSync("tests/plugin-ipc-contract.json", "utf8"),
-);
-const advancedExtensions = JSON.parse(
-  fs.readFileSync("tests/plugin-advanced-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(advancedExtensions).every(
-    (name) =>
-      !Object.hasOwn(original, name) && !Object.hasOwn(extensions, name),
-  ),
-  "Advanced IPC cannot replace existing IPC",
-);
-assert(
-  Object.keys(extensions).every((name) => !Object.hasOwn(original, name)),
-  "Plugin IPC cannot replace existing IPC",
-);
-const domainCommands = JSON.parse(
-  fs.readFileSync("tests/domain-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(domainCommands).every(
-    (name) =>
-      !Object.hasOwn(original, name) &&
-      !Object.hasOwn(extensions, name) &&
-      !Object.hasOwn(advancedExtensions, name),
-  ),
-  "Domain IPC cannot replace existing IPC",
-);
-const providerCatalogCommands = JSON.parse(
-  fs.readFileSync("tests/provider-catalog-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(providerCatalogCommands).every(
-    (name) =>
-      ![original, extensions, advancedExtensions, domainCommands].some(
-        (fixture) => Object.hasOwn(fixture, name),
-      ),
-  ),
-  "Provider catalog IPC cannot replace existing IPC",
-);
-const providerConnectionCommands = JSON.parse(
-  fs.readFileSync("tests/provider-connection-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(providerConnectionCommands).every(
-    (name) =>
-      ![
-        original,
-        extensions,
-        advancedExtensions,
-        domainCommands,
-        providerCatalogCommands,
-      ].some((fixture) => Object.hasOwn(fixture, name)),
-  ),
-  "Provider connection IPC cannot replace existing IPC",
-);
-const providerSourceCommands = JSON.parse(
-  fs.readFileSync("tests/provider-source-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(providerSourceCommands).every(
-    (name) =>
-      ![
-        original,
-        extensions,
-        advancedExtensions,
-        domainCommands,
-        providerCatalogCommands,
-        providerConnectionCommands,
-      ].some((fixture) => Object.hasOwn(fixture, name)),
-  ),
-  "Provider source IPC cannot replace existing IPC",
-);
-const sourceOperationCommands = JSON.parse(
-  fs.readFileSync("tests/provider-source-operation-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(sourceOperationCommands).every(
-    (name) =>
-      ![
-        original,
-        extensions,
-        advancedExtensions,
-        domainCommands,
-        providerCatalogCommands,
-        providerConnectionCommands,
-        providerSourceCommands,
-      ].some((fixture) => Object.hasOwn(fixture, name)),
-  ),
-  "Source operation IPC cannot replace existing IPC",
-);
-const draftCatalogCommands = JSON.parse(
-  fs.readFileSync("tests/provider-draft-catalog-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(draftCatalogCommands).every(
-    (name) =>
-      ![
-        original,
-        extensions,
-        advancedExtensions,
-        domainCommands,
-        providerCatalogCommands,
-        providerConnectionCommands,
-        providerSourceCommands,
-        sourceOperationCommands,
-      ].some((fixture) => Object.hasOwn(fixture, name)),
-  ),
-  "Draft catalog IPC cannot replace existing IPC",
-);
-const draftGrantCommands = JSON.parse(
-  fs.readFileSync("tests/provider-draft-grant-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(draftGrantCommands).every(
-    (name) =>
-      ![
-        original,
-        extensions,
-        advancedExtensions,
-        domainCommands,
-        providerCatalogCommands,
-        providerConnectionCommands,
-        providerSourceCommands,
-        sourceOperationCommands,
-        draftCatalogCommands,
-      ].some((fixture) => Object.hasOwn(fixture, name)),
-  ),
-  "Draft grant IPC cannot replace existing IPC",
-);
-const draftRecoveryCommands = JSON.parse(
-  fs.readFileSync("tests/provider-draft-recovery-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(draftRecoveryCommands).every(
-    (name) =>
-      ![
-        original,
-        extensions,
-        advancedExtensions,
-        domainCommands,
-        providerCatalogCommands,
-        providerConnectionCommands,
-        providerSourceCommands,
-        sourceOperationCommands,
-        draftCatalogCommands,
-        draftGrantCommands,
-      ].some((fixture) => Object.hasOwn(fixture, name)),
-  ),
-  "Draft recovery IPC cannot replace existing IPC",
-);
-const presetCommands = JSON.parse(
-  fs.readFileSync("tests/provider-presets-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(presetCommands).every(
-    (name) =>
-      ![
-        original,
-        extensions,
-        advancedExtensions,
-        domainCommands,
-        providerCatalogCommands,
-        providerConnectionCommands,
-        providerSourceCommands,
-        sourceOperationCommands,
-        draftCatalogCommands,
-        draftGrantCommands,
-        draftRecoveryCommands,
-      ].some((fixture) => Object.hasOwn(fixture, name)),
-  ),
-  "Preset IPC cannot replace existing IPC",
-);
-const routingPolicyCommands = JSON.parse(
-  fs.readFileSync("tests/routing-policy-ipc-contract.json", "utf8"),
-);
-const existingCommands = {
-  ...original,
-  ...extensions,
-  ...advancedExtensions,
-  ...domainCommands,
-  ...providerCatalogCommands,
-  ...providerConnectionCommands,
-  ...providerSourceCommands,
-  ...sourceOperationCommands,
-  ...draftCatalogCommands,
-  ...draftGrantCommands,
-  ...draftRecoveryCommands,
-  ...presetCommands,
-};
-assert(
-  Object.keys(routingPolicyCommands).every(
-    (name) => !Object.hasOwn(existingCommands, name),
-  ),
-  "Pure routing policy IPC cannot replace existing IPC",
-);
-const objectContributionCommands = JSON.parse(
-  fs.readFileSync("tests/object-contribution-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(objectContributionCommands).every(
-    (name) =>
-      !Object.hasOwn(existingCommands, name) &&
-      !Object.hasOwn(routingPolicyCommands, name),
-  ),
-  "Object contribution IPC cannot replace existing IPC",
-);
-const requestExportCommands = JSON.parse(
-  fs.readFileSync("tests/request-export-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(requestExportCommands).every(
-    (name) =>
-      !Object.hasOwn(existingCommands, name) &&
-      !Object.hasOwn(routingPolicyCommands, name) &&
-      !Object.hasOwn(objectContributionCommands, name),
-  ),
-  "Unified export IPC cannot replace existing IPC",
-);
-const policyRecoveryCommands = JSON.parse(
-  fs.readFileSync("tests/routing-policy-recovery-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(policyRecoveryCommands).every(
-    (name) =>
-      !Object.hasOwn(existingCommands, name) &&
-      !Object.hasOwn(routingPolicyCommands, name) &&
-      !Object.hasOwn(objectContributionCommands, name) &&
-      !Object.hasOwn(requestExportCommands, name),
-  ),
-  "Policy scope recovery IPC cannot replace existing IPC",
-);
-const workbenchCommands = JSON.parse(
-  fs.readFileSync("tests/workbench-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(workbenchCommands).every(
-    (name) =>
-      !Object.hasOwn(existingCommands, name) &&
-      !Object.hasOwn(routingPolicyCommands, name) &&
-      !Object.hasOwn(objectContributionCommands, name) &&
-      !Object.hasOwn(requestExportCommands, name) &&
-      !Object.hasOwn(policyRecoveryCommands, name),
-  ),
-  "Workbench IPC cannot replace existing IPC",
-);
-const iamCommands = JSON.parse(
-  fs.readFileSync("tests/iam-ipc-contract.json", "utf8"),
-);
-const existingIpc = {
-  ...original,
-  ...extensions,
-  ...advancedExtensions,
-  ...domainCommands,
-  ...providerCatalogCommands,
-  ...providerConnectionCommands,
-  ...providerSourceCommands,
-  ...sourceOperationCommands,
-  ...draftCatalogCommands,
-  ...draftGrantCommands,
-  ...draftRecoveryCommands,
-  ...presetCommands,
-  ...routingPolicyCommands,
-  ...objectContributionCommands,
-  ...requestExportCommands,
-  ...policyRecoveryCommands,
-  ...workbenchCommands,
-  ...iamCommands,
-};
-const platformCommands = JSON.parse(
-  fs.readFileSync("tests/plugin-platform-ipc-contract.json", "utf8"),
-);
-assert(
-  Object.keys(platformCommands).length <= 5 &&
-    Object.keys(platformCommands).every(
-      (name) => !Object.hasOwn(existingIpc, name),
-    ),
-  "Platform IPC must remain additive and use at most five commands",
-);
-const expected = Object.fromEntries(
-  Object.entries({ ...existingIpc, ...platformCommands }).sort(),
-);
+const IPC_CONTRACT_FIXTURES = [
+  { path: "tests/ipc-contract.json", label: "Original" },
+  { path: "tests/plugin-ipc-contract.json", label: "Plugin" },
+  { path: "tests/plugin-advanced-ipc-contract.json", label: "Advanced" },
+  { path: "tests/domain-ipc-contract.json", label: "Domain" },
+  {
+    path: "tests/provider-catalog-ipc-contract.json",
+    label: "Provider catalog",
+  },
+  {
+    path: "tests/provider-connection-ipc-contract.json",
+    label: "Provider connection",
+  },
+  { path: "tests/provider-source-ipc-contract.json", label: "Provider source" },
+  {
+    path: "tests/provider-source-operation-ipc-contract.json",
+    label: "Source operation",
+  },
+  {
+    path: "tests/provider-draft-catalog-ipc-contract.json",
+    label: "Draft catalog",
+  },
+  {
+    path: "tests/provider-draft-grant-ipc-contract.json",
+    label: "Draft grant",
+  },
+  {
+    path: "tests/provider-draft-recovery-ipc-contract.json",
+    label: "Draft recovery",
+  },
+  { path: "tests/provider-presets-ipc-contract.json", label: "Preset" },
+  {
+    path: "tests/routing-policy-ipc-contract.json",
+    label: "Pure routing policy",
+  },
+  {
+    path: "tests/object-contribution-ipc-contract.json",
+    label: "Object contribution",
+  },
+  { path: "tests/request-export-ipc-contract.json", label: "Unified export" },
+  {
+    path: "tests/routing-policy-recovery-ipc-contract.json",
+    label: "Policy scope recovery",
+  },
+  { path: "tests/workbench-ipc-contract.json", label: "Workbench" },
+  { path: "tests/iam-ipc-contract.json", label: "IAM" },
+  {
+    path: "tests/plugin-platform-ipc-contract.json",
+    label: "Platform",
+    maxCommands: 5,
+    error: "Platform IPC must remain additive and use at most five commands",
+  },
+];
+const combinedIpc = {};
+for (const fixture of IPC_CONTRACT_FIXTURES) {
+  const entries = JSON.parse(fs.readFileSync(fixture.path, "utf8"));
+  const names = Object.keys(entries);
+  if (fixture.maxCommands !== undefined) {
+    assert(
+      names.length <= fixture.maxCommands &&
+        names.every((name) => !Object.hasOwn(combinedIpc, name)),
+      fixture.error,
+    );
+  } else {
+    assert(
+      names.every((name) => !Object.hasOwn(combinedIpc, name)),
+      `${fixture.label} IPC cannot replace existing IPC`,
+    );
+  }
+  Object.assign(combinedIpc, entries);
+}
+const expected = Object.fromEntries(Object.entries(combinedIpc).sort());
 assert.deepEqual(
   Object.fromEntries([...commands].sort()),
   expected,
