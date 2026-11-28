@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabItem, TabPanel } from "@/components/ui/tabs";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
+import { stableSerialize } from "@/shared/lib/read-resource";
 import type { ObjectSelector } from "../../../contracts/plugins/objects/types";
 import type {
   EntityKind,
@@ -53,8 +54,8 @@ export function PlatformSlotContent({
   const [error, setError] = useState<string>();
   const [grant, setGrant] = useState<EntityKind>();
   const cursor = cursors.at(-1);
-  const { pluginId, digest } = plugin;
-  const serializedContext = JSON.stringify(context ?? null);
+  const { pluginId, digest, epoch } = plugin;
+  const serializedContext = stableSerialize(context ?? null);
   const load = useCallback(
     () =>
       platformPluginsApi.query({
@@ -67,11 +68,13 @@ export function PlatformSlotContent({
     [pluginId, digest, id, serializedContext, cursor],
   );
   const resource = usePollingResource(
-    JSON.stringify([
+    stableSerialize([
+      pluginId,
       digest,
+      epoch,
       id,
       serializedContext,
-      cursor,
+      cursor ?? null,
       plugin.grantRevision,
     ]),
     load,

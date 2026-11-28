@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeBackendRecovery } from "../lib/backend-recovery";
+import { scheduleVisibilityRefresh } from "../lib/read-resource";
 
 export function usePollingResource<T>(
   key: string,
@@ -38,7 +39,13 @@ export function usePollingResource<T>(
     let pending: Promise<void> | null = null;
     let mutation = 0;
     let completedMutation = -1;
+    let cancelVisibilityRefresh: (() => void) | null = null;
+    const clearVisibilityRefresh = () => {
+      cancelVisibilityRefresh?.();
+      cancelVisibilityRefresh = null;
+    };
     const load = (background = false): Promise<void> => {
+      clearVisibilityRefresh();
       if (!alive) return Promise.resolve();
       if (!background)
         setState((old) => ({
@@ -94,14 +101,26 @@ export function usePollingResource<T>(
     const poll = () => {
       if (document.visibilityState === "visible") void load(true);
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") {
+        clearVisibilityRefresh();
+        return;
+      }
+      if (pending || cancelVisibilityRefresh) return;
+      cancelVisibilityRefresh = scheduleVisibilityRefresh(() => {
+        cancelVisibilityRefresh = null;
+        if (alive && document.visibilityState === "visible") void load(true);
+      });
+    };
     const timer = window.setInterval(poll, interval);
-    document.addEventListener("visibilitychange", poll);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       alive = false;
+      clearVisibilityRefresh();
       unsubscribe();
       if (control.current === instance) control.current = null;
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", poll);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [key, loader, enabled, interval]);
   return {

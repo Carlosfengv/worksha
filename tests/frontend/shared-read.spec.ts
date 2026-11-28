@@ -337,3 +337,33 @@ test("a completed background read publishes a fresh wrapper when the loader reus
   await expect(page.getByTestId("a-data")).toHaveText("second");
   await expect(page.getByTestId("b-data")).toHaveText("second");
 });
+
+test("visibility bursts stagger concurrent polling resources and coalesce duplicate events", async ({
+  page,
+}) => {
+  await open(page);
+  await count(page, 1);
+  await page.getByRole("button", { name: "source-b", exact: true }).click();
+  await page.getByRole("button", { name: "toggle-c", exact: true }).click();
+  await count(page, 3);
+  await resolve(page, 0, "a-init");
+  await resolve(page, 1, "b-init");
+  await resolve(page, 2, "c-init");
+
+  // Freeze fake clock so wall-clock jitter during assertions cannot fire staggered timers early.
+  await page.clock.pauseAt(Date.now());
+  // Dispatch two visibilitychange events back-to-back while visible.
+  // Slot 0 fires immediately; slots 1 and 2 stagger at +40ms and +80ms.
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await count(page, 4);
+  await page.clock.fastForward(40);
+  await count(page, 5);
+  await page.clock.fastForward(40);
+  await count(page, 6);
+  // No duplicate second burst was queued.
+  await page.clock.fastForward(500);
+  await count(page, 6);
+});
