@@ -470,6 +470,16 @@ pub async fn capture(
     .await
 }
 
+pub(crate) fn routes() -> crate::routes::Routes {
+    use axum::routing::{get, post};
+    crate::routes::Routes::gateway("builtin.providers", &["/v1/"])
+        .route("/v1/messages", post(capture))
+        .route("/v1/responses", post(capture))
+        .route("/v1/models", get(capture))
+        .route("/v1/codex/models.json", get(capture))
+        .body_limit(32 * 1024 * 1024)
+}
+
 #[cfg(test)]
 mod tests {
     use super::Config;

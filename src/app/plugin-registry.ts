@@ -40,6 +40,10 @@ export interface PageContribution {
   refreshInHeader?: boolean;
   resetScrollOnObject?: boolean;
   systemFeature?: SystemFeatureDetails;
+  describeResourceTab?: (
+    objectId: string,
+    data: Snapshot | null,
+  ) => string | undefined;
   render: (context: PageContext) => ReactNode;
 }
 export interface UiPlugin {

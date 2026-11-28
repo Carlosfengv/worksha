@@ -733,3 +733,47 @@ pub(crate) async fn handle(
         .unwrap_or_else(|_| Err(fail("connection_result_unknown")));
     external::api::response(result)
 }
+
+pub(crate) fn gateway_routes() -> crate::routes::Routes {
+    use crate::routes::Routes;
+    Routes::gateway("builtin.agents", &[])
+        .route("/api/agents/model-connection", axum::routing::post(handle))
+}
+
+pub(crate) fn routes() -> crate::routes::Routes {
+    use crate::routes::Routes;
+    use crate::{gateway, sessions};
+    use axum::routing::get;
+    Routes::owned("builtin.agents", &["/api/agents/"])
+        .route(
+            "/api/agents/budget-warnings",
+            get(gateway::budget::warnings).post(gateway::budget::notified),
+        )
+        .route("/api/agents/budgets", get(gateway::budget::bindings))
+        .route(
+            "/api/agents/budgets/{binding}",
+            get(gateway::budget::view).put(gateway::budget::save),
+        )
+        .route(
+            "/api/agents/budget-review",
+            axum::routing::post(gateway::budget::review),
+        )
+        .route(
+            "/api/agents/budget-attempt/{id}",
+            get(gateway::budget::attempt),
+        )
+        .route("/api/agents/local-connections", get(gateway::chat::list))
+        .route(
+            "/api/agents/local-connections/prepare",
+            axum::routing::post(gateway::chat::prepare),
+        )
+        .route(
+            "/api/agents/local-connections/operation",
+            axum::routing::post(gateway::chat::operation),
+        )
+        .route(
+            "/api/agents/local-connections/finish",
+            axum::routing::post(gateway::chat::finish),
+        )
+        .route("/api/agents/{id}/memory", get(sessions::memory))
+}

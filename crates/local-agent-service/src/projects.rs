@@ -25,23 +25,13 @@ pub(crate) fn plugins() -> Vec<Arc<dyn local_agent_core::plugin::BuiltinPlugin>>
     plugins
 }
 
-pub(crate) fn routes(state: AppState) -> axum::Router<AppState> {
-    use axum::{
-        middleware,
-        routing::{get, put},
-    };
-    axum::Router::new()
+pub(crate) fn routes() -> crate::routes::Routes {
+    use axum::routing::{get, put};
+    crate::routes::Routes::owned(PLUGIN_ID, &["/api/projects", "/api/project-visibility"])
         .route("/api/projects", get(query))
         .route("/api/project-visibility", put(set_hidden))
         .route("/api/projects/{id}", get(detail))
         .route("/api/projects/{id}/diff/{file}", get(diff))
-        .route_layer(middleware::from_fn_with_state(
-            state,
-            |State(state): State<AppState>, request, next| async {
-                crate::plugin_host::builtin::guard_owned(state, request, next, Some(PLUGIN_ID))
-                    .await
-            },
-        ))
 }
 use serde::Deserialize;
 

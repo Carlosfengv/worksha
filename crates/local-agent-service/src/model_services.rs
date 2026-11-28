@@ -490,3 +490,39 @@ fn policy_publication_guard(
             ))
         })
 }
+
+pub(crate) fn routes() -> crate::routes::Routes {
+    use crate::routes::Routes;
+    use axum::routing::get;
+    Routes::owned("builtin.model-services", &["/api/model-service"])
+        .route("/api/model-services", get(list).put(save))
+        .route(
+            "/api/model-services/{id}/delete",
+            axum::routing::post(delete),
+        )
+        .route(
+            "/api/model-service-operations",
+            axum::routing::post(commit_operation),
+        )
+        .recovery(
+            "/api/model-service-operations/{id}",
+            get(operation),
+            axum::http::Method::GET,
+        )
+        .route(
+            "/api/model-services/preview",
+            axum::routing::post(preview::read).layer(axum::extract::DefaultBodyLimit::max(65_536)),
+        )
+        .route(
+            "/api/model-services/routing-projects",
+            get(routing_projects),
+        )
+        .route(
+            "/api/model-service-members/verify",
+            axum::routing::post(verify_member),
+        )
+        .route(
+            "/api/model-service-connections",
+            axum::routing::post(connect),
+        )
+}

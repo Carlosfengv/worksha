@@ -31,7 +31,7 @@ import type { AppRoute, PageContext } from "./plugin-registry";
 import { RenderBoundary, retryableLazy } from "./render-boundary";
 import { AgentDirectoryProvider } from "@/shared/hooks/use-agent-directory";
 import { BuiltinCompositionNotice } from "@/features/plugins/builtin-composition-notice";
-import type { Page, Snapshot } from "./types";
+import type { Page } from "./types";
 import { useSnapshot } from "./use-snapshot";
 import { IamSession } from "@/features/iam/session";
 import {
@@ -57,13 +57,6 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  NavItem,
-  NavItemContent,
-  NavItemLabel,
-  NavItemLeading,
-  NavItemTrigger,
-} from "@/components/ui/nav-item";
 import { NavMenu } from "@/components/ui/nav-menu";
 import {
   PageBody,
@@ -75,7 +68,7 @@ import {
   PageSubnavList,
   PageSubnavItem,
 } from "@/components/ui/page-layout";
-import { IconProvider, useIcon, type IconName } from "@/lib/icon-context";
+import { IconProvider } from "@/lib/icon-context";
 import { WorkspaceNavigationContext } from "@/shared/hooks/use-workspace-navigation";
 import { WorkspaceTitlebar } from "./workspace-titlebar";
 import {
@@ -85,15 +78,23 @@ import {
   homeSections,
   initialWorkspace,
   openHome,
-  openResource,
   pinTab,
   pruneUnavailableTabs,
   resourceTab,
   setTabDirty,
-  type WorkspaceResourceTab,
   type WorkspaceTabs,
 } from "./workspace-tabs";
 import "@/styles/app.css";
+
+import {
+  closeOnDelete,
+  defaultHash,
+  describeTab,
+  NavigationLink,
+  queryString,
+  routeWorkspace,
+  type CloseRequest,
+} from "./workspace-navigation";
 
 const ExtensionsPage = retryableLazy(() =>
   import("@/features/plugins/page").then(({ ExtensionsPage }) => ({
@@ -105,63 +106,6 @@ const MemberWorkspace = retryableLazy(() =>
     default: MemberWorkspace,
   })),
 );
-
-const queryString = (hash: string) => hash.split("?")[1] ?? "";
-const defaultHash = "#/overview";
-const closeOnDelete = (workspace: WorkspaceTabs, tab: WorkspaceResourceTab) =>
-  openHome(closeTabs(workspace, [tab.tabKey]), tab.ownerPage);
-
-function NavigationLink({
-  item,
-  active,
-}: {
-  item: { id: string; label: string; icon: IconName; href?: string };
-  active: boolean;
-}) {
-  const Icon = useIcon(item.icon);
-  return (
-    <NavItem value={item.id} active={active}>
-      <NavItemTrigger href={item.href ?? `#/${item.id}`}>
-        <NavItemLeading>
-          <Icon size={18} />
-        </NavItemLeading>
-        <NavItemContent>
-          <NavItemLabel>{item.label}</NavItemLabel>
-        </NavItemContent>
-      </NavItemTrigger>
-    </NavItem>
-  );
-}
-
-function describeTab(
-  route: AppRoute,
-  data: Snapshot | null,
-): string | undefined {
-  const id = route.objectId;
-  if (!id) return pageRegistry.resolve(route.page)?.label;
-  if (route.page === "agents")
-    return data?.agents.find(
-      (agent) =>
-        agent.id === id || agent.configId === id || agent.family === id,
-    )?.name;
-  if (route.page === "providers")
-    return data?.providers.find((provider) => provider.id === id)?.name;
-  return undefined;
-}
-
-function routeWorkspace(
-  state: WorkspaceTabs,
-  href: string,
-  options?: { pin?: boolean; title?: string },
-) {
-  const route = pageRegistry.readRoute(href);
-  const tab = resourceTab(route, href, options?.title);
-  return tab
-    ? openResource(state, tab, options?.pin ?? tab.pinned)
-    : openHome(state, route.page, queryString(href));
-}
-
-type CloseRequest = { keys: string[]; goHome?: boolean };
 
 function Workspace() {
   const [workspace, setWorkspace] = useState(() =>

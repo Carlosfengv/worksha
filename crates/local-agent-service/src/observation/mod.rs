@@ -738,3 +738,76 @@ pub async fn requests(
     })
     .await
 }
+
+pub(crate) fn overview_routes() -> crate::routes::Routes {
+    use crate::observation;
+    use crate::routes::Routes;
+    use axum::routing::get;
+    Routes::owned("builtin.overview", &["/api/overview/"])
+        .route(
+            "/api/domain/activity",
+            axum::routing::post(crate::domain::activity),
+        )
+        .route("/api/overview", get(observation::overview))
+}
+
+pub(crate) fn request_routes() -> crate::routes::Routes {
+    use crate::routes::Routes;
+    use crate::{model_usage, observation};
+    use axum::routing::get;
+    Routes::owned("builtin.requests", &["/api/request", "/api/domain/request"])
+        .route(
+            "/api/domain/requests",
+            axum::routing::post(crate::domain::requests),
+        )
+        .route("/api/agent-usage", get(model_usage::query))
+        .route("/api/requests", get(observation::requests))
+        .route(
+            "/api/request-dashboard",
+            get(observation::request_query::dashboard),
+        )
+        .route(
+            "/api/request-detail",
+            get(observation::request_query::detail),
+        )
+        .route(
+            "/api/request-export",
+            get(observation::request_export::legacy),
+        )
+        .route(
+            "/api/request-exports",
+            axum::routing::post(observation::request_export::begin),
+        )
+        .route(
+            "/api/domain/request-exports",
+            axum::routing::post(crate::domain::request_exports::begin),
+        )
+        .recovery(
+            "/api/domain/request-exports/{id}",
+            get(crate::domain::request_exports::chunk)
+                .delete(crate::domain::request_exports::cancel),
+            axum::http::Method::DELETE,
+        )
+        .route(
+            "/api/domain/request-exports/{id}/finish",
+            axum::routing::post(crate::domain::request_exports::finish),
+        )
+        .recovery(
+            "/api/request-exports/{id}",
+            get(observation::request_export::chunk).delete(observation::request_export::cancel),
+            axum::http::Method::DELETE,
+        )
+        .route(
+            "/api/request-exports/{id}/finish",
+            axum::routing::post(observation::request_export::finish),
+        )
+}
+
+pub(crate) fn capture_routes() -> crate::routes::Routes {
+    crate::routes::Routes::gateway("builtin.agents", &["/capture/"])
+        .route(
+            "/capture/{agent}/{secret}/{*path}",
+            axum::routing::post(capture),
+        )
+        .body_limit(32 * 1024 * 1024)
+}

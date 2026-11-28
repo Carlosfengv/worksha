@@ -1,11 +1,11 @@
-use crate::{
-    AppState, billing, gateway, model_usage, observation, projects, provider_models,
-    provider_usage, providers, sessions, settings,
-};
+use crate::{AppState, observation, projects, sessions, settings};
 use axum::{Router, middleware, routing::get};
 
+mod admission;
+pub(crate) use admission::Routes;
+
 pub(crate) fn management(state: AppState) -> Router {
-    Router::new()
+    Routes::global()
         .route(
             "/api/observation/loop-guards",
             get(observation::loop_guards::alerts),
@@ -14,90 +14,23 @@ pub(crate) fn management(state: AppState) -> Router {
             "/api/observation/loop-guards/override",
             axum::routing::post(observation::loop_guards::release),
         )
-        .route(
-            "/api/agents/budget-warnings",
-            get(gateway::budget::warnings).post(gateway::budget::notified),
-        )
-        .route("/api/agents/budgets", get(gateway::budget::bindings))
-        .route(
-            "/api/agents/budgets/{binding}",
-            get(gateway::budget::view).put(gateway::budget::save),
-        )
-        .route(
-            "/api/agents/budget-review",
-            axum::routing::post(gateway::budget::review),
-        )
-        .route(
-            "/api/agents/budget-attempt/{id}",
-            get(gateway::budget::attempt),
-        )
-        .route(
+        .permanent(
             "/api/builtin-plugins",
             get(crate::plugin_host::builtin::catalog),
         )
-        .route(
+        .permanent(
             "/api/builtin-plugins/changes",
             axum::routing::post(crate::plugin_host::builtin::change),
         )
-        .route(
+        .permanent(
             "/api/builtin-plugins/operations",
             axum::routing::post(crate::plugin_host::builtin::operation),
-        )
-        .merge(crate::workbench::routes())
-        .route(
-            "/api/agents/model-connection",
-            axum::routing::post(crate::agent_connections::handle),
-        )
-        .route("/api/agents/local-connections", get(gateway::chat::list))
-        .route(
-            "/api/agents/local-connections/prepare",
-            axum::routing::post(gateway::chat::prepare),
-        )
-        .route(
-            "/api/agents/local-connections/operation",
-            axum::routing::post(gateway::chat::operation),
-        )
-        .route(
-            "/api/agents/local-connections/finish",
-            axum::routing::post(gateway::chat::finish),
         )
         .route("/api/domain/catalog", get(crate::domain::catalog))
         .route("/api/domain/directory", get(crate::domain::directory))
         .route(
-            "/api/domain/requests",
-            axum::routing::post(crate::domain::requests),
-        )
-        .route(
-            "/api/domain/activity",
-            axum::routing::post(crate::domain::activity),
-        )
-        .route(
-            "/api/domain/fact-conversation",
-            axum::routing::post(crate::domain::fact_conversation),
-        )
-        .route(
-            "/api/domain/project-visibility",
-            axum::routing::post(crate::domain::project_visibility),
-        )
-        .route(
-            "/api/domain/facts",
-            axum::routing::post(crate::domain::facts),
-        )
-        .route(
             "/api/domain/source-authorize",
             axum::routing::post(crate::domain::authorize_source),
-        )
-        .route(
-            "/api/domain/source-refresh",
-            axum::routing::post(crate::domain::refresh_source),
-        )
-        .route(
-            "/api/domain/sessions",
-            axum::routing::post(crate::domain::sessions),
-        )
-        .route(
-            "/api/domain/conversation",
-            axum::routing::post(crate::domain::conversation),
         )
         .route(
             "/api/domain/consent",
@@ -107,97 +40,51 @@ pub(crate) fn management(state: AppState) -> Router {
             "/api/domain/consent-review",
             axum::routing::post(crate::domain::prepare_consent),
         )
-        .route(
+        .recovery(
             "/api/local-tokens/protocol",
             get(crate::local_tokens::protocol),
+            axum::http::Method::GET,
         )
-        .route(
+        .recovery(
             "/api/local-tokens/query",
             axum::routing::post(crate::local_tokens::query),
+            axum::http::Method::POST,
         )
         .route(
             "/api/local-tokens/continue",
             axum::routing::post(crate::local_tokens::resume),
         )
-        .route(
+        .recovery(
             "/api/local-tokens/cancel",
             axum::routing::post(crate::local_tokens::cancel),
+            axum::http::Method::POST,
         )
-        .route(
-            "/api/model-services",
-            get(crate::model_services::list).put(crate::model_services::save),
-        )
-        .route(
-            "/api/model-services/{id}/delete",
-            axum::routing::post(crate::model_services::delete),
-        )
-        .route(
-            "/api/model-service-operations",
-            axum::routing::post(crate::model_services::commit_operation),
-        )
-        .route(
-            "/api/model-service-operations/{id}",
-            get(crate::model_services::operation),
-        )
-        .route(
-            "/api/model-services/preview",
-            axum::routing::post(crate::model_services::preview::read)
-                .layer(axum::extract::DefaultBodyLimit::max(65_536)),
-        )
-        .route(
-            "/api/model-services/routing-projects",
-            get(crate::model_services::routing_projects),
-        )
-        .route(
-            "/api/model-service-members/verify",
-            axum::routing::post(crate::model_services::verify_member),
-        )
-        .route(
-            "/api/model-service-connections",
-            axum::routing::post(crate::model_services::connect),
-        )
-        .merge(crate::plugin_host::external::api::routes())
-        .merge(crate::plugin_host::external::advanced::api::routes())
-        .merge(crate::plugin_host::external::catalog::api::routes())
+        .merge_host(crate::plugin_host::external::api::routes())
+        .merge_host(crate::plugin_host::external::advanced::api::routes())
         .route("/api/gateway-lan", get(crate::lan::status))
         .route(
             "/api/gateway-lan/operations",
             axum::routing::post(crate::lan::commit_operation),
         )
-        .route(
+        .recovery(
             "/api/gateway-lan/operations/{id}",
             get(crate::lan::operation),
+            axum::http::Method::GET,
         )
         .route(
             "/api/gateway-lan/clients",
             axum::routing::post(crate::lan::create),
         )
-        .route(
+        .recovery(
             "/api/gateway-lan/clients/{id}/revoke",
             axum::routing::post(crate::lan::revoke),
+            axum::http::Method::POST,
         )
         .route(
             "/api/associated-costs",
             get(crate::associated_costs::details),
         )
-        .route("/api/accounts", get(billing::list))
-        .route(
-            "/api/account-collectors/codex/consent",
-            axum::routing::put(billing::codex_read_consent),
-        )
-        .route(
-            "/api/accounts/{id}/refresh",
-            axum::routing::post(billing::refresh),
-        )
-        .route(
-            "/api/account-collectors/claude",
-            axum::routing::post(billing::claude_launcher),
-        )
-        .route(
-            "/api/account-collectors/claude/statusline",
-            axum::routing::post(billing::statusline),
-        )
-        .route("/api/snapshot", get(settings::snapshot))
+        .permanent("/api/snapshot", get(settings::snapshot))
         .route("/api/settings", axum::routing::put(settings::save_settings))
         .route(
             "/api/settings/route-archive",
@@ -211,293 +98,38 @@ pub(crate) fn management(state: AppState) -> Router {
             "/api/settings/retention-inventory",
             get(settings::retention_inventory),
         )
-        .route(
+        .recovery(
             "/api/settings/scoped/operations/{id}",
             get(settings::scoped_operation),
+            axum::http::Method::GET,
         )
-        .route(
+        .recovery(
             "/api/settings/operations/{id}",
             get(settings::settings_operation),
+            axum::http::Method::GET,
         )
-        .route(
-            "/api/providers",
-            axum::routing::put(providers::save_provider),
-        )
-        .route("/api/provider-status", get(providers::status))
-        .route(
-            "/api/provider-upstream-accounts/{id}",
-            axum::routing::post(providers::upstream_accounts::action),
-        )
-        .route(
-            "/api/provider-credentials/legacy-policy",
-            get(providers::credential_scope::legacy_policy),
-        )
-        .route(
-            "/api/provider-credentials/v3/protocol",
-            get(providers::credential_scope::protocol_v3),
-        )
-        .route(
-            "/api/provider-credentials/v3/initialize",
-            axum::routing::post(providers::credential_scope::initialize_v3),
-        )
-        .route(
-            "/api/provider-credentials/v3/legacy/{id}",
-            get(providers::credential_scope::preview_legacy),
-        )
-        .route(
-            "/api/provider-credentials/v3/discovery",
-            get(crate::providers::credential_scope::discovery),
-        )
-        .route(
-            "/api/provider-credentials/v3/legacy",
-            axum::routing::post(providers::credential_scope::confirm_legacy),
-        )
-        .route(
-            "/api/provider-credentials/v3",
-            axum::routing::post(providers::credential_scope::create_v3),
-        )
-        .route(
-            "/api/provider-credential-operations/v3/{id}",
-            get(providers::credential_scope::query_v3),
-        )
-        .route(
-            "/api/provider-credential-operations/v3/cancel",
-            axum::routing::post(providers::credential_scope::cancel_v3),
-        )
-        .route(
-            "/api/provider-credentials/protocol",
-            get(providers::credential_scope::protocol),
-        )
-        .route(
-            "/api/provider-credentials/scoped",
-            axum::routing::post(providers::credential_scope::create),
-        )
-        .route(
-            "/api/provider-credential-operations/scoped/cancel",
-            axum::routing::post(providers::credential_scope::cancel),
-        )
-        .route(
-            "/api/provider-credential-operations/scoped/{id}",
-            get(providers::credential_scope::query),
-        )
-        .route(
-            "/api/provider-operations/protocol",
-            get(providers::operations::protocol),
-        )
-        .route(
-            "/api/provider-operations",
-            axum::routing::post(providers::operations::commit),
-        )
-        .route(
-            "/api/provider-operations/cancel",
-            axum::routing::post(providers::operations::cancel),
-        )
-        .route(
-            "/api/provider-operations/{id}",
-            get(providers::operations::get),
-        )
-        .route(
-            "/api/provider-connect",
-            axum::routing::post(crate::provider_connect::connect),
-        )
-        .route(
-            "/api/provider-drafts/probe",
-            axum::routing::post(crate::provider_connect::probe_draft),
-        )
-        .route(
-            "/api/provider-source-operations",
-            axum::routing::post(providers::source_operation::action).layer(
-                axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024 + 32768),
-            ),
-        )
-        .route(
-            "/api/provider-source-operations/query",
-            axum::routing::post(providers::source_operation::query).layer(
-                axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024 + 32768),
-            ),
-        )
-        .route(
-            "/api/provider-draft-catalog",
-            axum::routing::post(providers::draft_catalog::action)
-                .layer(axum::extract::DefaultBodyLimit::max(32768)),
-        )
-        .route(
-            "/api/provider-draft-grant",
-            axum::routing::post(providers::draft_grant::action)
-                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
-        )
-        .route(
-            "/api/provider-draft-recovery",
-            axum::routing::post(providers::draft_recovery::action)
-                .layer(axum::extract::DefaultBodyLimit::max(65536)),
-        )
-        .route(
-            "/api/provider-presets",
-            axum::routing::post(providers::presets::action)
-                .layer(axum::extract::DefaultBodyLimit::max(65536)),
-        )
-        .route(
-            "/api/catalog-provider-operations",
-            axum::routing::post(providers::catalog_connection::commit).layer(
-                axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024 + 32768),
-            ),
-        )
-        .route(
-            "/api/catalog-provider-operations/query",
-            axum::routing::post(providers::catalog_connection::get).layer(
-                axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024 + 32768),
-            ),
-        )
-        .route(
-            "/api/catalog-provider-scope",
-            axum::routing::post(providers::catalog_connection::scoped)
-                .layer(axum::extract::DefaultBodyLimit::max(65536)),
-        )
-        .route(
-            "/api/provider-catalog-source",
-            axum::routing::post(providers::catalog_source::action)
-                .layer(axum::extract::DefaultBodyLimit::max(65536)),
-        )
-        .route(
-            "/api/dynamic-connections",
-            axum::routing::post(gateway::dynamic::connect),
-        )
-        .route(
-            "/api/dynamic-routes",
-            axum::routing::post(gateway::dynamic::prepare),
-        )
-        .route(
-            "/api/dynamic-routes/{id}",
-            axum::routing::post(gateway::dynamic::action),
-        )
-        .route("/api/provider-usage", get(provider_usage::query))
-        .route(
-            "/api/provider-models",
-            axum::routing::post(provider_models::discover),
-        )
-        .route(
-            "/api/provider-imports",
-            get(providers::import_candidates).post(providers::import_native),
-        )
-        .route(
-            "/api/provider-imports/protocol",
-            get(providers::import_protocol),
-        )
-        .route(
-            "/api/provider-imports/operations/query",
-            axum::routing::post(providers::query_import),
-        )
-        .route(
-            "/api/provider-imports/operations/cancel",
-            axum::routing::post(providers::cancel_import),
-        )
-        .route(
-            "/api/provider-credentials",
-            axum::routing::post(providers::credential),
-        )
-        .route(
-            "/api/provider-credential-operations/{id}",
-            get(providers::credential_operation),
-        )
-        .route(
-            "/api/provider-credential-operations/{id}/cancel",
-            axum::routing::post(providers::cancel_credential_operation),
-        )
-        .route(
-            "/api/providers/{id}/verify",
-            axum::routing::post(providers::verify),
-        )
-        .route(
-            "/api/provider-switches",
-            axum::routing::post(providers::prepare),
-        )
-        .route(
-            "/api/provider-switches/{id}/apply",
-            axum::routing::post(providers::apply),
-        )
-        .route(
-            "/api/provider-switches/{id}/check",
-            axum::routing::post(providers::check_switch),
-        )
-        .route(
-            "/api/provider-switches/{id}/defer",
-            axum::routing::post(providers::defer_switch),
-        )
-        .route(
-            "/api/provider-switches/{id}/launched",
-            axum::routing::post(providers::launch_requested),
-        )
-        .route(
-            "/api/provider-switches/{id}/cancel",
-            axum::routing::post(providers::cancel),
-        )
-        .route(
-            "/api/provider-switches/{id}/restore",
-            axum::routing::post(providers::restore),
-        )
-        .route(
+        .permanent(
             "/api/session-sources",
             axum::routing::put(sessions::save_source),
         )
-        .route(
-            "/api/sessions/refresh",
-            axum::routing::post(sessions::refresh_sessions),
-        )
-        .route("/api/sessions", get(sessions::query_sessions))
-        .route("/api/sessions/{id}", get(sessions::conversation))
-        .route("/api/agents/{id}/memory", get(sessions::memory))
-        .route("/api/calls", get(sessions::query_calls))
-        .route("/api/mcp", get(sessions::query_mcp))
         .route("/api/domain/capabilities", get(crate::domain::capabilities))
-        .route("/api/overview", get(observation::overview))
-        .route("/api/agent-usage", get(model_usage::query))
         .route(
             "/api/observation/bindings",
             axum::routing::put(observation::save_binding),
         )
-        .route("/api/requests", get(observation::requests))
-        .route(
-            "/api/request-dashboard",
-            get(observation::request_query::dashboard),
-        )
-        .route(
-            "/api/request-detail",
-            get(observation::request_query::detail),
-        )
-        .route(
-            "/api/request-export",
-            get(observation::request_export::legacy),
-        )
-        .route(
-            "/api/request-exports",
-            axum::routing::post(observation::request_export::begin),
-        )
-        .route(
-            "/api/domain/request-exports",
-            axum::routing::post(crate::domain::request_exports::begin),
-        )
-        .route(
-            "/api/domain/request-exports/{id}",
-            get(crate::domain::request_exports::chunk)
-                .delete(crate::domain::request_exports::cancel),
-        )
-        .route(
-            "/api/domain/request-exports/{id}/finish",
-            axum::routing::post(crate::domain::request_exports::finish),
-        )
-        .route(
-            "/api/request-exports/{id}",
-            get(observation::request_export::chunk).delete(observation::request_export::cancel),
-        )
-        .route(
-            "/api/request-exports/{id}/finish",
-            axum::routing::post(observation::request_export::finish),
-        )
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::plugin_host::builtin::guard,
-        ))
-        .merge(projects::routes(state.clone()))
+        .merge(crate::workbench::routes())
+        .merge(crate::agent_connections::routes())
+        .merge(crate::agent_connections::gateway_routes())
+        .merge(crate::model_services::routes())
+        .merge(crate::providers::routes())
+        .merge(crate::providers::dynamic_routes())
+        .merge(crate::plugin_host::external::catalog::api::routes())
+        .merge(crate::sessions::routes())
+        .merge(crate::sessions::mcp_routes())
+        .merge(observation::overview_routes())
+        .merge(observation::request_routes())
+        .merge(projects::routes())
+        .guarded(state.clone(), true)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::iam::guard,
@@ -506,46 +138,20 @@ pub(crate) fn management(state: AppState) -> Router {
             state.clone(),
             crate::api::authorize,
         ))
+        .layer(middleware::from_fn(admission::management_fallback))
         .merge(crate::iam::routes(state.clone()))
-        .merge(
-            Router::new()
-                .route(
-                    "/capture/{agent}/{secret}/{*path}",
-                    axum::routing::post(observation::capture),
-                )
-                .layer(middleware::from_fn_with_state(
-                    state.clone(),
-                    crate::plugin_host::builtin::guard,
-                ))
-                .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
-        )
+        .merge(observation::capture_routes().guarded(state.clone(), false))
         .with_state(state)
 }
 
 pub(crate) fn lan(state: AppState) -> Router {
-    Router::new()
-        .route("/v1/messages", axum::routing::post(crate::lan::capture))
-        .route("/v1/responses", axum::routing::post(crate::lan::capture))
-        .route("/v1/models", get(crate::lan::capture))
-        .route("/v1/codex/models.json", get(crate::lan::capture))
-        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::plugin_host::builtin::guard,
-        ))
+    crate::lan::routes()
+        .guarded(state.clone(), true)
         .with_state(state)
 }
 
 pub(crate) fn gateway(state: AppState) -> Router {
-    Router::new()
-        .route(
-            "/gateway/{id}/{*path}",
-            axum::routing::post(gateway::capture).get(gateway::capture),
-        )
-        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::plugin_host::builtin::guard,
-        ))
+    crate::gateway::routes()
+        .guarded(state.clone(), true)
         .with_state(state)
 }

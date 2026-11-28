@@ -9,7 +9,7 @@ mod operations;
 
 use crate::{AppState, api};
 use axum::{
-    Json, Router,
+    Json,
     extract::{Query, State},
     http::StatusCode,
     routing::{get, post},
@@ -454,8 +454,8 @@ impl Workbench {
     }
 }
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
+pub(crate) fn routes() -> crate::routes::Routes {
+    crate::routes::Routes::owned("builtin.workbench", &["/api/workbench"])
         .route("/api/workbench/routes", get(read_routes))
         .route("/api/workbench/tasks", get(read).post(create))
         .route("/api/workbench/session", get(find_session))

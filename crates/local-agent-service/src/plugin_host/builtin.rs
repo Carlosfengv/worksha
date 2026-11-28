@@ -1,10 +1,6 @@
 use super::RuntimeConfiguration;
 use crate::{ApiResult, AppState};
-use axum::{
-    Json,
-    extract::{MatchedPath, State},
-    http::StatusCode,
-};
+use axum::{Json, extract::State, http::StatusCode};
 use local_agent_core::{
     Store,
     plugin::{BuiltinPlugin, PluginError, builtin::*},
@@ -438,46 +434,14 @@ fn apply_inner(
     Ok(CompositionReply { receipt, catalog })
 }
 
-pub(crate) async fn guard(
-    State(state): State<AppState>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    let owner = super::features::owner_of_path(request.uri().path());
-    guard_owned(state, request, next, owner).await
-}
 pub(crate) async fn guard_owned(
     state: AppState,
     request: axum::extract::Request,
     next: axum::middleware::Next,
     owner: Option<&'static str>,
+    scope: Option<&'static str>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let path = request.uri().path();
-    if matches!(
-        path,
-        "/api/snapshot"
-            | "/api/session-sources"
-            | "/api/builtin-plugins"
-            | "/api/builtin-plugins/changes"
-            | "/api/builtin-plugins/operations"
-    ) || request
-        .extensions()
-        .get::<MatchedPath>()
-        .is_some_and(|route| super::features::recovery_path(route.as_str(), request.method()))
-    {
-        return next.run(request).await;
-    }
-    let scope = if path.starts_with("/gateway/")
-        || path.starts_with("/v1/")
-        || path.starts_with("/capture/")
-        || path.starts_with("/api/dynamic-")
-        || path == "/api/agents/model-connection"
-    {
-        Some("gateway")
-    } else {
-        owner
-    };
     let Some(permit) = state.readonly.intake.acquire_for(scope) else {
         return error(PluginError::new(
             "plugin_disabled",

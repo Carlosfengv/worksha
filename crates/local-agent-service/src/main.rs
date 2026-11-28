@@ -413,6 +413,10 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("只读采集器已取消，排空预算已用尽");
     }
     let remaining = std::time::Duration::from_secs(10).saturating_sub(draining_at.elapsed());
+    if !external_plugins.drain_workers(remaining).await {
+        eprintln!("外部插件 Worker 尚未排空");
+    }
+    let remaining = std::time::Duration::from_secs(10).saturating_sub(draining_at.elapsed());
     if !session_work.drain(remaining).await {
         eprintln!("会话清理工作尚未排空，来源读取已停止");
     }

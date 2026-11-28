@@ -112,6 +112,50 @@ pub(crate) async fn query_sessions(
     })
     .await
 }
+
+pub(crate) fn routes() -> crate::routes::Routes {
+    use crate::routes::Routes;
+    use crate::sessions;
+    use axum::routing::get;
+    Routes::owned("builtin.sessions", &["/api/sessions"])
+        .route(
+            "/api/domain/fact-conversation",
+            axum::routing::post(crate::domain::fact_conversation),
+        )
+        .route(
+            "/api/domain/project-visibility",
+            axum::routing::post(crate::domain::project_visibility),
+        )
+        .route(
+            "/api/domain/facts",
+            axum::routing::post(crate::domain::facts),
+        )
+        .route(
+            "/api/domain/source-refresh",
+            axum::routing::post(crate::domain::refresh_source),
+        )
+        .route(
+            "/api/domain/sessions",
+            axum::routing::post(crate::domain::sessions),
+        )
+        .route(
+            "/api/domain/conversation",
+            axum::routing::post(crate::domain::conversation),
+        )
+        .route(
+            "/api/sessions/refresh",
+            axum::routing::post(sessions::refresh_sessions),
+        )
+        .route("/api/sessions", get(sessions::query_sessions))
+        .route("/api/sessions/{id}", get(sessions::conversation))
+        .route("/api/calls", get(sessions::query_calls))
+}
+
+pub(crate) fn mcp_routes() -> crate::routes::Routes {
+    use crate::routes::Routes;
+    use axum::routing::get;
+    Routes::owned("builtin.mcp", &["/api/mcp/"]).route("/api/mcp", get(query_mcp))
+}
 pub(crate) async fn query_calls(
     State(state): State<AppState>,
     Query(query): Query<CallQuery>,

@@ -613,3 +613,12 @@ pub async fn capture(
     )
     .await
 }
+
+pub(crate) fn routes() -> crate::routes::Routes {
+    crate::routes::Routes::gateway("builtin.agents", &["/gateway/"])
+        .route(
+            "/gateway/{id}/{*path}",
+            axum::routing::post(capture).get(capture),
+        )
+        .body_limit(32 * 1024 * 1024)
+}
