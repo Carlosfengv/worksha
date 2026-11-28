@@ -1,13 +1,13 @@
 use super::{Checked, Result, a, runtime};
 use crate::{ApiResult, AppState};
-use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+use axum::{Json, extract::State, http::StatusCode, routing::post};
 use serde_json::{Value, json};
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
+pub(crate) fn routes() -> crate::routes::Routes {
+    crate::routes::Routes::owned("builtin.providers", &[])
         .route("/api/provider-catalog/status", post(status))
         .route("/api/provider-catalog/action", post(action))
-        .layer(axum::extract::DefaultBodyLimit::max(65536))
+        .body_limit(65536)
 }
 fn response(result: Result<Value>) -> ApiResult {
     result.map(Json).map_err(|e| {

@@ -1,7 +1,13 @@
+#[cfg(all(test, target_os = "macos"))]
+use super::transport::{RssSample, monitor_rss_limit, sample_rss_bytes};
+pub(super) use super::transport::{monitor_rss, read_frame};
 use super::{
-    Cached, Checked, Manager, Result, fail, package,
+    Cached, Checked, ErrorCategory, Manager, Result, fail, fail_with, package,
     store::{Installed, Selection},
-    worker::RpcRequest,
+    transport::{
+        ExchangePolicy, ExchangeWait, HostCallHandler, HostCallPolicy, WorkerErrorPolicy,
+        WorkerPermit, WorkerProcess,
+    },
 };
 use local_agent_core::{Provider, plugin::external::*};
 use serde_json::{Value, json};
@@ -9,7 +15,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(test)]
+use tokio::io::BufReader;
 
 struct Context {
     settings: BTreeMap<String, String>,
@@ -24,7 +31,6 @@ struct Context {
     source_revision: Option<String>,
     provider: Option<Provider>,
     network_used: bool,
-    broker_sequence: u64,
     platform: Option<super::platform::guest::Call>,
 }
 impl Manager {
@@ -48,7 +54,6 @@ impl Manager {
             source_revision: None,
             provider,
             network_used: false,
-            broker_sequence: 0,
             platform: None,
         };
         if !preflight {
@@ -129,13 +134,13 @@ impl Manager {
         if matches!(p.manifest.runtime, Runtime::Declarative) {
             return Ok(());
         }
-        let _permit = self.workers.try_acquire().checked("resource_limit")?;
+        let permit = self.workers.try_acquire().await?;
         let manager = self.clone();
         let installed = p.clone();
         let selected = s.clone();
         let mut context =
             super::run_sync(move || manager.context(&installed, &selected, true, None)).await?;
-        self.invoke(p, &mut context, None).await?;
+        self.invoke(p, &mut context, &permit, None).await?;
         Ok(())
     }
     async fn broker(
@@ -234,8 +239,8 @@ impl Manager {
                     tokio::net::lookup_host((host, port)),
                 )
                 .await
-                .checked("deadline_exceeded")?
-                .checked("unavailable")?
+                .checked_with("deadline_exceeded", ErrorCategory::DnsTimeout)?
+                .checked_with("unavailable", ErrorCategory::NetworkUnavailable)?
                 .take(16)
                 .collect();
                 if addresses.is_empty()
@@ -271,7 +276,10 @@ impl Manager {
                     }
                 }
                 self.alive_async(context).await?;
-                let mut response = request.send().await.checked("unavailable")?;
+                let mut response = request
+                    .send()
+                    .await
+                    .checked_with("unavailable", ErrorCategory::NetworkUnavailable)?;
                 if !response.status().is_success()
                     || response
                         .content_length()
@@ -313,137 +321,79 @@ impl Manager {
         self.alive_async(context).await?;
         serde_json::to_string(&value).checked("invalid_input")
     }
-    async fn exchange(
-        self: &std::sync::Arc<Self>,
-        p: &Installed,
-        context: &mut Context,
-        streams: (
-            &mut tokio::process::ChildStdin,
-            &mut BufReader<tokio::process::ChildStdout>,
-        ),
-        sequence: u32,
-        method: &str,
-        params: Value,
-    ) -> Result<Value> {
-        let (input, output) = streams;
-        let id = format!("host-{sequence}");
-        let mut request = serde_json::to_vec(&RpcRequest {
-            jsonrpc: "2.0".into(),
-            id: id.clone(),
-            method: method.into(),
-            params,
-        })
-        .checked("invalid_input")?;
-        request.push(b'\n');
-        if request.len() > MAX_FRAME {
-            return Err(fail("resource_limit"));
-        }
-        input.write_all(&request).await.checked("worker_crashed")?;
-        input.flush().await.checked("worker_crashed")?;
-        loop {
-            let pending = read_frame(output);
-            tokio::pin!(pending);
-            let line = loop {
-                tokio::select! {
-                    result=&mut pending=>break result?,
-                    _=tokio::time::sleep(Duration::from_millis(50))=>{self.alive_async(context).await?;}
-                }
-            };
-            let value: Value = serde_json::from_slice(&line).checked("worker_crashed")?;
-            if value["jsonrpc"] != "2.0" {
-                return Err(fail("worker_crashed"));
-            }
-            if value["method"] == "host.call" {
-                let request: RpcRequest = serde_json::from_value(value).checked("invalid_input")?;
-                context.broker_sequence += 1;
-                if request.id != format!("runner-{}", context.broker_sequence)
-                    || context.broker_sequence > 128
-                {
-                    return Err(fail("invalid_input"));
-                }
-                let result = if request.params["contextId"] != context.id {
-                    Err(fail("permission_denied"))
-                } else {
-                    let method = request.params["method"]
-                        .as_str()
-                        .ok_or(fail("invalid_input"))?;
-                    let payload = request.params["payload"]
-                        .as_str()
-                        .ok_or(fail("invalid_input"))?;
-                    self.broker(context, p, method, payload).await
-                };
-                self.alive_async(context).await?;
-                let result = result?;
-                let response = json!({"jsonrpc":"2.0","id":request.id,"result":result});
-                let mut encoded = serde_json::to_vec(&response).checked("invalid_input")?;
-                encoded.push(b'\n');
-                if encoded.len() > MAX_FRAME {
-                    return Err(fail("resource_limit"));
-                }
-                input.write_all(&encoded).await.checked("worker_crashed")?;
-                input.flush().await.checked("worker_crashed")?;
-                continue;
-            }
-            if value["id"] != id || value.get("result").is_some() == value.get("error").is_some() {
-                return Err(fail("worker_crashed"));
-            }
-            if value.get("error").is_some() {
-                return Err(fail(match value["error"]["data"]["code"].as_str() {
-                    Some("resource_limit") => "resource_limit",
-                    Some("permission_denied") => "permission_denied",
-                    _ => "worker_crashed",
-                }));
-            }
-            self.alive_async(context).await?;
-            return Ok(value["result"].clone());
-        }
-    }
     async fn invoke(
         self: &std::sync::Arc<Self>,
         p: &Installed,
         context: &mut Context,
+        permit: &WorkerPermit,
         operation: Option<(&str, Value)>,
     ) -> Result<Value> {
-        context.broker_sequence = 0;
-        let mut child =
-            tokio::process::Command::new(std::env::current_exe().checked("unavailable")?)
-                .arg("--plugin-worker")
-                .arg(&p.path)
-                .arg(&p.digest)
-                .arg(if self.development {
-                    "development"
-                } else {
-                    "signed"
-                })
-                .env_clear()
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .checked("worker_crashed")?;
-        let pid = child.id().ok_or(fail("worker_crashed"))?;
-        let mut input = child.stdin.take().ok_or(fail("worker_crashed"))?;
-        let mut output = BufReader::new(child.stdout.take().ok_or(fail("worker_crashed"))?);
-        let expected = context.selection.clone();
-        let plugin_id = context.plugin_id.clone();
-        let preflight = context.preflight;
-        let revoked = async {
-            loop {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                self.ensure_running()?;
+        let mode = if self.development {
+            "development"
+        } else {
+            "signed"
+        };
+        let mut revoked_rx = self.subscribe_lease_changes();
+        let exchange_rx = self.subscribe_lease_changes();
+        let check_alive = {
+            let id = context.plugin_id.clone();
+            let digest = context.digest.clone();
+            let selected = context.selection.clone();
+            let preflight = context.preflight;
+            let platform = context.platform.as_ref().map(|scope| scope.lease_check());
+            move || {
                 let manager = self.clone();
-                let id = plugin_id.clone();
-                let current = super::run_sync(move || manager.selection(&id)).await?;
-                if current.digest != expected.digest
-                    || current.epoch != expected.epoch
-                    || current.revision != expected.revision
-                    || !preflight && !current.enabled
-                {
-                    return Err(fail("grant_revoked"));
-                }
+                let (id, digest, selected) = (id.clone(), digest.clone(), selected.clone());
+                let platform = platform.clone();
+                super::run_sync(move || {
+                    manager.alive_selection(&id, &digest, &selected, preflight)?;
+                    if let Some(check_platform) = platform {
+                        check_platform()?;
+                    }
+                    manager.ensure_running()
+                })
             }
         };
+        check_alive().await?;
+        let mut process =
+            WorkerProcess::spawn(&p.path, &p.digest, Some(mode), exchange_rx, permit.clone())?;
+        let pid = process.pid()?;
+        let revoked = async {
+            loop {
+                revoked_rx.changed().await;
+                check_alive().await?;
+            }
+        };
+        let exchange_policy = ExchangePolicy {
+            wait: ExchangeWait::WatchOnly,
+            max_sequence: None,
+            host_calls: HostCallPolicy::Allow { max_calls: 128 },
+            error_policy: WorkerErrorPolicy::Standard,
+        };
+        struct BrokerHandler<'a> {
+            manager: std::sync::Arc<Manager>,
+            installed: &'a Installed,
+            context: &'a mut Context,
+        }
+        impl HostCallHandler for BrokerHandler<'_> {
+            async fn handle(&mut self, params: Value) -> Result<String> {
+                if params["contextId"] != self.context.id {
+                    return Err(fail_with(
+                        "permission_denied",
+                        ErrorCategory::PermissionDenied,
+                    ));
+                }
+                let method = params["method"]
+                    .as_str()
+                    .ok_or_else(|| fail_with("invalid_input", ErrorCategory::InvalidInput))?;
+                let payload = params["payload"]
+                    .as_str()
+                    .ok_or_else(|| fail_with("invalid_input", ErrorCategory::InvalidInput))?;
+                self.manager
+                    .broker(self.context, self.installed, method, payload)
+                    .await
+            }
+        }
         let work = async {
             let init = Initialize {
                 settings: context.settings.clone(),
@@ -456,72 +406,46 @@ impl Manager {
                 fuel: "100000000".into(),
                 max_memory_bytes: "134217728".into(),
             };
-            self.exchange(
-                p,
+            let mut handler = BrokerHandler {
+                manager: self.clone(),
+                installed: p,
                 context,
-                (&mut input, &mut output),
-                1,
+            };
+            process.reset_broker_sequence();
+            let mut step = async |method: &str, params: Value| {
+                process
+                    .exchange(&exchange_policy, method, params, &check_alive, &mut handler)
+                    .await
+            };
+            step(
                 "plugin.initialize",
                 serde_json::to_value(init).checked("invalid_input")?,
             )
             .await?;
-            for (i, method) in ["plugin.prepare", "plugin.activate", "plugin.health"]
-                .iter()
-                .enumerate()
-            {
-                self.exchange(
-                    p,
-                    context,
-                    (&mut input, &mut output),
-                    2 + i as u32,
-                    method,
-                    json!({}),
-                )
-                .await?;
+            for method in ["plugin.prepare", "plugin.activate", "plugin.health"] {
+                step(method, json!({})).await?;
             }
             let value = if let Some((method, params)) = operation {
-                self.exchange(p, context, (&mut input, &mut output), 5, method, params)
-                    .await?
+                step(method, params).await?
             } else {
                 json!({"ready":true})
             };
-            self.exchange(
-                p,
-                context,
-                (&mut input, &mut output),
-                6,
-                "plugin.deactivate",
-                json!({}),
-            )
-            .await?;
-            self.exchange(
-                p,
-                context,
-                (&mut input, &mut output),
-                7,
-                "plugin.dispose",
-                json!({}),
-            )
-            .await?;
+            step("plugin.deactivate", json!({})).await?;
+            step("plugin.dispose", json!({})).await?;
             Ok(value)
         };
         let monitored = async {
-            tokio::select! {result=work=>result,result=monitor_rss(pid)=>result,result=revoked=>result}
+            tokio::select! {
+                result = work => result,
+                result = monitor_rss(pid) => result,
+                result = revoked => result,
+            }
         };
         let result = tokio::time::timeout(Duration::from_secs(30), monitored)
             .await
-            .checked("deadline_exceeded")
+            .checked_with("deadline_exceeded", ErrorCategory::WorkerTimeout)
             .and_then(|r| r);
-        drop(input);
-        if result.is_err() {
-            let _ = child.kill().await;
-        }
-        let exit = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-        if !matches!(exit,Ok(Ok(status)) if status.success()) && result.is_ok() {
-            let _ = child.kill().await;
-            return Err(fail("worker_crashed"));
-        }
-        result
+        process.finish(result, Duration::from_secs(1)).await
     }
     pub(super) async fn transform_sink(
         self: &std::sync::Arc<Self>,
@@ -529,16 +453,31 @@ impl Manager {
         selected: Selection,
         payload: Value,
     ) -> Result<Value> {
-        let _permit = self.workers.try_acquire().checked("resource_limit")?;
-        let manager = self.clone();
-        let (installed, mut context) = super::run_sync(move || {
-            let installed = manager.verified(&plugin, &selected.digest)?;
-            let context = manager.context(&installed, &selected, false, None)?;
-            Ok((installed, context))
-        })
-        .await?;
-        self.invoke(&installed, &mut context, Some(("sink.transform", payload)))
+        let mut observed = self.observe(
+            &plugin,
+            &selected.digest,
+            super::diagnostics::Operation::SinkTransform,
+        );
+        let result = async {
+            let permit = self.workers.try_acquire().await?;
+            let manager = self.clone();
+            let (installed, mut context) = super::run_sync(move || {
+                let installed = manager.verified(&plugin, &selected.digest)?;
+                let context = manager.context(&installed, &selected, false, None)?;
+                Ok((installed, context))
+            })
+            .await?;
+            self.invoke(
+                &installed,
+                &mut context,
+                &permit,
+                Some(("sink.transform", payload)),
+            )
             .await
+        }
+        .await;
+        observed.finish(&result);
+        result
     }
 
     pub(super) async fn invoke_platform_guest(
@@ -549,25 +488,36 @@ impl Manager {
         method: &str,
         payload: Value,
     ) -> Result<(Value, Vec<super::platform::guest::Write>)> {
-        let _permit = self.workers.try_acquire().checked("resource_limit")?;
-        let manager = self.clone();
-        let plugin = id.to_owned();
-        let (installed, mut context) = super::run_sync(move || {
-            let installed = manager.verified(&plugin, &selected.digest)?;
-            let context = manager.context(&installed, &selected, false, None)?;
-            Ok((installed, context))
-        })
-        .await?;
-        context.platform = Some(scope);
-        let output = self
-            .invoke(&installed, &mut context, Some((method, payload)))
+        let operation = if method == "platform.action" {
+            super::diagnostics::Operation::PlatformAction
+        } else {
+            super::diagnostics::Operation::PlatformRender
+        };
+        let mut observed = self.observe(id, &selected.digest, operation);
+        let result = async {
+            let permit = self.workers.try_acquire().await?;
+            let manager = self.clone();
+            let plugin = id.to_owned();
+            let (installed, mut context) = super::run_sync(move || {
+                let installed = manager.verified(&plugin, &selected.digest)?;
+                let context = manager.context(&installed, &selected, false, None)?;
+                Ok((installed, context))
+            })
             .await?;
-        let writes = context
-            .platform
-            .take()
-            .ok_or(fail("invalid_record"))?
-            .writes;
-        Ok((output, writes))
+            context.platform = Some(scope);
+            let output = self
+                .invoke(&installed, &mut context, &permit, Some((method, payload)))
+                .await?;
+            let writes = context
+                .platform
+                .take()
+                .ok_or(fail("invalid_record"))?
+                .writes;
+            Ok((output, writes))
+        }
+        .await;
+        observed.finish(&result);
+        result
     }
 
     pub(super) async fn invoke_catalog(
@@ -579,30 +529,42 @@ impl Manager {
         if !["provider.catalog.request", "provider.catalog.parse"].contains(&method) {
             return Err(fail("unsupported"));
         }
-        let _permit = self.workers.try_acquire().checked("resource_limit")?;
-        let manager = self.clone();
-        let query = q.clone();
-        let (p, mut context) = super::run_sync(move || {
-            let (p, _) = manager.catalog_plugin(&query)?;
-            let selected = manager.selection(&query.plugin_id)?;
-            let mut catalog = p.clone();
-            if catalog
-                .manifest
-                .capabilities
-                .iter()
-                .any(|c| c == local_agent_core::plugin::platform::PROVIDER_ADAPTER)
-            {
-                // Catalog admission owns its own connection grant and network exchange.
-                catalog
+        let operation = if method == "provider.catalog.request" {
+            super::diagnostics::Operation::CatalogRequest
+        } else {
+            super::diagnostics::Operation::CatalogParse
+        };
+        let mut observed = self.observe(&q.plugin_id, &q.digest, operation);
+        let result = async {
+            let permit = self.workers.try_acquire().await?;
+            let manager = self.clone();
+            let query = q.clone();
+            let (p, mut context) = super::run_sync(move || {
+                let (p, _) = manager.catalog_plugin(&query)?;
+                let selected = manager.selection(&query.plugin_id)?;
+                let mut catalog = p.clone();
+                if catalog
                     .manifest
                     .capabilities
-                    .retain(|capability| capability != "account.quota-source@1");
-            }
-            let context = manager.context(&catalog, &selected, false, None)?;
-            Ok((p, context))
-        })
-        .await?;
-        self.invoke(&p, &mut context, Some((method, params))).await
+                    .iter()
+                    .any(|c| c == local_agent_core::plugin::platform::PROVIDER_ADAPTER)
+                {
+                    // Catalog admission owns its own connection grant and network exchange.
+                    catalog
+                        .manifest
+                        .capabilities
+                        .retain(|capability| capability != "account.quota-source@1");
+                }
+                let context = manager.context(&catalog, &selected, false, None)?;
+                Ok((p, context))
+            })
+            .await?;
+            self.invoke(&p, &mut context, &permit, Some((method, params)))
+                .await
+        }
+        .await;
+        observed.finish(&result);
+        result
     }
     pub(crate) async fn refresh_external(
         self: &std::sync::Arc<Self>,
@@ -614,7 +576,7 @@ impl Manager {
         let owned_id = id.to_owned();
         let gate = super::run_sync(move || manager.gate(&owned_id)).await?;
         let mut guard = Some(gate.try_lock_owned().checked("resource_limit")?);
-        let _permit = self.workers.try_acquire().checked("resource_limit")?;
+        let permit = self.workers.try_acquire().await?;
         let manager = self.clone();
         let owned_id = id.to_owned();
         let owned_digest = digest.to_owned();
@@ -659,6 +621,7 @@ impl Manager {
                         .invoke(
                             &p,
                             &mut context,
+                            &permit,
                             Some((
                                 "session.scan",
                                 serde_json::to_value(request).checked("invalid_input")?,
@@ -719,6 +682,7 @@ impl Manager {
                     .invoke(
                         &p,
                         &mut context,
+                        &permit,
                         Some((
                             "account.quota",
                             serde_json::to_value(request).checked("invalid_input")?,
@@ -929,7 +893,7 @@ impl Manager {
         let owned_id = id.to_owned();
         let gate = super::run_sync(move || manager.gate(&owned_id)).await?;
         let _guard = gate.try_lock_owned().checked("resource_limit")?;
-        let _permit = self.workers.try_acquire().checked("resource_limit")?;
+        let permit = self.workers.try_acquire().await?;
         let native_id = session_id
             .strip_prefix(&format!("{id}:"))
             .ok_or(fail("permission_denied"))?
@@ -978,6 +942,7 @@ impl Manager {
             .invoke(
                 &p,
                 &mut context,
+                &permit,
                 Some((
                     "session.read",
                     serde_json::to_value(request).checked("invalid_input")?,
@@ -1001,25 +966,6 @@ impl Manager {
             serde_json::to_value(conversation).checked("invalid_input")
         })
         .await
-    }
-}
-pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    loop {
-        let chunk = reader.fill_buf().await.checked("worker_crashed")?;
-        if chunk.is_empty() {
-            return Err(fail("worker_crashed"));
-        }
-        let end = chunk.iter().position(|b| *b == b'\n');
-        let count = end.map_or(chunk.len(), |n| n + 1);
-        if bytes.len() + count > MAX_FRAME {
-            return Err(fail("resource_limit"));
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-        reader.consume(count);
-        if end.is_some() {
-            return Ok(bytes);
-        }
     }
 }
 pub(super) fn body_contains_secret(bytes: &[u8], secret: &[u8]) -> bool {
@@ -1047,45 +993,6 @@ pub(super) fn body_contains_secret(bytes: &[u8], secret: &[u8]) -> bool {
     ) {
         (Ok(secret), Ok(value)) => decoded(&value, secret),
         _ => false,
-    }
-}
-pub(super) async fn monitor_rss(pid: u32) -> Result<Value> {
-    loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        // An observed RSS ceiling, not an exact instantaneous hard memory limit.
-        let output = tokio::time::timeout(
-            Duration::from_secs(1),
-            tokio::process::Command::new("/bin/ps")
-                .args(["-p", &pid.to_string(), "-o", "rss="])
-                .output(),
-        )
-        .await
-        .checked("deadline_exceeded")?;
-        let sample = output
-            .as_ref()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| std::str::from_utf8(&output.stdout).ok())
-            .map(str::trim)
-            .filter(|text| !text.is_empty());
-        let Some(sample) = sample else {
-            // The protocol reader owns exit/EOF handling. A worker may already
-            // have sent its successful dispose reply while its waiter is doing
-            // the final lease check; do not race that reply with an RSS error.
-            if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0
-                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-            {
-                return std::future::pending().await;
-            }
-            return Err(fail(if output.is_err() {
-                "unavailable"
-            } else {
-                "worker_crashed"
-            }));
-        };
-        if sample.parse::<u64>().checked("unavailable")? > 512 * 1024 {
-            return Err(fail("resource_limit"));
-        }
     }
 }
 pub(crate) fn decimal_u64(text: &str) -> Result<u64> {
@@ -1185,6 +1092,36 @@ mod isolation_tests {
             )
             .await
             .is_err()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn rss_monitor_delegates_a_zombie_workers_exit_and_enforces_byte_limit() {
+        let mut child = tokio::process::Command::new("/usr/bin/true")
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                super::monitor_rss(pid)
+            )
+            .await
+            .is_err()
+        );
+        assert!(child.wait().await.unwrap().success());
+        let self_pid = std::process::id();
+        assert!(
+            matches!(super::sample_rss_bytes(self_pid), super::RssSample::Bytes(bytes) if bytes > 0)
+        );
+        assert_eq!(
+            super::monitor_rss_limit(self_pid, 1)
+                .await
+                .unwrap_err()
+                .code,
+            "resource_limit"
         );
     }
     use super::super::tests::{install, manifest, new_host};

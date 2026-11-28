@@ -202,6 +202,37 @@ impl ControlDatabase {
         self.writer = writer;
     }
 
+    pub fn is_shared_writer(&self) -> bool {
+        self.writer.is_some()
+    }
+
+    /// Non-blocking connection checkout for best-effort diagnostics on async paths.
+    /// Never blocks the caller when the shared SQLite writer lock is contended.
+    pub fn try_lock_nonblocking(&self) -> Option<ControlConnection<'_>> {
+        if let Some(writer) = &self.writer {
+            let db = writer.try_connection().ok()?;
+            let path = checked_control_path(&self.path).ok()?;
+            if db.path() != path.to_str() {
+                return None;
+            }
+            let previous_ms = db
+                .pragma_query_value(None, "busy_timeout", |row| row.get::<_, u32>(0))
+                .ok()?;
+            db.busy_timeout(std::time::Duration::from_millis(0)).ok()?;
+            return Some(ControlConnection::Shared {
+                db,
+                previous_timeout: std::time::Duration::from_millis(u64::from(previous_ms)),
+            });
+        }
+        #[cfg(test)]
+        {
+            let lock = self.fixture.get()?;
+            Some(ControlConnection::Fixture(lock.try_lock()?))
+        }
+        #[cfg(not(test))]
+        None
+    }
+
     pub fn lock(&self) -> Result<ControlConnection<'_>> {
         if let Some(writer) = &self.writer {
             let db = writer.connection().checked("unavailable")?;
@@ -310,7 +341,11 @@ impl Manager {
                     "外部插件数据不可用（{}）；保留原文件，内置功能继续可用。",
                     error.code
                 );
-                let policy = super::policy::Host::new(data).with_writer(writer.clone());
+                let workers = super::transport::WorkerLimiter::new(4);
+                let leases = super::transport::LeaseWatch::new().with_workers(&workers);
+                let policy = super::policy::Host::new(data)
+                    .with_writer(writer.clone())
+                    .with_leases(leases.clone());
                 let policy_presence = policy.presence.clone();
                 Self {
                     objects: Mutex::new(
@@ -338,7 +373,8 @@ impl Manager {
                     bundled_dsh: None,
                     connection_reviews: Default::default(),
                     activation: Arc::new(tokio::sync::Mutex::new(())),
-                    workers: Arc::new(tokio::sync::Semaphore::new(4)),
+                    workers,
+                    leases,
                     catalog_instance: uuid::Uuid::new_v4().to_string(),
                     vault,
                     stopping: AtomicBool::new(false),
@@ -440,7 +476,11 @@ impl Manager {
             }
         }
         drop(db);
-        let policy = super::policy::Host::new(data).with_writer(writer.clone());
+        let workers = super::transport::WorkerLimiter::new(4);
+        let leases = super::transport::LeaseWatch::new().with_workers(&workers);
+        let policy = super::policy::Host::new(data)
+            .with_writer(writer.clone())
+            .with_leases(leases.clone());
         let policy_presence = policy.presence.clone();
         let host = Self {
             objects: Mutex::new(
@@ -467,7 +507,8 @@ impl Manager {
             bundled_dsh: None,
             connection_reviews: Default::default(),
             activation: Arc::new(tokio::sync::Mutex::new(())),
-            workers: Arc::new(tokio::sync::Semaphore::new(4)),
+            workers,
+            leases,
             catalog_instance: uuid::Uuid::new_v4().to_string(),
             vault,
             stopping: AtomicBool::new(false),
@@ -879,6 +920,7 @@ impl Manager {
         .checked("unavailable")?;
         self.cache.lock().checked("unavailable")?.remove(id);
         drop(db);
+        self.notify_lease_change();
         self.cancel_connector(id)?;
         Ok(())
     }
@@ -1116,6 +1158,7 @@ impl Manager {
             .checked("unavailable")?
             .remove(&request.plugin_id);
         drop(db);
+        self.notify_lease_change();
         self.cancel_connector(&request.plugin_id)?;
         self.status(&request.plugin_id, &digest)
     }
@@ -1256,6 +1299,7 @@ impl Manager {
         db.execute("UPDATE ext_host_selections SET source=NULL,connection=NULL,report=0,revision=revision+1,epoch=epoch+1,enabled=CASE WHEN ?2 THEN 0 ELSE enabled END,status=CASE WHEN ?2 THEN 'disabled' ELSE status END WHERE plugin_id=?1",params![id,disable]).checked("unavailable")?;
         self.cache.lock().checked("unavailable")?.remove(id);
         drop(db);
+        self.notify_lease_change();
         self.cancel_connector(id)?;
         self.db
             .lock()
@@ -1380,6 +1424,7 @@ impl Manager {
             tx.commit().checked("unavailable")?;
             if changed > 0 {
                 self.cache.lock().checked("unavailable")?.remove(id);
+                self.notify_lease_change();
             }
         }
         self.status(id, digest)
@@ -1437,6 +1482,7 @@ impl Manager {
         }
         self.cache.lock().checked("unavailable")?.remove(id);
         drop(db);
+        self.notify_lease_change();
         self.cancel_connector(id)?;
         Ok(())
     }

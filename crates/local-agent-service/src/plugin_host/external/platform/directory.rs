@@ -194,5 +194,6 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
         .checked("unavailable")?;
     state.plugins.ensure_platform_current(plugin, &active)?;
     tx.commit().checked("unavailable")?;
+    state.plugins.notify_lease_change();
     Ok(serde_json::json!({"grantRevision": revision}))
 }

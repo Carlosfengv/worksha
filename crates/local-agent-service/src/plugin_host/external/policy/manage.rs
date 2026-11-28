@@ -90,6 +90,19 @@ impl Manager {
     ) -> Result<Vec<super::super::installation::Entry>> {
         self.policy.try_lock().checked("busy")?.inventory()
     }
+    pub(in crate::plugin_host::external) fn policy_list(&self) -> Result<Vec<p::PackageStatus>> {
+        let packages = self.policy.lock().checked("unavailable")?.packages()?;
+        packages
+            .into_iter()
+            .filter(|installed| !installed.removed)
+            .map(|installed| {
+                self.policy_status(&p::PackageQuery {
+                    plugin_id: installed.manifest.id,
+                    digest: installed.digest,
+                })
+            })
+            .collect()
+    }
     pub(super) fn policy_verified(
         &self,
         q: &p::PackageQuery,
@@ -392,6 +405,7 @@ impl Manager {
             let c = Context {
                 package: i,
                 path,
+                selection_marker: None,
                 before: before.clone(),
                 epoch,
                 publisher_revision: pubrev,
@@ -424,6 +438,7 @@ impl Manager {
                 )?;
                 h.active.insert(q.plugin_id.clone(), epoch);
             }
+            self.notify_lease_change();
             return self.policy_status(&actual);
         }
         let p = { self.policy.lock().checked("unavailable")?.installed(&q)? };
@@ -458,6 +473,7 @@ impl Manager {
                 }
             }
         }
+        self.notify_lease_change();
         if action == p::StateAction::Remove {
             return Ok(p::PackageStatus {
                 manifest: p.manifest,
@@ -485,11 +501,13 @@ impl Manager {
         {
             return Err(fail("plugin_disabled"));
         }
+        let selection_marker = Some(h.cache.join("selected").join(&q.plugin_id));
         drop(h);
         let pubrev = self.full_publisher_revision(&i.manifest.publisher)?;
         Ok(Context {
             package: i,
             path,
+            selection_marker,
             epoch: before.epoch,
             before,
             publisher_revision: pubrev,
@@ -525,12 +543,7 @@ impl Manager {
         {
             return Err(fail("plugin_disabled"));
         }
-        if !c.preflight
-            && !legacy::read_file(&h.cache.join("selected").join(&c.package.manifest.id), 64)
-                .is_ok_and(|v| v == c.package.digest.as_bytes())
-        {
-            return Err(fail("grant_revoked"));
-        }
+        c.check_selection_marker()?;
         if let Some(b) = &c.binding {
             if b.instance != self.catalog_instance
                 || b.epoch != c.epoch

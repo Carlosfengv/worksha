@@ -66,6 +66,8 @@ impl Manager {
         host.projections.remove(id);
         host.failures
             .insert(id.clone(), (grant.lease.clone(), "grant_revoked"));
+        drop(host);
+        self.notify_lease_change();
         Ok(())
     }
 

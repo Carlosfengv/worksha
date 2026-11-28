@@ -151,6 +151,7 @@ pub(crate) struct Host {
     pub(super) recovery_references: BTreeMap<String, recovery::Reference>,
     pub presence: Arc<RwLock<Presence>>,
     pub active: BTreeMap<String, u64>,
+    leases: super::super::transport::LeaseWatch,
 }
 pub(super) fn encode<T: Serialize>(t: &T) -> Result<String> {
     let s = serde_json::to_string(t).checked("invalid_record")?;
@@ -251,7 +252,15 @@ impl Host {
             recovery_references: BTreeMap::new(),
             presence: Arc::new(RwLock::new(presence)),
             active: BTreeMap::new(),
+            leases: super::super::transport::LeaseWatch::new(),
         }
+    }
+    pub(in crate::plugin_host::external) fn with_leases(
+        mut self,
+        leases: super::super::transport::LeaseWatch,
+    ) -> Self {
+        self.leases = leases;
+        self
     }
     pub(in crate::plugin_host::external) fn with_writer(
         mut self,
@@ -290,6 +299,13 @@ impl Host {
             return Err(fail("resource_limit"));
         }
         rows.iter().map(|s| decode(s)).collect()
+    }
+    pub(in crate::plugin_host::external) fn has_installed(&self, id: &str, digest: &str) -> bool {
+        self.installed(&p::PackageQuery {
+            plugin_id: id.to_owned(),
+            digest: digest.to_owned(),
+        })
+        .is_ok()
     }
     pub(super) fn installed(&self, q: &p::PackageQuery) -> Result<Installed> {
         if !package::valid_id(&q.plugin_id) || package::unhex::<32>(&q.digest).is_err() {
@@ -337,6 +353,7 @@ impl Host {
                 params![id, encode(s)?],
             )
             .checked("unavailable")?;
+        self.leases.notify();
         Ok(())
     }
     pub(super) fn inventory(&self) -> Result<Vec<installation::Entry>> {
@@ -399,7 +416,12 @@ impl Host {
         let path = self.root.join(marker_name(&c.store_id, &c.service_id)?);
         write_private(&path, encode(c)?.as_bytes())?;
         let mut cache = self.presence.write().map_err(|_| fail("unavailable"))?;
-        cache.mark_known(c)
+        let result = cache.mark_known(c);
+        drop(cache);
+        if result.is_ok() {
+            self.leases.notify();
+        }
+        result
     }
     pub(super) fn cached_control(&self, store: &str, service: &str) -> Result<Option<Control>> {
         let cache = self.presence.read().map_err(|_| fail("unavailable"))?;

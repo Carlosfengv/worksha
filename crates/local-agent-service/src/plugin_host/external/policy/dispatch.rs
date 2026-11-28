@@ -224,6 +224,11 @@ impl Manager {
         let Some(binding) = binding else {
             return Ok(Choice::new(scope, None, None, control));
         };
+        let mut observed = self.observe(
+            &binding.status.package.plugin_id,
+            &binding.status.package.digest,
+            super::super::diagnostics::Operation::PolicyRank,
+        );
         let manager = self.clone();
         let context = run_sync(move || {
             manager.policy_context(&binding.status.package, Some(binding.clone()))
@@ -236,6 +241,7 @@ impl Manager {
                 .and_then(|r| r.map(|r| (c, r)).ok_or(fail("invalid_record"))),
             Err(e) => Err(e),
         };
+        observed.finish(&ranked);
         match ranked {
             Ok((context, result)) => Ok(Choice::new(
                 scope,

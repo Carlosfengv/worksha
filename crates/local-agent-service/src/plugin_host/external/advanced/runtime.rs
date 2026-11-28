@@ -1,40 +1,29 @@
-use super::{Checked, Lease, Manager, Query, Result, fail};
-use crate::plugin_host::external::run_sync;
+use super::{Checked, Lease, Manager, Query, Result};
 use crate::plugin_host::external::{
-    broker::{monitor_rss, read_frame},
-    worker::RpcRequest,
+    ErrorCategory, fail_with, run_sync,
+    transport::{
+        ExchangePolicy, ExchangeWait, HostCallPolicy, RejectHostCalls, WorkerErrorPolicy,
+        WorkerProcess, monitor_rss,
+    },
 };
-use local_agent_core::plugin::{
-    advanced::API_VERSION,
-    external::{Initialize, MAX_FRAME},
-};
+use local_agent_core::plugin::{advanced::API_VERSION, external::Initialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout},
-    sync::{OwnedMutexGuard, OwnedSemaphorePermit},
-};
+use tokio::sync::OwnedMutexGuard;
 
 /// One worker is held for one stream; every chunk checks the immutable lease.
 pub(super) struct Worker {
     manager: Arc<Manager>,
     lease: Lease,
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    sequence: u64,
-    _permit: OwnedSemaphorePermit,
+    process: WorkerProcess,
     _gate: OwnedMutexGuard<()>,
     deadline: tokio::time::Instant,
 }
+
 impl Worker {
     pub(super) async fn open(manager: Arc<Manager>, q: &Query) -> Result<Self> {
-        let permit = manager
-            .workers
-            .clone()
-            .try_acquire_owned()
-            .checked("resource_limit")?;
+        let permit = manager.workers.try_acquire().await?;
+        let lease_rx = manager.subscribe_lease_changes();
         let copy = manager.clone();
         let query = q.clone();
         let (p, lease, gate) = run_sync(move || {
@@ -42,34 +31,19 @@ impl Worker {
             Ok((p, lease, copy.gate(&query.plugin_id)?))
         })
         .await?;
-        let gate = gate.try_lock_owned().checked("resource_limit")?;
-        let mut child =
-            tokio::process::Command::new(std::env::current_exe().checked("unavailable")?)
-                .arg("--plugin-worker")
-                .arg(p.path)
-                .arg(&q.digest)
-                .arg(if manager.development {
-                    "development"
-                } else {
-                    "signed"
-                })
-                .env_clear()
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .checked("worker_crashed")?;
-        let input = child.stdin.take().ok_or(fail("worker_crashed"))?;
-        let output = BufReader::new(child.stdout.take().ok_or(fail("worker_crashed"))?);
+        let gate = gate
+            .try_lock_owned()
+            .checked_with("resource_limit", ErrorCategory::WorkerResourceLimit)?;
+        let mode = if manager.development {
+            "development"
+        } else {
+            "signed"
+        };
+        let process = WorkerProcess::spawn(&p.path, &q.digest, Some(mode), lease_rx, permit)?;
         let mut worker = Self {
             manager,
             lease: lease.clone(),
-            child,
-            input,
-            output,
-            sequence: 0,
-            _permit: permit,
+            process,
             _gate: gate,
             deadline: tokio::time::Instant::now() + Duration::from_secs(300),
         };
@@ -97,81 +71,55 @@ impl Worker {
         }
         Ok(worker)
     }
+
     pub(super) async fn check(&self) -> Result<()> {
         if tokio::time::Instant::now() >= self.deadline {
-            return Err(fail("deadline_exceeded"));
+            return Err(fail_with("deadline_exceeded", ErrorCategory::WorkerTimeout));
         }
         tokio::time::timeout_at(self.deadline, self.lease.check_async(&self.manager))
             .await
-            .checked("deadline_exceeded")?
+            .checked_with("deadline_exceeded", ErrorCategory::WorkerTimeout)?
     }
+
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.check().await?;
-        self.sequence += 1;
-        if self.sequence > 20000 {
-            return Err(fail("resource_limit"));
-        }
-        let id = format!("host-{}", self.sequence);
-        let mut frame = serde_json::to_vec(&RpcRequest {
-            jsonrpc: "2.0".into(),
-            id: id.clone(),
-            method: method.into(),
-            params,
-        })
-        .checked("invalid_input")?;
-        frame.push(b'\n');
-        if frame.len() > MAX_FRAME {
-            return Err(fail("resource_limit"));
-        }
-        let pid = self.child.id().ok_or(fail("worker_crashed"))?;
+        let pid = self.process.pid()?;
         let deadline = self
             .deadline
             .min(tokio::time::Instant::now() + Duration::from_secs(10));
         let manager = self.manager.clone();
         let lease = self.lease.clone();
-        let work = async {
-            self.input
-                .write_all(&frame)
-                .await
-                .checked("worker_crashed")?;
-            self.input.flush().await.checked("worker_crashed")?;
-            let frame = read_frame(&mut self.output).await?;
-            let v: Value = serde_json::from_slice(&frame).checked("worker_crashed")?;
-            if v["jsonrpc"] != "2.0"
-                || v["id"] != id
-                || v.get("method").is_some()
-                || v.get("error").is_some()
-                || v.get("result").is_none()
-            {
-                return Err(fail("worker_crashed"));
-            }
-            lease.check_async(&manager).await?;
-            Ok(v["result"].clone())
+        let policy = ExchangePolicy {
+            wait: ExchangeWait::WatchOnly,
+            max_sequence: Some(20_000),
+            host_calls: HostCallPolicy::Reject("worker_crashed"),
+            error_policy: WorkerErrorPolicy::Strict,
         };
-        let revoked = async {
-            loop {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                lease.check_async(&manager).await?;
-            }
-        };
+        let mut reject = RejectHostCalls;
+        let work = self.process.exchange(
+            &policy,
+            method,
+            params,
+            || lease.check_async(&manager),
+            &mut reject,
+        );
         tokio::select! {
-            r=tokio::time::timeout_at(deadline,work)=>r.checked("deadline_exceeded")?,
-            r=revoked=>r,
-            _=monitor_rss(pid)=>Err(fail("resource_limit"))
+            r = tokio::time::timeout_at(deadline, work) => {
+                r.checked_with("deadline_exceeded", ErrorCategory::WorkerTimeout)?
+            }
+            _ = monitor_rss(pid) => {
+                Err(fail_with("resource_limit", ErrorCategory::WorkerResourceLimit))
+            }
         }
     }
+
     pub(super) async fn close(mut self) -> Result<()> {
         self.call("plugin.deactivate", json!({})).await?;
         self.call("plugin.dispose", json!({})).await?;
-        drop(self.input);
         let deadline = self
             .deadline
             .min(tokio::time::Instant::now() + Duration::from_secs(1));
-        tokio::time::timeout_at(deadline, self.child.wait())
-            .await
-            .checked("deadline_exceeded")?
-            .checked("worker_crashed")?;
-        Ok(())
+        self.process.wait_exit(deadline).await
     }
 }
 
@@ -196,7 +144,7 @@ mod tests {
             .await
             .unwrap();
         let gate = manager.gate(&status.manifest.id).unwrap();
-        let mut child = command
+        let child = command
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
@@ -205,11 +153,12 @@ mod tests {
         let worker = Worker {
             manager: manager.clone(),
             lease: Lease::from(&status),
-            input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()),
-            child,
-            sequence: 0,
-            _permit: manager.workers.clone().try_acquire_owned().unwrap(),
+            process: WorkerProcess::from_child(
+                child,
+                manager.subscribe_lease_changes(),
+                manager.workers.try_acquire().await.unwrap(),
+            )
+            .unwrap(),
             _gate: gate.try_lock_owned().unwrap(),
             deadline: tokio::time::Instant::now() + Duration::from_millis(100),
         };
@@ -229,7 +178,7 @@ mod tests {
         )
         .await;
         // Reap the fixture even if the lifetime assertion fails.
-        worker.child.kill().await.unwrap();
+        worker.process.kill().await.unwrap();
         drop(worker);
         assert_eq!(manager.workers.available_permits(), capacity + 1);
         assert!(gate.try_lock_owned().is_ok());
@@ -258,6 +207,7 @@ mod tests {
             .await
             .expect("worker close exceeded its remaining lifetime");
         assert_eq!(result.unwrap_err().code, "deadline_exceeded");
+        assert!(manager.workers.drain(Duration::from_secs(1)).await);
         assert_eq!(manager.workers.available_permits(), capacity + 1);
         assert!(gate.try_lock_owned().is_ok());
     }

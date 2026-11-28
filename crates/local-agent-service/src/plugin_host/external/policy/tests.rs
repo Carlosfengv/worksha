@@ -341,6 +341,7 @@ fn context() -> Context {
             removed: false,
         },
         path: "unused".into(),
+        selection_marker: None,
         before: Selection {
             digest: "1".repeat(64),
             previous: None,

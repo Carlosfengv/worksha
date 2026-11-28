@@ -1,5 +1,5 @@
 //! Host-only, bounded process diagnostics. Reads never start a guest or touch sources.
-use super::{Cached, Manager, Result};
+use super::{Cached, ErrorCategory, Manager, Result};
 use local_agent_core::plugin::external::Status;
 use serde::Serialize;
 use std::{
@@ -34,6 +34,14 @@ pub(super) enum Operation {
     StartConnector,
     StopConnector,
     RefreshConnector,
+    PolicyRank,
+    FullScan,
+    FullReadConversation,
+    CatalogRequest,
+    CatalogParse,
+    PlatformRender,
+    PlatformAction,
+    SinkTransform,
 }
 
 #[derive(Default, Serialize)]
@@ -59,6 +67,11 @@ struct Activity {
     last_success_at: Option<String>,
     last_error_code: Option<&'static str>,
     last_duration_ms: Option<String>,
+    /// Internal-only fixed failure category for host observability; never exposed in public DTOs.
+    #[serde(skip_serializing)]
+    last_error_category: Option<ErrorCategory>,
+    #[serde(skip_serializing)]
+    category_counts: BTreeMap<ErrorCategory, u64>,
 }
 impl Default for Activity {
     fn default() -> Self {
@@ -70,7 +83,28 @@ impl Default for Activity {
             last_success_at: None,
             last_error_code: None,
             last_duration_ms: None,
+            last_error_category: None,
+            category_counts: BTreeMap::new(),
         }
+    }
+}
+impl Activity {
+    fn public(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).expect("diagnostic DTO");
+        // Counters cross the renderer boundary as exact decimal strings.
+        for name in [
+            "attempts",
+            "succeeded",
+            "failed",
+            "interrupted",
+            "timeouts",
+            "resourceLimits",
+            "workerCrashes",
+            "inFlight",
+        ] {
+            value[name] = value[name].as_u64().expect("counter").to_string().into();
+        }
+        value
     }
 }
 pub(super) struct Diagnostics {
@@ -100,9 +134,14 @@ pub(super) struct Observation {
 }
 impl Observation {
     pub(super) fn finish<T>(&mut self, result: &Result<T>) {
-        self.complete(Some(result.as_ref().map(|_| ()).map_err(|e| e.code)));
+        self.complete(Some(
+            result
+                .as_ref()
+                .map(|_| ())
+                .map_err(|e| (e.code, e.category())),
+        ));
     }
-    fn complete(&mut self, result: Option<std::result::Result<(), &'static str>>) {
+    fn complete(&mut self, result: Option<std::result::Result<(), (&'static str, ErrorCategory)>>) {
         if self.finished {
             return;
         }
@@ -123,8 +162,9 @@ impl Observation {
                 row.counts.succeeded = row.counts.succeeded.saturating_add(1);
                 row.last_success_at = row.last_finished_at.clone();
                 row.last_error_code = None;
+                row.last_error_category = None;
             }
-            Some(Err(code)) => {
+            Some(Err((code, category))) => {
                 row.counts.failed = row.counts.failed.saturating_add(1);
                 row.counts.timeouts = row
                     .counts
@@ -139,10 +179,14 @@ impl Observation {
                     .worker_crashes
                     .saturating_add(u64::from(code == "worker_crashed"));
                 row.last_error_code = Some(code);
+                row.last_error_category = Some(category);
+                let count = row.category_counts.entry(category).or_insert(0);
+                *count = count.saturating_add(1);
             }
             None => {
                 row.counts.interrupted = row.counts.interrupted.saturating_add(1);
                 row.last_error_code = Some("interrupted");
+                row.last_error_category = None;
             }
         }
     }
@@ -154,10 +198,50 @@ impl Drop for Observation {
 }
 
 impl Manager {
+    fn is_registered_package(&self, id: &str, digest: &str) -> bool {
+        // Fast, non-blocking check so `observe()` called from async handlers
+        // never stalls the Tokio worker thread when SQLite is contended.
+        if let super::Database::Ready(control) = &self.db
+            && control.is_shared_writer()
+        {
+            let Some(db) = control.try_lock_nonblocking() else {
+                return false;
+            };
+            return db
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM ext_host_packages WHERE plugin_id=?1 AND digest=?2 AND removed=0
+                        UNION ALL
+                        SELECT 1 FROM ext_source_full_packages WHERE plugin_id=?1 AND digest=?2 AND removed=0
+                        UNION ALL
+                        SELECT 1 FROM ext_policy_policy_packages WHERE id=?1 AND digest=?2
+                    )",
+                    rusqlite::params![id, digest],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false);
+        }
+        if self.installed(id, digest).is_ok() {
+            return true;
+        }
+        if self
+            .full
+            .try_lock()
+            .ok()
+            .is_some_and(|host| host.has_installed(id, digest))
+        {
+            return true;
+        }
+        self.policy
+            .try_lock()
+            .ok()
+            .is_some_and(|host| host.has_installed(id, digest))
+    }
+
     pub(super) fn observe(&self, id: &str, digest: &str, operation: Operation) -> Observation {
         // Bad or arbitrary identities must not grow diagnostics. Diagnostics failure
         // never changes the result of the operation being observed.
-        let key = if self.installed(id, digest).is_ok() {
+        let key = if self.is_registered_package(id, digest) {
             let key = (id.to_owned(), digest.to_owned());
             self.diagnostics.state.lock().ok().and_then(|mut state| {
                 if state.entries.len() >= MAX_ENTRIES && !state.entries.contains_key(&key) {
@@ -181,6 +265,39 @@ impl Manager {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn diagnostic_categories(
+        &self,
+        id: &str,
+        digest: &str,
+    ) -> Option<(Option<ErrorCategory>, BTreeMap<ErrorCategory, u64>, u64)> {
+        let state = self.diagnostics.state.lock().ok()?;
+        let row = state.entries.get(&(id.to_owned(), digest.to_owned()))?;
+        Some((
+            row.last_error_category,
+            row.category_counts.clone(),
+            row.counts.attempts,
+        ))
+    }
+
+    pub(super) fn catalog_diagnostics<'a>(
+        &self,
+        packages: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Vec<serde_json::Value> {
+        let Ok(state) = self.diagnostics.state.lock() else {
+            return Vec::new();
+        };
+        packages
+            .map(|(id, digest)| {
+                let activity = state
+                    .entries
+                    .get(&(id.to_owned(), digest.to_owned()))
+                    .map(Activity::public);
+                serde_json::json!({"pluginId": id, "digest": digest, "activity": activity})
+            })
+            .collect()
+    }
+
     pub(super) fn diagnostics(&self, items: &[Status]) -> serde_json::Value {
         let Ok(state) = self.diagnostics.state.lock() else {
             return serde_json::json!({"version":1,"available":false});
@@ -189,14 +306,7 @@ impl Manager {
             return serde_json::json!({"version":1,"available":false});
         };
         let rows: Vec<_> = items.iter().map(|s| {
-            let activity = state.entries.get(&(s.manifest.id.clone(),s.digest.clone())).map(|a| {
-                // Counts cross the renderer boundary as exact decimal strings.
-                let mut value = serde_json::to_value(a).expect("diagnostic DTO");
-                for name in ["attempts","succeeded","failed","interrupted","timeouts","resourceLimits","workerCrashes","inFlight"] {
-                    value[name] = value[name].as_u64().expect("counter").to_string().into();
-                }
-                value
-            });
+            let activity = state.entries.get(&(s.manifest.id.clone(),s.digest.clone())).map(Activity::public);
             let applicable = s.manifest.capabilities.iter().any(|c| matches!(c.as_str(), "session.source@1"|"account.quota-source@1"|"report.view@1"));
             let authorized = (!s.manifest.capabilities.iter().any(|c| c == "session.source@1") || s.source_authorized)
                 && (!s.manifest.capabilities.iter().any(|c| c == "account.quota-source@1") || s.connection_authorized)

@@ -281,6 +281,61 @@ fn diagnostics_are_read_only_exact_version_scoped_and_reset_on_restart() {
 }
 
 #[test]
+fn structured_error_categories_are_recorded_internally_without_leaking_to_public_diagnostics() {
+    use super::{ErrorCategory, diagnostics::Operation, fail_with};
+    let root = tempfile::tempdir().unwrap();
+    let host = new_host(root.path());
+    let installed = install(&host, root.path(), &manifest());
+    let id = &installed.manifest.id;
+    let digest = &installed.digest;
+    for (code, category) in [
+        ("deadline_exceeded", ErrorCategory::DnsTimeout),
+        ("worker_crashed", ErrorCategory::WasmTrap),
+        ("busy", ErrorCategory::SqliteBusy),
+        ("invalid_record", ErrorCategory::SchemaMismatch),
+    ] {
+        host.observe(id, digest, Operation::Refresh)
+            .finish(&Err::<(), _>(fail_with(code, category)));
+    }
+    let (last, counts, attempts) = host.diagnostic_categories(id, digest).unwrap();
+    assert_eq!(attempts, 4);
+    assert_eq!(last, Some(ErrorCategory::SchemaMismatch));
+    assert_eq!(counts.get(&ErrorCategory::DnsTimeout), Some(&1));
+    assert_eq!(counts.get(&ErrorCategory::WasmTrap), Some(&1));
+    assert_eq!(counts.get(&ErrorCategory::SqliteBusy), Some(&1));
+    assert_eq!(counts.get(&ErrorCategory::SchemaMismatch), Some(&1));
+
+    // Unregistered IDs are rejected and never create diagnostic entries.
+    host.observe(
+        "org.example.uninstalled",
+        &"a".repeat(64),
+        Operation::PolicyRank,
+    )
+    .finish(&Err::<(), _>(fail_with(
+        "unavailable",
+        ErrorCategory::Unavailable,
+    )));
+    assert!(
+        host.diagnostic_categories("org.example.uninstalled", &"a".repeat(64))
+            .is_none()
+    );
+
+    // Public diagnostics JSON never exposes internal failure categories.
+    let items = host.list().unwrap();
+    let serialized = serde_json::to_string(&host.diagnostics(&items)).unwrap();
+    for internal in [
+        "lastErrorCategory",
+        "categoryCounts",
+        "dns-timeout",
+        "wasm-trap",
+        "sqlite-busy",
+        "schema-mismatch",
+    ] {
+        assert!(!serialized.contains(internal), "leaked {internal}");
+    }
+}
+
+#[test]
 fn diagnostics_keep_snapshot_unknown_empty_stale_and_revoked_distinct() {
     let root = tempfile::tempdir().unwrap();
     let host = new_host(root.path());
@@ -1080,4 +1135,57 @@ async fn contributions_concurrent_cycles_and_idempotent_enables_keep_graph_publi
             .code,
         "dependency_cycle"
     );
+}
+
+#[tokio::test]
+async fn platform_store_permission_and_identity_faults_never_block_other_hosts_or_revocation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let host = new_host(&root);
+    let installed = install(&host, &root, &manifest());
+    let enabled = host
+        .change(StateRequest {
+            plugin_id: installed.manifest.id.clone(),
+            digest: installed.digest.clone(),
+            action: StateAction::Enable,
+        })
+        .await
+        .unwrap();
+    assert!(enabled.enabled);
+
+    // 1. Corrupt platform.sqlite3 permissions (0644 != 0600).
+    let platform_db = host.root.join("platform.sqlite3");
+    std::fs::write(&platform_db, b"not-a-valid-db").unwrap();
+    std::fs::set_permissions(&platform_db, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        super::platform_store::PlatformStore::open(&host.root, "main-store-a")
+            .err()
+            .unwrap()
+            .code,
+        "permission_denied"
+    );
+
+    // Other external hosts remain readable and ext_host revocation/removal still works.
+    assert_eq!(host.list().unwrap().len(), 1);
+    assert!(host.full_list().unwrap().is_empty());
+    assert!(host.policy_list().unwrap().is_empty());
+    host.revoke(&installed.manifest.id, &installed.digest, true)
+        .unwrap();
+
+    // 2. Valid 0600 platform.sqlite3 bound to a different main_store_id fails closed
+    //    with invalid_record without affecting other host catalogs.
+    std::fs::remove_file(&platform_db).unwrap();
+    let store = super::platform_store::PlatformStore::open(&host.root, "main-store-a").unwrap();
+    drop(store);
+    assert_eq!(
+        super::platform_store::PlatformStore::open(&host.root, "main-store-b")
+            .err()
+            .unwrap()
+            .code,
+        "invalid_record"
+    );
+    assert_eq!(host.list().unwrap().len(), 1);
+    assert!(host.full_list().unwrap().is_empty());
+    assert!(host.policy_list().unwrap().is_empty());
 }

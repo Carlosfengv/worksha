@@ -1,6 +1,12 @@
 //! Only used with disposable homes, loopback providers and test signatures.
 wit_bindgen::generate!({path:"../../wit",world:"plugin"});
 use serde_json::{Value, json};
+#[cfg(feature = "isolation")]
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[cfg(feature = "isolation")]
+static RANK_CALLS: AtomicU32 = AtomicU32::new(0);
+
 struct Hostile;
 impl Guest for Hostile {
     fn invoke(method: String, payload: String) -> Result<String, String> {
@@ -16,6 +22,10 @@ impl Guest for Hostile {
         }
         if method.starts_with("plugin.") {
             return Ok(json!({"ready":true}).to_string());
+        }
+        #[cfg(feature = "isolation")]
+        if RANK_CALLS.fetch_add(1, Ordering::Relaxed) != 0 {
+            return Err("policy instance reused across jobs".into());
         }
         if cfg!(feature = "host-call") {
             return local_agent::plugin::host::call("connection.request", "{}");

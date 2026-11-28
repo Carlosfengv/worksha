@@ -252,6 +252,13 @@ impl Host {
             .join(&p.digest)
             .join("package.laplug")
     }
+    pub(in crate::plugin_host::external) fn has_installed(&self, id: &str, digest: &str) -> bool {
+        self.installed(&f::PackageQuery {
+            plugin_id: id.to_owned(),
+            digest: digest.to_owned(),
+        })
+        .is_ok()
+    }
     pub(super) fn installed(&self, q: &f::PackageQuery) -> Result<Installed> {
         if !legacy::valid_id(&q.plugin_id) || legacy::unhex::<32>(&q.digest).is_err() {
             return Err(fail("invalid_input"));

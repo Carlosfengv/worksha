@@ -60,6 +60,165 @@ pub(crate) fn validate_header(manifest: &Manifest) -> Result<()> {
     }
     Ok(())
 }
+const ALLOWED_CAPABILITIES: &[&str] = &[
+    "session.source@1",
+    "account.quota-source@1",
+    "provider.catalog@1",
+    local_agent_core::domain::provider_access::CAPABILITY,
+    "ui.contribution@1",
+    "report.view@1",
+    local_agent_core::plugin::platform::CAPABILITY,
+    local_agent_core::plugin::platform::STORAGE,
+    local_agent_core::plugin::platform::DIRECTORY_SOURCE,
+    local_agent_core::plugin::platform::PROVIDER_ADAPTER,
+    "gateway.protocol@1",
+];
+
+const ALLOWED_HOST_REQUIRES: &[&str] = &[
+    "host.source-broker@1",
+    "host.connection-broker@1",
+    local_agent_core::domain::provider_access::BROKER,
+    local_agent_core::plugin::contributions::OPTIONAL,
+    local_agent_core::plugin::contributions::DETAILS,
+    local_agent_core::plugin::contributions::NAVIGATION,
+    local_agent_core::plugin::contributions::SERVICES,
+    local_agent_core::plugin::object_contributions::FEATURE,
+];
+
+struct CapabilityProfile {
+    caps: BTreeSet<String>,
+    source: bool,
+    quota: bool,
+    catalog: bool,
+    report: bool,
+    directory: bool,
+    composite_provider: bool,
+    objects: bool,
+}
+
+impl CapabilityProfile {
+    fn parse(manifest: &Manifest) -> Result<Self> {
+        let mut caps = BTreeSet::new();
+        if manifest.capabilities.is_empty()
+            || manifest
+                .capabilities
+                .iter()
+                .any(|c| !ALLOWED_CAPABILITIES.contains(&c.as_str()) || !caps.insert(c.clone()))
+        {
+            return Err(fail("unsupported"));
+        }
+        let mut required = BTreeSet::new();
+        if manifest.requires.len() > 16
+            || manifest.requires.iter().any(|r| {
+                !required.insert(r)
+                    || !(ALLOWED_HOST_REQUIRES.contains(&r.as_str())
+                        || r.strip_prefix("plugin:").is_some_and(valid_id))
+            })
+        {
+            return Err(fail("unsupported"));
+        }
+        let objects =
+            required.contains(&local_agent_core::plugin::object_contributions::FEATURE.to_string());
+        if objects {
+            super::object_contributions::validate_manifest(manifest)?;
+        }
+        let source = caps.contains("session.source@1");
+        let quota = caps.contains("account.quota-source@1");
+        let catalog = super::catalog::opted_in(manifest);
+        let report = caps.contains("report.view@1");
+        let directory = caps.contains(local_agent_core::plugin::platform::DIRECTORY_SOURCE);
+        let composite_provider =
+            caps.contains(local_agent_core::plugin::platform::PROVIDER_ADAPTER);
+        if catalog
+            != required.contains(&local_agent_core::domain::provider_access::BROKER.to_string())
+        {
+            return Err(fail("permission_denied"));
+        }
+        Ok(Self {
+            caps,
+            source,
+            quota,
+            catalog,
+            report,
+            directory,
+            composite_provider,
+            objects,
+        })
+    }
+
+    fn validate_permissions_and_runtime(&self, manifest: &Manifest) -> Result<usize> {
+        let mut content = 0;
+        let mut network = 0;
+        let mut ui = 0;
+        let mut domain = 0;
+        for p in &manifest.permissions {
+            match p {
+                Permission::SourceContentRead { resource } => {
+                    content += 1;
+                    if resource != "history" {
+                        return Err(fail("unsupported"));
+                    }
+                }
+                Permission::ConnectionRequest { path } => {
+                    network += 1;
+                    if !path.starts_with('/')
+                        || path.contains("..")
+                        || !path
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"/-_".contains(&b))
+                        || path.len() > 128
+                    {
+                        return Err(fail("invalid_input"));
+                    }
+                }
+                Permission::UiContribute => ui += 1,
+                Permission::DomainQuery { query } => {
+                    domain += 1;
+                    if query != "gateway.summary"
+                        && !(query == "domain.summary"
+                            && manifest
+                                .requires
+                                .iter()
+                                .any(|r| r == local_agent_core::plugin::contributions::SERVICES))
+                        && !(self.objects
+                            && query
+                                == local_agent_core::plugin::object_contributions::QUERY_PERMISSION)
+                    {
+                        return Err(fail("unsupported"));
+                    }
+                }
+            }
+        }
+        if content > 1
+            || network > 1
+            || ui > 1
+            || (content > 0 && network > 0)
+            || self.source != (content == 1)
+            || (self.quota || self.catalog) != (network == 1)
+            || (self.source && self.quota)
+            || (self.catalog
+                && (self.source || (!self.composite_provider && self.quota) || self.report))
+            || domain > 1
+            || self.report != (domain == 1 && !self.objects)
+            || (self.report && !matches!(manifest.runtime, Runtime::Declarative))
+        {
+            return Err(fail("permission_denied"));
+        }
+        match &manifest.runtime {
+            Runtime::WasmComponent { entry, abi }
+                if safe_path(entry)
+                    && entry.ends_with(".wasm")
+                    && abi == "local-agent:plugin@1.0.0" => {}
+            Runtime::Declarative if !self.source && !self.quota && !self.catalog => {}
+            _ => return Err(fail("unsupported")),
+        }
+        if self.directory && (self.source || self.quota || self.catalog) {
+            return Err(fail("permission_denied"));
+        }
+        Ok(ui)
+    }
+}
+
 pub(crate) fn validate(manifest: &Manifest) -> Result<()> {
     if manifest.source.is_some() {
         return super::full::package::validate(manifest);
@@ -90,141 +249,17 @@ pub(crate) fn validate(manifest: &Manifest) -> Result<()> {
         super::advanced::validate_manifest(&protocol)?;
     }
     validate_header(manifest)?;
-    let allowed = [
-        "session.source@1",
-        "account.quota-source@1",
-        "provider.catalog@1",
-        local_agent_core::domain::provider_access::CAPABILITY,
-        "ui.contribution@1",
-        "report.view@1",
-        local_agent_core::plugin::platform::CAPABILITY,
-        local_agent_core::plugin::platform::STORAGE,
-        local_agent_core::plugin::platform::DIRECTORY_SOURCE,
-        local_agent_core::plugin::platform::PROVIDER_ADAPTER,
-        "gateway.protocol@1",
-    ];
-    let mut caps = BTreeSet::new();
-    if manifest.capabilities.is_empty()
-        || manifest
-            .capabilities
-            .iter()
-            .any(|c| !allowed.contains(&c.as_str()) || !caps.insert(c))
-    {
-        return Err(fail("unsupported"));
-    }
-    let mut required = BTreeSet::new();
-    if manifest.requires.len() > 16
-        || manifest.requires.iter().any(|r| {
-            !required.insert(r)
-                || !(r == "host.source-broker@1"
-                    || r == "host.connection-broker@1"
-                    || r == local_agent_core::domain::provider_access::BROKER
-                    || r == local_agent_core::plugin::contributions::OPTIONAL
-                    || r == local_agent_core::plugin::contributions::DETAILS
-                    || r == local_agent_core::plugin::contributions::NAVIGATION
-                    || r == local_agent_core::plugin::contributions::SERVICES
-                    || r == local_agent_core::plugin::object_contributions::FEATURE
-                    || r.strip_prefix("plugin:").is_some_and(valid_id))
-        })
-    {
-        return Err(fail("unsupported"));
-    }
-    let objects = manifest
-        .requires
-        .iter()
-        .any(|r| r == local_agent_core::plugin::object_contributions::FEATURE);
-    if objects {
-        super::object_contributions::validate_manifest(manifest)?;
-    }
-    let source = manifest
-        .capabilities
-        .iter()
-        .any(|s| s == "session.source@1");
-    let quota = manifest
-        .capabilities
-        .iter()
-        .any(|s| s == "account.quota-source@1");
-    let catalog = super::catalog::opted_in(manifest);
-    if catalog
-        != manifest
-            .requires
-            .iter()
-            .any(|r| r == local_agent_core::domain::provider_access::BROKER)
-    {
-        return Err(fail("permission_denied"));
-    }
-    let mut content = 0;
-    let mut network = 0;
-    let mut ui = 0;
-    let report = manifest.capabilities.iter().any(|s| s == "report.view@1");
-    let mut domain = 0;
-    for p in &manifest.permissions {
-        match p {
-            Permission::SourceContentRead { resource } => {
-                content += 1;
-                if resource != "history" {
-                    return Err(fail("unsupported"));
-                }
-            }
-            Permission::ConnectionRequest { path } => {
-                network += 1;
-                if !path.starts_with('/')
-                    || path.contains("..")
-                    || !path
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"/-_".contains(&b))
-                    || path.len() > 128
-                {
-                    return Err(fail("invalid_input"));
-                }
-            }
-            Permission::UiContribute => ui += 1,
-            Permission::DomainQuery { query } => {
-                domain += 1;
-                if query != "gateway.summary"
-                    && !(query == "domain.summary"
-                        && manifest
-                            .requires
-                            .iter()
-                            .any(|r| r == local_agent_core::plugin::contributions::SERVICES))
-                    && !(objects
-                        && query
-                            == local_agent_core::plugin::object_contributions::QUERY_PERMISSION)
-                {
-                    return Err(fail("unsupported"));
-                }
-            }
-        }
-    }
-    if content > 1
-        || network > 1
-        || ui > 1
-        || (content > 0 && network > 0)
-        || source != (content == 1)
-        || (quota || catalog) != (network == 1)
-        || (source && quota)
-        || (catalog && (source || (!composite_provider && quota) || report))
-        || domain > 1
-        || report != (domain == 1 && !objects)
-        || (report && !matches!(manifest.runtime, Runtime::Declarative))
-    {
-        return Err(fail("permission_denied"));
-    }
-    match &manifest.runtime {
-        Runtime::WasmComponent { entry, abi }
-            if safe_path(entry)
-                && entry.ends_with(".wasm")
-                && abi == "local-agent:plugin@1.0.0" => {}
-        Runtime::Declarative if !source && !quota && !catalog => {}
-        _ => return Err(fail("unsupported")),
-    }
-    let directory = manifest
-        .capabilities
-        .iter()
-        .any(|capability| capability == local_agent_core::plugin::platform::DIRECTORY_SOURCE);
-    if directory && (source || quota || catalog) {
-        return Err(fail("permission_denied"));
-    }
+    let profile = CapabilityProfile::parse(manifest)?;
+    let ui = profile.validate_permissions_and_runtime(manifest)?;
+    let CapabilityProfile {
+        ref caps,
+        source,
+        quota,
+        report,
+        directory,
+        objects,
+        ..
+    } = profile;
     if source || directory {
         let agent = manifest.agent.as_ref().ok_or(fail("invalid_input"))?;
         if !agent.product_id.starts_with(&format!("{}:", manifest.id))
@@ -601,6 +636,146 @@ mod bound_read_tests {
         assert_eq!(
             read_file(&path, 100).unwrap(),
             b"different private fixture\n"
+        );
+    }
+
+    #[test]
+    fn capability_matrix_admits_valid_profiles_and_rejects_conflicts() {
+        let base = |capabilities: Vec<&str>,
+                    permissions: Vec<Permission>,
+                    requires: Vec<&str>,
+                    runtime: Runtime| Manifest {
+            manifest_version: 1,
+            host_api: API_VERSION.into(),
+            id: "org.example.matrix".into(),
+            display_name: "Matrix Fixture".into(),
+            version: "1.0.0".into(),
+            publisher: "org.example".into(),
+            capabilities: capabilities.into_iter().map(str::to_owned).collect(),
+            permissions,
+            runtime,
+            requires: requires.into_iter().map(str::to_owned).collect(),
+            agent: None,
+            providers: vec![],
+            settings: vec![],
+            views: vec![],
+            source: None,
+            kind: None,
+        };
+        let wasm = || Runtime::WasmComponent {
+            entry: "plugin.wasm".into(),
+            abi: "local-agent:plugin@1.0.0".into(),
+        };
+
+        // 1. Declarative UI-only plugin succeeds.
+        assert!(
+            validate(&base(
+                vec!["ui.contribution@1"],
+                vec![Permission::UiContribute],
+                vec![],
+                Runtime::Declarative,
+            ))
+            .is_ok()
+        );
+
+        // 2. Unknown or duplicate capabilities fail closed with "unsupported".
+        assert_eq!(
+            validate(&base(
+                vec!["unknown.cap@1"],
+                vec![],
+                vec![],
+                Runtime::Declarative,
+            ))
+            .unwrap_err()
+            .code,
+            "unsupported"
+        );
+        assert_eq!(
+            validate(&base(
+                vec!["ui.contribution@1", "ui.contribution@1"],
+                vec![Permission::UiContribute],
+                vec![],
+                Runtime::Declarative,
+            ))
+            .unwrap_err()
+            .code,
+            "unsupported"
+        );
+
+        // 3. provider.models@1 requires matching broker and cannot combine with account.quota-source@1
+        //    unless opted into composite provider.adapter@1.
+        assert_eq!(
+            validate(&base(
+                vec![local_agent_core::domain::provider_access::CAPABILITY],
+                vec![Permission::ConnectionRequest {
+                    path: "/v1/models".into()
+                }],
+                vec![],
+                wasm(),
+            ))
+            .unwrap_err()
+            .code,
+            "permission_denied"
+        );
+        assert_eq!(
+            validate(&base(
+                vec![
+                    local_agent_core::domain::provider_access::CAPABILITY,
+                    "account.quota-source@1",
+                ],
+                vec![Permission::ConnectionRequest {
+                    path: "/v1/models".into()
+                }],
+                vec![local_agent_core::domain::provider_access::BROKER],
+                wasm(),
+            ))
+            .unwrap_err()
+            .code,
+            "permission_denied"
+        );
+
+        // 4. Composite provider.adapter@1 allows gateway.protocol@1 + provider.models@1 + account.quota-source@1.
+        let mut composite = base(
+            vec![
+                local_agent_core::plugin::platform::PROVIDER_ADAPTER,
+                local_agent_core::domain::provider_access::CAPABILITY,
+                "account.quota-source@1",
+                "gateway.protocol@1",
+                "ui.contribution@1",
+            ],
+            vec![
+                Permission::ConnectionRequest {
+                    path: "/v1/models".into(),
+                },
+                Permission::UiContribute,
+            ],
+            vec![local_agent_core::domain::provider_access::BROKER],
+            wasm(),
+        );
+        composite.views = vec![local_agent_core::plugin::external::View {
+            id: "settings".into(),
+            kind: ViewKind::Settings,
+            title: "Settings".into(),
+            description: "Provider settings".into(),
+        }];
+        assert!(validate(&composite).is_ok());
+
+        // 5. platform.directory-source@1 cannot combine with legacy session.source@1 or quota.
+        assert_eq!(
+            validate(&base(
+                vec![
+                    local_agent_core::plugin::platform::DIRECTORY_SOURCE,
+                    "account.quota-source@1",
+                ],
+                vec![Permission::ConnectionRequest {
+                    path: "/v1/quota".into()
+                }],
+                vec![],
+                wasm(),
+            ))
+            .unwrap_err()
+            .code,
+            "permission_denied"
         );
     }
 }

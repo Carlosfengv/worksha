@@ -62,6 +62,46 @@ fn m1_plugin_writes_use_the_control_plane_connection() {
 }
 
 #[test]
+fn shared_writer_diagnostics_count_only_installed_versions_across_hosts() {
+    use diagnostics::Operation;
+
+    let root = tempfile::tempdir().unwrap();
+    let writer =
+        local_agent_core::StoreWriter::new(local_agent_core::Store::open(root.path()).unwrap());
+    let manager = Manager::with_control_writer(
+        root.path(),
+        Arc::new(MemoryVault::default()),
+        writer.clone(),
+    );
+    writer
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO ext_host_packages VALUES ('host','fixture.host','1.0.0','{}',NULL,0,0);
+             INSERT INTO ext_host_packages VALUES ('removed','fixture.host','1.0.0','{}',NULL,0,1);
+             INSERT INTO ext_source_full_packages VALUES ('source','fixture.source','{}',0);
+             INSERT INTO ext_policy_policy_packages VALUES ('policy','fixture.policy','{}');",
+        )
+        .unwrap();
+    for (id, digest, op) in [
+        ("fixture.host", "host", Operation::Refresh),
+        ("fixture.source", "source", Operation::FullScan),
+        ("fixture.policy", "policy", Operation::PolicyRank),
+    ] {
+        manager.observe(id, digest, op).finish(&Ok(()));
+        assert_eq!(manager.diagnostic_categories(id, digest).unwrap().2, 1);
+    }
+    for (id, digest) in [
+        ("fixture.host", "removed"),
+        ("fixture.source", "policy"),
+        ("fixture.unknown", "host"),
+    ] {
+        drop(manager.observe(id, digest, Operation::Refresh));
+        assert!(manager.diagnostic_categories(id, digest).is_none());
+    }
+}
+
+#[test]
 fn wal_readers_stay_available_during_a_control_plane_write() {
     let root = tempfile::tempdir().unwrap();
     let manager = Manager::open(root.path(), Arc::new(MemoryVault::default())).unwrap();

@@ -60,6 +60,23 @@ impl Call {
         self.summary_grants.ensure(&self.state, store)
     }
 
+    pub(in crate::plugin_host::external) fn lease_check(
+        &self,
+    ) -> impl Fn() -> Result<()> + Clone + Send + Sync + 'static + use<> {
+        let state = self.state.clone();
+        let plugin = self.plugin.clone();
+        let selection = self.selection.clone();
+        let revision = self.grant_revision.clone();
+        let grants = self.summary_grants.clone();
+        move || {
+            let store = super::open_store_read_only(&state)?.ok_or(fail("grant_revoked"))?;
+            if PlatformStore::revision(&store.0, &plugin, selection.revision)? != revision {
+                return Err(fail("grant_revoked"));
+            }
+            grants.ensure(&state, &store.0)
+        }
+    }
+
     pub(in crate::plugin_host::external) async fn invoke(
         &mut self,
         method: &str,

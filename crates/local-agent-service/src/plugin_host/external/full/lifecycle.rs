@@ -103,6 +103,7 @@ impl Manager {
             host.active
                 .insert(context.lease.id.clone(), context.lease.clone());
             drop(host);
+            manager.notify_lease_change();
             manager.full_status(&f::PackageQuery {
                 plugin_id: context.lease.id,
                 digest: context.lease.digest,
@@ -214,6 +215,7 @@ impl Manager {
         if matches!(input.action, f::StateAction::Remove) {
             host.remove_archive(&p)?;
             drop(host);
+            self.notify_lease_change();
             Ok(f::Status {
                 manifest: p.manifest,
                 digest: p.digest,
@@ -233,6 +235,7 @@ impl Manager {
             })
         } else {
             drop(host);
+            self.notify_lease_change();
             self.full_status(&input.package)
         }
     }
@@ -310,6 +313,7 @@ impl Manager {
         host.projections.remove(&q.plugin_id);
         host.failures.remove(&q.plugin_id);
         drop(host);
+        self.notify_lease_change();
         self.full_status(q)
     }
     pub(in crate::plugin_host::external) async fn full_refresh(

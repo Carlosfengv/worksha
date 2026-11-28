@@ -251,6 +251,22 @@ schemaVersion = 1
   ).token;
   assert.equal(version(main), 18);
 
+  const externalCatalog = () => api("/api/plugins/catalog");
+  const assertIsolated = (directory, error) => {
+    assert.equal(directory.readOnly, true);
+    assert.equal(directory.platform.ok, false);
+    assert.equal(directory.platform.error, error);
+    for (const host of ["general", "source", "policy"])
+      assert.equal(directory[host].ok, true);
+  };
+  assert(!fs.existsSync(store));
+  assert.equal((await externalCatalog()).platform.ok, true);
+  assert(!fs.existsSync(store));
+  fs.writeFileSync(store, "", { flag: "wx", mode: 0o600 });
+  assertIsolated(await externalCatalog(), "unavailable");
+  assert.equal(fs.statSync(store).size, 0);
+  fs.unlinkSync(store);
+
   const board = await install("session-kanban/package");
   const other = await install("session-kanban/package", (text) =>
     text.replace("org.example.session-kanban", "org.example.another-board"),
@@ -406,6 +422,50 @@ schemaVersion = 1
     kind: "grant-entity",
     target: "session",
   });
+  if (process.platform === "darwin") {
+    const workerPids = () => {
+      try {
+        return execFileSync("/usr/bin/pgrep", ["-P", String(child.pid)], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim().split(/\s+/).filter(Boolean).map(Number);
+      } catch {
+        return [];
+      }
+    };
+    const before = new Set(workerPids());
+    const old = await catalog(guest);
+    const rendering = query(guest, "board", undefined, 403).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    );
+    let worker;
+    const startup = performance.now() + 2000;
+    try {
+      while (worker === undefined && performance.now() < startup) {
+        worker = workerPids().find((pid) => !before.has(pid));
+        if (worker === undefined) await new Promise((resolve) => setTimeout(resolve, 8));
+      }
+      assert(worker, "the render fixture did not start a Worker");
+      process.kill(worker, "SIGSTOP");
+      await manage(old, { kind: "revoke-entity", target: "session" });
+      let timer;
+      const result = await Promise.race([
+        rendering,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("render did not cancel on platform revision change")), 1500);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (result.error) throw result.error;
+      assert.equal(result.value.code, "grant_revoked");
+    } finally {
+      if (worker !== undefined && workerPids().includes(worker)) {
+        try { process.kill(worker, "SIGCONT"); } catch {}
+      }
+      await rendering;
+    }
+    await manage(await catalog(guest), { kind: "grant-entity", target: "session" });
+  }
   const boardView = await query(guest);
   const operation = {
     ...guest,
@@ -1103,10 +1163,23 @@ schemaVersion = 1
     db.prepare("UPDATE platform_meta SET main_store_id=?").run(randomUUID()),
   );
   assert.equal((await catalog(board)).diagnostic, "invalid_record");
+  assertIsolated(await externalCatalog(), "permission_denied");
   await api("/api/snapshot");
   sql(store, (db) =>
     db.prepare("UPDATE platform_meta SET main_store_id=?").run(matches),
   );
+  fs.chmodSync(store, 0o644);
+  try {
+    assertIsolated(await externalCatalog(), "permission_denied");
+    await change(other, "revoke-grants");
+    await change(other, "remove");
+  } finally {
+    fs.chmodSync(store, 0o600);
+  }
+  const healthyDirectory = await externalCatalog();
+  assert.equal(healthyDirectory.platform.ok, true);
+  assert(healthyDirectory.platform.items.some((item) => item.digest === board.digest));
+  assert(!healthyDirectory.general.items.some((item) => item.digest === other.digest));
   const prepared = await api("/api/iam", { kind: "prepare", recovery: false });
   const password = "fixture-plugin-platform-owner";
   await api("/api/iam", {

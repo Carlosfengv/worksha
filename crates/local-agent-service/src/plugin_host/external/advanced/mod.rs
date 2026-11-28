@@ -380,6 +380,7 @@ impl Manager {
         if changed != 1 {
             return Err(fail("grant_revoked"));
         }
+        self.notify_lease_change();
         let lease = Lease::from(&self.status(&q.plugin_id, &q.digest)?);
         let grant = FileGrant {
             lease,

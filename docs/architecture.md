@@ -91,3 +91,5 @@ CLI 与共享 OpenCode 使用相同的当前网关监听地址规则，CLI 创�
 随附 DSH 模型连接通过用户目录中的私有连接桥接提供，首次切换时单独授权。会话来源在插件中心启用并选择文件。已有文件授权的 DSH 来源仍可使用所选目录中的连接桥接。
 
 普通桌面服务随应用退出；独立常驻服务通过显式 LaunchAgent 管理，桌面退出不停止它。LAN 模型入口使用独立客户端授权和监听配置，详见 [常驻网关](standalone-gateway.md)。模型版本、绑定和发布分别持久化，见 [动态路由](dynamic-routing.md)、[模型服务](model-services.md) 与 [策略恢复](../sdk/plugins/docs/routing-policy-recovery.md)。
+
+策略排序默认复用已验签、已编译的隔离 Worker，每个作业新建 Wasm Store。启动服务时设置 `LOCAL_AGENT_POLICY_WORKER=cold` 可将排序切回单作业冷进程，策略预检始终使用冷进程。

@@ -672,7 +672,12 @@ impl Host {
             encode(c)?.as_bytes(),
         )?;
         let mut cache = self.presence.write().map_err(|_| fail("unavailable"))?;
-        cache.mark_known(c)
+        let result = cache.mark_known(c);
+        drop(cache);
+        if result.is_ok() {
+            self.leases.notify();
+        }
+        result
     }
 }
 

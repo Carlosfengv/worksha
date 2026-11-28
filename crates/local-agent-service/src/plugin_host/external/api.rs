@@ -18,6 +18,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(super::object_contributions::api::routes())
         .merge(super::platform::routes())
         .route("/api/plugins", get(list))
+        .route("/api/plugins/catalog", get(catalog))
         .route("/api/plugins/inspect", post(inspect))
         .route("/api/plugins/upload/inspect", post(inspect_upload))
         .route("/api/plugins/install", post(install))
@@ -52,6 +53,91 @@ async fn list(State(state): State<AppState>) -> ApiResult {
             json!({"items":items,"diagnostics":diagnostics,"contributions":contributions,"hostFeatures":[local_agent_core::plugin::contributions::OPTIONAL,local_agent_core::plugin::contributions::DETAILS,local_agent_core::plugin::contributions::NAVIGATION,local_agent_core::plugin::contributions::SERVICES],"developmentMode":state.plugins.development(),"apiVersion":API_VERSION,"runtime":"wasmtime-36.0.19","externalSqlite":"unsupported","externalProtocol":"explicit-binding","externalConfiguration":"finite-json-plan","mcp":"partial","dsh":"unverified","cleanup":"unsupported","redemption":"unsupported"}),
         )
     }).await)
+}
+
+/// Unified read-only external plugin catalog aggregating all four external hosts
+/// (`ext_host`, `platform.sqlite3`, `full`, `policy`) with strict cross-store
+/// fault isolation: a broken `platform.sqlite3` or optional store degrades only
+/// its own section without blocking other hosts' reads, revocation, or removal.
+pub(super) fn external_catalog_snapshot(state: &AppState) -> Value {
+    let main_store = super::platform::main_store_id(state);
+    let store_id = main_store.as_ref().ok();
+    let (general, platform) = match state.plugins.list() {
+        Ok(items) => {
+            let diagnostics = state.plugins.diagnostics(&items);
+            let contributions = state.plugins.contribution_catalog(&items);
+            let platform_store = main_store.as_ref().checked("unavailable").and_then(|id| {
+                super::platform_store::PlatformStore::open_read_only(&state.plugins.root, id)
+            });
+            let platform_store_id = platform_store
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and(store_id);
+            let (platform_items, platform_error) =
+                super::platform::list_contributions(state, &items, platform_store);
+            let general = json!({
+                "ok": true,
+                "storeId": store_id,
+                "items": items,
+                "diagnostics": diagnostics,
+                "contributions": contributions,
+            });
+            let platform = json!({
+                "ok": platform_error.is_none(),
+                "storeId": platform_store_id,
+                "error": platform_error,
+                "items": platform_items,
+            });
+            (general, platform)
+        }
+        Err(error) => (
+            json!({
+                "ok": false,
+                "error": error.code,
+                "items": [],
+            }),
+            json!({
+                "ok": false,
+                "error": error.code,
+                "items": [],
+            }),
+        ),
+    };
+    let source = match state.plugins.full_list() {
+        Ok(items) => {
+            let diagnostics = state.plugins.catalog_diagnostics(
+                items
+                    .iter()
+                    .map(|item| (item.manifest.id.as_str(), item.digest.as_str())),
+            );
+            json!({ "ok": true, "storeId": store_id, "items": items, "diagnostics": diagnostics })
+        }
+        Err(error) => json!({ "ok": false, "error": error.code, "items": [] }),
+    };
+    let policy = match state.plugins.policy_list() {
+        Ok(items) => {
+            let diagnostics = state.plugins.catalog_diagnostics(
+                items
+                    .iter()
+                    .map(|item| (item.manifest.id.as_str(), item.digest.as_str())),
+            );
+            json!({ "ok": true, "storeId": store_id, "items": items, "diagnostics": diagnostics })
+        }
+        Err(error) => json!({ "ok": false, "error": error.code, "items": [] }),
+    };
+    json!({
+        "readOnly": true,
+        "apiVersion": API_VERSION,
+        "general": general,
+        "platform": platform,
+        "source": source,
+        "policy": policy,
+    })
+}
+
+async fn catalog(State(state): State<AppState>) -> ApiResult {
+    response(run_sync(move || Ok(external_catalog_snapshot(&state))).await)
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

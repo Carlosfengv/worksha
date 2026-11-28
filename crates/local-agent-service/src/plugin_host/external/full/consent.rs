@@ -245,6 +245,8 @@ impl Manager {
             }
         }
         host.failures.remove(&input.plugin_id);
+        drop(host);
+        self.notify_lease_change();
         Ok(())
     }
 }

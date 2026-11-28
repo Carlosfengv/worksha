@@ -44,63 +44,85 @@ async fn list(State(state): State<AppState>) -> ApiResult {
     response(
         run_sync(move || {
             let status = state.plugins.list()?;
-            let mut items = Vec::new();
-            let mut store = None;
-            for plugin in status
-                .into_iter()
-                .filter(|p| platform_package::opted_in(&p.manifest))
+            let store = if status
+                .iter()
+                .any(|p| platform_package::opted_in(&p.manifest))
             {
-                let selection = state.plugins.selection(&plugin.manifest.id)?;
-                let mut item = PlatformContribution {
-                    plugin_id: plugin.manifest.id,
-                    digest: plugin.digest,
-                    epoch: plugin.activation_epoch,
-                    grant_revision: String::new(),
-                    enabled: false,
-                    definition: None,
-                    entity_grants: vec![],
-                    directory_grants: vec![],
-                    used_rows: 0,
-                    used_bytes: 0,
-                    sink: None,
-                    diagnostic: plugin.error_code,
-                };
-                let store = store.get_or_insert_with(|| open_store(&state));
-                let result = store.as_ref().map_err(Clone::clone).and_then(|store| {
-                    let definition = state
-                        .plugins
-                        .platform_definition(&item.plugin_id, &item.digest)?;
-                    let db = &store.0;
-                    let (rows, bytes) = PlatformStore::usage(db, &item.plugin_id)?;
-                    item.used_rows = rows;
-                    item.used_bytes = bytes;
-                    item.grant_revision =
-                        PlatformStore::revision(db, &item.plugin_id, selection.revision)?;
-                    item.entity_grants = PlatformStore::entity_grants(
-                        db,
-                        &item.plugin_id,
-                        &item.digest,
-                        selection.revision,
-                    )?;
-                    item.directory_grants = directory::purposes(db, &item.plugin_id, &selection)?;
-                    if selection.digest != item.digest {
-                        item.directory_grants.clear();
-                    } else {
-                        item.sink = sink::status(db, &item.plugin_id, &selection)?;
-                    }
-                    item.enabled = plugin.enabled && plugin.runtime_status == "active";
-                    item.definition = Some(definition);
-                    Ok(())
-                });
-                if let Err(error) = result {
-                    item.diagnostic = Some(error.code.into());
-                }
-                items.push(item);
-            }
+                open_store(&state).map(Some)
+            } else {
+                Ok(None)
+            };
+            let (items, _) = list_contributions(&state, &status, store);
             serde_json::to_value(PlatformContributionList { items }).checked("invalid_record")
         })
         .await,
     )
+}
+
+/// Fault-isolated read-only platform contribution view.
+/// When `platform.sqlite3` fails permission, `main_store_id`, or open checks,
+/// returns an explicit store-level error code alongside per-item diagnostics
+/// without blocking other external host catalogs.
+pub(super) fn list_contributions(
+    state: &AppState,
+    status: &[local_agent_core::plugin::external::Status],
+    store: Result<Option<PlatformStore>>,
+) -> (Vec<PlatformContribution>, Option<&'static str>) {
+    let mut items = Vec::new();
+    let store_error = store.as_ref().err().map(|error| error.code);
+    for plugin in status
+        .iter()
+        .filter(|p| platform_package::opted_in(&p.manifest))
+    {
+        let mut item = PlatformContribution {
+            plugin_id: plugin.manifest.id.clone(),
+            digest: plugin.digest.clone(),
+            epoch: plugin.activation_epoch.clone(),
+            grant_revision: String::new(),
+            enabled: false,
+            definition: None,
+            entity_grants: vec![],
+            directory_grants: vec![],
+            used_rows: 0,
+            used_bytes: 0,
+            sink: None,
+            diagnostic: plugin.error_code.clone(),
+        };
+        let result = store.as_ref().map_err(Clone::clone).and_then(|store| {
+            let selection = state.plugins.selection(&item.plugin_id)?;
+            let definition = state
+                .plugins
+                .platform_definition(&item.plugin_id, &item.digest)?;
+            if let Some(store) = store {
+                let db = &store.0;
+                let (rows, bytes) = PlatformStore::usage(db, &item.plugin_id)?;
+                item.used_rows = rows;
+                item.used_bytes = bytes;
+                item.grant_revision =
+                    PlatformStore::revision(db, &item.plugin_id, selection.revision)?;
+                item.entity_grants = PlatformStore::entity_grants(
+                    db,
+                    &item.plugin_id,
+                    &item.digest,
+                    selection.revision,
+                )?;
+                if selection.digest == item.digest {
+                    item.directory_grants = directory::purposes(db, &item.plugin_id, &selection)?;
+                    item.sink = sink::status(db, &item.plugin_id, &selection)?;
+                }
+            } else {
+                item.grant_revision = format!("{}.0", selection.revision);
+            }
+            item.enabled = plugin.enabled && plugin.runtime_status == "active";
+            item.definition = Some(definition);
+            Ok(())
+        });
+        if let Err(error) = result {
+            item.diagnostic = Some(error.code.into());
+        }
+        items.push(item);
+    }
+    (items, store_error)
 }
 
 async fn query(State(state): State<AppState>, Json(request): Json<PlatformSlotQuery>) -> ApiResult {
@@ -457,6 +479,7 @@ async fn manage(
         let _commit = state.plugins.platform_commit.lock().checked("unavailable")?;
         state.plugins.ensure_platform_current(plugin, &selection)?;
         tx.commit().checked("unavailable")?;
+        state.plugins.notify_lease_change();
         Ok(serde_json::json!({"grantRevision": revision}))
     }).await)
 }
@@ -494,11 +517,18 @@ async fn grant_directory(
 }
 
 fn open_store(state: &AppState) -> Result<PlatformStore> {
-    let id = state.store_readers.read(
+    PlatformStore::open(&state.plugins.root, &main_store_id(state)?)
+}
+
+pub(super) fn open_store_read_only(state: &AppState) -> Result<Option<PlatformStore>> {
+    PlatformStore::open_read_only(&state.plugins.root, &main_store_id(state)?)
+}
+
+pub(super) fn main_store_id(state: &AppState) -> Result<String> {
+    state.store_readers.read(
         || fail("busy"),
         |store| store.database_id().checked("unavailable"),
-    )?;
-    PlatformStore::open(&state.plugins.root, &id)
+    )
 }
 
 impl Manager {

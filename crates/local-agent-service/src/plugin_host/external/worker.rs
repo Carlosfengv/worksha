@@ -14,6 +14,31 @@ mod bindings {
 }
 use bindings::Plugin;
 
+const WORKER_CPU_LIMIT_SECONDS: libc::rlim_t = 10;
+const WARM_REUSE_CPU_MICROS: i128 = 7_000_000;
+
+fn limit_worker_cpu() -> Result<()> {
+    let cpu = libc::rlimit {
+        rlim_cur: WORKER_CPU_LIMIT_SECONDS,
+        rlim_max: WORKER_CPU_LIMIT_SECONDS + 1,
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_CPU, &cpu) } != 0 {
+        return Err(fail("resource_limit"));
+    }
+    Ok(())
+}
+
+fn reusable_cpu_budget() -> bool {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    let usage = unsafe { usage.assume_init() };
+    let micros =
+        |time: libc::timeval| i128::from(time.tv_sec) * 1_000_000 + i128::from(time.tv_usec);
+    micros(usage.ru_utime) + micros(usage.ru_stime) < WARM_REUSE_CPU_MICROS
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RpcRequest {
@@ -123,6 +148,9 @@ impl bindings::local_agent::plugin::host::Host for GuestState {
     }
 }
 pub(crate) fn run(path: &Path, digest: &str) -> Result<()> {
+    if std::env::args().nth(4).as_deref() == Some("warm-policy") {
+        return run_warm_policy(path, digest);
+    }
     run_package(path, digest)
 }
 struct WorkerPackage {
@@ -161,14 +189,8 @@ fn run_package(path: &Path, digest: &str) -> Result<()> {
     // Development status is supplied by the trusted parent via a separate fixed arg;
     // signatures, when present, are always verified even in that mode.
     let package = load_package(&bytes, digest)?;
-    let cpu = libc::rlimit {
-        rlim_cur: 10,
-        rlim_max: 11,
-    };
     // Process CPU ceiling complements guest fuel and parent wall-clock cancellation.
-    if unsafe { libc::setrlimit(libc::RLIMIT_CPU, &cpu) } != 0 {
-        return Err(fail("resource_limit"));
-    }
+    limit_worker_cpu()?;
     let mut config = Config::new();
     config
         .consume_fuel(true)
@@ -366,5 +388,194 @@ fn run_package(path: &Path, digest: &str) -> Result<()> {
                 return Err(error);
             }
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WarmPolicyCall {
+    initialize: Initialize,
+    invocation: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WarmPolicyReply {
+    pub rank: Value,
+    pub reusable: bool,
+}
+
+fn run_warm_policy(path: &Path, digest: &str) -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    if std::env::vars_os().any(|(key, _)| key != "__CF_USER_TEXT_ENCODING") {
+        return Err(fail("permission_denied"));
+    }
+    let bytes = package::read_file(path, package::MAX_ARCHIVE)?;
+    let package = load_package(&bytes, digest)?;
+    if package.capabilities != [local_agent_core::plugin::policy::CAPABILITY] {
+        return Err(fail("permission_denied"));
+    }
+    limit_worker_cpu()?;
+    let mut config = Config::new();
+    config
+        .consume_fuel(true)
+        .epoch_interruption(true)
+        .max_wasm_stack(512 * 1024)
+        .wasm_component_model(true)
+        .wasm_memory64(false)
+        .wasm_multi_memory(false);
+    let engine = Engine::new(&config).checked("worker_crashed")?;
+    let component = Component::new(&engine, &package.module).checked("invalid_input")?;
+    let mut linker = Linker::new(&engine);
+    Plugin::add_to_linker::<_, wasmtime::component::HasSelf<GuestState>>(
+        &mut linker,
+        |s: &mut GuestState| s,
+    )
+    .checked("invalid_input")?;
+
+    // Engine-global periodic epoch ticker (100ms); each Store sets a 30-tick (3s) deadline.
+    let stop_ticker = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop_ticker.clone();
+    let clock = engine.clone();
+    let ticker = std::thread::spawn(move || {
+        loop {
+            std::thread::park_timeout(std::time::Duration::from_millis(100));
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            clock.increment_epoch();
+        }
+    });
+
+    let result = (|| -> Result<()> {
+        loop {
+            let line = match read_line(&mut std::io::stdin().lock()) {
+                Ok(line) => line,
+                Err(_) => return Ok(()),
+            };
+            let request: RpcRequest = serde_json::from_slice(&line).checked("invalid_input")?;
+            if request.jsonrpc != "2.0"
+                || !request.id.starts_with("host-")
+                || request.id.len() > 100
+            {
+                return Err(fail("invalid_input"));
+            }
+            if request.method != "policy.rank.once" {
+                send(
+                    &json!({"jsonrpc":"2.0","id":request.id,"error":{"code":-32601,"message":"unsupported","data":{"code":"unsupported"}}}),
+                )?;
+                continue;
+            }
+            let call: WarmPolicyCall =
+                serde_json::from_value(request.params).checked("invalid_input")?;
+            let init = call.initialize;
+            if init.api_version != API_VERSION
+                || init.package_digest != digest
+                || init.capabilities != package.capabilities
+                || init.fuel != "100000000"
+                || init.max_memory_bytes != "134217728"
+                || uuid::Uuid::parse_str(&init.context_id).is_err()
+                || !init.settings.is_empty()
+                || !package.settings.is_empty()
+            {
+                return Err(fail("incompatible_api"));
+            }
+
+            let step_result = (|| -> Result<Value> {
+                let limits = StoreLimitsBuilder::new()
+                    .memory_size(128 * 1_048_576)
+                    .instances(8)
+                    .memories(4)
+                    .tables(8)
+                    .table_elements(10_000)
+                    .trap_on_grow_failure(true)
+                    .build();
+                let mut store = Store::new(
+                    &engine,
+                    GuestState {
+                        violation: None,
+                        limits,
+                        context: Some(init.clone()),
+                        phase: "created".into(),
+                        counter: 0,
+                    },
+                );
+                store.limiter(|s| &mut s.limits);
+                store.set_fuel(100_000_000).checked("resource_limit")?;
+                store.set_epoch_deadline(30);
+                let plugin = Plugin::instantiate(&mut store, &component, &linker)
+                    .checked("invalid_input")?;
+
+                let init_value = serde_json::to_value(&init).checked("invalid_input")?;
+                let echoed = invoke_guest(&mut store, &plugin, "plugin.initialize", &init_value)?;
+                let echoed_init: Initialize =
+                    serde_json::from_value(echoed).checked("incompatible_api")?;
+                if serde_json::to_value(echoed_init).checked("invalid_input")? != init_value {
+                    return Err(fail("incompatible_api"));
+                }
+                for method in ["plugin.prepare", "plugin.activate", "plugin.health"] {
+                    let reply = invoke_guest(&mut store, &plugin, method, &json!({}))?;
+                    if reply != json!({"ready": true}) {
+                        return Err(fail("invalid_input"));
+                    }
+                }
+                let ranked = invoke_guest(&mut store, &plugin, "policy.rank", &call.invocation)?;
+                for method in ["plugin.deactivate", "plugin.dispose"] {
+                    let reply = invoke_guest(&mut store, &plugin, method, &json!({}))?;
+                    if reply != json!({"ready": true}) {
+                        return Err(fail("invalid_input"));
+                    }
+                }
+                Ok(ranked)
+            })();
+
+            match step_result {
+                Ok(rank) => {
+                    // Leave one complete job's CPU budget before rotating.
+                    let reusable = reusable_cpu_budget();
+                    let reply = WarmPolicyReply { rank, reusable };
+                    send(&json!({"jsonrpc":"2.0","id":request.id,"result":reply}))?;
+                    if !reusable {
+                        return Ok(());
+                    }
+                }
+                Err(error) => {
+                    send(
+                        &json!({"jsonrpc":"2.0","id":request.id,"error":{"code":-32000,"message":error.code,"data":{"code":error.code}}}),
+                    )?;
+                    return Err(error);
+                }
+            }
+        }
+    })();
+
+    stop_ticker.store(true, Ordering::Release);
+    ticker.thread().unpark();
+    let _ = ticker.join();
+    result
+}
+
+fn invoke_guest(
+    store: &mut Store<GuestState>,
+    plugin: &Plugin,
+    method: &str,
+    params: &Value,
+) -> Result<Value> {
+    store.data_mut().phase = method.into();
+    let payload = serde_json::to_string(params).checked("invalid_input")?;
+    let result = plugin.call_invoke(&mut *store, method, &payload);
+    if let Some(code) = store.data().violation {
+        return Err(fail(code));
+    }
+    match result {
+        Ok(Ok(value)) if value.len() <= MAX_FRAME / 2 => {
+            serde_json::from_str::<Value>(&value).checked("invalid_input")
+        }
+        Ok(Ok(_)) => Err(fail("resource_limit")),
+        Ok(Err(_)) => Err(fail("invalid_input")),
+        Err(_) => Err(fail("resource_limit")),
     }
 }

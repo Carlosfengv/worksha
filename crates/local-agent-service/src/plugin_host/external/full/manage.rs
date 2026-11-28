@@ -49,6 +49,8 @@ impl Manager {
             .unwrap_or_else(|e| e.into_inner());
         let revision = revisions.entry(publisher.into()).or_insert(Some(0));
         *revision = revision.and_then(|n| n.checked_add(1));
+        drop(revisions);
+        self.notify_lease_change();
     }
     pub(in crate::plugin_host::external) fn full_publisher_key(
         &self,

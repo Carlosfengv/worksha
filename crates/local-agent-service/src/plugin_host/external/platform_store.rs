@@ -114,14 +114,7 @@ impl PlatformStore {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&path)
             .checked("unavailable")?;
-        let metadata = file.metadata().checked("unavailable")?;
-        if !metadata.is_file()
-            || metadata.nlink() != 1
-            || metadata.mode() & 0o777 != 0o600
-            || metadata.uid() != unsafe { libc::geteuid() }
-        {
-            return Err(fail("permission_denied"));
-        }
+        checked_file(&file)?;
         let mut connection = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -163,6 +156,48 @@ impl PlatformStore {
             )
             .checked("unavailable")?;
         Ok(Self(connection))
+    }
+
+    pub(super) fn open_read_only(root: &Path, main_store_id: &str) -> Result<Option<Self>> {
+        let path = root.join("platform.sqlite3");
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(fail("permission_denied"));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(fail("permission_denied"));
+            }
+            Err(_) => return Err(fail("unavailable")),
+        };
+        let opened = checked_file(&file)?;
+        let connection = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .checked("unavailable")?;
+        connection
+            .busy_timeout(Duration::from_millis(250))
+            .checked("unavailable")?;
+        let current = std::fs::symlink_metadata(&path).checked("unavailable")?;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(fail("permission_denied"));
+        }
+        connection
+            .pragma_update(None, "trusted_schema", false)
+            .checked("unavailable")?;
+        if Self::identity(&connection).checked("unavailable")? != main_store_id {
+            return Err(fail("permission_denied"));
+        }
+        if Self::validate(&connection, main_store_id).checked("unavailable")? != 2 {
+            return Err(fail("unavailable"));
+        }
+        Ok(Some(Self(connection)))
     }
 
     fn validate(connection: &Connection, main_store_id: &str) -> Result<u32> {
@@ -480,6 +515,18 @@ impl PlatformStore {
         .checked("unavailable")?;
         Ok(())
     }
+}
+
+fn checked_file(file: &std::fs::File) -> Result<std::fs::Metadata> {
+    let metadata = file.metadata().checked("unavailable")?;
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o777 != 0o600
+        || metadata.uid() != unsafe { libc::geteuid() }
+    {
+        return Err(fail("permission_denied"));
+    }
+    Ok(metadata)
 }
 
 pub(super) fn validate_values(

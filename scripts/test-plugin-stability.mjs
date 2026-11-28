@@ -411,9 +411,11 @@ async function api(
     if (
       warming &&
       response.status === 400 &&
-      ["原生来源已更新，请刷新统计", "历史查询正在更新，请稍后重试"].includes(
-        value.message,
-      )
+      [
+        "原生来源已更新，请刷新统计",
+        "历史查询正在更新，请稍后重试",
+        "历史查询正在更新，请稍后刷新",
+      ].includes(value.message)
     ) {
       report.warmupRejections = (report.warmupRejections ?? 0) + 1;
       throw Object.assign(Error(value.message), { warmupStale: true });
@@ -879,6 +881,20 @@ try {
   sdk("pack", pkg, archive, key);
   assert(JSON.parse(sdk("check", archive)).valid);
   await boot();
+  const builtins = await api("/api/builtin-plugins");
+  await api("/api/builtin-plugins/changes", {
+    operationId: randomUUID(),
+    storeId: builtins.storeId,
+    expectedRevision: builtins.revision,
+    expectedGeneration: builtins.host.generation,
+    composition: {
+      ...builtins.composition,
+      optedInPluginIds: [
+        ...(builtins.composition.optedInPluginIds ?? []),
+        "builtin.projects",
+      ],
+    },
+  });
   for (const agentId of ["claude", "codex"]) {
     await api("/api/session-sources", { agentId, enabled: true }, "PUT");
     const deadline = Date.now() + 240000;
@@ -938,7 +954,9 @@ try {
   };
   resource();
   sampler = setInterval(resource, 5000);
+  warming = true;
   await reconcile("initial-history", true);
+  warming = false;
   report.initialStatistics = initialStatistics;
   if (fatal) throw fatal;
   report.soakStartedAt = new Date().toISOString();
@@ -1097,7 +1115,6 @@ try {
   report.integrity = {};
   for (const file of [
     "local-agent.sqlite3",
-    "plugin-host.sqlite3",
     "observation/observations.sqlite3",
   ]) {
     const checked = new DatabaseSync(path.join(data, file), { readOnly: true });
@@ -1111,11 +1128,17 @@ try {
         integrity: "ok",
         userVersion: checked.prepare("PRAGMA user_version").get().user_version,
       };
+      if (file === "local-agent.sqlite3") {
+        const stored = checked
+          .prepare("SELECT digest FROM ext_host_packages WHERE plugin_id=? AND removed=0")
+          .get(query.pluginId);
+        assert.equal(stored?.digest, query.digest, "Plugin package is missing from the shared store");
+      }
     } finally {
       checked.close();
     }
   }
-  assert.equal(report.integrity["local-agent.sqlite3"].userVersion, 2);
+  assert.equal(report.integrity["local-agent.sqlite3"].userVersion, 18);
   assert(peakActive >= concurrency, "Requested concurrency was not exercised");
   assert(
     peakConcurrent >= concurrency,

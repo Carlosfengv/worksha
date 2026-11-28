@@ -15,6 +15,7 @@ loop = []
 memory = []
 empty = []
 configured = []
+isolation = []
 
 [dependencies]
 wit-bindgen = "=0.43.0"

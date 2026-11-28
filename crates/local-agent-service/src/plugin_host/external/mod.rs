@@ -23,6 +23,7 @@ pub(crate) mod sdk;
 mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod transport;
 pub(crate) mod worker;
 
 use local_agent_core::plugin::external::*;
@@ -53,13 +54,74 @@ impl Database {
     }
 }
 
+/// Fixed, desensitized internal failure categories for bounded host diagnostics.
+/// Never serialized into public API error responses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ErrorCategory {
+    SqliteBusy,
+    WasmTrap,
+    WorkerCrashed,
+    WorkerTimeout,
+    WorkerResourceLimit,
+    DnsTimeout,
+    NetworkUnavailable,
+    SchemaMismatch,
+    SignatureInvalid,
+    PermissionDenied,
+    GrantRevoked,
+    Conflict,
+    InvalidInput,
+    Unsupported,
+    Unavailable,
+}
+
+impl ErrorCategory {
+    pub(crate) fn from_code(code: &'static str) -> Self {
+        match code {
+            "busy" => Self::SqliteBusy,
+            "deadline_exceeded" => Self::WorkerTimeout,
+            "resource_limit" => Self::WorkerResourceLimit,
+            "worker_crashed" => Self::WorkerCrashed,
+            "signature_invalid" | "publisher_untrusted" | "publisher_changed" => {
+                Self::SignatureInvalid
+            }
+            "permission_denied" => Self::PermissionDenied,
+            "grant_revoked" | "plugin_disabled" => Self::GrantRevoked,
+            "stale_snapshot" | "operation_conflict" | "record_conflict" | "source_changed" => {
+                Self::Conflict
+            }
+            "invalid_record" | "incompatible_api" => Self::SchemaMismatch,
+            "invalid_input" => Self::InvalidInput,
+            "unsupported" => Self::Unsupported,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Error {
     pub code: &'static str,
+    pub(crate) category: Option<ErrorCategory>,
+}
+impl Error {
+    pub(crate) fn category(&self) -> ErrorCategory {
+        self.category
+            .unwrap_or_else(|| ErrorCategory::from_code(self.code))
+    }
 }
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 pub(crate) fn fail(code: &'static str) -> Error {
-    Error { code }
+    Error {
+        code,
+        category: None,
+    }
+}
+pub(crate) fn fail_with(code: &'static str, category: ErrorCategory) -> Error {
+    Error {
+        code,
+        category: Some(category),
+    }
 }
 pub(crate) async fn run_sync<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
@@ -71,16 +133,20 @@ pub(crate) async fn run_sync<T: Send + 'static>(
     })
     .await
     .map_err(|error| match error {
-        crate::blocking::Error::Busy => fail("busy"),
-        crate::blocking::Error::Unavailable => fail("unavailable"),
+        crate::blocking::Error::Busy => fail_with("busy", ErrorCategory::SqliteBusy),
+        crate::blocking::Error::Unavailable => fail_with("unavailable", ErrorCategory::Unavailable),
     })?
 }
 pub(crate) trait Checked<T> {
     fn checked(self, code: &'static str) -> Result<T>;
+    fn checked_with(self, code: &'static str, category: ErrorCategory) -> Result<T>;
 }
 impl<T, E> Checked<T> for std::result::Result<T, E> {
     fn checked(self, code: &'static str) -> Result<T> {
         self.map_err(|_| fail(code))
+    }
+    fn checked_with(self, code: &'static str, category: ErrorCategory) -> Result<T> {
+        self.map_err(|_| fail_with(code, category))
     }
 }
 impl std::fmt::Display for Error {
@@ -174,7 +240,8 @@ pub(crate) struct Manager {
     cache: Mutex<PluginCache>,
     gates: Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>>,
     activation: Arc<tokio::sync::Mutex<()>>,
-    workers: Arc<tokio::sync::Semaphore>,
+    workers: transport::WorkerLimiter,
+    leases: transport::LeaseWatch,
     catalog_instance: String,
     vault: Arc<dyn Vault>,
     stopping: AtomicBool,
@@ -188,6 +255,8 @@ pub(crate) use full::ConnectionAccess;
 impl Manager {
     pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
+        self.workers.stop();
+        self.leases.notify();
         for (_, task) in std::mem::take(
             &mut *self
                 .source_watches
@@ -200,6 +269,16 @@ impl Manager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+    }
+    pub(crate) async fn drain_workers(&self, limit: std::time::Duration) -> bool {
+        self.workers.drain(limit).await
+    }
+
+    pub(super) fn notify_lease_change(&self) {
+        self.leases.notify();
+    }
+    pub(super) fn subscribe_lease_changes(&self) -> transport::LeaseSubscription {
+        self.leases.subscribe()
     }
     fn gate(&self, id: &str) -> Result<Arc<tokio::sync::Mutex<()>>> {
         let mut gates = self.gates.lock().checked("unavailable")?;

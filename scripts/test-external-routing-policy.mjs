@@ -121,6 +121,16 @@ try {
   const good=await install("good");await bind(good);
   seen.length=0;assert.equal((await send([user("reverse order")])).model,"m2");assert.deepEqual(seen.map(r=>r.i),[2]);add("signed pure policy package changes only allowed ordering");
 
+  const isolated = await install("isolation", ".work/domain-d5-policy-fixtures/isolation.wasm");
+  await bind(isolated);
+  seen.length = 0;
+  for (let call = 0; call < 3; call += 1) {
+    assert.equal((await send([user("fresh Wasm instance")])).model, "m2");
+  }
+  assert.deepEqual(seen.map((call) => call.i), [2, 2, 2]);
+  await bind(good);
+  add("ranking does not retain guest globals between jobs");
+
   const preferredAlias=`local-agent-model-${models[2].id}`;
   await publish({order:[models[0].id,models[2].id,models[1].id]});await bind(good);seen.length=0;assert.equal((await send([user("candidate order remains published order")],undefined,preferredAlias)).model,"m2");assert.deepEqual(seen.map(r=>r.i),[2]);
   const configured=await install("configured",".work/domain-d5-policy-fixtures/configured.wasm");await bind(configured);seen.length=0;assert.equal((await send([user("configured order is not pre-ranked by native preference")],undefined,preferredAlias)).model,"m0");assert.deepEqual(seen.map(r=>r.i),[0]);
