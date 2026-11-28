@@ -132,6 +132,15 @@ const op = (input) =>
     operationId: input.operationId,
   });
 const snapshot = () => api("/api/snapshot");
+const routeStatus = async (route, method, expected) => {
+  const response = await fetch(base + route, {
+    method,
+    headers: { authorization: "Bearer " + token },
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, expected, method + " " + route);
+  await response.body?.cancel();
+};
 const active = (value) =>
   value.host.plugins.filter((plugin) => plugin.runtimeActive);
 const pluginIds = (plugins) => plugins.map((plugin) => plugin.id).sort();
@@ -186,10 +195,10 @@ try {
   );
   assert(
     (await snapshot()).sessionSources.every(
-      (source) => !source.enabled && source.runtimeActive,
+      (source) => source.enabled && source.runtimeActive,
     ),
   );
-  passed("生产共享目录登记默认关闭的项目插件，注册不代表启用或来源授权");
+  passed("生产共享目录登记默认关闭的项目插件，内置只读会话来源默认开启观测");
   const before = await catalog();
   for (const input of [
     await request({
@@ -262,12 +271,20 @@ try {
   const restore = await request({ profile: "desktop", disabledPluginIds: [] });
   const restored = await change(restore);
   assert.deepEqual(pluginIds(active(restored.catalog)), desktopIds);
-  assert((await snapshot()).sessionSources.every((source) => !source.enabled));
+  assert(
+    !(await snapshot()).sessionSources.find(
+      (source) => source.agentId === "claude",
+    ).enabled,
+  );
   assert.equal(
     (await change(disable)).catalog.revision,
     restored.catalog.revision,
   );
-  assert((await snapshot()).sessionSources.every((source) => !source.enabled));
+  assert(
+    !(await snapshot()).sessionSources.find(
+      (source) => source.agentId === "claude",
+    ).enabled,
+  );
   passed("重新启用获得新激活代；旧操作重放不会撤销新组合或恢复授权");
   const stale = { ...restore, operationId: randomUUID() };
   assert.equal(
@@ -343,6 +360,13 @@ try {
     profile: "desktop",
     disabledPluginIds: ["builtin.agents", "builtin.model-services", "builtin.providers"],
   }));
+  const unknownProviderRoute = "/api/providers/fixture-unknown";
+  assert.equal((await api(unknownProviderRoute, undefined, 409)).code, "plugin_disabled");
+  await api(unknownProviderRoute, undefined, 401, "GET", { origin: "https://fixture.invalid" });
+  assert.equal(
+    (await api("/api/provider-operations/protocol", undefined, 409, "PATCH")).code,
+    "plugin_disabled",
+  );
   for (const [route, body, method] of [
     ["/api/providers", provider, "PUT"],
     ["/api/provider-operations", operation, "POST"],
@@ -357,6 +381,8 @@ try {
   assert.deepEqual(providerRows(), beforeProviders);
   assert.deepEqual(records("SELECT * FROM ext_host_provider_presets"), []);
   await change(await request({ profile: "desktop", disabledPluginIds: [] }));
+  await routeStatus(unknownProviderRoute, "GET", 404);
+  await routeStatus("/api/provider-operations/protocol", "PATCH", 405);
   const created = await api("/api/plugins/action", createPreset);
   assert(providerRows().some((row) => row.id === created.providerId));
   const providerReceipt = await api("/api/provider-operations", operation);
@@ -414,6 +440,9 @@ try {
   const receiptRoute = (request) =>
     `/api/provider-operations/${request.operationId}?storeId=${request.storeId}`;
   assert.deepEqual(await api(receiptRoute(operation)), providerReceipt);
+  await routeStatus(receiptRoute(operation), "HEAD", 409);
+  assert.equal((await api(unknownProviderRoute, undefined, 409)).code, "plugin_disabled");
+  passed("真实管理 Router 对未知子路径、错误方法和 HEAD 按组合及方法级豁免准入");
   await api(receiptRoute(operation), undefined, 401, "GET", {
     authorization: "invalid",
   });

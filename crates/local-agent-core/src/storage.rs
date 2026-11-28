@@ -69,6 +69,14 @@ impl StoreWriter {
         }
         Ok(ReentrantMutexGuard::map(guard, |store| &store.connection))
     }
+
+    pub fn try_connection(&self) -> Result<StoreConnection<'_>, TryLockError<()>> {
+        let guard = self.0.try_lock().ok_or(TryLockError::WouldBlock)?;
+        if !guard.database_file_matches() {
+            return Err(TryLockError::WouldBlock);
+        }
+        Ok(ReentrantMutexGuard::map(guard, |store| &store.connection))
+    }
 }
 
 fn database_file_identity(path: &Path) -> Option<(u64, u64)> {
@@ -365,13 +373,41 @@ impl Store {
     pub fn native_sources(&self) -> Result<Vec<String>, String> {
         let mut statement = self
             .connection
-            .prepare("SELECT agent_id FROM native_sources WHERE enabled=1 ORDER BY agent_id")
+            .prepare("SELECT agent_id, enabled FROM native_sources")
             .map_err(|_| "无法读取会话来源授权".to_string())?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|_| "无法读取会话来源授权".to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|_| "无法读取会话来源授权".to_string())
+        let mut saved = std::collections::HashMap::new();
+        for row in statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+            })
+            .map_err(|_| "无法读取会话来源授权".to_string())?
+        {
+            let (id, enabled) = row.map_err(|_| "无法读取会话来源授权".to_string())?;
+            saved.insert(id, enabled);
+        }
+        // Built-in read-only native session sources (Claude Code, Codex, OpenCode)
+        // default to enabled without modifying native files or agent configs.
+        // Explicit opt-out or revocation writes enabled=0 and persists across restarts.
+        let mut enabled: Vec<String> = self
+            .directory
+            .sources()
+            .iter()
+            .filter_map(|source| {
+                let default_enabled = matches!(source.id.as_str(), "claude" | "codex" | "opencode");
+                saved
+                    .get(&source.id)
+                    .copied()
+                    .unwrap_or(default_enabled)
+                    .then(|| source.id.clone())
+            })
+            .collect();
+        for (id, is_enabled) in saved {
+            if is_enabled && !enabled.contains(&id) {
+                enabled.push(id);
+            }
+        }
+        enabled.sort();
+        Ok(enabled)
     }
 
     pub fn save_native_source(&self, agent_id: &str, enabled: bool) -> Result<(), String> {
@@ -864,7 +900,10 @@ mod tests {
             1
         );
         assert_eq!(store.settings().unwrap(), settings);
-        assert_eq!(store.native_sources().unwrap(), vec!["codex"]);
+        assert_eq!(
+            store.native_sources().unwrap(),
+            vec!["claude", "codex", "opencode"]
+        );
         assert_eq!(
             serde_json::to_value(store.providers().unwrap()).unwrap(),
             providers
@@ -888,7 +927,10 @@ mod tests {
         reopened.restore_project(&project.id).unwrap();
         assert!(reopened.hidden_projects().unwrap().is_empty());
         assert_eq!(reopened.settings().unwrap(), settings);
-        assert_eq!(reopened.native_sources().unwrap(), vec!["codex"]);
+        assert_eq!(
+            reopened.native_sources().unwrap(),
+            vec!["claude", "codex", "opencode"]
+        );
     }
 
     #[test]

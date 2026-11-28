@@ -453,7 +453,7 @@ mod tests {
             .save_builtin_composition(&change, Profile::Desktop, &["codex".into()])
             .unwrap();
         assert_eq!(receipt.revision.value(), 1);
-        assert!(store.native_sources().unwrap().is_empty());
+        assert_eq!(store.native_sources().unwrap(), ["claude", "opencode"]);
         // A repeated already committed request must not revoke a new explicit grant.
         store.save_native_source("codex", true).unwrap();
         for _ in 0..100 {
@@ -464,7 +464,10 @@ mod tests {
                 receipt
             );
         }
-        assert_eq!(store.native_sources().unwrap(), ["codex"]);
+        assert_eq!(
+            store.native_sources().unwrap(),
+            ["claude", "codex", "opencode"]
+        );
         store.save_native_source("codex", false).unwrap();
         drop(store);
         let store = Store::open(temp.path()).unwrap();
@@ -482,7 +485,7 @@ mod tests {
         store
             .save_builtin_composition(&enabled, Profile::Desktop, &[])
             .unwrap();
-        assert!(store.native_sources().unwrap().is_empty());
+        assert_eq!(store.native_sources().unwrap(), ["claude", "opencode"]);
         assert_eq!(
             store
                 .builtin_composition_operation(&CompositionOperation {
@@ -516,7 +519,10 @@ mod tests {
                 .value(),
             0
         );
-        assert_eq!(store.native_sources().unwrap(), ["codex"]);
+        assert_eq!(
+            store.native_sources().unwrap(),
+            ["claude", "codex", "opencode"]
+        );
         assert!(
             store
                 .builtin_composition_operation(&CompositionOperation {

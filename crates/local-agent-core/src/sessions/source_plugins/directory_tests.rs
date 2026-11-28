@@ -314,12 +314,25 @@ fn added_descriptor_flows_through_storage_directory_sessions_and_all_read_models
             .total,
         0
     );
-    assert_eq!(store.native_sources().unwrap(), vec![AGENT]);
+    assert_eq!(
+        store.native_sources().unwrap(),
+        vec!["claude", "codex", AGENT, "opencode"]
+    );
     drop(store);
     // Older compositions safely retain the stored grant without activating an unknown implementation.
     let old = crate::Store::open(data.path()).unwrap();
-    assert_eq!(old.native_sources().unwrap(), vec![AGENT]);
+    assert_eq!(
+        old.native_sources().unwrap(),
+        vec!["claude", "codex", AGENT, "opencode"]
+    );
     let legacy = NativeSessions::new(fixture.home.clone(), &old.native_sources().unwrap());
     legacy.refresh().unwrap();
-    assert_eq!(legacy.query(SessionQuery::default()).unwrap().total, 0);
+    assert!(
+        !legacy
+            .query(SessionQuery::default())
+            .unwrap()
+            .items
+            .iter()
+            .any(|session| session.agent_id == AGENT)
+    );
 }

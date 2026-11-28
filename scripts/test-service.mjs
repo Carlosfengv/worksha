@@ -223,6 +223,20 @@ try {
     401,
   );
   assert.equal((await request("/api/provider-usage?source=all")).status, 400);
+  let initialSnapshot = await (await request("/api/snapshot")).json();
+  assert.ok(initialSnapshot.sessionSources.every((source) => source.enabled));
+  // Explicitly opt out all built-in native sources to verify disabled/revoked behavior.
+  for (const agentId of ["claude", "codex", "opencode"]) {
+    assert.equal(
+      (
+        await request("/api/session-sources", {
+          method: "PUT",
+          body: JSON.stringify({ agentId, enabled: false }),
+        })
+      ).status,
+      200,
+    );
+  }
   const providerUsageDisabled = await (
     await request("/api/provider-usage?source=native")
   ).json();

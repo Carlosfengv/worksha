@@ -159,27 +159,32 @@ async fn business_dependencies_and_changed_impact_fail_before_any_mutation() {
 #[tokio::test]
 async fn disabled_business_routes_are_rejected_but_receipts_and_cancellation_remain_available() {
     let f = Fixture::new().await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let reached = || async { axum::Json(serde_json::json!({"executed":true})) };
-    let app = axum::Router::new()
-        .route("/api/provider-operations/{id}", axum::routing::get(reached))
-        .route(
-            "/api/model-service-operations/{id}",
-            axum::routing::get(reached),
-        )
-        .route(
-            "/api/provider-operations/cancel",
-            axum::routing::post(reached),
-        )
-        .route(
-            "/api/provider-operations/preview/cancel",
-            axum::routing::post(reached),
-        )
-        .fallback(reached)
-        .layer(axum::middleware::from_fn_with_state(f.state.clone(), guard))
-        .merge(crate::projects::routes(f.state.clone()).with_state(f.state.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    async fn listen(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, server)
+    }
+    let (base, management) = listen(crate::routes::management(f.state.clone())).await;
+    let (gateway, gateway_server) = listen(crate::routes::gateway(f.state.clone())).await;
+    let (lan, lan_server) = listen(crate::routes::lan(f.state.clone())).await;
+    let client = reqwest::Client::new();
+    let management_request = |method, path: &str| {
+        client
+            .request(method, format!("{base}{path}"))
+            .header("host", f.state.host.as_str())
+            .bearer_auth(f.state.token.as_str())
+    };
+    let unknown = "/api/providers/fixture-unknown";
+    assert_eq!(
+        management_request(reqwest::Method::GET, unknown)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
     apply(
         &f.state,
         f.change(Composition {
@@ -196,77 +201,96 @@ async fn disabled_business_routes_are_rejected_but_receipts_and_cancellation_rem
         }),
     )
     .unwrap();
-    let client = reqwest::Client::new();
     for path in [
         "/api/projects",
         "/api/projects/example",
         "/api/providers",
         "/api/provider-models",
-        "/api/model-services",
         "/api/model-services/preview",
-        "/api/model-service-members/verify",
         "/api/workbench",
-        "/gateway/fixture/v1/messages",
-        "/v1/messages",
+        unknown,
     ] {
-        let response = client.get(format!("{base}{path}")).send().await.unwrap();
+        let response = management_request(reqwest::Method::GET, path)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 409, "{path}");
         assert_eq!(
             response.json::<serde_json::Value>().await.unwrap()["code"],
             "plugin_disabled"
         );
     }
-    for path in [
-        "/api/builtin-plugins",
-        "/api/sessions",
-        "/api/domain/project-visibility",
-        "/api/provider-operations/fixture",
-        "/api/model-service-operations/fixture",
+    for url in [
+        format!("{base}/capture/claude/fixture/v1/messages"),
+        format!("{gateway}/gateway/fixture/v1/messages"),
+        format!("{lan}/v1/messages"),
+        format!("{lan}/v1/fixture-unknown"),
     ] {
+        let response = client.get(url).send().await.unwrap();
+        assert_eq!(response.status(), 409);
         assert_eq!(
-            client
-                .get(format!("{base}{path}"))
+            response.json::<serde_json::Value>().await.unwrap()["code"],
+            "plugin_disabled"
+        );
+    }
+    assert_eq!(
+        client
+            .get(format!("{base}{unknown}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    for path in ["/api/builtin-plugins", "/api/sessions", "/api/iam/status"] {
+        assert_eq!(
+            management_request(reqwest::Method::GET, path)
                 .send()
                 .await
                 .unwrap()
-                .json::<serde_json::Value>()
-                .await
-                .unwrap()["executed"],
-            true,
+                .status(),
+            200,
             "{path}"
         );
     }
-    for profile in [Profile::Desktop, Profile::Recovery] {
-        if profile == Profile::Recovery {
-            apply(
-                &f.state,
-                f.change(Composition {
-                    profile,
-                    ..Composition::default()
-                }),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            client
-                .post(format!("{base}/api/provider-operations/cancel"))
-                .send()
-                .await
-                .unwrap()
-                .json::<serde_json::Value>()
-                .await
-                .unwrap()["executed"],
-            true
-        );
-        // A business route does not inherit a recovery exemption from its suffix.
-        let response = client
-            .post(format!("{base}/api/provider-operations/preview/cancel"))
+
+    apply(
+        &f.state,
+        f.change(Composition {
+            profile: Profile::Recovery,
+            ..Composition::default()
+        }),
+    )
+    .unwrap();
+    let id = uuid::Uuid::new_v4();
+    let export = format!("/api/request-exports/{id}");
+    assert_eq!(
+        management_request(reqwest::Method::GET, &export)
             .send()
             .await
-            .unwrap();
-        assert_eq!(response.status(), 409);
-    }
-    server.abort();
+            .unwrap()
+            .status(),
+        409
+    );
+    let cancellation = management_request(reqwest::Method::DELETE, &export)
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(cancellation.status(), 409);
+    assert_eq!(
+        management_request(
+            reqwest::Method::POST,
+            "/api/provider-operations/preview/cancel"
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        409
+    );
+    management.abort();
+    gateway_server.abort();
+    lan_server.abort();
 }
 impl Fixture {
     async fn new() -> Self {
@@ -491,25 +515,15 @@ async fn source_disable_revokes_saved_and_memory_consent_and_replay_cannot_resto
             .unwrap()
             .enabled
     );
-    assert!(
-        f.state
-            .store
-            .lock()
-            .unwrap()
-            .native_sources()
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        f.state.store.lock().unwrap().native_sources().unwrap(),
+        ["claude", "opencode"]
     );
     let on = apply(&f.state, f.change(Composition::default())).unwrap();
     assert!(f.state.sessions.source_active("codex"));
-    assert!(
-        f.state
-            .store
-            .lock()
-            .unwrap()
-            .native_sources()
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        f.state.store.lock().unwrap().native_sources().unwrap(),
+        ["claude", "opencode"]
     );
     assert_eq!(apply(&f.state, request).unwrap().receipt, first.receipt);
     assert_eq!(read(&f.state).unwrap().host, on.catalog.host);
@@ -521,7 +535,7 @@ async fn source_disable_revokes_saved_and_memory_consent_and_replay_cannot_resto
             .composition,
         Composition::default()
     );
-    assert!(store.native_sources().unwrap().is_empty());
+    assert_eq!(store.native_sources().unwrap(), ["claude", "opencode"]);
 }
 #[tokio::test]
 async fn rejected_dependency_and_stale_or_foreign_operations_preserve_generation_and_consent() {

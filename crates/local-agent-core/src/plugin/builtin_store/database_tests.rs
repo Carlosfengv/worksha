@@ -86,7 +86,10 @@ fn evicted_receipts_remain_unknown_and_old_retries_cannot_reapply_or_revoke_new_
             .code,
         "stale_snapshot"
     );
-    assert_eq!(store.native_sources().unwrap(), ["codex"]);
+    assert_eq!(
+        store.native_sources().unwrap(),
+        ["claude", "codex", "opencode"]
+    );
     assert_eq!(
         store
             .builtin_composition(Profile::Desktop)
@@ -294,7 +297,10 @@ fn locked_and_full_transactions_preserve_state_consent_and_receipts() {
             .is_err()
     );
     assert!(store.connection.is_autocommit());
-    assert_eq!(store.native_sources().unwrap(), ["codex"]);
+    assert_eq!(
+        store.native_sources().unwrap(),
+        ["claude", "codex", "opencode"]
+    );
     assert_eq!(
         store
             .builtin_composition(Profile::Desktop)

@@ -1539,9 +1539,13 @@ fn symlinks_are_never_followed_and_source_consent_persists_without_content() {
     store.save_native_source("claude", true).unwrap();
     drop(store);
     let store = crate::Store::open(data.path()).unwrap();
-    assert_eq!(store.native_sources().unwrap(), vec!["claude"]);
+    assert_eq!(
+        store.native_sources().unwrap(),
+        vec!["claude", "codex", "opencode"]
+    );
     store.save_native_source("claude", false).unwrap();
-    assert!(store.native_sources().unwrap().is_empty());
+    assert_eq!(store.native_sources().unwrap(), vec!["codex", "opencode"]);
+    store.save_native_source("codex", false).unwrap();
     store.save_native_source("opencode", true).unwrap();
     assert_eq!(store.native_sources().unwrap(), vec!["opencode"]);
     assert!(store.save_native_source("unknown", true).is_err());
