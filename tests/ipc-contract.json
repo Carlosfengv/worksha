@@ -1,4 +1,8 @@
 {
+  "get_native_telemetry": [],
+  "enable_native_telemetry": ["expectedRevision"],
+  "revoke_native_telemetry": ["expectedRevision"],
+  "query_native_telemetry": ["sessionId"],
   "inspect_plugin_upload": [],
   "inspect_bundled_dsh_package": [],
   "open_bundled_dsh_bridges": [],

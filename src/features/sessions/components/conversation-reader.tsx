@@ -42,6 +42,7 @@ import { DesktopError } from "@/shared/lib/desktop-command";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { useEffect, useRef, useState } from "react";
 import { ConversationEntry, isConversationCall } from "./conversation-entry";
+import { NativeTelemetrySamples } from "./native-telemetry-samples";
 import { SessionContextPanel } from "./session-context";
 import { SessionRequests } from "./session-requests";
 import { appendUniqueById } from "../session-collections";
@@ -746,6 +747,16 @@ export function ConversationReader({
                           partial={data.coverage === "partial"}
                         />
                         <Accordion className="w-full">
+                          {id.startsWith("codex:") && (
+                            <AccordionItem value="native-telemetry">
+                              <AccordionTrigger>
+                                Codex 会话遥测
+                              </AccordionTrigger>
+                              <AccordionContent>
+                                <NativeTelemetrySamples id={id} />
+                              </AccordionContent>
+                            </AccordionItem>
+                          )}
                           <AccordionItem value="cost">
                             <AccordionTrigger>已核实关联费用</AccordionTrigger>
                             <AccordionContent>

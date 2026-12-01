@@ -1,0 +1,144 @@
+use crate::backend::{Backend, local_error};
+use local_agent_core::{observation::telemetry::token_digest, providers::files};
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+use zeroize::Zeroizing;
+
+const STATUS: &str = "/api/native-telemetry";
+
+#[tauri::command]
+pub(crate) async fn get_native_telemetry(
+    backend: tauri::State<'_, Backend>,
+) -> Result<Value, String> {
+    backend
+        .request(Method::GET, "/api/native-telemetry/status", None)
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparedConfig {
+    revision: i64,
+    port: u16,
+    ca_path: PathBuf,
+}
+
+#[tauri::command]
+pub(crate) async fn enable_native_telemetry(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Backend>,
+    expected_revision: i64,
+) -> Result<Value, String> {
+    let context = backend.context()?;
+    let window = app.get_webview_window("main").ok_or("应用窗口不可用")?;
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("保存 Codex 遥测配置片段")
+            .set_file_name("worksha-codex-otel.toml")
+            .add_filter("TOML 文件", &["toml"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|_| "本机文件选择中断")?;
+    let Some(file) = selected else {
+        return Ok(json!({"cancelled":true}));
+    };
+    let path = file.into_path().map_err(|_| "请选择本机文件位置")?;
+    files::checked_path(&path).map_err(|error| local_error(&error.code, &error.message))?;
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Err(local_error("file_exists", "请选择新的配置片段文件位置"));
+    }
+    let prepared: PreparedConfig = serde_json::from_value(
+        context
+            .request(
+                Method::POST,
+                "/api/native-telemetry/prepare",
+                Some(json!({"expectedRevision":expected_revision})),
+            )
+            .await?,
+    )
+    .map_err(|_| "遥测配置准备响应无效")?;
+    if prepared.revision != expected_revision
+        || prepared.port == 0
+        || !prepared.ca_path.is_absolute()
+    {
+        return Err("遥测准备状态已变化，请刷新后重试".into());
+    }
+    let token = Zeroizing::new(format!(
+        "worksha-otlp-{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let digest = token_digest(&token);
+    let body = Zeroizing::new(config_snippet(prepared.port, &prepared.ca_path, &token)?);
+    context.ensure_current()?;
+    tokio::task::spawn_blocking(move || {
+        files::atomic_write_new_private(&path, body.as_bytes())
+            .map_err(|error| local_error(&error.code, &error.message))
+    })
+    .await
+    .map_err(|_| "配置片段保存状态待核查")??;
+    context
+        .request(
+            Method::PUT,
+            STATUS,
+            Some(json!({
+                "expectedRevision":prepared.revision,
+                "port":prepared.port,
+                "digest":digest
+            })),
+        )
+        .await
+}
+
+fn config_snippet(port: u16, ca_path: &Path, token: &str) -> Result<String, String> {
+    let ca = serde_json::to_string(ca_path.to_str().ok_or("证书路径格式不支持")?)
+        .map_err(|_| "证书路径不可用")?;
+    Ok(format!(
+        "# Merge these keys with your user Codex config.toml. Keep this file private.\n\
+         # Keep any exporter set by your organization.\n\
+         [otel]\n\
+         log_user_prompt = false\n\
+         log_agent_responses = false\n\
+         log_guardian_assessments = false\n\
+         tool_result.max_bytes = 0\n\
+         exporter = {{ otlp-http = {{ endpoint = \"https://127.0.0.1:{port}/v1/logs\", protocol = \"binary\", headers = {{ x-worksha-telemetry-token = \"{token}\" }}, tls = {{ ca-certificate = {ca} }} }} }}\n"
+    ))
+}
+
+#[tauri::command]
+pub(crate) async fn revoke_native_telemetry(
+    backend: tauri::State<'_, Backend>,
+    expected_revision: i64,
+) -> Result<Value, String> {
+    backend
+        .request(
+            Method::POST,
+            "/api/native-telemetry/revoke",
+            Some(json!({"expectedRevision":expected_revision})),
+        )
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn query_native_telemetry(
+    backend: tauri::State<'_, Backend>,
+    session_id: String,
+) -> Result<Value, String> {
+    let suffix = session_id
+        .strip_prefix("codex:")
+        .ok_or("Codex 会话标识无效")?;
+    let id = uuid::Uuid::parse_str(suffix).map_err(|_| "Codex 会话标识无效")?;
+    if id.to_string() != suffix {
+        return Err("Codex 会话标识无效".into());
+    }
+    backend
+        .request(Method::GET, &format!("{STATUS}/sessions/codex:{id}"), None)
+        .await
+}

@@ -7,6 +7,7 @@ pub(crate) mod iam;
 pub(crate) mod local_tokens;
 pub(crate) mod model_services;
 pub(crate) mod native_imports;
+pub(crate) mod native_telemetry;
 pub(crate) mod object_contributions;
 pub(crate) mod observation;
 pub(crate) mod plugins;

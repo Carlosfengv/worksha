@@ -63,6 +63,8 @@ pub struct BindingStatus {
     launcher_path: String,
     pub(crate) active_requests: usize,
 }
+pub(crate) mod telemetry;
+
 pub struct Observation {
     native_collecting: std::sync::atomic::AtomicBool,
     hub: Arc<Hub>,
@@ -73,6 +75,7 @@ pub struct Observation {
     pub native_watch: Mutex<NativeWatch>,
     native: Mutex<NativePublication>,
     codex_desktop: Mutex<codex_desktop::Observer>,
+    pub(crate) telemetry: Arc<telemetry::Telemetry>,
     pub capacity: Arc<tokio::sync::Semaphore>,
     policy: Arc<policy::Runtime>,
 }
@@ -400,6 +403,7 @@ impl Observation {
             native_watch: Mutex::new(NativeWatch::with_cache_directory(directory.clone())),
             native: Mutex::new(NativePublication::default()),
             codex_desktop: Mutex::new(codex_desktop::Observer::new(&directory)),
+            telemetry: Arc::new(telemetry::Telemetry::new(&directory)),
             capacity: Arc::new(tokio::sync::Semaphore::new(64)),
             policy: Arc::new(policy::Runtime::default()),
         };

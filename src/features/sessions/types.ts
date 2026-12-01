@@ -205,3 +205,27 @@ export interface SessionContext {
   loadedCount: number;
   limited: boolean;
 }
+
+export type NativeTelemetrySample = {
+  id: string;
+  sessionId: string;
+  kind:
+    | "http_attempt"
+    | "websocket_request"
+    | "websocket_failed"
+    | "stream_completed"
+    | "stream_failed"
+    | "tool_decision"
+    | "tool_result";
+  eventMs: number | null;
+  receivedMs: number;
+  clientVersion: string | null;
+  statusCode: number | null;
+  attempt: number | null;
+  durationMs: number | null;
+  ttftMs: number | null;
+  success: boolean | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  tool: string | null;
+};

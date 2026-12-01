@@ -888,6 +888,13 @@ impl NativeSessions {
         })
     }
 
+    pub fn contains_codex_session(&self, id: &str) -> NativeResult<bool> {
+        let state = self.lock()?;
+        Ok(unique_files(&state)
+            .into_iter()
+            .any(|file| file.agent == "codex" && file.summary.id == id))
+    }
+
     pub fn conversation(
         &self,
         id: &str,

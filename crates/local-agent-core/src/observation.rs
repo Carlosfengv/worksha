@@ -8,6 +8,7 @@ pub mod content_epoch;
 pub mod retention;
 mod source_file;
 pub mod sql;
+pub mod telemetry;
 mod write;
 pub use write::ObservationWriteError;
 pub const ROUTE_TRACE_ID_PREFIX: &str = "route-trace-";

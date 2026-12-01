@@ -1,11 +1,45 @@
 import { command } from "@/shared/lib/desktop-command";
+import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 import type {
   AgentUsage,
   AgentUsageQuery,
   MemorySnapshot,
 } from "@/features/agents/types";
 
+export type TelemetryStatus = {
+  revision: number;
+  enabled: boolean;
+  state:
+    "disabled" | "waiting" | "receiving" | "idle" | "unavailable" | "paused";
+  endpoint: string | null;
+  records: number;
+  lastReceivedMs: number | null;
+};
+
 export const agentsApi = {
+  nativeTelemetry(): Promise<TelemetryStatus> {
+    return command("get_native_telemetry", {});
+  },
+  async enableNativeTelemetry(expectedRevision: number) {
+    try {
+      return await command<TelemetryStatus | { cancelled: true }>(
+        "enable_native_telemetry",
+        { expectedRevision },
+      );
+    } finally {
+      invalidateCapabilityAccess();
+    }
+  },
+  async revokeNativeTelemetry(expectedRevision: number) {
+    invalidateCapabilityAccess();
+    try {
+      return await command<TelemetryStatus>("revoke_native_telemetry", {
+        expectedRevision,
+      });
+    } finally {
+      invalidateCapabilityAccess();
+    }
+  },
   memory(agentId: string, fileId?: string): Promise<MemorySnapshot> {
     return command("query_agent_memory", { agentId, fileId: fileId ?? null });
   },
