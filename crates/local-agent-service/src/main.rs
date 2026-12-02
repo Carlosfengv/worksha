@@ -290,6 +290,10 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
     // combination can later activate its declared scopes without a UI runtime.
     tasks::start(&state);
     state.observation.telemetry.start_retention(runtime.clone());
+    tokio::spawn(observation::model_latency::run(
+        state.clone(),
+        runtime.clone(),
+    ));
     tokio::spawn(plugin_host::external::platform::run_sources(
         state.clone(),
         runtime.clone(),

@@ -1,4 +1,4 @@
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -6,8 +6,8 @@ import {
   type ModelServiceDraft,
   type RoutingPolicy,
 } from "../types";
-import { RouteRulesEditor } from "./route-rules-editor";
 import { IntentClassifierSettings } from "./intent-classifier-settings";
+import { RouteRulesEditor } from "./route-rules-editor";
 
 export function RoutingPolicySettings({
   value,
@@ -27,58 +27,67 @@ export function RoutingPolicySettings({
     onChange({ ...policy, ...patch });
   return (
     <section className="space-y-4" aria-label="路由策略">
-      <Switch
-        label="启用优先级与自动回退"
-        checked={policy.enabled}
-        disabled={
-          disabled ||
-          !!policy.accountPools?.length ||
-          models.some((m) => m.child)
-        }
-        onCheckedChange={(enabled) => update({ enabled })}
-      />
-      <p className="text-label text-fg-muted">
-        默认入口先检查条件规则，再按优先级选择。指定模型优先尝试所选条目。
-      </p>
+      <div className="space-y-1.5">
+        <Switch
+          label="启用优先级与自动回退"
+          checked={policy.enabled}
+          disabled={
+            disabled ||
+            !!policy.accountPools?.length ||
+            models.some((m) => m.child)
+          }
+          onCheckedChange={(enabled) => update({ enabled })}
+        />
+        <p className="text-label text-fg-muted">
+          默认入口先检查条件规则，再按优先级选择。指定模型优先尝试所选条目。
+        </p>
+      </div>
+
       {policy.enabled && (
         <>
-          <div className="flex flex-wrap gap-4">
-            <Switch
-              label="上游临时故障时回退"
-              checked={policy.fallbackOnFailure}
-              disabled={disabled}
-              onCheckedChange={(fallbackOnFailure) =>
-                update({ fallbackOnFailure })
-              }
-            />
-            <Switch
-              label="上游或配置限流时切换"
-              checked={policy.fallbackOnRateLimit}
-              disabled={disabled}
-              onCheckedChange={(fallbackOnRateLimit) =>
-                update({ fallbackOnRateLimit })
-              }
-            />
-            <Switch
-              label="上游明确拒绝凭据或模型权限时回退"
-              checked={policy.fallbackOnAccessDenied === true}
-              disabled={disabled}
-              onCheckedChange={(fallbackOnAccessDenied) =>
-                update({ fallbackOnAccessDenied })
-              }
-            />
-            {!!policy.accountPools?.length && (
+          <div className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-base p-3.5">
+            <p className="text-label font-semibold text-fg-default">
+              故障与限流自动切换条件
+            </p>
+            <div className="grid gap-2.5 sm:grid-cols-2">
               <Switch
-                label="账号池耗尽后允许跨模型回退"
-                checked={policy.fallbackAcrossModels === true}
+                label="上游临时故障时回退"
+                checked={policy.fallbackOnFailure}
                 disabled={disabled}
-                onCheckedChange={(fallbackAcrossModels) =>
-                  update({ fallbackAcrossModels })
+                onCheckedChange={(fallbackOnFailure) =>
+                  update({ fallbackOnFailure })
                 }
               />
-            )}
+              <Switch
+                label="上游或配置限流时切换"
+                checked={policy.fallbackOnRateLimit}
+                disabled={disabled}
+                onCheckedChange={(fallbackOnRateLimit) =>
+                  update({ fallbackOnRateLimit })
+                }
+              />
+              <Switch
+                label="上游明确拒绝凭据或模型权限时回退"
+                checked={policy.fallbackOnAccessDenied === true}
+                disabled={disabled}
+                onCheckedChange={(fallbackOnAccessDenied) =>
+                  update({ fallbackOnAccessDenied })
+                }
+              />
+              {!!policy.accountPools?.length && (
+                <Switch
+                  label="账号池耗尽后允许跨模型回退"
+                  checked={policy.fallbackAcrossModels === true}
+                  disabled={disabled}
+                  onCheckedChange={(fallbackAcrossModels) =>
+                    update({ fallbackAcrossModels })
+                  }
+                />
+              )}
+            </div>
           </div>
-          <div className="grid gap-4 md:grid-cols-3">
+
+          <FieldGroup className="grid gap-3 sm:grid-cols-3">
             {(
               [
                 ["maxAttempts", "最多尝试候选", 1, 5],
@@ -99,13 +108,15 @@ export function RoutingPolicySettings({
                 />
               </Field>
             ))}
-          </div>
+          </FieldGroup>
+
           <p className="text-label text-fg-muted">
             仅在模型输出提交前回退；工具续调、签名历史和已开始的回复保留原目标。429
             优先遵守上游冷却时间，同一凭据共享冷却状态。
           </p>
         </>
       )}
+
       {(policy.enabled || policy.intentClassifier) && (
         <IntentClassifierSettings
           policy={policy}
@@ -115,6 +126,7 @@ export function RoutingPolicySettings({
           onChange={(intentClassifier) => update({ intentClassifier })}
         />
       )}
+
       {(policy.enabled || !!policy.rules?.length) && (
         <RouteRulesEditor
           rules={policy.rules ?? []}

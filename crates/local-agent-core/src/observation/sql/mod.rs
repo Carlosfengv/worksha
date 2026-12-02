@@ -743,7 +743,9 @@ impl History {
             .prepare_cached(
                 "SELECT session,family,json_group_array(DISTINCT product),
                     min(json_extract(raw,'$.startedAt') || ' ' || id),max(json_extract(raw,'$.startedAt')),
-                    count(DISTINCT logical)
+                    count(DISTINCT logical),
+                    max(CASE WHEN json_extract(raw,'$.model') IS NOT NULL
+                             THEN json_extract(raw,'$.startedAt') || ' ' || json_extract(raw,'$.model') END)
              FROM attempts
              WHERE session IS NOT NULL AND session LIKE family || ':%'
                    AND json_extract(raw,'$.client') IS NULL
@@ -760,6 +762,7 @@ impl History {
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     sql_count(row, 5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(fail)?;
@@ -768,7 +771,7 @@ impl History {
             if sessions.len() == LIMIT {
                 return Ok((sessions, true));
             }
-            let (id, agent_id, products, first_request, updated_at, model_calls) =
+            let (id, agent_id, products, first_request, updated_at, model_calls, model_at) =
                 row.map_err(fail)?;
             let Some(native_id) = id.strip_prefix(&format!("{agent_id}:")) else {
                 continue;
@@ -823,6 +826,11 @@ impl History {
                 project_id: None,
                 project_root: None,
                 git_remote: None,
+                git_branch: None,
+                primary_model: model_at
+                    .and_then(|key| key.split_once(' ').map(|(_, model)| model.to_owned())),
+                activity_status: None,
+                gateway_observed: true,
                 created_at: created_at.map(str::to_owned),
                 updated_at,
                 status: "observed",

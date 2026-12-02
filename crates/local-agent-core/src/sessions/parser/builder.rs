@@ -31,6 +31,7 @@ impl Builder {
             title_source: "fallback".into(),
             project: None,
             remote: None,
+            branch: None,
             model: None,
             provider: None,
             created: None,
@@ -306,6 +307,23 @@ impl Builder {
             }
         }
         let model_count = self.events.iter().filter(|e| e.kind == "model").count();
+        let mut models = HashMap::<&str, (usize, usize)>::new();
+        for (position, event) in self
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == "model")
+        {
+            if let Some(model) = event.model.as_deref().filter(|model| !model.is_empty()) {
+                let (count, last) = models.entry(model).or_default();
+                *count += 1;
+                *last = position;
+            }
+        }
+        let primary_model = models
+            .into_iter()
+            .max_by_key(|(_, evidence)| *evidence)
+            .map(|(model, _)| model.to_owned());
         let known_usage = self
             .events
             .iter()
@@ -354,6 +372,10 @@ impl Builder {
             project_id: project_identity.as_ref().map(|p| p.id.clone()),
             project_root: project_identity.map(|p| p.path),
             git_remote: self.remote,
+            git_branch: self.branch,
+            primary_model,
+            activity_status: None,
+            gateway_observed: false,
             created_at: self.created,
             updated_at: self.updated,
             status: "imported",
@@ -416,6 +438,8 @@ impl Builder {
                     id: event.id.clone(),
                     session_id: id.clone(),
                     session_title: title.clone(),
+                    project_id: None,
+                    project_name: None,
                     agent_id: self.agent.clone(),
                     turn_id: event.turn_id.clone(),
                     kind: event.kind.clone(),

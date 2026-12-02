@@ -3,7 +3,7 @@ import type { Page } from "./types";
 
 export const homeSections = [
   ["观测", ["overview", "sessions", "requests", "projects"]],
-  ["供给与网关", ["agents", "providers", "model-services", "lan-gateway"]],
+  ["供给与连接", ["agents", "providers", "model-services", "lan-gateway"]],
 ] as const;
 
 export type HomeSection = (typeof homeSections)[number][1][number];
@@ -214,7 +214,7 @@ export function setTabDirty(
 export function closeTabs(
   state: WorkspaceTabs,
   keys: readonly string[],
-  goHome = false,
+  goHome: boolean | Page = false,
 ): WorkspaceTabs {
   const keep = (tab: WorkspaceResourceTab) => !keys.includes(tab.tabKey);
   const tabs = state.tabs.filter(keep);
@@ -229,7 +229,8 @@ export function closeTabs(
           state.tabs.slice(0, index).findLast(keep)
         )?.tabKey ?? "home")
       : state.activeTabKey;
-  return { ...state, tabs, activeTabKey };
+  const next = { ...state, tabs, activeTabKey };
+  return typeof goHome === "string" ? openHome(next, goHome) : next;
 }
 
 export function pruneUnavailableTabs(

@@ -1,14 +1,6 @@
 import { useId, useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -17,6 +9,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { iamApi } from "./api";
 import { field, useIamAction } from "./actions";
 import { CredentialFields, PasswordField } from "./credentials";
@@ -77,46 +78,46 @@ export function AccountDialog({
             });
           }}
         >
-          {account ? (
-            <div className="space-y-1.5">
-              <label className="text-label font-medium" htmlFor={id + "name"}>
-                显示名
-              </label>
-              <Input
-                id={id + "name"}
-                name="displayName"
-                defaultValue={account.displayName}
-                required
-                maxLength={64}
-              />
-            </div>
-          ) : (
-            <CredentialFields mode="create" />
-          )}
-          <div className="space-y-1.5">
-            <label className="text-label font-medium" htmlFor={id + "role"}>
-              角色
-            </label>
-            <Select
-              value={role}
-              onValueChange={(value) => {
-                if (value === "owner" || value === "member") setRole(value);
-              }}
-            >
-              <SelectTrigger id={id + "role"} />
-              <SelectContent>
-                <SelectItem value="owner">Owner · 管理员</SelectItem>
-                <SelectItem value="member">Member · 成员</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {account && (
-            <Switch
-              label="启用账号"
-              checked={enabled}
-              onCheckedChange={setEnabled}
-            />
-          )}
+          <FieldGroup className="rounded-xl border border-border-subtle bg-surface-base p-3.5">
+            {account ? (
+              <Field>
+                <FieldLabel htmlFor={id + "name"}>显示名</FieldLabel>
+                <Input
+                  id={id + "name"}
+                  name="displayName"
+                  defaultValue={account.displayName}
+                  required
+                  maxLength={64}
+                />
+              </Field>
+            ) : (
+              <CredentialFields mode="create" />
+            )}
+            <Field>
+              <FieldLabel htmlFor={id + "role"}>角色</FieldLabel>
+              <Select
+                value={role}
+                onValueChange={(value) => {
+                  if (value === "owner" || value === "member") setRole(value);
+                }}
+              >
+                <SelectTrigger id={id + "role"} />
+                <SelectContent>
+                  <SelectItem value="owner">Owner · 管理员</SelectItem>
+                  <SelectItem value="member">Member · 成员</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            {account && (
+              <Field>
+                <Switch
+                  label="启用账号"
+                  checked={enabled}
+                  onCheckedChange={setEnabled}
+                />
+              </Field>
+            )}
+          </FieldGroup>
           {task.error && (
             <Alert status="danger">
               <AlertDescription>{task.error}</AlertDescription>
@@ -131,7 +132,7 @@ export function AccountDialog({
             >
               取消
             </Button>
-            <Button type="submit" disabled={task.busy}>
+            <Button type="submit" loading={task.busy} disabled={task.busy}>
               {task.busy ? "正在保存…" : "保存账号"}
             </Button>
           </DialogFooter>
@@ -187,10 +188,12 @@ export function PasswordDialog({
             });
           }}
         >
-          {own && (
-            <PasswordField label="当前密码" name="currentPassword" existing />
-          )}
-          <PasswordField label="新密码" name="password" />
+          <FieldGroup className="rounded-xl border border-border-subtle bg-surface-base p-3.5">
+            {own && (
+              <PasswordField label="当前密码" name="currentPassword" existing />
+            )}
+            <PasswordField label="新密码" name="password" />
+          </FieldGroup>
           {task.error && (
             <Alert status="danger">
               <AlertDescription>{task.error}</AlertDescription>
@@ -205,7 +208,7 @@ export function PasswordDialog({
             >
               取消
             </Button>
-            <Button type="submit" disabled={task.busy}>
+            <Button type="submit" loading={task.busy} disabled={task.busy}>
               {task.busy ? "正在保存…" : "保存密码"}
             </Button>
           </DialogFooter>

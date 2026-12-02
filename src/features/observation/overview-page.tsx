@@ -1,7 +1,6 @@
 import { sourceProvides } from "@/features/domain/published-sources";
 import { overviewActivityResource } from "@/features/domain/queries";
-import { useSharedQuery } from "@/shared/hooks/use-shared-read";
-import { useSharedRead } from "@/shared/hooks/use-shared-read";
+import { useSharedQuery, useSharedRead } from "@/shared/hooks/use-shared-read";
 import { createReadResource } from "@/shared/lib/read-resource";
 import { isDesktopRuntime } from "@/shared/lib/desktop-command";
 import { localConnectionsApi } from "@/features/agents/api";
@@ -12,8 +11,13 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { GettingStarted } from "@/components/blocks/getting-started-01";
 import { Button } from "@/components/ui/button";
+import {
+  PageActions,
+  PageBody,
+  PageContentHeader,
+  PageTitle,
+} from "@/components/ui/page-layout";
 import {
   Select,
   SelectContent,
@@ -25,13 +29,22 @@ import {
   CallAnalysisCharts,
   metricLabels,
 } from "@/features/observation/components/call-analysis";
-import { seconds, speed } from "@/features/observation/display";
 import { useOverview } from "@/features/observation/hooks/use-overview";
-import type { Overview, OverviewQuery } from "@/features/observation/types";
+import type {
+  OverviewLinkScope,
+  OverviewQuery,
+} from "@/features/observation/types";
 import { collectorLabel, date } from "@/features/sessions/display";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { recordAgentKey } from "@/shared/types/agent";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
+import { ExtensionSlot } from "@/features/plugins/extension-slot";
+import { AvailableModelsStrip } from "@/features/providers/components/available-models-strip";
+import { modelServicesResource } from "@/features/model-services/queries";
+import { useIam } from "@/features/iam/context";
+import { providerCosts } from "@/features/providers/usage-display";
+import { connectionView } from "@/features/agents/connection-display";
+import { useIcon } from "@/lib/icon-context";
 import { useMemo, useState } from "react";
 import {
   AgentActivity,
@@ -43,28 +56,66 @@ import {
   useCurrentActivities,
 } from "./components/current-activities";
 import { OverviewAttention } from "./components/overview-attention";
+import { LoopGuardAttention } from "./components/loop-guard-attention";
+import { OverviewLiveMetrics } from "./components/overview-live-metrics";
+import { OverviewTopology } from "./components/overview-topology";
+import { OverviewAgentDrawer } from "./components/overview-agent-drawer";
 import { activityWindowSeconds } from "./session-activities";
+import { observationApi } from "./api";
+import { calendarRange } from "./request-display";
 
 const budgetWarnings = createReadResource(localConnectionsApi.warnings);
+const todayGateway = createReadResource(
+  () =>
+    observationApi.requestDashboard({
+      source: "gateway",
+      ...calendarRange("today"),
+    }),
+  { interval: 30_000 },
+);
 
 export function OverviewPage({
   data,
   navigate,
+  refresh,
+  canManageModelServices = false,
 }: {
   data: Snapshot | null;
   navigate: (page: Page) => void;
+  refresh?: () => Promise<void>;
+  canManageModelServices?: boolean;
 }) {
   const { familyNames } = useAgentDirectory();
+  const Arrow = useIcon("arrow-right");
   const [selectedAgent, setAgent] = useState("all");
+  const [linkScope, setLinkScope] = useState<OverviewLinkScope>("all");
   const [range, setRange] = useState("24");
   const [metric, setMetric] = useState<OverviewQuery["metric"]>("calls");
   const [dimension, setDimension] =
     useState<OverviewQuery["dimension"]>("model");
-  const [onboarding, setOnboarding] = useState(
-    () => localStorage.getItem("local-agent.onboarding") === "open",
-  );
   const [source, setSource] = useState<OverviewQuery["source"]>("unified");
+  const [hoveredAgent, setHoveredAgent] = useState<string | null>(null);
+  const [drawerAgentId, setDrawerAgentId] = useState<string | null>(null);
+  const iam = useIam();
+  const canConfigure =
+    canManageModelServices && iam.status?.account?.role !== "member";
+  const hasGatewayConfiguration = data?.agentConnections?.items.some(
+    ({ mode, endpoint }) => mode === "gateway" && endpoint,
+  );
+  const serviceCatalog = useSharedRead(
+    modelServicesResource,
+    canConfigure &&
+      isDesktopRuntime() &&
+      ((Boolean(hasGatewayConfiguration) && linkScope !== "native") ||
+        drawerAgentId !== null),
+  );
+  const catalog = serviceCatalog.error ? null : serviceCatalog.data;
+
   const warnings = useSharedRead(budgetWarnings, isDesktopRuntime());
+  const today = useSharedRead(
+    todayGateway,
+    Boolean(data) && isDesktopRuntime(),
+  );
   const budgetAlerts = new Set(
     warnings.data?.warnings
       .filter(
@@ -78,8 +129,6 @@ export function OverviewPage({
     directoryAgent || selectedAgent === "unknown" ? selectedAgent : "all";
   const sourceAgentSelected = Boolean(directoryAgent?.sourceId);
   const observation = useOverview({
-    // The host overview only accepts built-in Agent filters. Use its
-    // unfiltered activity snapshot for any attributable gateway requests.
     agent: agent === "all" || sourceAgentSelected ? undefined : agent,
     range: Number(range),
     metric,
@@ -117,8 +166,7 @@ export function OverviewPage({
     sourceIds.length > 0,
   );
   const publishedPage = published.error ? null : published.data;
-  // Source consent can change while the last overview is cached after a read
-  // failure. Remove native excerpts before any card, table or popover sees it.
+
   const overview = useMemo(
     () =>
       observation.data
@@ -160,10 +208,34 @@ export function OverviewPage({
   const nativeSources = overview?.analysis.nativeSources?.filter(
     (source) => agent === "all" || directoryAgent?.family === source.agentId,
   );
+  const scopedOverview = useMemo(() => {
+    if (linkScope !== "native" || !overview || !data) return overview;
+    const subscribed = new Set(
+      data.agents
+        .filter(
+          (item) =>
+            !item.sourceId &&
+            connectionView({
+              agentId: item.configId,
+              connections: data.agentConnections,
+              now: Date.parse(overview.asOf),
+            }).mode === "official_login",
+        )
+        .map(({ id }) => id),
+    );
+    return {
+      ...overview,
+      nativeActivities: overview.nativeActivities.filter((item) =>
+        subscribed.has(recordAgentKey(item, data.agents)),
+      ),
+    };
+  }, [data, linkScope, overview]);
+
   const activity = useCurrentActivities({
     data,
-    overview,
+    overview: scopedOverview,
     filter: agent,
+    scope: linkScope,
     error: observation.error,
     publishedPage,
     sourceAgents,
@@ -174,360 +246,408 @@ export function OverviewPage({
     .filter((value): value is string => value != null)
     .sort()
     .at(-1);
+  const drawerAgent = drawerAgentId
+    ? data?.agents.find(({ id }) => id === drawerAgentId)
+    : undefined;
+
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <section
-        className="@container space-y-4"
-        aria-labelledby="activity-title"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 id="activity-title" className="text-title font-medium">
-              Agent 实时活动
-            </h2>
-            <p className="mt-1 text-label text-fg-subtle">
-              {activityUpdatedAt
-                ? `快照更新于 ${date(activityUpdatedAt)}`
-                : "正在连接观测服务"}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Select value={agent} onValueChange={setAgent}>
-              <SelectTrigger aria-label="首页筛选 Agent" />
-              <SelectContent>
-                <SelectItem value="all">全部 Agents</SelectItem>
-                {agents.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name}
-                  </SelectItem>
-                ))}
-                <SelectItem value="unknown">客户端来源未知</SelectItem>
-              </SelectContent>
-            </Select>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => navigate("agents")}
-            >
-              管理 Agents
-            </Button>
-          </div>
-        </div>
-        {data && (
-          <GettingStarted
-            title="接入检查单"
-            open={onboarding}
-            onOpenChange={(open) => {
-              setOnboarding(open);
-              localStorage.setItem(
-                "local-agent.onboarding",
-                open ? "open" : "closed",
-              );
-            }}
-            tasks={[
-              {
-                id: "provider",
-                title: "添加供应商",
-                href: "#/providers",
-                status: data.providers.some((p) => p.configured)
-                  ? "completed"
-                  : "current",
-              },
-              {
-                id: "service",
-                title: "配置模型服务",
-                href: "#/model-services",
-                status: data.observationBindings.some((b) => b.enabled)
-                  ? "completed"
-                  : "pending",
-              },
-              {
-                id: "agent",
-                title: "绑定本机 Agent",
-                href: "#/agents",
-                status: data.agentConnections?.items.some(
-                  (agent) => agent.mode === "gateway",
-                )
-                  ? "completed"
-                  : "pending",
-              },
-            ]}
-          />
-        )}
-        {data ? (
-          <>
-            <div
-              className={`grid min-w-0 gap-3 ${activity.rows.some((row) => row.active) && !sourceAgentSelected ? "lg:grid-cols-2" : ""}`}
-            >
-              <ActivitySummary
-                {...activity.performance}
-                activeCount={activity.rows.filter((row) => row.active).length}
-                at={overview?.asOf}
-                gatewayReady={data.gatewayStatus === "ready"}
-                ttftP50={overview?.timings.ttftP50Ms}
-                ttftP95={overview?.timings.ttftP95Ms}
-              />
-              {!sourceAgentSelected && (
-                <section
-                  className="@container min-w-0 space-y-3 rounded-xl border border-border bg-surface-floating p-4"
-                  aria-labelledby="analysis-title"
-                  aria-busy={observation.updating}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <h2 id="analysis-title" className="text-title font-medium">
-                      {range === "168" ? "7 天" : `${range}h`} 模型调用趋势
-                    </h2>
-                    <div className="flex flex-wrap gap-2">
-                      <Select
-                        value={source}
-                        onValueChange={(v) =>
-                          setSource(v as OverviewQuery["source"])
-                        }
-                      >
-                        <SelectTrigger aria-label="调用统计来源" />
-                        <SelectContent>
-                          <SelectItem value="unified">全部来源</SelectItem>
-                          <SelectItem value="native">原生响应记录</SelectItem>
-                          <SelectItem value="gateway">网关请求</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Select value={range} onValueChange={setRange}>
-                        <SelectTrigger aria-label="时间范围" />
-                        <SelectContent>
-                          {[
-                            ["6", "最近 6 小时"],
-                            ["12", "最近 12 小时"],
-                            ["24", "最近 24 小时"],
-                            ["168", "最近 7 天"],
-                          ].map(([value, label]) => (
-                            <SelectItem key={value} value={value}>
-                              {label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <Tabs
-                      value={metric}
-                      onValueChange={(v) =>
-                        setMetric(v as OverviewQuery["metric"])
-                      }
-                      color="default"
-                      variant="segment"
-                    >
-                      <TabsList aria-label="分析指标">
-                        {Object.entries(metricLabels).map(([value, label]) => (
-                          <TabItem key={value} value={value} label={label} />
-                        ))}
-                      </TabsList>
-                    </Tabs>
-                    <Select
-                      value={dimension}
-                      onValueChange={(v) =>
-                        setDimension(v as OverviewQuery["dimension"])
-                      }
-                    >
-                      <SelectTrigger aria-label="趋势分组" />
-                      <SelectContent>
-                        <SelectItem value="agent">按 Agent</SelectItem>
-                        <SelectItem value="model">按模型</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {observation.updating && (
-                    <p className="text-label text-fg-subtle" role="status">
-                      {observation.error
-                        ? "统计更新失败，保留上次结果"
-                        : "正在更新统计，保留上次结果"}
-                    </p>
-                  )}
-                  {overview ? (
-                    <>
-                      {overview.analysis.sourceCounts && (
-                        <p className="text-label text-fg-muted">
-                          网关逻辑请求 {overview.analysis.sourceCounts.gateway}{" "}
-                          条 · 原生响应 {overview.analysis.sourceCounts.native}{" "}
-                          条
-                        </p>
-                      )}
-                      {overview.analysis.nativeSourceError && (
-                        <p role="status" className="text-label text-fg-muted">
-                          {overview.analysis.nativeSourceError}
-                        </p>
-                      )}
-                      {Boolean(nativeSources?.length) && (
-                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-label text-fg-muted">
-                          {nativeSources?.map((source) => (
-                            <span
-                              key={source.agentId}
-                              title={source.error ?? undefined}
-                            >
-                              {familyNames[source.agentId] ?? source.agentId} ·{" "}
-                              {collectorLabel(source.status)}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <CallAnalysisCharts analysis={overview.analysis} />
-                    </>
-                  ) : (
-                    <ConnectionEmpty
-                      title={
-                        observation.error
-                          ? "暂时无法读取分析"
-                          : "正在读取调用分析"
-                      }
-                    />
-                  )}
-                </section>
+    <>
+      <PageContentHeader className="px-3.5 py-2">
+        <PageTitle id="activity-title">总览</PageTitle>
+        <PageActions>
+          <Button
+            variant="tertiary"
+            size="sm"
+            trailingIcon={Arrow}
+            onClick={() => navigate("requests")}
+          >
+            查看调用日志
+          </Button>
+        </PageActions>
+      </PageContentHeader>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden xl:flex-row">
+        <PageBody className="relative max-w-none space-y-3.5 p-3.5">
+          <section
+            className="@container space-y-3.5"
+            aria-labelledby="activity-title"
+          >
+            <LoopGuardAttention />
+            <OverviewAttention
+              overview={overview}
+              now={activity.now}
+              error={observation.error}
+              expired={activity.overviewExpired}
+              nativeObservationPaused={
+                activity.performance.nativeObservationPaused
+              }
+              publishedPage={publishedPage}
+              sourceAgents={eligibleSourceAgents.filter(
+                (item) =>
+                  item.found &&
+                  item.sourceState?.enabled !== false &&
+                  item.sourceState?.runtimeActive !== false,
               )}
-            </div>
-            <CurrentActivities activity={activity} />
-            <ExtensionSlot points={["overview.section"]} />
-          </>
-        ) : (
-          <ConnectionEmpty title="连接本机数据后查看活动" />
-        )}
-        {budgetAlerts > 0 && (
-          <p role="status" className="text-label text-fg-muted">
-            最近 24 小时有 {budgetAlerts} 个本机绑定触发预算预警。{" "}
-            <a href="#/agents" className="underline">
-              查看绑定预算
-            </a>
-          </p>
-        )}
-        <OverviewAttention
-          overview={overview}
-          now={activity.now}
-          error={observation.error}
-          expired={activity.overviewExpired}
-          nativeObservationPaused={activity.performance.nativeObservationPaused}
-          publishedPage={publishedPage}
-          sourceAgents={eligibleSourceAgents.filter(
-            (item) =>
-              item.found &&
-              item.sourceState?.enabled !== false &&
-              item.sourceState?.runtimeActive !== false,
-          )}
-          sourceError={published.error}
-        />
-      </section>
-      <div className="space-y-4">
-        {!sourceAgentSelected && (
-          <Accordion className="w-full" type="multiple">
-            <AccordionItem value="statistics">
-              <AccordionTrigger>会话与请求统计</AccordionTrigger>
-              <AccordionContent>
-                <TimingSummary overview={overview} range={range} />
-                <Button
-                  variant="tertiary"
-                  size="sm"
-                  onClick={() => navigate("requests")}
-                >
-                  查看计时样本与请求
-                </Button>
-              </AccordionContent>
-            </AccordionItem>
-          </Accordion>
-        )}
-      </div>
-      <Accordion className="w-full" type="multiple">
-        <AccordionItem value="agents">
-          <AccordionTrigger>Agent 连接与历史指标</AccordionTrigger>
-          <AccordionContent>
-            {data && (
-              <div
-                className={`grid items-start gap-4 ${agent === "all" ? "xl:grid-cols-3" : ""}`}
+              sourceError={published.error}
+            />
+            {budgetAlerts > 0 && (
+              <p role="status" className="text-label text-fg-muted">
+                最近 24 小时有 {budgetAlerts} 个本机绑定触发预算预警。{" "}
+                <a href="#/agents" className="underline">
+                  查看绑定预算
+                </a>
+              </p>
+            )}
+
+            <div
+              role="group"
+              aria-label="活动筛选"
+              className="flex min-w-0 flex-wrap items-center gap-2"
+            >
+              <Tabs
+                value={linkScope}
+                onValueChange={(value) =>
+                  setLinkScope(value as OverviewLinkScope)
+                }
+                variant="segment"
+                color="default"
+                className="min-w-0"
               >
-                {data.agents
-                  .filter((a) => agent === "all" || a.id === agent)
-                  .map((a) => (
-                    <AgentActivity
-                      key={a.id}
-                      agent={a}
-                      data={data}
+                <TabsList aria-label="总览链路范围">
+                  <TabItem value="all" label="全部链路" />
+                  <TabItem value="gateway" label="模型服务分发" />
+                  <TabItem value="native" label="官方订阅直连" />
+                </TabsList>
+              </Tabs>
+              <Select size="sm" value={agent} onValueChange={setAgent}>
+                <SelectTrigger
+                  aria-label="首页筛选 Agent"
+                  contentSized
+                  className="min-w-24 max-w-40"
+                />
+                <SelectContent>
+                  <SelectItem value="all">全部 Agents</SelectItem>
+                  {agents.map((a) => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {a.name}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="unknown">客户端来源未知</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {data ? (
+              <>
+                <OverviewLiveMetrics
+                  activity={activity}
+                  ttftP50Ms={
+                    linkScope !== "native" && !sourceAgentSelected
+                      ? overview?.timings.ttftP50Ms
+                      : undefined
+                  }
+                  ttftP95Ms={
+                    linkScope !== "native" && !sourceAgentSelected
+                      ? overview?.timings.ttftP95Ms
+                      : undefined
+                  }
+                  onOpenRequests={() => navigate("requests")}
+                />
+
+                <CurrentActivities
+                  activity={activity}
+                  scope={linkScope}
+                  onOpenSessions={() => navigate("sessions")}
+                  onHoverAgent={setHoveredAgent}
+                />
+
+                <OverviewTopology
+                  data={data}
+                  catalog={catalog}
+                  catalogNotice={
+                    linkScope !== "native" && serviceCatalog.error
+                      ? "已配置的模型服务读取失败"
+                      : linkScope !== "native" &&
+                          serviceCatalog.loading &&
+                          !catalog
+                        ? "正在读取已配置的模型服务…"
+                        : undefined
+                  }
+                  rows={activity.rows}
+                  scope={linkScope}
+                  agentFilter={agent}
+                  now={activity.now}
+                  gatewayActivities={overview?.gatewayActivities}
+                  overviewExpired={activity.overviewExpired}
+                  externalHoveredAgent={hoveredAgent}
+                  selectedAgentId={drawerAgentId}
+                  onSelectAgent={(id) =>
+                    setDrawerAgentId((prev) => (prev === id ? null : id))
+                  }
+                  onManageAgents={() => navigate("agents")}
+                  onOpenServices={() => navigate("model-services")}
+                  onOpenProviders={() => navigate("providers")}
+                />
+
+                {linkScope === "native" ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-floating px-3.5 py-2.5">
+                    <h3 className="text-body font-medium">官方订阅与额度</h3>
+                    <Button
+                      asChild
+                      variant="ghost"
+                      size="xs"
+                      trailingIcon={Arrow}
+                    >
+                      <a href="#/providers?tab=quotas">查看订阅账户</a>
+                    </Button>
+                  </div>
+                ) : (
+                  <AvailableModelsStrip
+                    providers={data.providers}
+                    onOpenModels={() => {
+                      window.location.hash = "/providers?tab=models";
+                    }}
+                    onConfigureProviders={() => navigate("providers")}
+                  />
+                )}
+
+                <dl className="flex flex-wrap gap-x-4 gap-y-1 text-label">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <dt className="text-fg-muted">今日网关费用</dt>
+                    <dd className="tabular-nums">
+                      {today.error || today.data?.sourceError
+                        ? "未知"
+                        : providerCosts(today.data?.summary?.cost, true)}
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <dt className="text-fg-muted">今日订阅费用</dt>
+                    <dd title="原生调用记录缺少可核对的订阅计量归属">未知</dd>
+                  </div>
+                </dl>
+
+                <div
+                  className={`grid min-w-0 gap-3 ${
+                    activity.rows.some((row) => row.active) &&
+                    !sourceAgentSelected
+                      ? "lg:grid-cols-2"
+                      : ""
+                  }`}
+                >
+                  <ActivitySummary
+                    {...activity.performance}
+                    activeCount={
+                      activity.rows.filter((row) => row.active).length
+                    }
+                    at={overview?.asOf}
+                    gatewayReady={data.gatewayStatus === "ready"}
+                    ttftP50={overview?.timings.ttftP50Ms}
+                    ttftP95={overview?.timings.ttftP95Ms}
+                  />
+                  {!sourceAgentSelected && (
+                    <section
+                      className="@container min-w-0 space-y-3 rounded-xl border border-border bg-surface-floating p-3.5"
+                      aria-labelledby="analysis-title"
+                      aria-busy={observation.updating}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <h2
+                          id="analysis-title"
+                          className="text-title font-medium"
+                        >
+                          {range === "168" ? "7 天" : `${range}h`} 模型调用趋势
+                        </h2>
+                        <div className="flex flex-wrap gap-2">
+                          <Select
+                            size="sm"
+                            value={source}
+                            onValueChange={(v) =>
+                              setSource(v as OverviewQuery["source"])
+                            }
+                          >
+                            <SelectTrigger
+                              aria-label="调用统计来源"
+                              contentSized
+                            />
+                            <SelectContent>
+                              <SelectItem value="unified">全部来源</SelectItem>
+                              <SelectItem value="native">
+                                原生响应记录
+                              </SelectItem>
+                              <SelectItem value="gateway">网关请求</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Select
+                            size="sm"
+                            value={range}
+                            onValueChange={setRange}
+                          >
+                            <SelectTrigger aria-label="时间范围" contentSized />
+                            <SelectContent>
+                              {[
+                                ["6", "最近 6 小时"],
+                                ["12", "最近 12 小时"],
+                                ["24", "最近 24 小时"],
+                                ["168", "最近 7 天"],
+                              ].map(([value, label]) => (
+                                <SelectItem key={value} value={value}>
+                                  {label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <Tabs
+                          value={metric}
+                          onValueChange={(v) =>
+                            setMetric(v as OverviewQuery["metric"])
+                          }
+                          color="default"
+                          variant="segment"
+                        >
+                          <TabsList aria-label="分析指标">
+                            {Object.entries(metricLabels).map(
+                              ([value, label]) => (
+                                <TabItem
+                                  key={value}
+                                  value={value}
+                                  label={label}
+                                />
+                              ),
+                            )}
+                          </TabsList>
+                        </Tabs>
+                        <Select
+                          size="sm"
+                          value={dimension}
+                          onValueChange={(v) =>
+                            setDimension(v as OverviewQuery["dimension"])
+                          }
+                        >
+                          <SelectTrigger aria-label="趋势分组" contentSized />
+                          <SelectContent>
+                            <SelectItem value="agent">按 Agent</SelectItem>
+                            <SelectItem value="model">按模型</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {observation.updating && (
+                        <p className="text-label text-fg-subtle" role="status">
+                          {observation.error
+                            ? "统计更新失败，保留上次结果"
+                            : "正在更新统计，保留上次结果"}
+                        </p>
+                      )}
+                      {overview ? (
+                        <>
+                          {overview.analysis.sourceCounts && (
+                            <p className="text-label text-fg-muted">
+                              网关逻辑请求{" "}
+                              {overview.analysis.sourceCounts.gateway} 条 ·
+                              原生响应 {overview.analysis.sourceCounts.native}{" "}
+                              条
+                            </p>
+                          )}
+                          {overview.analysis.nativeSourceError && (
+                            <p
+                              role="status"
+                              className="text-label text-fg-muted"
+                            >
+                              {overview.analysis.nativeSourceError}
+                            </p>
+                          )}
+                          {Boolean(nativeSources?.length) && (
+                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-label text-fg-muted">
+                              {nativeSources?.map((source) => (
+                                <span
+                                  key={source.agentId}
+                                  title={source.error ?? undefined}
+                                >
+                                  {familyNames[source.agentId] ??
+                                    source.agentId}{" "}
+                                  · {collectorLabel(source.status)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <CallAnalysisCharts analysis={overview.analysis} />
+                        </>
+                      ) : (
+                        <ConnectionEmpty
+                          title={
+                            observation.error
+                              ? "暂时无法读取分析"
+                              : "正在读取调用分析"
+                          }
+                        />
+                      )}
+                    </section>
+                  )}
+                </div>
+
+                <ExtensionSlot points={["overview.section"]} />
+              </>
+            ) : (
+              <ConnectionEmpty title="连接本机数据后查看活动" />
+            )}
+
+            {activityUpdatedAt && (
+              <p className="text-label text-fg-subtle">
+                观测快照更新于 {date(activityUpdatedAt)}
+              </p>
+            )}
+          </section>
+
+          <Accordion className="w-full" type="multiple">
+            <AccordionItem value="agents">
+              <AccordionTrigger>Agent 连接与历史指标</AccordionTrigger>
+              <AccordionContent>
+                {data && (
+                  <div
+                    className={`grid items-start gap-4 ${agent === "all" ? "xl:grid-cols-3" : ""}`}
+                  >
+                    {data.agents
+                      .filter((a) => agent === "all" || a.id === agent)
+                      .map((a) => (
+                        <AgentActivity
+                          key={a.id}
+                          agent={a}
+                          data={data}
+                          overview={overview}
+                          stale={
+                            activity.overviewExpired ||
+                            Boolean(observation.error)
+                          }
+                        />
+                      ))}
+                    <UnattributedActivities
                       overview={overview}
                       stale={
                         activity.overviewExpired || Boolean(observation.error)
                       }
+                      filter={agent}
                     />
-                  ))}
-                <UnattributedActivities
-                  overview={overview}
-                  stale={activity.overviewExpired || Boolean(observation.error)}
-                  filter={agent}
-                />
-              </div>
-            )}
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
-    </div>
-  );
-}
+                  </div>
+                )}
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
+        </PageBody>
 
-function Metric({
-  label,
-  value,
-  unit,
-}: {
-  label: string;
-  value: string;
-  unit: string;
-}) {
-  return (
-    <div>
-      <dt className="text-label text-fg-subtle">{label}</dt>
-      <dd className="mt-1 text-title">
-        {value} <span className="text-label text-fg-subtle">{unit}</span>
-      </dd>
-    </div>
+        {data && drawerAgent && (
+          <OverviewAgentDrawer
+            agent={drawerAgent}
+            data={data}
+            canConfigure={canConfigure}
+            catalog={catalog}
+            now={activity.now}
+            refresh={refresh}
+            onClose={() => setDrawerAgentId(null)}
+          />
+        )}
+      </div>
+    </>
   );
 }
-function TimingSummary({
-  overview,
-  range,
-}: {
-  overview: Overview | null;
-  range: string;
-}) {
-  const stats = overview?.timings;
-  return (
-    <div className="mb-4 space-y-3">
-      <p className="text-label text-fg-muted">
-        最近 {range === "168" ? "7 天" : `${range} 小时`} · 当前 Agent 筛选 ·
-        仅成功且可测的网关请求。原生轮次首出与请求计时分开保留。
-      </p>
-      <dl className="grid gap-4 sm:grid-cols-3">
-        <Metric
-          label={`成功 TTFT P50 · ${stats?.ttftSamples ?? 0} 样本`}
-          value={seconds(stats?.ttftP50Ms)}
-          unit="秒"
-        />
-        <Metric
-          label="成功 TTFT P95"
-          value={seconds(stats?.ttftP95Ms)}
-          unit="秒"
-        />
-        <Metric
-          label={`端到端吞吐 P50 · ${stats?.throughputSamples ?? 0} 样本`}
-          value={speed(stats?.throughputP50)}
-          unit="Token/s"
-        />
-      </dl>
-      <p className="text-label text-fg-subtle">
-        {(stats?.ttftSamples ?? 0) < 30
-          ? "计时样本不足 30 条，不足以代表稳定分布。"
-          : ""}{" "}
-        端到端吞吐使用报告的输出 Token /
-        请求总时延，包含首出等待；不等同于当前文本速度。
-        {stats?.retryGroupsUnmeasurable
-          ? ` ${stats.retryGroupsUnmeasurable} 组跨请求重试未提供统一单调时钟，已排除计时分布。`
-          : ""}
-      </p>
-    </div>
-  );
-}
-import { ExtensionSlot } from "@/features/plugins/extension-slot";

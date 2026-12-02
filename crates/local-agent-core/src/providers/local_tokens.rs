@@ -33,15 +33,51 @@ pub enum Purpose {
     FixedRoute,
     DynamicBinding,
     ModelService,
+    IamClient,
 }
 impl Purpose {
+    pub fn uses_fixed_route(self) -> bool {
+        matches!(self, Self::FixedRoute | Self::IamClient)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::FixedRoute => "Local Agent 本机路由",
             Self::DynamicBinding => "固定动态入口",
             Self::ModelService => "模型服务本机入口",
+            Self::IamClient => "IAM 成员服务本机入口",
         }
     }
+}
+pub const IAM_CLIENT_PROVIDER_PREFIX: &str = "iam-client-";
+
+fn iam_client_source(provider: &Provider) -> bool {
+    let Some(identity) = provider.id.strip_prefix(IAM_CLIENT_PROVIDER_PREFIX) else {
+        return false;
+    };
+    let Some(model) = provider
+        .model
+        .strip_prefix(crate::iam::member_gateway::MODEL_PREFIX)
+    else {
+        return false;
+    };
+    identity.len() == 64
+        && identity
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && valid_id(model)
+        && provider.protocol == "messages"
+        && provider.vendor == "custom"
+        && provider.credential_ref.is_none()
+        && provider.model_catalog.is_none()
+        && provider.models.is_empty()
+        && provider.disabled_models.is_empty()
+        && super::validate_endpoint(&provider.endpoint).is_ok_and(|url| {
+            url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port().is_some_and(|port| port != 0)
+                && url.path() == "/"
+        })
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,6 +97,8 @@ pub struct Request {
     pub expected_revision: String,
     pub provider: Provider,
     pub service: Option<ServiceIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_client_capabilities: Option<crate::model_services::Capabilities>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -132,6 +170,14 @@ fn validate(request: &Request) -> Result<(), ConfigError> {
         || !["claude", "codex", "opencode", "claude-desktop"].contains(&request.agent_id.as_str())
         || request.purpose == Purpose::DynamicBinding
             && !["claude", "opencode"].contains(&request.agent_id.as_str())
+        || request.purpose == Purpose::IamClient
+            && (!["claude", "opencode"].contains(&request.agent_id.as_str())
+                || !iam_client_source(&request.provider))
+        || (request.purpose == Purpose::IamClient) != request.iam_client_capabilities.is_some()
+        || request
+            .iam_client_capabilities
+            .as_ref()
+            .is_some_and(|value| value.validate().is_err())
         || request.configuration_path.is_empty()
         || request.configuration_path.len() > 16384
         || request.configuration_path.chars().any(char::is_control)
@@ -335,6 +381,9 @@ impl ProviderManager {
                 "原本机配置路径或版本已变化，请保留原操作核查，未改变本机入口目标",
             );
         }
+        if request.purpose == Purpose::IamClient {
+            return Ok(());
+        }
         let provider = store
             .providers()
             .map_err(|_| corrupt())?
@@ -397,6 +446,33 @@ impl ProviderManager {
         provider: &Provider,
         service: Option<ServiceIdentity>,
     ) -> Result<Request, ConfigError> {
+        self.local_token_request(store, draft, purpose, provider, service, None)
+    }
+    pub fn new_iam_client_request(
+        &self,
+        store: &Store,
+        draft: &super::BindingDraft,
+        provider: &Provider,
+        capabilities: crate::model_services::Capabilities,
+    ) -> Result<Request, ConfigError> {
+        self.local_token_request(
+            store,
+            draft,
+            Purpose::IamClient,
+            provider,
+            None,
+            Some(capabilities),
+        )
+    }
+    fn local_token_request(
+        &self,
+        store: &Store,
+        draft: &super::BindingDraft,
+        purpose: Purpose,
+        provider: &Provider,
+        service: Option<ServiceIdentity>,
+        iam_client_capabilities: Option<crate::model_services::Capabilities>,
+    ) -> Result<Request, ConfigError> {
         if draft.provider_id.as_deref() != Some(provider.id.as_str())
             || draft
                 .expected_provider_revision
@@ -422,6 +498,7 @@ impl ProviderManager {
             expected_revision: draft.expected_revision.clone(),
             provider: provider.clone(),
             service,
+            iam_client_capabilities,
         };
         validate(&request)?;
         self.validate_local_token_source(store, &request)?;

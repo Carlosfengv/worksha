@@ -32,7 +32,10 @@ test("confirmed recovery refreshes active reads once and preserves settings and 
   await expect(page.getByTestId("root")).toHaveText("snapshot-0");
   await count(page, "get_provider_status", 1);
   await page
-    .getByRole("switch", { name: "额外保存消息与工具内容", exact: true })
+    .getByRole("switch", {
+      name: "记录网关请求与响应内容摘要 (captureContent)",
+      exact: true,
+    })
     .click();
   await page.getByRole("button", { name: /签发客户端密钥/ }).click();
   await page
@@ -51,7 +54,10 @@ test("confirmed recovery refreshes active reads once and preserves settings and 
   await expect(page.getByTestId("local")).toHaveText("local-1");
   await expect(page.getByText("client-1", { exact: true })).toBeVisible();
   await expect(
-    page.getByRole("switch", { name: "额外保存消息与工具内容", exact: true }),
+    page.getByRole("switch", {
+      name: "记录网关请求与响应内容摘要 (captureContent)",
+      exact: true,
+    }),
   ).toBeChecked();
   await expect(page.getByText("设置已有新版本", { exact: true })).toBeVisible();
   for (const name of [

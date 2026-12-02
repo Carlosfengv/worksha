@@ -20,6 +20,41 @@ async function closeChangedEditor(page: Page) {
     await guard.getByRole("button", { name: "放弃未保存修改" }).click();
 }
 
+test("saves opt-in latency settings and shows independently metered probes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 720, height: 760 });
+  await page.goto("/tests/frontend/model-services.html?latency=1");
+  const trigger = page.getByRole("button", { name: "测速与选路", exact: true });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "编程服务 · 测速与选路" });
+  const schedule = dialog.getByRole("combobox", { name: "定期测速" });
+  const preference = dialog.getByRole("switch", { name: "新轮次按 TTFT 优先" });
+  await expect(schedule).toHaveText("关闭");
+  await expect(preference).not.toBeChecked();
+  await expect(dialog.getByText("暂无探针用量")).toBeVisible();
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    [],
+  );
+  await schedule.click();
+  await page.getByRole("option", { name: "每 5 分钟", exact: true }).click();
+  await preference.click();
+  await dialog.getByRole("button", { name: "保存测速设置" }).click();
+  await expect(dialog.getByText("已保存测速设置。")).toBeVisible();
+  await dialog.getByRole("button", { name: "立即测速" }).click();
+  await expect(dialog.getByText("123 ms")).toBeVisible();
+  await expect(dialog.getByText("已报告 10 Token")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(schedule).toHaveText("每 5 分钟");
+  await expect(preference).toBeChecked();
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    ["configure", "measure"],
+  );
+});
+
 test("publishes explicit access fallback and restores it in the editor", async ({
   page,
 }) => {
@@ -53,7 +88,7 @@ test("publishes and reopens a child service pinned to its chosen version", async
   page,
 }) => {
   await page.goto("/tests/frontend/model-services.html?nested=1");
-  await page.getByRole("button", { name: /创建模型服务/, exact: true }).click();
+  await page.getByRole("button", { name: /新建模型服务/, exact: true }).click();
   await page.getByRole("textbox", { name: "服务名称" }).fill("父服务");
   await page.getByRole("button", { name: "添加子服务", exact: true }).click();
   const publish = page.getByRole("button", { name: /^发布新版本 rev#/ });
@@ -311,7 +346,7 @@ test("model service list is the default and routing controls are a secondary wor
     exact: true,
   });
   const create = page.getByRole("button", {
-    name: /创建模型服务/,
+    name: /新建模型服务/,
     exact: true,
   });
   await expect(list.getByRole("table")).toBeInViewport();
@@ -320,8 +355,51 @@ test("model service list is the default and routing controls are a secondary wor
   await expect(routing).toBeVisible();
   await expect(list).toHaveCount(0);
   await expect(create).toBeInViewport();
-  await page.getByRole("tab", { name: "服务列表", exact: true }).click();
+  await page.getByRole("tab", { name: "高可用模型服务", exact: true }).click();
   await expect(list.getByRole("table")).toBeVisible();
+});
+
+test("first model service opens supplier setup and cancel returns to the source list", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/model-services.html?empty=1&no-sources=1");
+  await expect(
+    page.getByRole("button", { name: "新建模型服务", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "添加供应商", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "添加模型供应商" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "返回模型服务", exact: true }).click();
+  await expect(page).toHaveURL(/#\/model-services$/);
+  await expect(
+    page.getByRole("button", { name: "添加供应商", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-workspace-tab="provider:_new"]'),
+  ).toHaveCount(0);
+});
+
+test("canceling a new model service returns to its collection instead of an open resource tab", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/model-services.html?empty=1");
+  await page.getByRole("link", { name: "插件中心" }).click();
+  await page.getByRole("link", { name: "模型服务与网关" }).click();
+  await page.getByRole("button", { name: "新建模型服务", exact: true }).click();
+  await page.getByRole("textbox", { name: "服务名称" }).fill("待发布服务");
+  await editor(page).getByRole("button", { name: "取消", exact: true }).click();
+  const guard = page.getByRole("dialog", { name: "标签含有未保存修改" });
+  await guard.getByRole("button", { name: "继续编辑" }).click();
+  await expect(page.getByRole("textbox", { name: "服务名称" })).toHaveValue(
+    "待发布服务",
+  );
+  await editor(page).getByRole("button", { name: "取消", exact: true }).click();
+  await guard.getByRole("button", { name: "放弃未保存修改" }).click();
+  await expect(page).toHaveURL(/#\/model-services$/);
+  await expect(
+    page.locator('[data-workspace-tab="plugins:plugins"]'),
+  ).toBeVisible();
 });
 
 test("create a cross-provider model service and publish capability metadata", async ({
@@ -329,9 +407,9 @@ test("create a cross-provider model service and publish capability metadata", as
 }) => {
   await page.goto("/tests/frontend/model-services.html?empty=1");
   await expect(
-    page.getByRole("region", { name: "模型服务列表" }).getByRole("table"),
+    page.getByRole("region", { name: "模型服务列表" }),
   ).toContainText("尚未创建模型服务");
-  await page.getByRole("button", { name: /创建模型服务/ }).click();
+  await page.getByRole("button", { name: /新建模型服务/ }).click();
   await page
     .getByRole("textbox", { name: "服务名称", exact: true })
     .fill("研发组");
@@ -361,6 +439,14 @@ test("create a cross-provider model service and publish capability metadata", as
   ).toContainText("研发组");
   await expect(page.getByText("rev#1", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Home", exact: true }).click();
+  const candidate = page.getByRole("region", { name: "研发组", exact: true });
+  await expect(candidate.getByRole("columnheader")).toHaveText([
+    "候选上游成员",
+    "归属模型",
+    "健康与配额余量",
+    "当前调度角色",
+  ]);
+  await page.getByText("服务配置摘要", { exact: true }).click();
   const row = page.getByRole("row").filter({ hasText: "研发组" });
   await expect(row).toContainText("2 个 Provider");
   await expect(row).toContainText("Pro · Flash");
@@ -491,7 +577,7 @@ test("publish conflicts preserve the editor and deleting an attached service sta
   await page.getByRole("button", { name: "删除服务", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
-    page.getByRole("region", { name: "模型服务列表" }).getByRole("table"),
+    page.getByRole("region", { name: "模型服务列表" }),
   ).toContainText("尚未创建模型服务");
 });
 
@@ -578,14 +664,14 @@ test("small window keeps model fields and publish actions reachable and recovers
   await page.getByRole("button", { name: "重新读取", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("服务目录读取失败");
   await expect(
-    page.getByRole("button", { name: /创建模型服务/ }),
+    page.getByRole("button", { name: /新建模型服务/ }),
   ).toBeDisabled();
   await page.evaluate(() => {
     window.modelServiceFixture.failRead = false;
   });
   await page.getByRole("button", { name: "重新读取", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: /创建模型服务/ }),
+    page.getByRole("button", { name: /新建模型服务/ }),
   ).toBeEnabled();
 });
 
@@ -608,6 +694,7 @@ test("unreadable installed configurations keep their unknown connection state", 
     });
   });
   await page.getByRole("button", { name: "重新读取", exact: true }).click();
+  await page.getByText("服务配置摘要", { exact: true }).click();
   await expect(
     page.getByRole("row").filter({ hasText: "编程服务" }),
   ).toContainText("有配置未知");
@@ -661,12 +748,14 @@ test("cooldown state remains distinct from unavailable status metadata", async (
     ];
   });
   await page.getByRole("button", { name: "重新读取", exact: true }).click();
-  await expect(
-    page.getByRole("row").filter({ hasText: "编程服务" }),
-  ).toContainText("1 个模型来源冷却中");
+  const candidates = page.getByRole("region", {
+    name: "编程服务",
+    exact: true,
+  });
+  await expect(candidates).toContainText("冷却熔断");
   for (const [state, label] of [
-    ["waitingForProbe", "1 个模型来源待恢复探测"],
-    ["probing", "1 个模型来源恢复探测中"],
+    ["waitingForProbe", "恢复待探测"],
+    ["probing", "恢复探测中"],
   ] as const) {
     await page.evaluate((phase) => {
       const [primary] = window.modelServiceFixture.catalog.routingHealth!;
@@ -674,9 +763,8 @@ test("cooldown state remains distinct from unavailable status metadata", async (
       primary.status.untilMs = Date.now() - 1000;
     }, state);
     await page.getByRole("button", { name: "重新读取", exact: true }).click();
-    const row = page.getByRole("row").filter({ hasText: "编程服务" });
-    await expect(row).toContainText(label);
-    await expect(row).not.toContainText("来源无冷却记录");
+    await expect(candidates).toContainText(label);
+    await expect(candidates).not.toContainText("冷却熔断");
   }
 });
 

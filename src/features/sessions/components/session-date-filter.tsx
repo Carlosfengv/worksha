@@ -13,11 +13,12 @@ export function SessionDateFilter({
   onChange: (value: string) => void;
 }) {
   return (
-    <Select value={value} onValueChange={onChange}>
+    <Select size="sm" value={value} onValueChange={onChange}>
       <SelectTrigger
         aria-label="会话开始日期"
         wrapperClassName="min-w-0 max-w-52"
         className="w-full min-w-0"
+        contentSized
       />
       <SelectContent>
         <SelectItem value="all">全部日期</SelectItem>

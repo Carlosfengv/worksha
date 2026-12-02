@@ -17,6 +17,7 @@ impl Builder {
                 self.project = str_at(p, "cwd").map(|s| safe_text(s, 2048).0);
                 self.provider = str_at(p, "model_provider").map(|s| safe_text(s, 200).0);
                 self.remote = str_at(&p["git"], "repository_url").map(|s| safe_text(s, 2048).0);
+                self.branch = str_at(&p["git"], "branch").map(|s| safe_text(s, 255).0);
             }
             "turn_context" => {
                 if let Some(turn) = str_at(p, "turn_id") {

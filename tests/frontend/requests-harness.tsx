@@ -400,13 +400,13 @@ function Harness() {
             >
               <PageSubnavItem
                 value="records"
-                href={requestsViewHref(search ?? "", false)}
+                href={requestsViewHref(search ?? "", "records")}
               >
                 模型请求
               </PageSubnavItem>
               <PageSubnavItem
                 value="trends"
-                href={requestsViewHref(search ?? "", true)}
+                href={requestsViewHref(search ?? "", "trends")}
               >
                 趋势与热力图
               </PageSubnavItem>

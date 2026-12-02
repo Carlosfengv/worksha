@@ -16,6 +16,21 @@ pub(crate) async fn perform_iam(
     input: Value,
 ) -> Result<Value, String> {
     let kind = input["kind"].as_str().ok_or("账号管理操作无效")?;
+    match kind {
+        "clientView" => {
+            return backend.request(Method::GET, "/api/iam-client", None).await;
+        }
+        "clientLogin" | "clientDisconnect" => {
+            return backend
+                .request(Method::POST, "/api/iam-client", Some(input))
+                .await;
+        }
+        "clientPrepareBinding" => {
+            let draft = input.get("draft").cloned().ok_or("成员服务绑定草稿缺失")?;
+            return super::local_tokens::prepare_iam_client(&backend, draft).await;
+        }
+        _ => {}
+    }
     let _transition = matches!(kind, "login" | "logout" | "initialize" | "recover")
         .then(|| backend.iam_transition())
         .transpose()?;

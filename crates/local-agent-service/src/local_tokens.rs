@@ -230,6 +230,9 @@ fn verified(
     let request = &session.operation().request;
     session.validate_source()?;
     providers::require_supported(&request.agent_id)?;
+    if request.purpose == Purpose::IamClient {
+        return Ok(());
+    }
     if let Some(service) = &request.service {
         let current = store.model_service(&service.id)?;
         crate::model_services::verify_snapshot(store, manager, &current)?;
@@ -269,12 +272,17 @@ pub(crate) fn execute(
     }
     verified(manager, store, session)?;
     available(manager, &request.agent_id)?;
-    let source = store
-        .providers()
-        .map_err(|_| unknown())?
-        .into_iter()
-        .find(|p| p.id == request.provider.id)
-        .ok_or_else(unknown)?;
+    let source = if request.purpose == Purpose::IamClient {
+        providers::ensure_write_enabled(state)?;
+        request.provider.clone()
+    } else {
+        store
+            .providers()
+            .map_err(|_| unknown())?
+            .into_iter()
+            .find(|p| p.id == request.provider.id)
+            .ok_or_else(unknown)?
+    };
     let draft = BindingDraft {
         operation: Some(request.identity.clone()),
         agent_id: request.agent_id.clone(),
@@ -284,7 +292,7 @@ pub(crate) fn execute(
         model: Some(request.provider.model.clone()),
     };
     let result = (|| {
-        let (rendered, route, attachment) = if request.purpose == Purpose::FixedRoute {
+        let (rendered, route, attachment) = if request.purpose.uses_fixed_route() {
             let (rendered, route) = state.gateway.prepare_owned_route(session)?;
             (rendered, route, None)
         } else {
@@ -342,6 +350,13 @@ pub(crate) fn execute(
                     &attachment,
                     codex_catalog.as_deref(),
                 )?
+            }
+            None if request.purpose == Purpose::IamClient => {
+                let capabilities = request
+                    .iam_client_capabilities
+                    .as_ref()
+                    .ok_or_else(unknown)?;
+                manager.prepare_iam_client(draft, &source, &rendered, route, capabilities)?
             }
             None => prepare_owned_route(manager, draft, &source, &rendered, route)?,
         };

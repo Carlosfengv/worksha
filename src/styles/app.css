@@ -1,4 +1,4 @@
-/* Project-owned layout only. Zeron's installed tokens and component styles stay intact. */
+/* Project-owned composition and visualization. */
 html,
 body,
 #root {
@@ -12,25 +12,13 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-.session-workspace {
-  display: grid;
-  grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr);
-  min-height: 0;
-  height: 100%;
+/* The workspace navigation sits beside the content surface. */
+.workspace-stage {
+  border-width: var(--border-width-hairline);
+  border-radius: var(--radius-xl);
 }
 
-.session-mobile-switch {
-  display: none;
-}
-
-@media (max-width: 48rem) {
-  .session-workspace {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .session-desktop-list {
-    display: none;
-  }
-  .session-mobile-switch {
-    display: block;
-  }
+.overview-topology-canvas {
+  background-image: radial-gradient(circle, var(--border) 0.5px, transparent 1px);
+  background-size: calc(var(--spacing) * 4) calc(var(--spacing) * 4);
 }

@@ -1,4 +1,5 @@
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { recordAgentKey } from "@/shared/types/agent";
 import { Button } from "@/components/ui/button";
 import { DataTable, useDataTable } from "@/components/ui/data-table";
@@ -86,7 +87,10 @@ export function McpCallsTable({
                 data-mcp-call={call.id}
                 onClick={(event) => openCall(call.id, event.currentTarget)}
               >
-                <span className="truncate">{tool}</span>
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <EntityMark kind="mcp" name={tool} size={13} />
+                  <span className="truncate">{tool}</span>
+                </span>
               </Button>
               <p className="text-label text-fg-muted">
                 {record.association === "current_configuration"

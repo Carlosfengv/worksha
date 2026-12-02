@@ -126,18 +126,18 @@ test("MCP directory opens details at the top and returns to the triggering servi
   await expect(trigger).toBeFocused();
 });
 
-test("Agent and model lists share the MCP title and action placement at minimum width", async ({
+test("list titles and primary actions align at minimum width", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 720, height: 560 });
   const bounds = [];
   for (const { route, title, action } of [
     { route: "mcp", title: "MCP 工具目录", action: "重新读取 MCP 配置" },
-    { route: "providers", title: "模型与额度", action: "添加供应商" },
+    { route: "providers", title: "可用模型", action: "添加供应商" },
     {
       route: "model-services",
-      title: "模型服务与路由",
-      action: "+ 创建模型服务",
+      title: "模型服务与网关",
+      action: "新建模型服务",
     },
     { route: "agents", title: "本机 Agents", action: "重新读取配置" },
   ]) {
@@ -145,21 +145,28 @@ test("Agent and model lists share the MCP title and action placement at minimum 
     const heading = page.getByRole("heading", {
       name: title,
       exact: true,
-      level: 2,
+      level: route === "model-services" ? 1 : 2,
     });
     const button = page.getByRole("button", { name: action, exact: true });
     await expect(heading).toBeInViewport();
     await expect(button).toBeInViewport();
     const titleBox = await heading.boundingBox();
     const actionBox = await button.boundingBox();
+    expect(titleBox).not.toBeNull();
+    expect(actionBox).not.toBeNull();
+    expect(actionBox!.x).toBeGreaterThan(titleBox!.x);
+    expect(Math.abs(actionBox!.y - titleBox!.y)).toBeLessThan(12);
+    if (route === "model-services") {
+      const tabs = page.getByRole("tablist", { name: "模型服务工作区" });
+      await expect(tabs).toBeInViewport();
+      const tabBox = await tabs.boundingBox();
+      expect(tabBox!.y).toBeGreaterThan(actionBox!.y + actionBox!.height);
+      continue;
+    }
     const bodyBox = await heading
       .locator("xpath=ancestor::*[@data-slot='page-body'][1]")
       .boundingBox();
-    expect(titleBox).not.toBeNull();
-    expect(actionBox).not.toBeNull();
     expect(bodyBox).not.toBeNull();
-    expect(actionBox!.x).toBeGreaterThan(titleBox!.x);
-    expect(Math.abs(actionBox!.y - titleBox!.y)).toBeLessThan(12);
     bounds.push({ x: titleBox!.x - bodyBox!.x, y: titleBox!.y - bodyBox!.y });
   }
   for (const position of bounds.slice(1)) expect(position).toEqual(bounds[0]);

@@ -29,6 +29,8 @@ pub(crate) use operations::{commit_operation, operation};
 pub struct Config {
     pub listen: SocketAddr,
     pub concurrency: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub member_gateway: bool,
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
@@ -38,6 +40,9 @@ impl Config {
         };
         if !private || self.listen.port() == 0 || !(1..=64).contains(&self.concurrency) {
             return Err("请指定本机回环或局域网私有地址、固定端口及 1–64 的局域网并发数".into());
+        }
+        if self.member_gateway && !self.listen.ip().is_loopback() {
+            return Err("此版本成员网关要求本机回环监听".into());
         }
         Ok(())
     }
@@ -71,10 +76,24 @@ pub struct LanGateway {
 pub struct Admission {
     pub client: GatewayClient,
     // The response stream, including cancellation and backpressure, owns both slots.
-    _permits: Arc<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+    _permits: Arc<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>)>,
 }
 
 impl LanGateway {
+    pub(crate) fn member_enabled(&self) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|config| config.member_gateway && config.listen.ip().is_loopback())
+    }
+
+    pub(crate) fn member_admit(&self, client: GatewayClient) -> Option<Admission> {
+        let permit = self.capacity.clone().try_acquire_owned().ok()?;
+        Some(Admission {
+            client,
+            _permits: Arc::new((permit, None)),
+        })
+    }
+
     pub fn open(data: &FilePath) -> Result<Self, String> {
         let directory = data.join("gateway-lan");
         files::private_dir(&directory).map_err(|e| e.message)?;
@@ -178,6 +197,7 @@ pub async fn status(State(state): State<AppState>) -> ApiResult {
             "listen": lan.config.as_ref().map(|c| c.listen.to_string()),
             "concurrency": lan.config.as_ref().map(|c| c.concurrency),
             "active": lan.config.as_ref().map(|c| c.concurrency - lan.capacity.available_permits()),
+            "memberGateway": lan.member_enabled(),
             "writeProtocol": {"version":1,"storeId":store_id,"maxClients":128,"secretReplay":false},
             "clients": clients,
             "clientUsage": client_usage,
@@ -318,6 +338,12 @@ pub async fn capture(
                 .and_then(|v| v.to_str().ok())
         })
         .unwrap_or("");
+    if lan.member_enabled()
+        && auth.starts_with(crate::iam::member_gateway::MODEL_KEY_PREFIX)
+        && request.uri().path() == "/v1/messages"
+    {
+        return crate::iam::member_gateway::messages(state, peer, request).await;
+    }
     if auth.len() != 67 || !auth.starts_with("la_") {
         return reject(StatusCode::UNAUTHORIZED, "客户端密钥无效或已撤销");
     }
@@ -443,7 +469,7 @@ pub async fn capture(
     };
     request.extensions_mut().insert(Admission {
         client: identity,
-        _permits: Arc::new((total, own)),
+        _permits: Arc::new((total, Some(own))),
     });
     forward(
         state,
@@ -531,7 +557,8 @@ mod tests {
             assert!(
                 Config {
                     listen: address.parse().unwrap(),
-                    concurrency: 16
+                    concurrency: 16,
+                    member_gateway: false,
                 }
                 .validate()
                 .is_ok()
@@ -547,7 +574,8 @@ mod tests {
             assert!(
                 Config {
                     listen: address.parse().unwrap(),
-                    concurrency: 16
+                    concurrency: 16,
+                    member_gateway: false,
                 }
                 .validate()
                 .is_err()
@@ -557,7 +585,8 @@ mod tests {
             assert!(
                 Config {
                     listen: "127.0.0.1:43210".parse().unwrap(),
-                    concurrency
+                    concurrency,
+                    member_gateway: false,
                 }
                 .validate()
                 .is_err()

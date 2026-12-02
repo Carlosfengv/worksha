@@ -164,11 +164,16 @@ pub(super) fn service_models(
     }
     let entries = catalog.catalog();
     if agent == "opencode" {
-        let group = format!("local_agent_{}", &files::hash(provider.id.as_bytes())[..16]);
+        let group = super::super::desktop_clients::opencode_group(&provider.id);
         return opencode_config::update(bytes, |d| {
             d["provider"][&group]["name"] =
                 json!(format!("Local Agent · {}", catalog.installed.name));
-            d["provider"][&group]["models"]=Value::Object(entries.iter().map(|(id,name,c)|(id.clone(),json!({"name":name,"limit":{"context":c.context_window,"output":c.max_output_tokens},"tool_call":c.tools,"reasoning":false,"attachment":false,"modalities":{"input":["text"],"output":["text"]},"options":{"thinking":{"type":"disabled"}}}))).collect());
+            d["provider"][&group]["models"] = Value::Object(
+                entries
+                    .iter()
+                    .map(|(id, name, caps)| (id.clone(), opencode_model(name, caps)))
+                    .collect(),
+            );
             Ok(())
         });
     }
@@ -216,6 +221,63 @@ pub(super) fn service_models(
     bytes.zeroize();
     *bytes = serde_json::to_vec_pretty(&d)
         .map_err(|_| ConfigError::new("invalid_config", "模型服务目录无法生成"))?;
+    bytes.push(b'\n');
+    Ok(())
+}
+
+fn opencode_model(name: &str, caps: &crate::model_services::Capabilities) -> Value {
+    json!({
+        "name": name,
+        "limit": {"context": caps.context_window, "output": caps.max_output_tokens},
+        "tool_call": caps.tools,
+        "reasoning": false,
+        "attachment": false,
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "options": {"thinking": {"type": "disabled"}}
+    })
+}
+
+pub(in crate::providers) fn iam_client_model(
+    agent: &str,
+    bytes: &mut Vec<u8>,
+    provider: &Provider,
+    capabilities: &crate::model_services::Capabilities,
+) -> Result<(), ConfigError> {
+    capabilities.validate()?;
+    if agent == "opencode" {
+        let group = super::super::desktop_clients::opencode_group(&provider.id);
+        return opencode_config::update(bytes, |config| {
+            config["provider"][&group]["models"][&provider.model] =
+                opencode_model(&provider.name, capabilities);
+            Ok(())
+        });
+    }
+    let mut settings: Value = serde_json::from_slice(bytes)
+        .map_err(|_| ConfigError::new("invalid_config", "Claude Code 配置无法解析"))?;
+    if settings.get("availableModels").is_some_and(|allow| {
+        !allow.as_array().is_some_and(|values| {
+            values
+                .iter()
+                .any(|value| value.as_str() == Some(provider.model.as_str()))
+        })
+    }) {
+        return fail("unsupported", "已有模型白名单未允许此远端服务");
+    }
+    settings["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] =
+        json!(capabilities.context_window.to_string());
+    settings["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] =
+        json!(capabilities.max_output_tokens.to_string());
+    settings["env"]["ANTHROPIC_DEFAULT_MODEL"] = json!(provider.model);
+    settings["alwaysThinkingEnabled"] = json!(false);
+    settings["modelPicker"] = json!({
+        "replaceBuiltInOptions": true,
+        "options": [{"model": provider.model, "label": provider.name}]
+    });
+    let updated = serde_json::to_vec_pretty(&settings)
+        .map_err(|_| ConfigError::new("invalid_config", "成员服务配置无法生成"))?;
+    use zeroize::Zeroize;
+    bytes.zeroize();
+    *bytes = updated;
     bytes.push(b'\n');
     Ok(())
 }
@@ -505,7 +567,14 @@ pub fn render(
         if d.get("env").is_none() {
             d["env"] = json!({});
         }
-        let own_service_picker = d["env"]["ANTHROPIC_DEFAULT_MODEL"] == crate::routing::ALIAS
+        let default_model = d["env"]["ANTHROPIC_DEFAULT_MODEL"].as_str();
+        let iam_model = default_model.filter(|model| {
+            model
+                .strip_prefix(crate::iam::member_gateway::MODEL_PREFIX)
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        });
+        let own_service_picker = (default_model == Some(crate::routing::ALIAS)
+            || iam_model.is_some())
             && d["env"]["ANTHROPIC_BASE_URL"]
                 .as_str()
                 .and_then(|url| url::Url::parse(url).ok())
@@ -518,11 +587,14 @@ pub fn render(
                 .is_some_and(|entries| {
                     !entries.is_empty()
                         && entries.iter().all(|entry| {
-                            entry["model"].as_str().is_some_and(|id| {
-                                id == crate::routing::ALIAS
-                                    || id
-                                        .strip_prefix("local-agent-model-")
-                                        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+                            entry["model"].as_str().is_some_and(|id| match iam_model {
+                                Some(model) => id == model,
+                                None => {
+                                    id == crate::routing::ALIAS
+                                        || id
+                                            .strip_prefix("local-agent-model-")
+                                            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+                                }
                             })
                         })
                 });

@@ -24,6 +24,7 @@ pub(crate) struct Native {
     stream: Option<(Decoder, Encoder)>,
     json: Vec<u8>,
     response_id: Option<String>,
+    response_model: Option<String>,
     end_status: &'static str,
 }
 impl Native {
@@ -47,11 +48,16 @@ impl Native {
             stream: None,
             json: Vec::new(),
             response_id: None,
+            response_model: None,
             end_status: "success",
         }
     }
     pub(crate) fn hide_intrinsic_reasoning(mut self, hide: bool) -> Self {
         self.hide_intrinsic_reasoning = hide;
+        self
+    }
+    pub(crate) fn response_model(mut self, model: Option<String>) -> Self {
+        self.response_model = model;
         self
     }
     // Called only after the host has accepted status, encoding and content type.
@@ -69,7 +75,12 @@ impl Native {
             .with_provider(&self.provider)
             .hide_intrinsic_reasoning(self.hide_intrinsic_reasoning);
         let mut encoder = client
-            .encoder(&self.provider.model, std::mem::take(&mut self.tools))
+            .encoder(
+                self.response_model
+                    .as_deref()
+                    .unwrap_or(&self.provider.model),
+                std::mem::take(&mut self.tools),
+            )
             .with_provider(&self.provider)
             .with_tool_calls(self.tool_calls_allowed);
         self.response_id = Some(encoder.response_id().into());
@@ -187,7 +198,13 @@ impl ProtocolAdapter for Native {
                 return Err("上游返回了此文本入口未发布的工具调用");
             }
             let value = answer
-                .render(&self.source, &id, &self.provider.model)
+                .render(
+                    &self.source,
+                    &id,
+                    self.response_model
+                        .as_deref()
+                        .unwrap_or(&self.provider.model),
+                )
                 .and_then(|v| self.tools.restore(&self.source, v))?;
             self.end_status =
                 if value["status"] == "incomplete" || value["stop_reason"] == "max_tokens" {

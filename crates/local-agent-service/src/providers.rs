@@ -14,9 +14,9 @@ pub(crate) mod upstream_accounts;
 use self::{installation::Compatibility, process::output};
 use crate::{ApiResult, AppState, json_value};
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
 use local_agent_core::{
     Provider,
@@ -684,11 +684,21 @@ pub async fn restore(State(state): State<AppState>, Path(id): Path<String>) -> A
     .await
     .map_err(|e| error(crate::blocking::config_error(e)))?
 }
-pub async fn apply(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    switch(state, id, true).await
+pub async fn apply(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    actor: Option<Extension<crate::iam::Actor>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    switch(state, id, true, actor, headers).await
 }
-pub async fn check_switch(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    switch(state, id, false).await
+pub async fn check_switch(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    actor: Option<Extension<crate::iam::Actor>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    switch(state, id, false, actor, headers).await
 }
 pub async fn defer_switch(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     activation(state, id, "deferred").await
@@ -710,22 +720,50 @@ async fn activation(state: AppState, id: String, intent: &'static str) -> ApiRes
     .await
     .map_err(|e| error(crate::blocking::config_error(e)))?
 }
-async fn switch(state: AppState, id: String, commit: bool) -> ApiResult {
-    crate::blocking::run(move || {
-        let t = {
-            let m = state.providers.lock().map_err(|_| error(unavailable()))?;
+async fn switch(
+    state: AppState,
+    id: String,
+    commit: bool,
+    actor: Option<Extension<crate::iam::Actor>>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let t = {
+        let manager = state.providers.clone();
+        let id = id.clone();
+        crate::blocking::run(move || {
+            let m = manager.lock().map_err(|_| error(unavailable()))?;
             m.status()
                 .map_err(error)?
                 .transactions
                 .into_iter()
                 .find(|t| t.id == id)
-                .ok_or_else(|| error(ConfigError::new("not_found", "找不到配置事务")))?
+                .ok_or_else(|| error(ConfigError::new("not_found", "找不到配置事务")))
+        })
+        .await
+        .map_err(|e| error(crate::blocking::config_error(e)))??
+    };
+    let remote = t
+        .routing
+        .as_ref()
+        .is_some_and(|route| state.gateway.iam_client_route(&route.id));
+    let approval = if remote && t.state == "pending" && t.restore_of.is_none() {
+        let source = t.provider.as_ref().ok_or_else(|| error(unavailable()))?;
+        Some(crate::iam::client::binding::verify_apply(&state, actor, &headers, source).await?)
+    } else {
+        None
+    };
+    crate::blocking::run(move || {
+        let current = if remote {
+            approval
+                .as_ref()
+                .map(|(provider, _, _)| provider.clone())
+                .or_else(|| t.provider.clone())
+        } else {
+            t.provider
+                .as_ref()
+                .map(|p| provider(&state, &p.id))
+                .transpose()?
         };
-        let current = t
-            .provider
-            .as_ref()
-            .map(|p| provider(&state, &p.id))
-            .transpose()?;
         if commit && t.state == "applied" {
             return json_value(t);
         }
@@ -754,7 +792,24 @@ async fn switch(state: AppState, id: String, commit: bool) -> ApiResult {
                 }
                 None => false,
             };
-            if !service_verified {
+            if remote {
+                ensure_write_enabled(&state).map_err(error)?;
+                let identity = t
+                    .local_token_operation
+                    .as_ref()
+                    .ok_or_else(|| error(unavailable()))?;
+                let recorded = store
+                    .local_token_record(identity)
+                    .map_err(error)?
+                    .ok_or_else(|| error(unavailable()))?;
+                let caps = approval.as_ref().map(|(_, capabilities, _)| capabilities);
+                if recorded.request.iam_client_capabilities.as_ref() != caps {
+                    return Err(error(ConfigError::new(
+                        "conflict",
+                        "远端服务能力已变化，请重新生成配置预览",
+                    )));
+                }
+            } else if !service_verified {
                 if t.routing
                     .as_ref()
                     .is_some_and(|route| !route.models.is_empty())
@@ -781,6 +836,9 @@ async fn switch(state: AppState, id: String, commit: bool) -> ApiResult {
             m.apply_checked(
                 &id,
                 || {
+                    if remote {
+                        return Ok(current.clone());
+                    }
                     t.provider
                         .as_ref()
                         .map(|old| {
@@ -1132,6 +1190,10 @@ pub(crate) fn routes() -> crate::routes::Routes {
         axum::routing::put(providers::save_provider),
     )
     .route("/api/provider-status", get(providers::status))
+    .route(
+        "/api/provider-model-latency",
+        axum::routing::post(crate::observation::model_latency::provider),
+    )
     .route(
         "/api/provider-upstream-accounts/{id}",
         axum::routing::post(providers::upstream_accounts::action),

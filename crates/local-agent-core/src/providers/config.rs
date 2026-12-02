@@ -1,5 +1,6 @@
 //! Trusted native format contributions. The host owns all mutation and recovery.
 mod formats;
+pub(super) use formats::iam_client_model;
 mod planner;
 use super::{ConfigError, fail};
 use crate::{

@@ -1,11 +1,15 @@
+import { useState } from "react";
 import type { Snapshot } from "@/app/types";
-import { PageHeader } from "@/components/ui/page-layout";
+import { Button } from "@/components/ui/button";
+import { PageAside, PageHeader } from "@/components/ui/page-layout";
+import { useIcon } from "@/lib/icon-context";
 import { AgentList } from "@/features/agents/components/agent-list";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { bundledDshAgent } from "./bundled-source";
 import { AgentDetail } from "./components/agent-detail";
 import { SourceAgentDetail } from "./components/source-agent-detail";
-import { LocalConnections } from "./components/local-connections";
+import { LocalConnectionsPanel } from "./components/local-connections";
+import { AgentProfileOverview } from "./components/agent-profile-overview";
 
 export function AgentsPage({
   data,
@@ -18,6 +22,11 @@ export function AgentsPage({
   selectedTab?: string;
   refresh: () => Promise<void>;
 }) {
+  const [inspectedId, setInspectedId] = useState<string | null | undefined>();
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
+  const Close = useIcon("x");
+  const Plus = useIcon("plus");
+
   if (!data)
     return (
       <div className="min-w-0 space-y-4">
@@ -70,10 +79,74 @@ export function AgentsPage({
         data={data}
       />
     );
+
+  const inspected =
+    inspectedId === undefined
+      ? agents.find((agent) => !agent.sourceId && agent.found)
+      : agents.find((agent) => agent.id === inspectedId);
+
   return (
-    <div className="space-y-4">
-      <AgentList data={data} agents={agents} refresh={refresh} />
-      <LocalConnections />
+    <div className="min-w-0 space-y-3">
+      <AgentList
+        data={data}
+        agents={agents}
+        refresh={refresh}
+        onInspectAgent={(agent) => setInspectedId(agent.id)}
+        activeId={inspected?.id}
+        headerExtraActions={
+          <Button
+            variant={connectionsOpen ? "secondary" : "tertiary"}
+            size="sm"
+            leadingIcon={connectionsOpen ? undefined : Plus}
+            aria-expanded={connectionsOpen}
+            onClick={() => setConnectionsOpen((open) => !open)}
+          >
+            {connectionsOpen ? "收起本机连接与预算" : "添加本机通用连接"}
+          </Button>
+        }
+        beforeColumns={
+          connectionsOpen ? (
+            <LocalConnectionsPanel onClose={() => setConnectionsOpen(false)} />
+          ) : null
+        }
+        inspector={
+          inspected && (
+            <PageAside
+              aria-label="Agent 详情检视器"
+              className="@container space-y-3 rounded-xl border border-border bg-surface-floating p-3.5 shadow-xs"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
+                <span className="text-label font-medium text-fg-muted">
+                  客户端档案与观测详情
+                </span>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  aria-label="收起面板"
+                  onClick={() => setInspectedId(null)}
+                >
+                  <Close aria-hidden="true" />
+                </Button>
+              </div>
+              {inspected.readonly || inspected.sourceId ? (
+                <SourceAgentDetail
+                  key={inspected.id}
+                  agent={inspected}
+                  providers={data.providers}
+                  refresh={refresh}
+                />
+              ) : (
+                <AgentProfileOverview
+                  key={`${inspected.id}:${JSON.stringify(data.hiddenProjects ?? [])}`}
+                  agent={inspected}
+                  data={data}
+                />
+              )}
+            </PageAside>
+          )
+        }
+      />
     </div>
   );
 }

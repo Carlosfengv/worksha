@@ -1,3 +1,4 @@
+import { ModelLatencyButton } from "./model-latency";
 import {
   Dialog,
   DialogContent,
@@ -433,6 +434,16 @@ export function ProviderDetail({
           >
             配置连接
           </Button>
+          {provider.configured && available.has(provider.model) && (
+            <ModelLatencyButton
+              name={provider.name}
+              scope={{
+                kind: "provider",
+                id: provider.id,
+                model: provider.model,
+              }}
+            />
+          )}
           <Button
             variant="neutral"
             disabled={
@@ -442,7 +453,7 @@ export function ProviderDetail({
             }
             onClick={() => onVerify(provider)}
           >
-            验证默认模型
+            验证连接
           </Button>
         </PageActions>
       </PageHeader>

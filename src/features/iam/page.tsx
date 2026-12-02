@@ -24,7 +24,13 @@ import { useSharedQuery, useSharedRead } from "@/shared/hooks/use-shared-read";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
 import { AccountDialog, PasswordDialog } from "./account-dialog";
-import { accountsResource, grantsResource, iamResources } from "./queries";
+import { MemberQuotaEditor } from "./member-quota";
+import {
+  accountsResource,
+  grantsResource,
+  iamResources,
+  memberQuotasResource,
+} from "./queries";
 import { iamApi } from "./api";
 import { useIamAction } from "./actions";
 import { useIam } from "./context";
@@ -53,6 +59,11 @@ const empty: Account[] = [];
 function ResourceGrants({ account }: { account: Account }) {
   const id = useId();
   const grants = useSharedQuery(grantsResource, account.id);
+  const quotas = useSharedQuery(
+    memberQuotasResource,
+    account.id,
+    account.role === "member",
+  );
   const resources = useSharedRead(iamResources);
   const [selected, setSelected] = useState<Resource | null>(null);
   const task = useIamAction();
@@ -64,7 +75,7 @@ function ResourceGrants({ account }: { account: Account }) {
     void task.run(async () => {
       await iamApi.grant(account.id, serviceId, allow);
       if (allow) setSelected(null);
-      await grants.reload();
+      await Promise.all([grants.invalidate(), quotas.invalidate()]);
     });
   return (
     <section className="space-y-3" aria-labelledby={id}>
@@ -72,12 +83,12 @@ function ResourceGrants({ account }: { account: Account }) {
         已关联资源
       </h3>
       <p className="text-label text-fg-muted">
-        分配的模型服务可供成员查看摘要。
+        成员可查看已分配的模型服务。保存日额度后可通过成员网关调用。
       </p>
-      {(grants.error || resources.error || task.error) && (
+      {(grants.error || resources.error || quotas.error || task.error) && (
         <Alert status="danger">
           <AlertDescription>
-            {task.error ?? grants.error ?? resources.error}
+            {task.error ?? grants.error ?? resources.error ?? quotas.error}
           </AlertDescription>
         </Alert>
       )}
@@ -87,29 +98,37 @@ function ResourceGrants({ account }: { account: Account }) {
         !grants.error &&
         (current.length ? (
           <ul className="divide-y divide-border">
-            {current.map((serviceId) => (
-              <li
-                key={serviceId}
-                className="flex items-center justify-between gap-2 py-2 text-body"
-              >
-                <span className="min-w-0 break-words">
-                  {all.find((item) => item.id === serviceId)?.name ??
-                    "模型服务"}
-                </span>
-                <Button
-                  variant="tertiary"
-                  size="sm"
-                  disabled={task.busy}
-                  onClick={() => change(serviceId, false)}
-                >
-                  撤回
-                  <span className="sr-only">
-                    {" "}
-                    {all.find((item) => item.id === serviceId)?.name}
-                  </span>
-                </Button>
-              </li>
-            ))}
+            {current.map((serviceId) => {
+              const name =
+                all.find((item) => item.id === serviceId)?.name ?? "模型服务";
+              const quota = quotas.data?.quotas.find(
+                (entry) => entry.serviceId === serviceId,
+              );
+              return (
+                <li key={serviceId} className="space-y-2 py-2 text-body">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 wrap-anywhere">{name}</span>
+                    <Button
+                      variant="tertiary"
+                      size="sm"
+                      disabled={task.busy}
+                      onClick={() => change(serviceId, false)}
+                    >
+                      撤回<span className="sr-only"> {name}</span>
+                    </Button>
+                  </div>
+                  {!quotas.error && quota && quotas.data && (
+                    <MemberQuotaEditor
+                      key={`${quotas.data.storeId}:${quota.revision}`}
+                      accountId={account.id}
+                      quota={quota}
+                      storeId={quotas.data.storeId}
+                      onSaved={quotas.invalidate}
+                    />
+                  )}
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <p className="text-label text-fg-muted">暂无已关联资源。</p>

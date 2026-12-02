@@ -78,9 +78,33 @@ export function requestParams(
   return params.toString();
 }
 
-export function requestsViewHref(search: string, trends: boolean) {
+export function requestsViewHref(
+  search: string,
+  view: "records" | "trends" | "calls",
+) {
   const params = new URLSearchParams(search);
-  if (trends) params.set("tab", "trends");
-  else params.delete("tab");
+  if (view === "records") params.delete("tab");
+  else params.set("tab", view);
   return `#/requests${params.size ? `?${params}` : ""}`;
+}
+
+export function requestDetailReturnHref(search: string) {
+  return search ? `#/requests?${search}` : requestsViewHref("", "calls");
+}
+
+export function sessionInvocationHref(id: string, title?: string) {
+  const params = new URLSearchParams({ session: id });
+  if (title) params.set("sessionTitle", title.slice(0, 300));
+  return requestsViewHref(params.toString(), "calls");
+}
+
+export function invocationLogReturnPath(value?: string) {
+  if (
+    !value?.startsWith("/requests?") ||
+    value.length > 16384 ||
+    value.includes("#")
+  )
+    return null;
+  const params = new URLSearchParams(value.slice("/requests?".length));
+  return params.get("tab") === "calls" ? `/requests?${params}` : null;
 }

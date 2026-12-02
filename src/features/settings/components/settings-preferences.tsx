@@ -313,10 +313,10 @@ export function SettingsPreferences({
           </AlertDescription>
         </Alert>
       )}
-      <FieldGroup>
+      <FieldGroup className="max-w-lg">
         <Field>
           <Switch
-            label="额外保存消息与工具内容"
+            label="记录网关请求与响应内容摘要 (captureContent)"
             checked={shown.captureContent}
             disabled={
               busy || uncertain || !supported || changedStore || pendingForStore
@@ -324,12 +324,21 @@ export function SettingsPreferences({
             onCheckedChange={(captureContent) => change({ captureContent })}
           />
           <FieldDescription>
-            此偏好尚未接入额外内容归档；授权后的原生会话仍按需读取。
+            内容归档待接入。已采集的
+            Token、耗时、状态码与路由归属仍按元数据记录。
           </FieldDescription>
         </Field>
         <Field>
-          <FieldLabel>记录保留期</FieldLabel>
+          <FieldLabel>单轮连续报错熔断护栏 (Loop Guard)</FieldLabel>
+          <FieldDescription>
+            当前策略连续 3 步失败预警、连续 5
+            步失败暂停。此阈值由运行时策略管理。
+          </FieldDescription>
+        </Field>
+        <Field>
+          <FieldLabel>观测历史留存周期 (retentionDays)</FieldLabel>
           <Select
+            size="sm"
             value={String(shown.retentionDays)}
             disabled={
               busy || uncertain || !supported || changedStore || pendingForStore
@@ -341,11 +350,17 @@ export function SettingsPreferences({
                 });
             }}
           >
-            <SelectTrigger aria-label="记录保留期" />
+            <SelectTrigger
+              aria-label="观测历史留存周期 (retentionDays)"
+              contentSized
+            />
             <SelectContent>
               <SelectItem value="7">7 天</SelectItem>
               <SelectItem value="30">30 天</SelectItem>
               <SelectItem value="90">90 天</SelectItem>
+              <SelectItem value="180" disabled>
+                180 天 · 待接入
+              </SelectItem>
             </SelectContent>
           </Select>
           <FieldDescription>自动到期处理尚未启用。</FieldDescription>
@@ -353,7 +368,7 @@ export function SettingsPreferences({
       </FieldGroup>
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          variant="neutral"
+          size="sm"
           disabled={
             !dirty || conflict || !supported || uncertain || recoveryBlocked
           }
@@ -364,6 +379,7 @@ export function SettingsPreferences({
         </Button>
         <Button
           variant="tertiary"
+          size="sm"
           disabled={!dirty || busy || uncertain}
           onClick={() => {
             setDraft(null);

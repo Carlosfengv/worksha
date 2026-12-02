@@ -92,6 +92,8 @@ fn model_call(
         id: id.into(),
         session_id: session.id.clone(),
         session_title: session.title.clone(),
+        project_id: None,
+        project_name: None,
         agent_id: session.agent_id.clone(),
         turn_id: "turn".into(),
         kind: "model".into(),

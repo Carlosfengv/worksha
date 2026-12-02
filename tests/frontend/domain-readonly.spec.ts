@@ -55,7 +55,7 @@ test("unified metadata does not read body until the user selects a session", asy
       c.startsWith("body:"),
     ),
   ).toEqual([]);
-  await expect(page.getByRole("tab", { name: "按项目分组" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "按时间排序" })).toHaveAttribute(
     "aria-selected",
     "true",
   );

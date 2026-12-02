@@ -1,6 +1,14 @@
 import { useRef, useState } from "react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DetailList,
+  DetailListItem,
+  DetailListLabel,
+  DetailListValue,
+} from "@/components/ui/detail-list";
 import {
   Dialog,
   DialogContent,
@@ -9,24 +17,32 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+  InfoItemTrailing,
+} from "@/components/ui/info-item";
+import { useIcon } from "@/lib/icon-context";
 import { routingPolicyApi } from "@/features/model-services/api";
+import { backendReadEpoch } from "@/shared/lib/backend-recovery";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { fullPluginsApi, pluginsApi, pluginUploadsApi } from "./api";
 import { PermissionSummary } from "./controls";
 import type { PluginUploadReview } from "./types";
-import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 
 export type UploadedPluginIdentity = {
   kind: "plugin" | "source" | "policy";
   digest: string;
 };
+
 export function PluginAdmissionRules() {
   return (
-    <details className="rounded-xl border border-border p-4 text-label">
-      <summary className="cursor-pointer font-medium">
-        插件标准与准入规则
-      </summary>
-      <ul className="mt-3 list-disc space-y-2 pl-5 text-fg-muted">
+    <div className="space-y-2 text-label">
+      <p className="font-medium text-fg-default">插件标准与准入规则</p>
+      <ul className="list-disc space-y-1.5 pl-5 text-fg-muted">
         <li>
           使用 .laplug
           插件包，声明唯一标识、发布者、版本、兼容的宿主接口、能力、依赖和所需权限。
@@ -42,9 +58,10 @@ export function PluginAdmissionRules() {
         </li>
         <li>“系统自带”和“用户上传”由应用记录，插件不能自行声明为系统功能。</li>
       </ul>
-    </details>
+    </div>
   );
 }
+
 export function PluginUpload({
   storeId,
   onUploaded,
@@ -62,6 +79,7 @@ export function PluginUpload({
   showDshBridge?: boolean;
   hideFileUpload?: boolean;
 }) {
+  const Upload = useIcon("upload");
   const [review, setReview] = useState<PluginUploadReview | null>(null);
   const [bundledReview, setBundledReview] = useState(false);
   const [approve, setApprove] = useState(false);
@@ -183,6 +201,8 @@ export function PluginUpload({
     <>
       {!hideFileUpload && (
         <Button
+          size="sm"
+          leadingIcon={Upload}
           loading={busy}
           disabled={disabled}
           onClick={() => void inspect(false)}
@@ -193,6 +213,7 @@ export function PluginUpload({
       {offerBundledDsh && (
         <Button
           variant="tertiary"
+          size="sm"
           disabled={busy || disabled}
           onClick={() => void inspect(true)}
         >
@@ -202,6 +223,7 @@ export function PluginUpload({
       {showDshBridge && (
         <Button
           variant="tertiary"
+          size="sm"
           disabled={busy || disabled}
           onClick={() => void openDshBridges()}
         >
@@ -209,7 +231,7 @@ export function PluginUpload({
         </Button>
       )}
       {error && (
-        <Alert>
+        <Alert status="warning">
           <AlertTitle>插件操作未完成</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
@@ -230,29 +252,72 @@ export function PluginUpload({
           </DialogHeader>
           {review && (
             <div className="min-h-0 space-y-4 overflow-y-auto">
-              <p className="font-medium">
-                {review.review.manifest.displayName} ·{" "}
-                {review.review.manifest.version}
-              </p>
+              <div className="rounded-lg border border-border-subtle bg-surface-base p-3">
+                <InfoItem className="px-0 py-0">
+                  <InfoItemLeading className="size-9 rounded-lg border border-border-subtle bg-surface-raised">
+                    <EntityMark
+                      kind="skill"
+                      name={review.review.manifest.displayName}
+                      size={18}
+                    />
+                  </InfoItemLeading>
+                  <InfoItemContent>
+                    <InfoItemTitle>
+                      {review.review.manifest.displayName} ·{" "}
+                      {review.review.manifest.version}
+                    </InfoItemTitle>
+                    <InfoItemDescription>
+                      来源：{bundledReview ? "随应用提供" : "用户上传"}
+                    </InfoItemDescription>
+                  </InfoItemContent>
+                  <InfoItemTrailing>
+                    <Badge size="sm">
+                      {review.kind === "policy"
+                        ? "路由策略"
+                        : review.kind === "source"
+                          ? "会话来源"
+                          : "扩展插件"}
+                    </Badge>
+                  </InfoItemTrailing>
+                </InfoItem>
+              </div>
+
               {reviewEpoch.current !== backendReadEpoch() && (
-                <p role="alert" className="text-label text-warning-fg">
-                  后台连接或功能状态已变化，请关闭弹层并重新上传核对。
-                </p>
+                <Alert status="warning" role="alert">
+                  <AlertDescription>
+                    后台连接或功能状态已变化，请关闭弹层并重新上传核对。
+                  </AlertDescription>
+                </Alert>
               )}
               {review.kind === "policy" && !storeId && (
-                <p role="alert" className="text-label text-warning-fg">
-                  后台插件配置尚未就绪，请重新读取插件目录后再安装。
-                </p>
+                <Alert status="warning" role="alert">
+                  <AlertDescription>
+                    后台插件配置尚未就绪，请重新读取插件目录后再安装。
+                  </AlertDescription>
+                </Alert>
               )}
-              <p className="break-all text-label text-fg-muted">
-                来源：{bundledReview ? "随应用提供" : "用户上传"}
-                <br />
-                发布者：{review.review.manifest.publisher}
-                <br />
-                公钥：{review.review.signingKey ?? "未签名开发包"}
-                <br />
-                包摘要：{review.review.digest}
-              </p>
+
+              <DetailList>
+                <DetailListItem>
+                  <DetailListLabel>发布者</DetailListLabel>
+                  <DetailListValue>
+                    {review.review.manifest.publisher}
+                  </DetailListValue>
+                </DetailListItem>
+                <DetailListItem>
+                  <DetailListLabel>签名公钥</DetailListLabel>
+                  <DetailListValue className="break-all font-mono text-label">
+                    {review.review.signingKey ?? "未签名开发包"}
+                  </DetailListValue>
+                </DetailListItem>
+                <DetailListItem>
+                  <DetailListLabel>包摘要</DetailListLabel>
+                  <DetailListValue className="break-all font-mono text-label">
+                    {review.review.digest}
+                  </DetailListValue>
+                </DetailListItem>
+              </DetailList>
+
               {review.kind === "policy" ? (
                 <p className="text-label text-fg-muted">
                   对模型服务提供的有限候选进行排序，不获得文件、网络或凭据访问；启用后仍需在模型服务中明确绑定。
@@ -260,13 +325,14 @@ export function PluginUpload({
               ) : (
                 <PermissionSummary manifest={review.review.manifest} />
               )}
+
               {review.review.signingKey && !review.review.trustedPublisher && (
-                <label className="flex items-start gap-2 text-label">
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border-subtle bg-surface-base px-3.5 py-2.5 text-body font-medium text-fg-default">
                   <Checkbox
                     checked={approve}
                     onCheckedChange={(value) => setApprove(value === true)}
                   />
-                  我已核对并信任此发布者公钥
+                  <span>我已核对并信任此发布者公钥</span>
                 </label>
               )}
               {review.review.trustedPublisher && (

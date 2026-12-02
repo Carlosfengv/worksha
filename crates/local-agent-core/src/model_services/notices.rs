@@ -130,13 +130,17 @@ impl Store {
             .connection
             .unchecked_transaction()
             .map_err(super::error)?;
-        let seq: i64 = tx
+        let (seq, agent): (i64, String) = tx
             .query_row(
-                "SELECT seq FROM gateway_route_leases WHERE binding=?1 AND session=?2 AND turn=?3",
+                "SELECT l.seq,b.agent FROM gateway_route_leases l JOIN gateway_bindings b ON b.id=l.binding
+                 WHERE l.binding=?1 AND l.session=?2 AND l.turn=?3",
                 params![binding, session, turn.digest],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(super::error)?;
+        if agent == crate::iam::member_gateway::AGENT {
+            return Ok(None);
+        }
         let old: Option<(i64, String)> = tx
             .query_row(
                 "SELECT seq,target FROM service_route_notices WHERE binding=?1 AND session=?2",

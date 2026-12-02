@@ -77,6 +77,25 @@ export const kindNames: Record<CallKind, string> = {
 export function number(value: number | null | undefined) {
   return value == null ? "未知" : value.toLocaleString("zh-CN");
 }
+export function sessionActivityLabel(session: NativeSession) {
+  if (session.activityStatus === "running") return "进行中";
+  if (session.activityStatus === "ended") return "已结束";
+  return "状态未知";
+}
+export function sessionRouteLabel(session: NativeSession) {
+  return session.gatewayObserved || session.status === "observed"
+    ? "网关观测"
+    : "路由归属未知";
+}
+export function sessionDuration(session: NativeSession) {
+  const delta =
+    Date.parse(session.updatedAt ?? "") - Date.parse(session.createdAt ?? "");
+  if (!Number.isFinite(delta) || delta < 0) return "未知";
+  const seconds = Math.floor(delta / 1000);
+  return seconds >= 60
+    ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+    : `${seconds} 秒`;
+}
 export function bytes(value: number | null | undefined) {
   if (value == null) return "未知";
   return value < 1024

@@ -25,7 +25,10 @@ import {
   usePlatformDirectory,
 } from "@/features/plugins/platform-directory";
 import { PlatformSlotContent } from "@/features/plugins/extension-slot";
-import { requestsViewHref } from "@/features/observation/request-display";
+import {
+  requestDetailReturnHref,
+  requestsViewHref,
+} from "@/features/observation/request-display";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import type { AppRoute, PageContext } from "./plugin-registry";
 import { RenderBoundary, retryableLazy } from "./render-boundary";
@@ -49,7 +52,9 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import {
   Dialog,
   DialogContent,
@@ -64,13 +69,12 @@ import {
   PageContentHeader,
   PageLayout,
   PageSidebar,
-  PageSubnav,
-  PageSubnavList,
-  PageSubnavItem,
+  PageTitle,
 } from "@/components/ui/page-layout";
-import { IconProvider } from "@/lib/icon-context";
+import { IconProvider, useIcon } from "@/lib/icon-context";
+import { useAppTheme } from "@/shared/hooks/use-theme";
 import { WorkspaceNavigationContext } from "@/shared/hooks/use-workspace-navigation";
-import { WorkspaceTitlebar } from "./workspace-titlebar";
+import { IamAccountDock, WorkspaceTitlebar } from "./workspace-titlebar";
 import {
   activeHash,
   closeTabs,
@@ -112,7 +116,22 @@ function Workspace() {
     routeWorkspace(initialWorkspace, window.location.hash || defaultHash),
   );
   const stateRef = useRef(workspace);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [navHistory, setNavHistory] = useState<{
+    entries: string[];
+    index: number;
+  }>(() => ({
+    entries: [window.location.hash || defaultHash],
+    index: 0,
+  }));
+  const steppingHistory = useRef(false);
   const [pageRefresh, setPageRefresh] = useState(0);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const { isDark, setTheme } = useAppTheme();
+  const SearchIcon = useIcon("search");
+  const RefreshIcon = useIcon("rotate-ccw");
+  const SunIcon = useIcon("sun");
+  const MoonIcon = useIcon("moon");
   const [closeRequest, setCloseRequest] = useState<CloseRequest | null>(null);
   const openDelay = useRef<number | undefined>(undefined);
   const returnLink = useRef<{ home: string; href: string } | undefined>(
@@ -160,6 +179,11 @@ function Workspace() {
   const activeTab = workspace.tabs.find(
     ({ tabKey }) => tabKey === workspace.activeTabKey,
   );
+  const canToggleSidebar =
+    !activeTab ||
+    activeTab.kind === "plugins" ||
+    activeTab.ownerPage === "settings";
+  const showSidebar = canToggleSidebar && !sidebarCollapsed;
   const featureAvailable = useCallback(
     (page: Page) => {
       if (page === "plugins" || page === "settings") return true;
@@ -190,13 +214,46 @@ function Workspace() {
       setWorkspace(next);
       const hash = activeHash(next);
       if (historyMode !== "none" && window.location.hash !== hash) {
-        if (historyMode === "replace")
+        if (historyMode === "replace") {
           window.history.replaceState(null, "", hash);
-        else window.history.pushState(null, "", hash);
+          setNavHistory((prev) => ({
+            entries: prev.entries.map((item, i) =>
+              i === prev.index ? hash : item,
+            ),
+            index: prev.index,
+          }));
+        } else {
+          window.history.pushState(null, "", hash);
+          if (!steppingHistory.current) {
+            setNavHistory((prev) => {
+              const sliced = prev.entries.slice(0, prev.index + 1);
+              if (sliced[sliced.length - 1] === hash) return prev;
+              const nextEntries = [...sliced, hash].slice(-48);
+              return { entries: nextEntries, index: nextEntries.length - 1 };
+            });
+          }
+        }
       }
     },
     [],
   );
+
+  const stepHistory = useCallback((delta: -1 | 1) => {
+    setNavHistory((prev) => {
+      const nextIndex = prev.index + delta;
+      const target = prev.entries[nextIndex];
+      if (!target) return prev;
+      steppingHistory.current = true;
+      try {
+        window.location.hash = target;
+      } finally {
+        window.setTimeout(() => {
+          steppingHistory.current = false;
+        }, 0);
+      }
+      return { ...prev, index: nextIndex };
+    });
+  }, []);
 
   const open = useCallback(
     (href: string, options?: { pin?: boolean; title?: string }) => {
@@ -218,7 +275,7 @@ function Workspace() {
     [update],
   );
   const requestClose = useCallback(
-    (keys: string[], goHome?: boolean) => {
+    (keys: string[], goHome?: CloseRequest["goHome"]) => {
       if (
         stateRef.current.tabs.some(
           (tab) => keys.includes(tab.tabKey) && tab.dirty,
@@ -233,10 +290,16 @@ function Workspace() {
   useEffect(() => {
     const sync = () => {
       window.clearTimeout(openDelay.current);
-      update(
-        (state) => routeWorkspace(state, window.location.hash || defaultHash),
-        "none",
-      );
+      const currentHash = window.location.hash || defaultHash;
+      if (!steppingHistory.current) {
+        setNavHistory((prev) => {
+          if (prev.entries[prev.index] === currentHash) return prev;
+          const sliced = prev.entries.slice(0, prev.index + 1);
+          const nextEntries = [...sliced, currentHash].slice(-48);
+          return { entries: nextEntries, index: nextEntries.length - 1 };
+        });
+      }
+      update((state) => routeWorkspace(state, currentHash), "none");
     };
     window.addEventListener("hashchange", sync);
     return () => {
@@ -288,7 +351,8 @@ function Workspace() {
     update,
   ]);
 
-  const navigate = (page: Page) => open(`#/${page}`);
+  const navigate = (page: Page) =>
+    open(page === "requests" ? "#/requests?tab=calls" : `#/${page}`);
   const navigateFromLink = (event: MouseEvent, doubleClick = false) => {
     if (
       event.defaultPrevented ||
@@ -302,7 +366,7 @@ function Workspace() {
     const link =
       target.closest<HTMLAnchorElement>("a[href]") ??
       (!target.closest(
-        "button,input,select,textarea,[role=button],[role=switch]",
+        "button,input,select,textarea,[role=button],[role=switch],[data-workspace-row-preview]",
       )
         ? target
             .closest("tr")
@@ -356,6 +420,7 @@ function Workspace() {
       pageRefresh,
       featureAvailable,
     };
+    const requestSearch = route.page === "requests" ? context.routeSearch : "";
     const content =
       platformView && extensionView ? (
         <PlatformSlotContent
@@ -396,51 +461,75 @@ function Workspace() {
             !extensionPlugin && current?.ownsBody ? (
               <>
                 {!route.objectId &&
+                  route.tab !== "calls" &&
                   (route.page === "requests" || route.page === "mcp") && (
-                    <PageContentHeader className="px-4 py-0">
-                      <PageSubnav aria-label="调用与工具视图">
-                        <PageSubnavList
-                          activeValue={
-                            route.page === "mcp"
-                              ? "mcp"
-                              : route.tab === "trends"
-                                ? "trends"
-                                : "records"
-                          }
-                        >
-                          {featureAvailable("requests") && (
-                            <PageSubnavItem
-                              value="records"
-                              href={requestsViewHref(
-                                route.page === "requests"
-                                  ? context.routeSearch
-                                  : "",
-                                false,
-                              )}
-                            >
-                              模型请求
-                            </PageSubnavItem>
-                          )}
-                          {featureAvailable("mcp") && (
-                            <PageSubnavItem value="mcp" href="#/mcp">
-                              MCP 工具目录与调用
-                            </PageSubnavItem>
-                          )}
-                          {featureAvailable("requests") && (
-                            <PageSubnavItem
-                              value="trends"
-                              href={requestsViewHref(
-                                route.page === "requests"
-                                  ? context.routeSearch
-                                  : "",
-                                true,
-                              )}
-                            >
-                              趋势与热力图
-                            </PageSubnavItem>
-                          )}
-                        </PageSubnavList>
-                      </PageSubnav>
+                    <PageContentHeader className="justify-start gap-x-4 px-4 py-1.5">
+                      <PageTitle className="text-title font-medium">
+                        请求与调用日志
+                      </PageTitle>
+                      <NavMenu
+                        aria-label="请求与调用视图"
+                        orientation="horizontal"
+                        className="max-w-full overflow-x-auto"
+                      >
+                        {featureAvailable("requests") && (
+                          <>
+                            <NavigationLink
+                              item={{
+                                id: "records",
+                                label: "模型请求",
+                                href: requestsViewHref(
+                                  requestSearch,
+                                  "records",
+                                ),
+                              }}
+                              active={
+                                route.page === "requests" &&
+                                !["trends", "calls"].includes(route.tab ?? "")
+                              }
+                            />
+                            {featureAvailable("sessions") && (
+                              <NavigationLink
+                                item={{
+                                  id: "calls",
+                                  label: "会话调用",
+                                  href: requestsViewHref(
+                                    requestSearch,
+                                    "calls",
+                                  ),
+                                }}
+                                active={
+                                  route.page === "requests" &&
+                                  route.tab === "calls"
+                                }
+                              />
+                            )}
+                          </>
+                        )}
+                        {featureAvailable("mcp") && (
+                          <NavigationLink
+                            item={{
+                              id: "mcp",
+                              label: "MCP 工具目录",
+                              href: "#/mcp",
+                            }}
+                            active={route.page === "mcp"}
+                          />
+                        )}
+                        {featureAvailable("requests") && (
+                          <NavigationLink
+                            item={{
+                              id: "trends",
+                              label: "趋势与热力图",
+                              href: requestsViewHref(requestSearch, "trends"),
+                            }}
+                            active={
+                              route.page === "requests" &&
+                              route.tab === "trends"
+                            }
+                          />
+                        )}
+                      </NavMenu>
                     </PageContentHeader>
                   )}
                 {content}
@@ -503,6 +592,48 @@ function Workspace() {
         : data
           ? "本地服务已连接"
           : "本地服务未连接";
+  const homeNavigation = homeSections.map(([group, pages]) => ({
+    group,
+    items: pages.flatMap((page) => {
+      const target =
+        page === "requests" && !featureAvailable("requests") ? "mcp" : page;
+      const item = pageRegistry.resolve(page);
+      if (!item || !featureAvailable(target)) return [];
+      return [
+        {
+          ...item,
+          href:
+            target === "requests"
+              ? "#/requests?tab=calls"
+              : page === "providers" &&
+                  workspace.sectionSearch.providers === undefined
+                ? "#/providers?tab=models"
+                : homeHash(workspace, target),
+        },
+      ];
+    }),
+    extensions: extensionNavigation.filter(
+      (item) => item.group === (group === "观测" ? "observation" : "supply"),
+    ),
+  }));
+  const systemLinks = [
+    {
+      id: "plugins",
+      label: "插件中心",
+      icon: "square-library",
+      href: "#/plugins",
+    },
+    { id: "settings", label: "系统设置", icon: "settings", href: "#/settings" },
+  ] as const;
+  const activeBuiltinCount = builtin.data?.host.plugins.filter(
+    (plugin) => plugin.runtimeActive,
+  ).length;
+  const totalBuiltinCount = builtin.data?.host.plugins.length;
+  const iamEnabled = featureAvailable("iam");
+  const currentTitlebarLabel = activeTab
+    ? activeTab.title
+    : (pageRegistry.resolve(workspace.homeSection)?.label ?? "总览");
+
   return (
     <AgentDirectoryProvider products={data?.agents}>
       <ExtensionSlotContext.Provider
@@ -512,94 +643,185 @@ function Workspace() {
           <WorkspaceTitlebar
             workspace={workspace}
             extensions={extensionNavigation}
+            destinations={[
+              ...homeNavigation.flatMap(({ items }) => items),
+              ...systemLinks,
+            ]}
             activate={activate}
             pin={(key) => update((state) => pinTab(state, key), "none")}
             close={requestClose}
             open={open}
-            status={status}
-            loading={loading}
-            refresh={() => {
-              setPageRefresh((n) => n + 1);
-              void refresh();
-            }}
+            commandOpen={commandOpen}
+            onCommandOpenChange={setCommandOpen}
+            sidebarVisible={showSidebar}
+            sidebarCollapsed={sidebarCollapsed}
+            canToggleSidebar={canToggleSidebar}
+            onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+            canGoBack={navHistory.index > 0}
+            canGoForward={navHistory.index < navHistory.entries.length - 1}
+            onStepHistory={stepHistory}
+            iamEnabled={iamEnabled}
+            currentSectionLabel={currentTitlebarLabel}
           />
-          <AppShellMain className="flex min-h-0 flex-col overflow-hidden px-3 pb-3 pt-0">
+          <AppShellMain className="flex min-h-0 flex-col overflow-hidden bg-surface-base px-2.5 pb-2.5">
             <PageLayout
               size="full"
               gutter="none"
               data-workspace-layout
-              className="overflow-hidden rounded-xl border border-border bg-surface-floating"
+              className="overflow-hidden bg-transparent"
               style={
-                !activeTab
+                showSidebar
                   ? { gridTemplateColumns: "auto minmax(0, 1fr)" }
                   : undefined
               }
             >
-              {!activeTab && (
+              {showSidebar && (
                 <PageSidebar
                   key="sidebar"
-                  width="216px"
+                  width="220px"
                   aria-label="应用导航"
-                  className="rounded-none border-0 border-r border-border p-2 max-lg:w-[216px]"
+                  className="flex flex-col overflow-hidden rounded-none border-0 bg-transparent py-0.5 pr-2 max-lg:w-48 max-lg:border-0"
                 >
-                  {homeSections.map(([group, pages]) => {
-                    const extensions = extensionNavigation.filter(
-                      (item) =>
-                        item.group ===
-                        (group === "观测" ? "observation" : "supply"),
-                    );
-                    const items = pages.flatMap((page) => {
-                      const visible =
-                        page === "requests"
-                          ? featureAvailable("requests") ||
-                            featureAvailable("mcp")
-                          : featureAvailable(page);
-                      const item = pageRegistry.resolve(page);
-                      return visible && item ? [item] : [];
-                    });
-                    return (
-                      (items.length > 0 || extensions.length > 0) && (
-                        <section key={group} className="mb-4">
-                          <h2 className="px-2 py-1 text-label text-fg-muted">
-                            {group}
-                          </h2>
-                          <NavMenu
-                            activeValue={workspace.homeSection}
-                            aria-label={group}
-                          >
-                            {items.map((item) => (
-                              <NavigationLink
-                                key={item.id}
-                                item={{
-                                  ...item,
-                                  href: homeHash(
-                                    workspace,
-                                    item.id === "requests" &&
-                                      !featureAvailable("requests")
-                                      ? "mcp"
-                                      : item.id,
-                                  ),
-                                }}
-                                active={workspace.homeSection === item.id}
-                              />
-                            ))}
-                            {extensions.map((item) => (
-                              <NavigationLink
-                                key={item.id}
-                                item={item}
-                                active={false}
-                              />
-                            ))}
-                          </NavMenu>
-                        </section>
-                      )
-                    );
-                  })}
+                  <div className="mb-2 shrink-0">
+                    <Button
+                      variant="tertiary"
+                      size="sm"
+                      aria-label="搜索与切换标签"
+                      leadingIcon={SearchIcon}
+                      onClick={() => setCommandOpen(true)}
+                      className="w-full justify-start bg-surface-floating"
+                      contentClassName="w-full"
+                      labelClassName="flex flex-1 items-center justify-between gap-2"
+                    >
+                      <span className="flex-1 truncate text-left text-fg-muted">
+                        搜索或跳转…
+                      </span>
+                      <Kbd className="shrink-0">⌘K</Kbd>
+                    </Button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    {homeNavigation.map(
+                      ({ group, items, extensions }) =>
+                        (items.length > 0 || extensions.length > 0) && (
+                          <section key={group} className="mb-3">
+                            <h2 className="px-2.5 py-1 text-label font-medium text-fg-subtle">
+                              {group}
+                            </h2>
+                            <NavMenu
+                              activeValue={
+                                activeTab ? undefined : workspace.homeSection
+                              }
+                              aria-label={group}
+                            >
+                              {items.map((item) => (
+                                <NavigationLink
+                                  key={item.id}
+                                  item={item}
+                                  active={
+                                    !activeTab &&
+                                    workspace.homeSection === item.id
+                                  }
+                                />
+                              ))}
+                              {extensions.map((item) => (
+                                <NavigationLink
+                                  key={item.id}
+                                  item={item}
+                                  active={false}
+                                />
+                              ))}
+                            </NavMenu>
+                          </section>
+                        ),
+                    )}
+                  </div>
+                  <div className="mt-2 shrink-0 space-y-1.5 border-t border-border-subtle pt-2">
+                    <NavMenu
+                      aria-label="系统入口"
+                      activeValue={activeTab?.ownerPage}
+                    >
+                      {systemLinks.map((item) => (
+                        <NavigationLink
+                          key={item.id}
+                          item={item}
+                          active={activeTab?.ownerPage === item.id}
+                          trailing={
+                            item.id === "plugins" &&
+                            activeBuiltinCount !== undefined &&
+                            totalBuiltinCount !== undefined ? (
+                              <span className="font-mono text-label text-fg-subtle tabular-nums">
+                                {activeBuiltinCount}/{totalBuiltinCount}
+                              </span>
+                            ) : undefined
+                          }
+                        />
+                      ))}
+                    </NavMenu>
+                    {iamEnabled && <IamAccountDock open={open} />}
+                    <div className="flex items-center justify-between gap-1 border-t border-border-subtle pt-2">
+                      <div className="flex min-w-0 items-center gap-1">
+                        <Badge
+                          variant="dot"
+                          status={
+                            error ? "warning" : data ? "success" : "neutral"
+                          }
+                          size="sm"
+                          role="status"
+                          title={status}
+                          className="truncate"
+                        >
+                          <span className="max-lg:hidden">{status}</span>
+                          <span className="lg:hidden">
+                            {status.replace(/^本地服务/, "")}
+                          </span>
+                        </Badge>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          aria-label="刷新本地状态"
+                          loading={loading}
+                          onClick={() => {
+                            setPageRefresh((n) => n + 1);
+                            void refresh();
+                          }}
+                        >
+                          <RefreshIcon aria-hidden="true" />
+                        </Button>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="深浅色外观"
+                        className="inline-flex shrink-0 items-center rounded-md border border-border bg-surface-base p-0.5"
+                      >
+                        <Button
+                          variant={isDark ? "secondary" : "ghost"}
+                          size="xs"
+                          iconOnly
+                          aria-label="深色模式"
+                          aria-pressed={isDark}
+                          onClick={() => setTheme("dark")}
+                        >
+                          <MoonIcon aria-hidden="true" />
+                        </Button>
+                        <Button
+                          variant={!isDark ? "secondary" : "ghost"}
+                          size="xs"
+                          iconOnly
+                          aria-label="浅色模式"
+                          aria-pressed={!isDark}
+                          onClick={() => setTheme("light")}
+                        >
+                          <SunIcon aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
                 </PageSidebar>
               )}
               <PageContent
                 key="content"
-                className="rounded-none border-0"
+                className="workspace-stage shadow-floating-drop"
                 onClickCapture={navigateFromLink}
                 onDoubleClickCapture={(event) => navigateFromLink(event, true)}
               >
@@ -672,12 +894,17 @@ function Workspace() {
                       : (routeName ?? tab.title));
                   const back = () =>
                     update((state) =>
-                      openHome(
-                        state,
-                        ["plugins", "settings", "iam"].includes(ownerPage)
-                          ? undefined
-                          : ownerPage,
-                      ),
+                      ownerPage === "requests" && state.homePage !== "requests"
+                        ? routeWorkspace(
+                            state,
+                            requestDetailReturnHref(queryString(tab.routeHash)),
+                          )
+                        : openHome(
+                            state,
+                            ["plugins", "settings", "iam"].includes(ownerPage)
+                              ? undefined
+                              : ownerPage,
+                          ),
                     );
                   return (
                     <Activity
@@ -695,7 +922,11 @@ function Workspace() {
                                 ? closeOnDelete(state, tab)
                                 : closeTabs(state, [tab.tabKey]),
                             ),
-                          dismiss: () => requestClose([tab.tabKey]),
+                          dismiss: (returnToCollection) =>
+                            requestClose(
+                              [tab.tabKey],
+                              returnToCollection ? ownerPage : undefined,
+                            ),
                           setTitle: (title) =>
                             update((state) => {
                               if (
@@ -720,30 +951,34 @@ function Workspace() {
                             ),
                         }}
                       >
-                        <PageContentHeader className="px-4 py-2">
-                          <Breadcrumb aria-label="资源位置">
-                            <BreadcrumbList>
-                              <BreadcrumbItem>
-                                <BreadcrumbLink
-                                  render={
-                                    <button type="button" onClick={back} />
-                                  }
-                                >
-                                  ←{" "}
-                                  {["plugins", "settings", "iam"].includes(
-                                    ownerPage,
-                                  )
-                                    ? "Home"
-                                    : pageRegistry.resolve(ownerPage)?.label}
-                                </BreadcrumbLink>
-                              </BreadcrumbItem>
-                              <BreadcrumbSeparator />
-                              <BreadcrumbItem>
-                                <BreadcrumbPage>{title}</BreadcrumbPage>
-                              </BreadcrumbItem>
-                            </BreadcrumbList>
-                          </Breadcrumb>
-                        </PageContentHeader>
+                        {tab.kind !== "plugins" &&
+                          tab.ownerPage !== "settings" && (
+                            <PageContentHeader className="px-4 py-2">
+                              <Breadcrumb aria-label="资源位置">
+                                <BreadcrumbList>
+                                  <BreadcrumbItem>
+                                    <BreadcrumbLink
+                                      render={
+                                        <button type="button" onClick={back} />
+                                      }
+                                    >
+                                      ←{" "}
+                                      {["plugins", "settings", "iam"].includes(
+                                        ownerPage,
+                                      )
+                                        ? "Home"
+                                        : pageRegistry.resolve(ownerPage)
+                                            ?.label}
+                                    </BreadcrumbLink>
+                                  </BreadcrumbItem>
+                                  <BreadcrumbSeparator />
+                                  <BreadcrumbItem>
+                                    <BreadcrumbPage>{title}</BreadcrumbPage>
+                                  </BreadcrumbItem>
+                                </BreadcrumbList>
+                              </Breadcrumb>
+                            </PageContentHeader>
+                          )}
                         {renderPage(route, tab.routeHash)}
                       </WorkspaceNavigationContext.Provider>
                     </Activity>

@@ -38,14 +38,17 @@ import { RequestsTable } from "./components/requests-table";
 import { RequestSources } from "./components/request-sources";
 import { RequestHeatmap } from "./components/request-heatmap";
 import { RequestDetail } from "./components/request-detail";
+import { UnifiedInvocationLog } from "./components/unified-invocation-log";
 import { PublishedSources } from "@/features/domain/published-sources";
 
 export function RequestsPage({
   selectedId,
   routeSearch = "",
+  canReadSessionCalls = true,
 }: {
   selectedId?: string;
   routeSearch?: string;
+  canReadSessionCalls?: boolean;
 }) {
   const params = useMemo(() => new URLSearchParams(routeSearch), [routeSearch]);
   const range = params.get("range") ?? "today";
@@ -87,13 +90,14 @@ export function RequestsPage({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<string | undefined>(undefined);
   const exporting = useRef(false);
-  const epoch = useBackendReadEpoch(!selectedId);
+  const callsView = params.get("tab") === "calls";
+  const epoch = useBackendReadEpoch(!selectedId && !callsView);
   const [readingPaused, setReadingPaused] = useState(false);
   const view = params.get("tab") === "trends" ? "analysis" : "records";
   const setView = (view: string) => {
     window.location.hash = requestsViewHref(
       window.location.hash.split("?")[1] ?? "",
-      view === "analysis",
+      view === "analysis" ? "trends" : "records",
     );
   };
   const [interval, setIntervalSeconds] = useState("5");
@@ -148,7 +152,7 @@ export function RequestsPage({
     [params],
   );
   useEffect(() => {
-    if (selectedId) return;
+    if (selectedId || callsView) return;
     let alive = true,
       running = false;
     const load = async () => {
@@ -208,7 +212,7 @@ export function RequestsPage({
       alive = false;
       if (timer) window.clearInterval(timer);
     };
-  }, [key, query, range, revision, interval, selectedId, epoch]);
+  }, [key, query, range, revision, interval, selectedId, epoch, callsView]);
   const requestHref = useCallback(
     (id: string) => {
       const search = data
@@ -232,9 +236,33 @@ export function RequestsPage({
         />
       </PageBody>
     );
+  if (callsView)
+    return (
+      <UnifiedInvocationLog
+        key={JSON.stringify([
+          query.agent,
+          query.session,
+          query.project,
+          query.source,
+        ])}
+        agent={query.agent}
+        sessionId={query.session}
+        sessionTitle={params.get("sessionTitle") ?? undefined}
+        project={query.project}
+        initialSource={
+          query.source === "native" || query.source === "gateway"
+            ? query.source
+            : "unified"
+        }
+        returnHref={requestsViewHref(routeSearch, "calls").slice(1)}
+        canReadSessionCalls={canReadSessionCalls}
+        onClearScope={() =>
+          change({ session: undefined, sessionTitle: undefined })
+        }
+      />
+    );
   return (
     <PageBody ref={bodyRef} className="relative max-w-none space-y-2 px-4 py-2">
-      <h2 className="sr-only">调用与工具</h2>
       <RequestToolbar
         params={params}
         data={data}

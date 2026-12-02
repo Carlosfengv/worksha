@@ -1,14 +1,27 @@
 import { command } from "@/shared/lib/desktop-command";
+import {
+  acceptLocalTokenPreview,
+  LocalTokenPreparationError,
+  requireLocalTokenSource,
+  stageLocalToken,
+  type LocalTokenSource,
+} from "@/features/providers/local-token-operation";
 import type {
   Account,
   AccountEdit,
   AccountInput,
   ChangePassword,
+  ClientConnection,
+  ClientLogin,
+  IamBindingAgent,
   IamStatus,
+  MemberQuota,
+  MemberQuotas,
   Resource,
   ResourceDetail,
   Role,
   SetupPermit,
+  SetMemberQuota,
 } from "./types";
 
 type Action =
@@ -28,6 +41,20 @@ type Action =
   | ({ kind: "password" } & ChangePassword)
   | { kind: "grants"; accountId: string }
   | { kind: "grant"; accountId: string; serviceId: string; allow: boolean }
+  | { kind: "memberQuotas"; accountId: string }
+  | { kind: "setMemberQuota"; input: SetMemberQuota }
+  | { kind: "clientView" | "clientDisconnect" }
+  | ({ kind: "clientLogin" } & ClientLogin)
+  | {
+      kind: "clientPrepareBinding";
+      draft: {
+        operation: LocalTokenSource["identity"];
+        agentId: IamBindingAgent;
+        expectedRevision: string;
+        bindingTargetId: string;
+        model: string;
+      };
+    }
   | { kind: "resource"; serviceId: string };
 
 const perform = <T>(input: Action) => command<T>("perform_iam", { input });
@@ -55,6 +82,42 @@ export const iamApi = {
     perform<string[]>({ kind: "grants", accountId }),
   grant: (accountId: string, serviceId: string, allow: boolean) =>
     perform({ kind: "grant", accountId, serviceId, allow }),
+  memberQuotas: (accountId: string) =>
+    perform<MemberQuotas>({ kind: "memberQuotas", accountId }),
+  setMemberQuota: (input: SetMemberQuota) =>
+    perform<MemberQuota>({ kind: "setMemberQuota", input }),
+  clientView: () => perform<ClientConnection>({ kind: "clientView" }),
+  clientLogin: (input: ClientLogin) =>
+    perform<null>({ kind: "clientLogin", ...input }),
+  clientDisconnect: () => perform<null>({ kind: "clientDisconnect" }),
+  async prepareBinding(
+    input: {
+      agentId: IamBindingAgent;
+      expectedRevision: string;
+      bindingTargetId: string;
+      model: string;
+    },
+    source: LocalTokenSource,
+  ) {
+    const origin = requireLocalTokenSource(source);
+    const hint = stageLocalToken(origin, {
+      purpose: "iam_client",
+      agentId: input.agentId,
+      expectedRevision: input.expectedRevision,
+      providerId: input.bindingTargetId,
+      providerRevision: 1,
+      model: input.model,
+    });
+    try {
+      const preview = await perform({
+        kind: "clientPrepareBinding",
+        draft: { ...input, operation: origin.identity },
+      });
+      return acceptLocalTokenPreview(preview, origin, hint);
+    } catch (error) {
+      throw new LocalTokenPreparationError(error, origin.identity);
+    }
+  },
   resources: () => perform<Resource[]>({ kind: "resources" }),
   resource: (serviceId: string) =>
     perform<ResourceDetail>({ kind: "resource", serviceId }),

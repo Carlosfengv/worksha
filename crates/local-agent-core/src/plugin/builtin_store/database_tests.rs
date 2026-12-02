@@ -133,6 +133,10 @@ fn schema_15_upgrade_preserves_all_existing_rows_and_verified_private_backup() {
         }
         let identity = store.database_id().unwrap();
         crate::storage::strip_m1_fixture(&store.connection);
+        store
+            .connection
+            .execute_batch("DROP TABLE model_latency_profiles")
+            .unwrap();
         let mut query = store.connection.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
         let names: Vec<String> = query
             .query_map([], |r| r.get(0))

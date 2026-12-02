@@ -20,8 +20,9 @@ import {
   type ModelService,
   type ModelServiceCatalog,
 } from "@/features/model-services/types";
-import { providersApi } from "@/features/providers/api";
+import { modelLatencyApi, providersApi } from "@/features/providers/api";
 import type {
+  ModelLatencyView,
   NativeConfig,
   Provider,
   ProviderStatus,
@@ -166,6 +167,61 @@ modelServicesApi.catalog = async () => {
   if (fixture.failRead) throw new Error("服务目录读取失败");
   return structuredClone(fixture.catalog);
 };
+if (params.has("latency")) {
+  const view: ModelLatencyView = {
+    targetRevision: service.revision,
+    routingEnabled: true,
+    profile: null,
+    candidates: [
+      {
+        providerId: sources[0].id,
+        name: sources[0].name,
+        model: sources[0].model,
+        accountId: null,
+        accountLabel: null,
+        metrics: {
+          attempts: 0,
+          reportedAttempts: 0,
+          reportedTokens: 0,
+          attemptMs: null,
+          probeTtftMs: null,
+          sampleMs: null,
+          result: null,
+          httpStatus: null,
+          blockedUntilMs: null,
+        },
+      },
+    ],
+  };
+  modelLatencyApi.view = async () => structuredClone(view);
+  modelLatencyApi.apply = async (action) => {
+    fixture.actions.push(action.kind);
+    if (action.kind === "configure") {
+      view.profile = {
+        scope: action.scope,
+        revision: action.settings.expectedRevision + 1,
+        targetRevision: action.settings.targetRevision,
+        intervalMinutes: action.settings.intervalMinutes,
+        preference: action.settings.preference,
+        queued: false,
+        nextDueMs: null,
+      };
+    } else {
+      if (!view.profile) throw new Error("测试未保存测速设置");
+      Object.assign(view.candidates[0].metrics, {
+        attempts: 1,
+        reportedAttempts: 1,
+        reportedTokens: 10,
+        attemptMs: Date.now(),
+        sampleMs: Date.now(),
+        probeTtftMs: 123,
+        result: "measured",
+        httpStatus: 200,
+      });
+    }
+    return structuredClone(view.profile);
+  };
+}
 modelServicesApi.routingProjects = async ({ query, selectedId }) => {
   const project = {
     id: `project:${"2".repeat(64)}`,
@@ -629,7 +685,10 @@ if (params.has("agent")) {
   );
 } else {
   const snapshot = appApi.snapshot;
-  appApi.snapshot = async () => ({ ...(await snapshot()), providers: sources });
+  appApi.snapshot = async () => ({
+    ...(await snapshot()),
+    providers: params.has("no-sources") ? [] : sources,
+  });
   if (!window.location.hash)
     window.history.replaceState(null, "", "#/model-services");
   root.render(

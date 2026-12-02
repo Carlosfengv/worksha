@@ -17,6 +17,7 @@ import { dataTablePagination } from "@/shared/ui/data-table-labels";
 import { domainDirectoryResource } from "@/features/domain/queries";
 import { fullPluginsApi } from "./api";
 import { SourceAccessControls } from "./source-access-controls";
+import { PackageFacts } from "./plugin-facts";
 import {
   fullPluginDirectoryResource,
   pluginDirectoryResource,
@@ -78,6 +79,7 @@ export function FullPluginManager({
   const [confirmation, setConfirmation] = useState<{
     digest: string;
     pluginId: string;
+    name: string;
     action: StateAction;
   } | null>(null);
   const items = useMemo(
@@ -162,10 +164,21 @@ export function FullPluginManager({
       )}
       {current && (
         <article
-          className="space-y-3 rounded-xl border border-border p-4"
+          className={
+            detailsOnly
+              ? "space-y-3"
+              : "space-y-3 rounded-xl border border-border p-4"
+          }
           aria-label="插件数据详情"
         >
-          <h3 className="text-title font-medium">
+          <h3
+            className={
+              detailsOnly
+                ? "truncate pe-8 text-body font-medium"
+                : "text-title font-medium"
+            }
+            title={`${current.manifest.displayName} · ${current.manifest.version}`}
+          >
             {current.manifest.displayName} · {current.manifest.version}
           </h3>
           <p className="break-all text-label text-fg-muted">
@@ -177,6 +190,12 @@ export function FullPluginManager({
             <br />
             来源文件：{current.sourceLabel ?? "未授权"}
           </p>
+          {detailsOnly && (
+            <PackageFacts
+              manifest={current.manifest}
+              signingKey={current.signingKey}
+            />
+          )}
           <p className="text-label text-fg-muted">
             {current.freshness === "current"
               ? current.manifest.source?.refreshSeconds
@@ -213,6 +232,7 @@ export function FullPluginManager({
                   setConfirmation({
                     pluginId: current.manifest.id,
                     digest: current.digest,
+                    name: current.manifest.displayName,
                     action,
                   })
                 }
@@ -318,7 +338,9 @@ export function FullPluginManager({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {confirmation ? actions[confirmation.action] : "确认操作"}
+              {confirmation
+                ? `确认${actions[confirmation.action]}「${confirmation.name}」`
+                : "确认操作"}
             </DialogTitle>
             <DialogDescription>
               启用只进行无资源预检。停用、回退或撤权会使统一查询失效；卸载仅删除受管插件副本，保留所选原文件。撤销发布者信任同时影响该发布者的其他插件。

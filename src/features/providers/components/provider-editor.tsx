@@ -1,15 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  Stepper,
-  StepperList,
-  StepperItem,
-  StepperTitle,
-  StepperTrigger,
-} from "@/components/ui/stepper";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -25,35 +18,48 @@ import {
   FieldLabel,
   Fieldset,
 } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Stepper,
+  StepperItem,
+  StepperList,
+  StepperTitle,
+  StepperTrigger,
+} from "@/components/ui/stepper";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { isLoopbackEndpoint } from "../catalog";
 import {
   useProviderEditor,
   type ProviderEditorProps,
 } from "../hooks/use-provider-editor";
+import { CredentialDiscovery } from "./credential-discovery";
+import { CredentialNamespaceRecovery } from "./credential-namespace-recovery";
+import { CredentialRecovery } from "./credential-recovery";
 import { ProviderCatalogSourceFields } from "./provider-catalog-source-fields";
 import { ProviderConnectionFields } from "./provider-connection-fields";
 import { ProviderModelFields } from "./provider-model-fields";
 import { ProviderWriteStatus } from "./provider-write-status";
-import { CredentialRecovery } from "./credential-recovery";
-import { CredentialDiscovery } from "./credential-discovery";
-import { CredentialNamespaceRecovery } from "./credential-namespace-recovery";
 
 export const providerWizardFormId = "new-provider-wizard";
 
 export function ProviderEditor(
-  props: ProviderEditorProps & { guidedCreation?: boolean },
+  props: ProviderEditorProps & {
+    guidedCreation?: boolean;
+    continueLabel?: string;
+  },
 ) {
   const editor = useProviderEditor(props);
   const [step, setStep] = useState("endpoint");
   const guided = props.guidedCreation && !props.provider.configured;
   const steps = [
-    ["endpoint", "端点与协议"],
-    ["credentials", "凭据与 16-Token 探活"],
-    ["models", "模型目录与快捷建路由"],
+    ["endpoint", "供应商"],
+    ["credentials", "凭据"],
+    ["models", "选择模型"],
   ];
   const titleId = useId();
   const recoveryId = useId();
   const validationId = useId();
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const feedbackRef = useRef<HTMLDivElement>(null);
   const {
     form,
@@ -90,10 +96,16 @@ export function ProviderEditor(
     flags.sourceUnavailable;
   const pendingCredential = flags.credentialBlocked;
   const refreshError = committed ? editor.viewError : null;
+
+  useEffect(() => {
+    if (guided) titleRef.current?.focus();
+  }, [guided]);
+
   useEffect(() => {
     if (shownError || pendingCredential || write.unresolved || refreshError)
       feedbackRef.current?.scrollIntoView({ block: "nearest" });
   }, [shownError, pendingCredential, write.unresolved, refreshError]);
+
   const formContent = (
     <form
       id={guided ? providerWizardFormId : undefined}
@@ -108,35 +120,39 @@ export function ProviderEditor(
       }}
     >
       {guided && (
-        <Stepper
-          value={step}
-          onValueChange={moveTo}
-          disabled={flags.busy}
-          activationMode="manual"
-          className="pb-3"
-        >
-          <StepperList aria-label="供应商设置步骤">
-            {steps.map(([value, label]) => (
-              <StepperItem
-                key={value}
-                value={value}
-                disabled={!availableStep(value)}
-              >
-                <StepperTrigger type="button">
-                  <StepperTitle>{label}</StepperTitle>
-                </StepperTrigger>
-              </StepperItem>
-            ))}
-          </StepperList>
-        </Stepper>
+        <div className="mb-4 border-b border-border-subtle pb-2">
+          <Stepper
+            value={step}
+            onValueChange={moveTo}
+            disabled={flags.busy}
+            activationMode="manual"
+          >
+            <StepperList aria-label="供应商设置步骤">
+              {steps.map(([value, label]) => (
+                <StepperItem
+                  key={value}
+                  value={value}
+                  disabled={!availableStep(value)}
+                >
+                  <StepperTrigger type="button">
+                    <StepperTitle>{label}</StepperTitle>
+                  </StepperTrigger>
+                </StepperItem>
+              ))}
+            </StepperList>
+          </Stepper>
+        </div>
       )}
+
       <div
         className={
-          guided ? "min-w-0" : "-mx-1 min-h-0 overflow-y-auto px-1 pb-1"
+          guided
+            ? "min-w-0 space-y-4"
+            : "-mx-1 min-h-0 space-y-4 overflow-y-auto px-1 pb-1"
         }
       >
         {flags.sourceUnavailable && (
-          <Alert status="warning" className="mb-3">
+          <Alert status="warning">
             <AlertTitle>配置来源尚未核对</AlertTitle>
             <AlertDescription>
               {editor.originStoreId
@@ -145,8 +161,9 @@ export function ProviderEditor(
             </AlertDescription>
           </Alert>
         )}
-        <Fieldset disabled={flags.fieldsetDisabled}>
-          <FieldGroup>
+
+        <Fieldset disabled={flags.fieldsetDisabled} className="space-y-4">
+          <FieldGroup className="space-y-4">
             <ProviderConnectionFields
               step={guided ? step : undefined}
               presets={editor.presets}
@@ -158,25 +175,29 @@ export function ProviderEditor(
               hasNewKey={editor.hasNewKey}
               onKeyChange={actions.keyChanged}
             />
+
             {guided && step === "credentials" && (
-              <Field>
-                <FieldLabel>探活模型 ID</FieldLabel>
-                <Input
-                  value={form.provider.model}
-                  maxLength={200}
-                  onChange={(event) =>
-                    dispatch({ type: "model", value: event.target.value })
-                  }
-                  placeholder="知道模型 ID 时可先验证"
-                />
-                <FieldDescription>
-                  向所选模型发送一次最多 16 个输出 Token 的短请求，可能产生 API
-                  费用。未知模型 ID 时，可先继续获取目录。
-                </FieldDescription>
+              <div className="space-y-3 rounded-xl border border-border-subtle bg-surface-base p-4">
+                <Field>
+                  <FieldLabel>探活模型 ID</FieldLabel>
+                  <Input
+                    value={form.provider.model}
+                    maxLength={200}
+                    onChange={(event) =>
+                      dispatch({ type: "model", value: event.target.value })
+                    }
+                    placeholder="知道模型 ID 时可先验证"
+                  />
+                  <FieldDescription>
+                    向所选模型发送一次最多 16 个输出 Token 的短请求，可能产生
+                    API 费用。未知模型 ID 时，可先继续获取目录。
+                  </FieldDescription>
+                </Field>
                 <div className="flex flex-wrap items-center gap-3">
                   <Button
                     type="button"
                     variant="secondary"
+                    size="sm"
                     loading={flags.probing}
                     disabled={!credentialReady || !form.provider.model.trim()}
                     onClick={() => void actions.probe()}
@@ -184,12 +205,21 @@ export function ProviderEditor(
                     验证连接
                   </Button>
                   {editor.probeVerified && (
-                    <span role="status">短请求验证通过</span>
+                    <Badge status="success" role="status">
+                      短请求验证通过
+                    </Badge>
                   )}
                 </div>
-              </Field>
+              </div>
             )}
-            <div className="space-y-3" hidden={guided && step !== "models"}>
+
+            <div
+              className="space-y-3.5 rounded-xl border border-border-subtle bg-surface-base p-4"
+              hidden={guided && step !== "models"}
+            >
+              <p className="text-label font-semibold text-fg-default">
+                上游模型目录与默认模型
+              </p>
               <ProviderCatalogSourceFields
                 source={editor.catalogSource}
                 disabled={
@@ -212,10 +242,8 @@ export function ProviderEditor(
             </div>
           </FieldGroup>
         </Fieldset>
-        <div
-          className="mt-4 space-y-3"
-          hidden={guided && step !== "credentials"}
-        >
+
+        <div className="space-y-3" hidden={guided && step !== "credentials"}>
           <Button
             type="button"
             variant="link"
@@ -234,7 +262,7 @@ export function ProviderEditor(
               id={recoveryId}
               role="region"
               aria-label="API Key 保存与恢复"
-              className="space-y-3"
+              className="space-y-3 rounded-xl border border-border-subtle bg-surface-base p-4"
             >
               <CredentialNamespaceRecovery
                 operations={credentials}
@@ -256,16 +284,18 @@ export function ProviderEditor(
             </div>
           )}
         </div>
+
         <div ref={feedbackRef}>
           <ProviderWriteStatus write={write} />
           {refreshError && (
-            <Alert className="mt-4">
+            <Alert className="mt-3">
               <AlertTitle>保存已确认</AlertTitle>
               <AlertDescription>
                 {refreshError}
                 <Button
                   type="button"
                   variant="tertiary"
+                  size="sm"
                   onClick={() => {
                     if (committed) void actions.reloadSaved(committed);
                   }}
@@ -278,7 +308,7 @@ export function ProviderEditor(
           {(shownError || pendingCredential) && (
             <Alert
               status={pendingCredential ? "warning" : "danger"}
-              className="mt-4"
+              className="mt-3"
             >
               <AlertTitle>
                 {pendingCredential
@@ -296,6 +326,8 @@ export function ProviderEditor(
                   <Button
                     type="button"
                     variant="tertiary"
+                    size="sm"
+                    className="mt-2"
                     disabled={flags.busy}
                     onClick={() => {
                       if (guided) setStep("credentials");
@@ -310,24 +342,27 @@ export function ProviderEditor(
           )}
         </div>
       </div>
+
       {automatic && (
         <p id={validationId} className="mt-3 text-label text-fg-muted">
           验证最多发送 6 次短模型请求，每次最多 16 个输出 Token，可能产生 API
           费用。
         </p>
       )}
+
       {props.canCreateDefaultService && guided && step === "models" && (
-        <label className="mt-3 flex items-center gap-2 text-body font-medium">
+        <label className="mt-3 flex cursor-pointer items-center gap-2.5 rounded-xl border border-border-subtle bg-surface-base px-4 py-3 text-body font-medium text-fg-default">
           <Checkbox
             aria-label="同时生成同名默认模型服务"
             checked={editor.createDefaultService}
             onCheckedChange={editor.setCreateDefaultService}
             disabled={flags.busy || !!committed}
           />
-          同时生成同名默认模型服务
+          <span>同时生成同名默认模型服务</span>
         </label>
       )}
-      <DialogFooter className="mt-3 shrink-0">
+
+      <DialogFooter className="mt-4 shrink-0 border-t border-border-subtle pt-3">
         <Button
           type="button"
           variant="tertiary"
@@ -377,9 +412,8 @@ export function ProviderEditor(
             disabled={flags.submitDisabled}
           >
             {guided
-              ? makeService
-                ? "保存并前往绑定 Agent"
-                : "保存并管理模型"
+              ? (props.continueLabel ??
+                (makeService ? "保存并前往绑定 Agent" : "保存并管理模型"))
               : automatic
                 ? flags.saving
                   ? "正在识别并验证…"
@@ -390,18 +424,32 @@ export function ProviderEditor(
       </DialogFooter>
     </form>
   );
+
   if (guided)
     return (
       <section
         aria-labelledby={titleId}
-        className="space-y-4 rounded-xl border border-border bg-surface p-4"
+        className="min-w-0 max-w-4xl space-y-4"
       >
-        <h3 id={titleId} className="text-title font-medium">
-          添加模型供应商
-        </h3>
+        <div className="space-y-1">
+          <h3
+            ref={titleRef}
+            id={titleId}
+            tabIndex={-1}
+            className="text-title font-medium text-fg-default"
+          >
+            添加模型供应商
+          </h3>
+          <p className="text-label text-fg-muted">
+            {props.continueLabel
+              ? "保存连接后，继续选择模型服务的默认模型。"
+              : "选择供应商并启用要使用的模型。"}
+          </p>
+        </div>
         {formContent}
       </section>
     );
+
   return (
     <Dialog
       open
@@ -414,12 +462,25 @@ export function ProviderEditor(
         className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden"
       >
         <DialogHeader className="shrink-0">
-          <DialogTitle>
-            {props.provider.configured
-              ? `配置 ${props.provider.name || "模型连接"}`
-              : "添加模型供应商"}
-          </DialogTitle>
-          <DialogDescription>配置连接与默认模型。</DialogDescription>
+          <div className="flex items-center gap-2.5">
+            <span className="flex size-8 items-center justify-center rounded-lg border border-border-subtle bg-surface-raised">
+              <EntityMark
+                kind="vendor"
+                name={form.provider.vendor || form.provider.name || "provider"}
+                size={16}
+              />
+            </span>
+            <div>
+              <DialogTitle>
+                {props.provider.configured
+                  ? `配置 ${props.provider.name || "模型连接"}`
+                  : "添加模型供应商"}
+              </DialogTitle>
+              <DialogDescription>
+                配置服务地址、macOS 钥匙串凭据与默认启用模型。
+              </DialogDescription>
+            </div>
+          </div>
         </DialogHeader>
         {formContent}
       </DialogContent>

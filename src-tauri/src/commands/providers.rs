@@ -544,6 +544,26 @@ pub(crate) async fn probe_provider_draft(
         .await
 }
 #[tauri::command]
+pub(crate) async fn model_latency(
+    backend: tauri::State<'_, Backend>,
+    input: local_agent_core::model_latency::Action,
+) -> Result<serde_json::Value, String> {
+    let path = match input.scope() {
+        Some(local_agent_core::model_latency::Scope::Service { .. }) => {
+            "/api/model-service-latency"
+        }
+        _ => "/api/provider-model-latency",
+    };
+    backend
+        .request(
+            reqwest::Method::POST,
+            path,
+            Some(serde_json::to_value(input).map_err(|_| "测速操作无效")?),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn verify_provider(
     backend: tauri::State<'_, Backend>,
     provider_id: String,

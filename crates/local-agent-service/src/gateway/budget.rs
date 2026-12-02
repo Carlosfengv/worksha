@@ -17,6 +17,7 @@ pub(crate) async fn bindings(State(state): State<AppState>) -> ApiResult {
             let items = store
                 .dynamic_bindings()?
                 .into_iter()
+                .filter(|binding| binding.agent_id != local_agent_core::iam::member_gateway::AGENT)
                 .map(|b| {
                     json!({
                         "bindingId":b.id,"agentId":b.agent_id,

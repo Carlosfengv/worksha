@@ -1,12 +1,33 @@
 import { useMemo, useState, useLayoutEffect, useRef, useEffect } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DetailList,
+  DetailListItem,
+  DetailListLabel,
+  DetailListValue,
+} from "@/components/ui/detail-list";
 import { InputCopy } from "@/components/ui/input-copy";
 import { providerCosts } from "@/features/providers/usage-display";
 import { ClientRequestAudit } from "@/features/observation/components/client-request-audit";
 import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation";
 import { Input } from "@/components/ui/input";
-import { Field, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  Fieldset,
+} from "@/components/ui/field";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
 import {
   Select,
   SelectContent,
@@ -28,11 +49,13 @@ import {
   DialogTitle,
   DialogDescription,
   DialogFooter,
+  DialogHeader,
 } from "@/components/ui/dialog";
 import { availableProviderModelIds } from "@/features/providers/catalog";
 import type { Provider } from "@/features/providers/types";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { gatewayStatusResource } from "./queries";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import type {
@@ -48,31 +71,47 @@ const gatewayHref = (client: GatewayClient) =>
   `#/lan-gateway/${encodeURIComponent(client.id)}`;
 const count = (value: number | null | undefined) =>
   value?.toLocaleString("zh-CN") ?? "未知";
+
 const columns: ColumnDef<Row>[] = [
   {
     accessorKey: "name",
     header: "客户端",
     cell: ({ row: { original: client } }) => (
-      <div>
-        <a
-          className="font-medium hover:underline"
-          href={gatewayHref(client)}
-          data-workspace-resource
-          data-workspace-title={`密钥 · ${client.name}`}
-        >
-          {client.name}
-        </a>
-        <p className="text-label text-fg-muted">
-          {client.id.slice(0, 8)} · {client.usage?.lastPeer ?? "最近 IP 未知"}
-        </p>
-      </div>
+      <InfoItem className="px-0 py-0.5">
+        <InfoItemLeading className="size-7 rounded-md border border-border-subtle bg-surface-raised">
+          <EntityMark kind="agent" name={client.agent} size={14} />
+        </InfoItemLeading>
+        <InfoItemContent>
+          <InfoItemTitle>
+            <a
+              className="font-medium hover:underline"
+              href={gatewayHref(client)}
+              data-workspace-resource
+              data-workspace-title={`密钥 · ${client.name}`}
+            >
+              {client.name}
+            </a>
+          </InfoItemTitle>
+          <InfoItemDescription className="font-mono">
+            {client.id.slice(0, 8)} · {client.usage?.lastPeer ?? "最近 IP 未知"}
+          </InfoItemDescription>
+        </InfoItemContent>
+      </InfoItem>
     ),
   },
   {
     id: "state",
     header: "状态 / 并发",
-    cell: ({ row: { original: client } }) =>
-      `${client.enabled ? "已启用" : "已撤销"} · ${client.active} / ${client.concurrency}`,
+    cell: ({ row: { original: client } }) => (
+      <div className="flex items-center gap-2">
+        <Badge size="sm" status={client.enabled ? "success" : "neutral"}>
+          {client.enabled ? "已启用" : "已撤销"}
+        </Badge>
+        <span className="font-mono text-label text-fg-muted tabular-nums">
+          · {client.active} / {client.concurrency}
+        </span>
+      </div>
+    ),
   },
   {
     id: "usage",
@@ -211,6 +250,7 @@ export function GatewayPanel({
     state: { pagination: pagination.value },
     onPaginationChange: pagination.onChange,
   });
+
   return (
     <section className="space-y-3" aria-label="常驻网关与密钥">
       {!selectedId && (
@@ -223,28 +263,38 @@ export function GatewayPanel({
               className="max-w-72"
             />
           )}
-          <Button
-            size="sm"
-            disabled={busy || !status?.listen || !formScope || !canWrite}
-            onClick={() => setIssuing(true)}
-          >
-            + 签发客户端密钥
-          </Button>
-          <Button
-            variant="tertiary"
-            disabled={busy || resource.loading}
-            onClick={() => void resource.invalidate()}
-          >
-            刷新状态
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              disabled={busy || !status?.listen || !formScope || !canWrite}
+              onClick={() => setIssuing(true)}
+            >
+              + 签发客户端密钥
+            </Button>
+            <Button
+              size="sm"
+              variant="tertiary"
+              disabled={busy || resource.loading}
+              onClick={() => void resource.invalidate()}
+            >
+              刷新状态
+            </Button>
+          </div>
         </div>
       )}
+
       {(error || resource.error) && (
-        <p role="alert" className="text-body text-fg-muted">
-          {error ?? resource.error}；已有状态可能已过期。
-        </p>
+        <Alert status="warning" role="alert">
+          <AlertDescription>
+            {error ?? resource.error}；已有状态可能已过期。
+          </AlertDescription>
+        </Alert>
       )}
-      {message && <p role="status">{message}</p>}
+      {message && (
+        <Alert role="status">
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+      )}
       {status && !formScope && (
         <p role="status" className="text-body text-fg-muted">
           {currentScope
@@ -256,8 +306,9 @@ export function GatewayPanel({
         operations={operations}
         storeId={currentScope}
       />
+
       {!status ? (
-        <p role="status">
+        <p role="status" className="text-body text-fg-muted">
           {resource.error ? "网关状态不可用" : "正在读取网关状态…"}
         </p>
       ) : selectedId ? (
@@ -297,14 +348,16 @@ export function GatewayPanel({
               ].map(([label, value]) => (
                 <div
                   key={label}
-                  className="rounded-lg border border-border p-3"
+                  className="rounded-xl border border-border bg-surface-floating p-3.5 shadow-xs"
                 >
                   <p className="text-label text-fg-muted">{label}</p>
-                  <p className="text-title">{value}</p>
+                  <p className="mt-1 font-mono text-title font-semibold tabular-nums">
+                    {value}
+                  </p>
                 </div>
               ))}
             </div>
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface-floating p-3.5 shadow-xs">
               <InputCopy label="客户端 UUID" value={selected.id} />
               <p className="text-body">
                 {selected.enabled ? "已启用" : "已撤销"} ·{" "}
@@ -314,6 +367,7 @@ export function GatewayPanel({
               </p>
               <Button
                 variant="secondary"
+                size="sm"
                 disabled={
                   !selected.enabled || !currentScope || !canWrite || busy
                 }
@@ -344,6 +398,7 @@ export function GatewayPanel({
           />
         </>
       )}
+
       <Dialog
         open={issuing}
         onOpenChange={(open) => {
@@ -355,9 +410,15 @@ export function GatewayPanel({
           aria-label="签发客户端密钥"
           className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
         >
-          <DialogTitle>签发客户端密钥</DialogTitle>
+          <DialogHeader>
+            <DialogTitle>签发客户端密钥</DialogTitle>
+            <DialogDescription>
+              为局域网或远程终端设备分配独立密钥、绑定上游模型与并发配额。后台仅保存密钥的
+              SHA-256 摘要。
+            </DialogDescription>
+          </DialogHeader>
           <form
-            className="space-y-3"
+            className="space-y-4"
             onSubmit={(event) => {
               event.preventDefault();
               if (
@@ -414,122 +475,128 @@ export function GatewayPanel({
                 });
             }}
           >
-            <fieldset
+            <Fieldset
               disabled={fieldsDisabled}
-              className="grid gap-3 sm:grid-cols-2"
+              className="rounded-xl border border-border-subtle bg-surface-base p-4"
             >
-              <Field>
-                <FieldLabel htmlFor="gateway-client-name">
-                  客户端名称
-                </FieldLabel>
-                <Input
-                  id="gateway-client-name"
-                  value={name}
-                  required
-                  maxLength={80}
-                  onChange={(e) => {
-                    if (beginEdit()) setName(e.target.value);
-                  }}
-                  placeholder="例如：工作室 Mac"
-                />
-              </Field>
-              <Field>
-                <FieldLabel>Agent</FieldLabel>
-                <Select
-                  value={agent}
-                  onValueChange={(v) => {
-                    if (
-                      beginEdit() &&
-                      (v === "claude" || v === "opencode" || v === "codex")
-                    )
-                      setAgent(v);
-                  }}
-                >
-                  <SelectTrigger aria-label="客户端 Agent" />
-                  <SelectContent>
-                    <SelectItem value="claude">Claude Code</SelectItem>
-                    <SelectItem value="opencode">OpenCode</SelectItem>
-                    <SelectItem value="codex">Codex</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field>
-                <FieldLabel>Provider</FieldLabel>
-                <Combobox<string>
-                  items={providers.map((p) => p.id)}
-                  value={providerId}
-                  itemToStringLabel={(id) =>
-                    providers.find((p) => p.id === id)?.name ?? id
-                  }
-                  onValueChange={(id) => {
-                    if (beginEdit()) {
-                      setProviderId(id);
-                      setModel(null);
+              <FieldGroup className="grid gap-3.5 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="gateway-client-name">
+                    客户端名称
+                  </FieldLabel>
+                  <Input
+                    id="gateway-client-name"
+                    value={name}
+                    required
+                    maxLength={80}
+                    onChange={(e) => {
+                      if (beginEdit()) setName(e.target.value);
+                    }}
+                    placeholder="例如：工作室 Mac"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>Agent</FieldLabel>
+                  <Select
+                    value={agent}
+                    onValueChange={(v) => {
+                      if (
+                        beginEdit() &&
+                        (v === "claude" || v === "opencode" || v === "codex")
+                      )
+                        setAgent(v);
+                    }}
+                  >
+                    <SelectTrigger aria-label="客户端 Agent" />
+                    <SelectContent>
+                      <SelectItem value="claude">Claude Code</SelectItem>
+                      <SelectItem value="opencode">OpenCode</SelectItem>
+                      <SelectItem value="codex">Codex</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field>
+                  <FieldLabel>Provider</FieldLabel>
+                  <Combobox<string>
+                    items={providers.map((p) => p.id)}
+                    value={providerId}
+                    itemToStringLabel={(id) =>
+                      providers.find((p) => p.id === id)?.name ?? id
                     }
-                  }}
-                  limit={200}
-                >
-                  <ComboboxInput
-                    aria-label="客户端 Provider"
-                    placeholder="搜索供应商"
-                  />
-                  <ComboboxContent>
-                    <ComboboxEmpty>没有已保存的供应商</ComboboxEmpty>
-                    <ComboboxList>
-                      {(id: string) => (
-                        <ComboboxItem key={id} value={id}>
-                          {providers.find((p) => p.id === id)?.name ?? id}
-                        </ComboboxItem>
-                      )}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
-              </Field>
-              <Field>
-                <FieldLabel>可调用模型</FieldLabel>
-                <Combobox<string>
-                  items={models}
-                  value={model}
-                  onValueChange={(value) => {
-                    if (beginEdit()) setModel(value);
-                  }}
-                  limit={200}
-                >
-                  <ComboboxInput
-                    aria-label="客户端模型"
-                    placeholder="选择一个已启用模型"
-                  />
-                  <ComboboxContent>
-                    <ComboboxEmpty>请先选择供应商及已启用模型</ComboboxEmpty>
-                    <ComboboxList>
-                      {(id: string) => (
-                        <ComboboxItem key={id} value={id}>
-                          {id}
-                        </ComboboxItem>
-                      )}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
-              </Field>
-              <Field>
-                <FieldLabel>客户端并发上限</FieldLabel>
-                <Select
-                  value={concurrency}
-                  onValueChange={(v) => {
-                    if (v && beginEdit()) setConcurrency(v);
-                  }}
-                >
-                  <SelectTrigger aria-label="客户端并发上限" />
-                  <SelectContent>
-                    {[1, 2, 4, 8, 16].map((n) => (
-                      <SelectItem key={n} value={String(n)}>
-                        {n}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            </fieldset>
+                    onValueChange={(id) => {
+                      if (beginEdit()) {
+                        setProviderId(id);
+                        setModel(null);
+                      }
+                    }}
+                    limit={200}
+                  >
+                    <ComboboxInput
+                      aria-label="客户端 Provider"
+                      placeholder="搜索供应商"
+                    />
+                    <ComboboxContent>
+                      <ComboboxEmpty>没有已保存的供应商</ComboboxEmpty>
+                      <ComboboxList>
+                        {(id: string) => (
+                          <ComboboxItem key={id} value={id}>
+                            {providers.find((p) => p.id === id)?.name ?? id}
+                          </ComboboxItem>
+                        )}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
+                </Field>
+                <Field>
+                  <FieldLabel>可调用模型</FieldLabel>
+                  <Combobox<string>
+                    items={models}
+                    value={model}
+                    onValueChange={(value) => {
+                      if (beginEdit()) setModel(value);
+                    }}
+                    limit={200}
+                  >
+                    <ComboboxInput
+                      aria-label="客户端模型"
+                      placeholder="选择一个已启用模型"
+                    />
+                    <ComboboxContent>
+                      <ComboboxEmpty>请先选择供应商及已启用模型</ComboboxEmpty>
+                      <ComboboxList>
+                        {(id: string) => (
+                          <ComboboxItem key={id} value={id}>
+                            {id}
+                          </ComboboxItem>
+                        )}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
+                </Field>
+                <Field className="sm:col-span-2">
+                  <FieldLabel>客户端并发上限</FieldLabel>
+                  <Select
+                    value={concurrency}
+                    onValueChange={(v) => {
+                      if (v && beginEdit()) setConcurrency(v);
+                    }}
+                  >
+                    <SelectTrigger aria-label="客户端并发上限" />
+                    <SelectContent>
+                      {[1, 2, 4, 8, 16].map((n) => (
+                        <SelectItem key={n} value={String(n)}>
+                          {n}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FieldDescription>
+                    限制此设备可同时进行的网关模型流式请求数。
+                  </FieldDescription>
+                </Field>
+              </FieldGroup>
+            </Fieldset>
+
             {!formScope && (
               <p role="status" className="text-body text-fg-muted">
                 {currentScope
@@ -555,13 +622,18 @@ export function GatewayPanel({
               <Button
                 type="button"
                 variant="tertiary"
+                size="sm"
                 disabled={busy}
                 onClick={resetDraft}
               >
                 放弃未发送的客户端草稿
               </Button>
             )}
-            {error && <p role="alert">{error}</p>}
+            {error && (
+              <Alert status="danger" role="alert">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
             <DialogFooter>
               <Button
                 type="button"
@@ -603,6 +675,7 @@ export function GatewayPanel({
           </form>
         </DialogContent>
       </Dialog>
+
       <Dialog
         open={!!receipt && receipt.storeId === formIdentity}
         onOpenChange={(open) => {
@@ -610,12 +683,32 @@ export function GatewayPanel({
         }}
       >
         <DialogContent size="lg">
-          <DialogTitle>客户端密钥已签发</DialogTitle>
-          <DialogDescription>
-            后台仅保存密钥的 SHA-256 摘要。关闭后无法再次查看明文。
-          </DialogDescription>
+          <DialogHeader>
+            <DialogTitle>客户端密钥已签发</DialogTitle>
+            <DialogDescription>
+              后台仅保存密钥的 SHA-256 摘要。关闭后无法再次查看明文。
+            </DialogDescription>
+          </DialogHeader>
           {receipt && receipt.storeId === formIdentity && (
-            <>
+            <div className="space-y-4">
+              <Alert status="info">
+                <AlertTitle>请立即保存一次性明文密钥</AlertTitle>
+                <AlertDescription>
+                  复制以下密钥或环境变量配置至目标客户端。
+                </AlertDescription>
+              </Alert>
+              <DetailList>
+                <DetailListItem>
+                  <DetailListLabel>目标客户端协议</DetailListLabel>
+                  <DetailListValue>{receipt.agent}</DetailListValue>
+                </DetailListItem>
+                <DetailListItem>
+                  <DetailListLabel>网关监听地址</DetailListLabel>
+                  <DetailListValue className="font-mono">
+                    http://{receipt.listen}
+                  </DetailListValue>
+                </DetailListItem>
+              </DetailList>
               <InputCopy label="客户端密钥" value={receipt.key} />
               <InputCopy
                 label="终端环境变量"
@@ -625,13 +718,14 @@ export function GatewayPanel({
                     : `export OPENAI_BASE_URL='http://${receipt.listen}/v1'\nexport OPENAI_API_KEY='${receipt.key}'`
                 }
               />
-            </>
+            </div>
           )}
           <DialogFooter>
             <Button onClick={() => setReceipt(null)}>完成</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
       <Dialog
         open={revoking !== null}
         onOpenChange={(open) => {
@@ -639,11 +733,13 @@ export function GatewayPanel({
         }}
       >
         <DialogContent>
-          <DialogTitle>撤销客户端密钥</DialogTitle>
-          <DialogDescription>
-            撤销“{revoking?.client.name}
-            ”后，此设备不能再发起新请求。其他客户端和已有请求继续运行。
-          </DialogDescription>
+          <DialogHeader>
+            <DialogTitle>撤销客户端密钥</DialogTitle>
+            <DialogDescription>
+              撤销“{revoking?.client.name}
+              ”后，此设备不能再发起新请求。其他客户端和已有请求继续运行。
+            </DialogDescription>
+          </DialogHeader>
           <DialogFooter>
             <Button
               variant="tertiary"
@@ -653,6 +749,7 @@ export function GatewayPanel({
               取消
             </Button>
             <Button
+              variant="destructive"
               disabled={busy || !canWrite || revoking?.storeId !== currentScope}
               onClick={() => {
                 const original = revoking;

@@ -70,7 +70,10 @@ test("table shows per-request live TTFT and Token/s, including real zeros, and r
     }),
   ).toBeVisible();
   await expect(
-    feed(page).getByRole("columnheader", { name: "Token/s", exact: true }),
+    feed(page).getByRole("columnheader", {
+      name: "Tokens (每秒)",
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(ttft(row)).toContainText("1.20 秒");
   await expect(ttft(row)).toContainText("网关实测 · 当前请求");
@@ -104,7 +107,10 @@ test("native-only table keeps metric columns and shows reported first-output tim
   await expect(ttft(unknown)).toContainText("来源未提供");
   await expect(ttft(unknown)).not.toContainText(" 秒");
   await expect(
-    feed(page).getByRole("columnheader", { name: "Token/s", exact: true }),
+    feed(page).getByRole("columnheader", {
+      name: "Tokens (每秒)",
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(row.getByRole("link")).toHaveAttribute("href", /#\/sessions\//);
 });

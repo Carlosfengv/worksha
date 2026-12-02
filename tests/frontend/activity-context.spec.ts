@@ -16,7 +16,7 @@ test("live context waits for its first index and keeps the requested tab", async
       .getByRole("status"),
   ).toHaveText("会话暂未就绪，正在重试…");
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "会话上下文" })).toContainText(
     "20.0%",
@@ -104,7 +104,7 @@ test("a missing context stops retrying after a bounded wait", async ({
   });
   await page.getByRole("button", { name: "刷新对话", exact: true }).click();
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
 });
 
@@ -144,19 +144,19 @@ test("Agent cards and legacy OpenCode activity show separate Session context, es
     .click();
   await expect(page).toHaveURL(/#\/sessions\/claude%3Ab\?view=context$/);
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "会话上下文" })).toContainText(
     "20.0%",
   );
   await page.getByRole("button", { name: "刷新对话", exact: true }).click();
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("tab", { name: "对话", exact: true }).click();
+  await page.getByRole("tab", { name: /^对话与执行流/ }).click();
   await page.getByRole("button", { name: "刷新对话", exact: true }).click();
   await expect(
-    page.getByRole("tab", { name: "对话", exact: true }),
+    page.getByRole("tab", { name: /^对话与执行流/ }),
   ).toHaveAttribute("aria-selected", "true");
 });
 
@@ -187,7 +187,7 @@ test("activity popover context link supports keyboard navigation and direct deep
     "/tests/frontend/tables.html?mode=activity#/sessions/codex%3Aa?view=context&from=codex-cli&tab=calls",
   );
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
   await page
     .getByRole("button", { name: "返回 Agent 调用", exact: true })

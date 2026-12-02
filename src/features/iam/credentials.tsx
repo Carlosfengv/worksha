@@ -1,4 +1,10 @@
 import { useId } from "react";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
 export function CredentialFields({
@@ -8,11 +14,9 @@ export function CredentialFields({
 }) {
   const id = useId();
   return (
-    <>
-      <div className="space-y-1.5">
-        <label className="text-label font-medium" htmlFor={id + "username"}>
-          登录名
-        </label>
+    <FieldGroup>
+      <Field>
+        <FieldLabel htmlFor={id + "username"}>登录名</FieldLabel>
         <Input
           id={id + "username"}
           name="username"
@@ -23,19 +27,14 @@ export function CredentialFields({
           spellCheck={false}
         />
         {mode !== "login" && (
-          <p className="text-label text-fg-muted">
+          <FieldDescription>
             3 至 64 位字母、数字、点、短横线或下划线。
-          </p>
+          </FieldDescription>
         )}
-      </div>
+      </Field>
       {mode !== "login" && (
-        <div className="space-y-1.5">
-          <label
-            className="text-label font-medium"
-            htmlFor={id + "displayName"}
-          >
-            显示名
-          </label>
+        <Field>
+          <FieldLabel htmlFor={id + "displayName"}>显示名</FieldLabel>
           <Input
             id={id + "displayName"}
             name="displayName"
@@ -43,14 +42,14 @@ export function CredentialFields({
             maxLength={64}
             autoComplete="off"
           />
-        </div>
+        </Field>
       )}
       <PasswordField
         label={mode === "create" ? "初始密码" : "密码"}
         name="password"
         existing={mode === "login"}
       />
-    </>
+    </FieldGroup>
   );
 }
 
@@ -65,10 +64,8 @@ export function PasswordField({
 }) {
   const id = useId();
   return (
-    <div className="space-y-1.5">
-      <label className="text-label font-medium" htmlFor={id}>
-        {label}
-      </label>
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <Input
         id={id}
         name={name}
@@ -78,9 +75,7 @@ export function PasswordField({
         maxLength={256}
         autoComplete={existing ? "current-password" : "new-password"}
       />
-      {!existing && (
-        <p className="text-label text-fg-muted">至少 12 个字符。</p>
-      )}
-    </div>
+      {!existing && <FieldDescription>至少 12 个字符。</FieldDescription>}
+    </Field>
   );
 }

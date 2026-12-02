@@ -2,8 +2,8 @@ import {
   createReadResource,
   createReadResourceFamily,
 } from "@/shared/lib/read-resource";
-import { providersApi } from "./api";
-import type { ProviderUsageQuery } from "./types";
+import { modelLatencyApi, providersApi } from "./api";
+import type { ModelLatencyScope, ProviderUsageQuery } from "./types";
 
 const events = ["provider-status-changed", "model-services-changed"];
 export const providerStatusResource = createReadResource(
@@ -24,4 +24,14 @@ export const upstreamAccountsResource = createReadResourceFamily(
       "account-quota-changed",
     ],
   },
+);
+
+export const modelLatencyResource = createReadResourceFamily(
+  (scope: ModelLatencyScope) => modelLatencyApi.view(scope),
+  { events, interval: 3000 },
+);
+
+export const probeUsageResource = createReadResource(
+  () => modelLatencyApi.usage(),
+  { interval: 15_000 },
 );

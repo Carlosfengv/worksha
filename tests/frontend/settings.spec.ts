@@ -9,7 +9,9 @@ import {
 } from "../../src/features/settings/save-result";
 
 const toggle = (page: Page) =>
-  page.getByRole("switch", { name: "额外保存消息与工具内容" });
+  page.getByRole("switch", {
+    name: "记录网关请求与响应内容摘要 (captureContent)",
+  });
 async function finish(
   page: Page,
   index = 0,
@@ -40,7 +42,7 @@ test("pristine preferences follow snapshots; edited drafts keep their base and c
   );
   await expect(toggle(page)).toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("7 天");
   await expect(page.getByRole("button", { name: "保存偏好" })).toBeDisabled();
   await toggle(page).click();
@@ -53,7 +55,7 @@ test("pristine preferences follow snapshots; edited drafts keep their base and c
   await page.getByRole("button", { name: "撤销修改" }).click();
   await expect(toggle(page)).toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("90 天");
 });
 
@@ -265,14 +267,14 @@ test("an edited draft keeps its original database even when a replacement has th
   await expect(toggle(page)).toBeChecked();
   await expect(toggle(page)).toBeDisabled();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("30 天");
   await expect(page.getByRole("button", { name: "保存偏好" })).toBeDisabled();
   expect(await page.evaluate(() => window.settingsWrites.length)).toBe(0);
   await page.getByRole("button", { name: "撤销修改" }).click();
   await expect(toggle(page)).not.toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("90 天");
   await toggle(page).click();
   await page.getByRole("button", { name: "保存偏好" }).click();
@@ -305,7 +307,7 @@ test("a confirmed higher revision from a previous database never masks a new dat
   );
   await expect(toggle(page)).not.toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("90 天");
   await expect(
     page.getByText("原后台的设置已确认保存；此结果不替换当前后台设置。", {
@@ -353,7 +355,7 @@ for (const kind of ["writes", "checks"] as const) {
     ).toBeVisible();
     await expect(toggle(page)).not.toBeChecked();
     await expect(
-      page.getByRole("combobox", { name: "记录保留期" }),
+      page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
     ).toContainText("90 天");
     expect(await page.evaluate(() => window.settingsWrites.length)).toBe(1);
   });

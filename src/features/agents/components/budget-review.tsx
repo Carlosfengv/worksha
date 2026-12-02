@@ -1,5 +1,8 @@
 import { useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Field, FieldGroup, FieldLabel, Fieldset } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -62,6 +65,7 @@ function MetricChoice({
           type="number"
           min="0"
           step="any"
+          className="w-40"
           aria-label={`${label}实际用量`}
           value={value.amount}
           onChange={(event) =>
@@ -117,68 +121,94 @@ export function BudgetReviewControls({
     }
   };
   return (
-    <section aria-label="待核查预算" className="space-y-3">
-      <p>
-        {attempt.providerId} / {attempt.model} ·{" "}
-        {new Date(attempt.createdAt).toLocaleString("zh-CN")}
-      </p>
-      <p className="text-label text-fg-muted">
-        {attempt.tier === "primary" ? "主池" : "备用池"} ·{" "}
-        {attempt.windows
-          .map(({ kind, key }) => `${names[kind]} ${key}`)
-          .join(" · ")}
-      </p>
-      <a
-        className="underline"
-        href={`#/requests/${encodeURIComponent(attempt.observationId)}`}
-      >
-        查看此请求
-      </a>
-      <fieldset disabled={busy || pending !== null} className="space-y-2">
-        <label className="block">
-          上游请求标识
-          <Input
-            value={upstreamRequestId}
-            maxLength={200}
-            onChange={(e) => setUpstream(e.target.value)}
-            readOnly={attempt.upstreamRequestId !== null}
-          />
-        </label>
-        <label className="block">
-          证据出处
-          <Input
-            value={source}
-            maxLength={320}
-            onChange={(e) => setSource(e.target.value)}
-          />
-        </label>
-        {attempt.frozen.tokens !== null && (
-          <div>
-            <p>冻结 {attempt.frozen.tokens} Tokens</p>
-            <MetricChoice label="Token" value={tokens} onChange={setTokens} />
-          </div>
-        )}
-        {attempt.frozen.usdMicros !== null && (
-          <div>
-            <p>冻结 USD {attempt.frozen.usdMicros / 1_000_000}</p>
-            <MetricChoice label="USD" value={usd} onChange={setUsd} />
-          </div>
-        )}
-      </fieldset>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={
-            busy ||
-            !upstreamRequestId.trim() ||
-            !source.trim() ||
-            (tokens.mode === "skip" && usd.mode === "skip")
-          }
-          onClick={() => void review()}
-        >
-          {pending ? "核对原操作" : "提交核查"}
+    <section
+      aria-label="待核查预算"
+      className="space-y-3 rounded-lg border border-border-subtle bg-surface-base p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="font-mono text-body font-medium text-fg-default">
+            {attempt.providerId} / {attempt.model} ·{" "}
+            {new Date(attempt.createdAt).toLocaleString("zh-CN")}
+          </p>
+          <p className="text-label text-fg-muted">
+            {attempt.tier === "primary" ? "主池" : "备用池"} ·{" "}
+            {attempt.windows
+              .map(({ kind, key }) => `${names[kind]} ${key}`)
+              .join(" · ")}
+          </p>
+        </div>
+        <Button variant="link" size="sm" asChild>
+          <a href={`#/requests/${encodeURIComponent(attempt.observationId)}`}>
+            查看此请求
+          </a>
         </Button>
+      </div>
+
+      <Fieldset disabled={busy || pending !== null} className="space-y-3">
+        <FieldGroup className="grid gap-3 md:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor={`review-upstream-${attempt.attemptKey}`}>
+              上游请求标识
+            </FieldLabel>
+            <Input
+              id={`review-upstream-${attempt.attemptKey}`}
+              aria-label="上游请求标识"
+              value={upstreamRequestId}
+              maxLength={200}
+              onChange={(e) => setUpstream(e.target.value)}
+              readOnly={attempt.upstreamRequestId !== null}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`review-source-${attempt.attemptKey}`}>
+              证据出处
+            </FieldLabel>
+            <Input
+              id={`review-source-${attempt.attemptKey}`}
+              aria-label="证据出处"
+              placeholder="例如：上游控制台同请求账单记录"
+              value={source}
+              maxLength={320}
+              onChange={(e) => setSource(e.target.value)}
+            />
+          </Field>
+        </FieldGroup>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          {attempt.frozen.tokens !== null && (
+            <div className="space-y-2 rounded-lg border border-border-subtle bg-surface-floating p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-label font-medium text-fg-default">
+                  冻结 {attempt.frozen.tokens} Tokens
+                </span>
+                <Badge size="sm" status="warning">
+                  待结算
+                </Badge>
+              </div>
+              <MetricChoice label="Token" value={tokens} onChange={setTokens} />
+            </div>
+          )}
+          {attempt.frozen.usdMicros !== null && (
+            <div className="space-y-2 rounded-lg border border-border-subtle bg-surface-floating p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-label font-medium text-fg-default">
+                  冻结 USD {attempt.frozen.usdMicros / 1_000_000}
+                </span>
+                <Badge size="sm" status="warning">
+                  待结算
+                </Badge>
+              </div>
+              <MetricChoice label="USD" value={usd} onChange={setUsd} />
+            </div>
+          )}
+        </div>
+      </Fieldset>
+
+      <div className="flex flex-wrap justify-end gap-2">
         {pending && (
           <Button
+            size="sm"
             variant="tertiary"
             disabled={busy}
             onClick={() => {
@@ -189,8 +219,25 @@ export function BudgetReviewControls({
             重新读取核查状态
           </Button>
         )}
+        <Button
+          size="sm"
+          loading={busy}
+          disabled={
+            busy ||
+            !upstreamRequestId.trim() ||
+            !source.trim() ||
+            (tokens.mode === "skip" && usd.mode === "skip")
+          }
+          onClick={() => void review()}
+        >
+          {pending ? "核对原操作" : "提交核查"}
+        </Button>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <Alert status="danger" role="alert">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
     </section>
   );
 }

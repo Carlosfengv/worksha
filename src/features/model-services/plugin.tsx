@@ -6,6 +6,10 @@ export interface ModelServicesPageProps {
   providers: Provider[];
   selectedId?: string;
   cloneFrom?: string;
+  canOpenGateway?: boolean;
+  canUseIam?: boolean;
+  canConfigureProviders?: boolean;
+  providersLoaded?: boolean;
 }
 
 export function createModelServicesPlugin(
@@ -17,17 +21,21 @@ export function createModelServicesPlugin(
     pages: [
       {
         id: "model-services",
-        label: "模型服务与路由",
-        icon: "globe",
+        label: "模型服务与网关",
+        icon: "doc-thinking-steps",
         footer: false,
-        ownsBody: false,
+        ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: true,
-        render: ({ data, route }) => (
+        render: ({ data, route, featureAvailable }) => (
           <ModelServicesPage
             providers={data?.providers ?? []}
+            providersLoaded={!!data}
             selectedId={route.objectId}
             cloneFrom={route.from}
+            canOpenGateway={featureAvailable("lan-gateway")}
+            canUseIam={featureAvailable("iam")}
+            canConfigureProviders={featureAvailable("providers")}
           />
         ),
       },

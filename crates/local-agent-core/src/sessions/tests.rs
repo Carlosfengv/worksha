@@ -1603,3 +1603,146 @@ fn codex_namespaced_mcp_calls_keep_server_arguments_results_and_duration() {
         1
     );
 }
+
+#[test]
+fn session_and_call_queries_support_sort_model_project_session_and_status_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let claude = home.join(".claude/projects/worksha");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(
+        claude.join("s-small.jsonl"),
+        concat!(
+            r#"{"type":"user","sessionId":"s-small","cwd":"/tmp/alpha","timestamp":"2026-04-01T10:00:00Z","message":{"role":"user","content":"small task"}}"#,
+            "\n",
+            r#"{"type":"assistant","sessionId":"s-small","cwd":"/tmp/alpha","timestamp":"2026-04-01T10:00:02Z","message":{"id":"m-1","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":100,"output_tokens":20}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        claude.join("s-large.jsonl"),
+        concat!(
+            r#"{"type":"user","sessionId":"s-large","cwd":"/tmp/beta","gitBranch":"field-review","timestamp":"2026-04-01T09:00:00Z","message":{"role":"user","content":"large task"}}"#,
+            "\n",
+            r#"{"type":"assistant","sessionId":"s-large","cwd":"/tmp/beta","timestamp":"2026-04-01T09:01:02Z","message":{"id":"m-2","role":"assistant","model":"claude-opus-4-6","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":5000,"output_tokens":500}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let sessions = NativeSessions::new(home.into(), &["claude".into()]);
+    sessions.refresh().unwrap();
+
+    // Sort by tokens puts s-large first even though s-small is newer
+    let by_tokens = sessions
+        .query(SessionQuery {
+            sort: Some("tokens".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_tokens.total, 2);
+    assert_eq!(by_tokens.items[0].native_id, "s-large");
+
+    // Filter by model
+    let opus = sessions
+        .query(SessionQuery {
+            model: Some("opus".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(opus.total, 1);
+    assert_eq!(opus.items[0].native_id, "s-large");
+    assert_eq!(
+        opus.items[0].primary_model.as_deref(),
+        Some("claude-opus-4-6")
+    );
+    let by_branch = sessions
+        .query(SessionQuery {
+            query: Some("field-review".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_branch.total, 1);
+    assert_eq!(
+        by_branch.items[0].git_branch.as_deref(),
+        Some("field-review")
+    );
+    let by_duration = sessions
+        .query(SessionQuery {
+            sort: Some("duration".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_duration.items[0].native_id, "s-large");
+    let status = sessions
+        .query_with_gateway(
+            SessionQuery {
+                status: Some("running".into()),
+                ..Default::default()
+            },
+            vec![],
+            false,
+            &HashMap::from([("claude:s-small".into(), "running")]),
+        )
+        .unwrap();
+    assert_eq!(status.total, 1);
+    assert_eq!(status.items[0].activity_status, Some("running"));
+
+    // Filter calls by session_id, query, and status
+    let sid = opus.items[0].id.clone();
+    let calls = sessions
+        .calls(CallQuery {
+            session_id: Some(sid.clone()),
+            query: Some("opus".into()),
+            status: Some("ok".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(calls.total, 1);
+    assert_eq!(calls.items[0].session_id, sid);
+    let pinned_calls = sessions
+        .calls(CallQuery {
+            session_id: Some(sid.clone()),
+            query: Some("opus".into()),
+            status: Some("ok".into()),
+            cursor: calls.first_cursor.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(pinned_calls.items[0].id, calls.items[0].id);
+    let non_models = sessions
+        .calls(CallQuery {
+            session_id: Some(sid.clone()),
+            exclude_models: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(non_models.total, 0);
+
+    let err_calls = sessions
+        .calls(CallQuery {
+            session_id: Some(sid),
+            status: Some("error".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(err_calls.total, 0);
+
+    // Invalid sort / status rejected cleanly
+    assert!(
+        sessions
+            .query(SessionQuery {
+                sort: Some("invalid".into()),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    assert!(
+        sessions
+            .calls(CallQuery {
+                status: Some("invalid".into()),
+                ..Default::default()
+            })
+            .is_err()
+    );
+}

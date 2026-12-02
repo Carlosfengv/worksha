@@ -568,6 +568,9 @@ impl Store {
             ],
         )
         .map_err(error)?;
+        if old.is_some() {
+            crate::iam::member_gateway::follow_publication(tx, &service).map_err(error)?;
+        }
         Ok(service)
     }
     pub fn delete_model_service(

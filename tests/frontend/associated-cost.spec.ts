@@ -73,20 +73,22 @@ test("Session fee view does not reuse another Session's known cost and links to 
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&fees=1#/sessions/claude%3Aa",
   );
-  await page.getByRole("tab", { name: "费用", exact: true }).click();
+  await page.getByRole("tab", { name: /^上下文与文件/ }).click();
+  await page.getByRole("button", { name: "费用", exact: true }).click();
   await expect(
     page
       .getByLabel("关联费用", { exact: true })
       .getByTitle("0.000000004 USD", { exact: true }),
   ).toHaveText("< 0.0001 USD");
-  await page.getByRole("button", { name: "查看网关调用", exact: true }).click();
+  await page.getByRole("link", { name: "查看网关调用", exact: true }).click();
   await expect(page).toHaveURL(
     /requests\?source=gateway&range=all&session=claude%3Aa/,
   );
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&fees=1#/sessions/claude%3Ab",
   );
-  await page.getByRole("tab", { name: "费用", exact: true }).click();
+  await page.getByRole("tab", { name: /^上下文与文件/ }).click();
+  await page.getByRole("button", { name: "费用", exact: true }).click();
   const cost = page.getByLabel("关联费用", { exact: true });
   await expect(cost).toContainText("未关联到网关调用，费用未知");
   await expect(cost).not.toContainText("0.000000004");
@@ -98,7 +100,7 @@ test("Session fee view does not reuse another Session's known cost and links to 
   ).toBeTruthy();
 });
 
-test("Project fees retain scope and unknown coverage in the overview and list", async ({
+test("Project fees retain scope and unknown coverage in its overview and the list follows the prototype", async ({
   page,
 }) => {
   await page.goto(
@@ -114,8 +116,16 @@ test("Project fees retain scope and unknown coverage in the overview and list", 
   await expect(cost).not.toContainText("0.000000004");
   await page.getByRole("button", { name: "全部项目", exact: true }).click();
   await expect(
-    page.getByText("关联费用", { exact: true }).first(),
-  ).toBeVisible();
+    page
+      .getByRole("region", { name: "项目监控列表" })
+      .getByRole("columnheader"),
+  ).toHaveText([
+    "项目名称与路径",
+    "活跃 Agents",
+    "会话数",
+    "累计 Token",
+    "转录占用",
+  ]);
   await page.setViewportSize({ width: 390, height: 844 });
   expect(
     await page.evaluate(

@@ -8,7 +8,37 @@ import {
 } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import {
+  PageActions,
+  PageContentHeader,
+  PageTitle,
+} from "@/components/ui/page-layout";
+import { useIcon } from "@/lib/icon-context";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { ProjectPicker } from "@/features/projects/project-picker";
+import { modelServicesApi } from "@/features/model-services/api";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 import {
   Select,
   SelectContent,
@@ -26,7 +56,7 @@ import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import { number, sessionLink } from "@/features/sessions/display";
 import { useNativePage } from "@/features/sessions/hooks/use-native-page";
 import { useSessionPosition } from "./hooks/use-session-position";
-import type { NativeSession } from "@/features/sessions/types";
+import type { NativeSession, SessionSort } from "@/features/sessions/types";
 import { groupSessionsByProject } from "./session-collections";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 
@@ -34,6 +64,7 @@ import {
   useCallback,
   useEffect,
   useDeferredValue,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,12 +83,29 @@ interface SessionProps {
   navigate: (page: Page) => void;
   selectedId?: string;
   initialAgent?: string;
+  initialProject?: string;
   anchor?: string;
   returnAgent?: string;
   returnTab?: string;
   returnTo?: string;
   initialView?: "context" | "requests" | "timeline";
 }
+
+type SessionListView = {
+  agent: string;
+  project: string | null;
+  status: string;
+  search: string;
+  days: string;
+  model: string;
+  sort: SessionSort;
+  splitOpen: boolean;
+  splitId: string | null;
+};
+
+let lastSessionList:
+  { scope: string; epoch: symbol; view: SessionListView } | undefined;
+
 export function SessionsPage(props: SessionProps) {
   const sourceKey =
     props.data?.sessionSources
@@ -78,40 +126,85 @@ export function SessionsPage(props: SessionProps) {
         defaultAll={!props.initialDomainSource}
       />
     );
-  return (
-    <SessionWorkspace
-      key={`${sourceKey}:${JSON.stringify(props.data?.hiddenProjects ?? [])}`}
-      {...props}
-    />
-  );
+  const scope = `${sourceKey}:${JSON.stringify(props.data?.hiddenProjects ?? [])}`;
+  const resumeKey =
+    !props.selectedId && !props.initialAgent && !props.initialProject
+      ? scope
+      : undefined;
+  return <SessionWorkspace key={scope} {...props} resumeKey={resumeKey} />;
 }
 function SessionWorkspace({
   data,
   navigate,
   selectedId,
   initialAgent,
+  initialProject,
   anchor,
   returnAgent,
   returnTab,
   returnTo,
   initialView,
   projectsAvailable,
-}: SessionProps) {
+  resumeKey,
+}: SessionProps & { resumeKey?: string }) {
   const { agentFamily, agentProducts, familyNames, isSharedSource } =
     useAgentDirectory();
-  const [agent, setAgent] = useState(initialAgent ?? "all");
-  const [search, setSearch] = useState("");
+  const Search = useIcon("search");
+  const Panel = useIcon("layout-align-right");
+  const epoch = useBackendReadEpoch();
+  const [listView, setListView] = useState<SessionListView>(() =>
+    lastSessionList &&
+    lastSessionList.scope === resumeKey &&
+    lastSessionList.epoch === epoch
+      ? lastSessionList.view
+      : {
+          agent: initialAgent ?? "all",
+          project: initialProject ?? null,
+          status: "all",
+          search: "",
+          days: "all",
+          model: "",
+          sort: "updated",
+          splitOpen: true,
+          splitId: null,
+        },
+  );
+  const {
+    agent,
+    project,
+    status,
+    search,
+    days,
+    model,
+    sort,
+    splitOpen,
+    splitId,
+  } = listView;
+  const changeListView = <K extends keyof SessionListView>(
+    key: K,
+    value: SessionListView[K],
+  ) => setListView((prev) => ({ ...prev, [key]: value }));
   const deferredSearch = useDeferredValue(search);
-  const [days, setDays] = useState("all");
+  const deferredModel = useDeferredValue(model.trim());
   const { grouped, setGrouped } = useSessionGrouping();
+  const [wide, setWide] = useState(
+    () => matchMedia("(min-width: 64rem)").matches,
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [detailSummary, setDetailSummary] = useState<NativeSession | null>(
     null,
   );
   const cache = useRef(new ReadingCache());
-  const epoch = useBackendReadEpoch();
-  const queryKey = `${agent}:${deferredSearch}:${days}`;
+  const queryKey = JSON.stringify([
+    agent,
+    project,
+    status,
+    deferredSearch,
+    days,
+    deferredModel,
+    sort,
+  ]);
   const [entry, setEntry] = useState({
     id: selectedId,
     query: queryKey,
@@ -129,14 +222,49 @@ function SessionWorkspace({
         agent: agent === "all" ? undefined : agent,
         query: deferredSearch || undefined,
         days: days === "all" ? undefined : Number(days),
+        status: status === "all" ? undefined : status,
+        project: project ?? undefined,
+        model: deferredModel || undefined,
+        sort: sort === "updated" ? undefined : sort,
         cursor,
         includeGateway: true,
       }),
-    [agent, deferredSearch, days],
+    [agent, deferredSearch, days, deferredModel, sort, project, status],
   );
   const sessions = useNativePage(queryKey, loader, "page");
+  useLayoutEffect(() => {
+    if (!resumeKey) return;
+    // The main list remounts after visiting another workspace section.
+    lastSessionList = sessions.scopeInvalid
+      ? undefined
+      : { scope: resumeKey, epoch, view: listView };
+  }, [resumeKey, epoch, listView, sessions.scopeInvalid]);
   const items = sessions.data?.items ?? [];
-  const hasFilter = Boolean(search) || days !== "all";
+  const modelChoices = [
+    ...new Set(
+      [
+        ...items.flatMap(({ primaryModel }) =>
+          primaryModel ? [primaryModel] : [],
+        ),
+        ...(data?.providers ?? []).flatMap((provider) =>
+          provider.configured ? [provider.model, ...provider.models] : [],
+        ),
+      ].filter(Boolean),
+    ),
+  ].sort();
+  const hasFilter =
+    Boolean(search || model || project) || days !== "all" || status !== "all";
+  const readerOpen = splitOpen && wide && items.length > 0;
+  const readerId = readerOpen
+    ? ((items.find(({ id }) => id === splitId) ?? items[0])?.id ?? null)
+    : null;
+  useEffect(() => {
+    const media = matchMedia("(min-width: 64rem)");
+    const sync = () => setWide(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
   const knownSelection =
     items.some((item) => item.id === selectedId) ||
     (choice !== null &&
@@ -242,10 +370,18 @@ function SessionWorkspace({
       return;
     }
     if (selectedId && !knownSelection && (hasFilter || agent !== "all")) {
-      setSearch("");
-      setDays("all");
-      setAgent("all");
-      setEntry({ id: selectedId, query: "all::all", relaxing: true });
+      setListView((view) => ({
+        ...view,
+        search: "",
+        days: "all",
+        agent: "all",
+        model: "",
+      }));
+      setEntry({
+        id: selectedId,
+        query: JSON.stringify(["all", "", "all", "", sort]),
+        relaxing: true,
+      });
     } else setEntry({ id: selectedId, query: queryKey, relaxing: false });
   }, [
     selectedId,
@@ -255,6 +391,7 @@ function SessionWorkspace({
     agent,
     agentFamily,
     knownSelection,
+    sort,
   ]);
   useEffect(() => {
     if (sessions.scopeInvalid) {
@@ -302,42 +439,82 @@ function SessionWorkspace({
         : new Map<string, NativeSession[]>(),
     [grouped, sessions.data?.items],
   );
-  const sidebar = (listRef: RefObject<HTMLDivElement | null>) => (
-    <aside
-      aria-label="会话列表"
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
-    >
-      <div
-        data-session-toolbar
-        className="shrink-0 space-y-3 border-b border-border p-3"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-title font-medium">会话列表</h2>
+  const toolbar = (
+    <>
+      <PageContentHeader className="min-h-11 px-3.5 py-1.5">
+        <div className="flex items-center gap-2">
+          <PageTitle>会话与任务流</PageTitle>
           <Badge size="sm">
             {number(sessions.scopeInvalid ? undefined : sessions.data?.total)}
           </Badge>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            className="min-w-44 flex-1"
-            aria-label="搜索会话"
-            placeholder="搜索标题、项目或路径"
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-            }}
-          />
-          <div className="flex gap-2">
-            <Select
-              value={agent}
-              onValueChange={(value) => {
-                setAgent(value);
+        {wide && items.length > 0 && (
+          <PageActions>
+            <Button
+              variant="tertiary"
+              size="sm"
+              leadingIcon={Panel}
+              aria-expanded={readerOpen}
+              onClick={() =>
+                setListView((view) => ({ ...view, splitOpen: !view.splitOpen }))
+              }
+            >
+              {readerOpen ? "收起阅读器" : "展开阅读器"}
+            </Button>
+          </PageActions>
+        )}
+      </PageContentHeader>
+      <div
+        data-session-toolbar
+        className="shrink-0 space-y-1.5 border-b border-border bg-surface-base px-3.5 py-1"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Tabs
+            value={status}
+            onValueChange={(value) => changeListView("status", value)}
+            variant="segment"
+            color="default"
+          >
+            <TabsList
+              aria-label="会话状态"
+              className="m-0 rounded-lg bg-surface-raised p-0.5"
+            >
+              <TabItem value="all" label="全部" />
+              <TabItem value="running" label="进行中" />
+              <TabItem value="ended" label="已结束" />
+            </TabsList>
+          </Tabs>
+          <InputGroup size="sm" className="min-w-40 flex-1">
+            <InputGroupAddon>
+              <Search />
+            </InputGroupAddon>
+            <InputGroupInput
+              aria-label="搜索会话"
+              placeholder="搜索会话标题、项目或分支…"
+              maxLength={300}
+              value={search}
+              onChange={(event) => {
+                changeListView("search", event.target.value);
               }}
+            />
+          </InputGroup>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ProjectPicker
+              value={project}
+              onChange={(value) => changeListView("project", value)}
+              filterLabel="筛选会话项目"
+              loadRoutingProjects={modelServicesApi.routingProjects}
+            />
+            <Select
+              size="sm"
+              value={agent}
+              onValueChange={(value) => changeListView("agent", value)}
             >
               <SelectTrigger
                 aria-label="筛选会话 Agent"
                 wrapperClassName="min-w-0"
-                className="w-full min-w-0"
+                className="w-full min-w-0 max-w-36"
+                contentSized
               />
               <SelectContent>
                 <SelectItem value="all">全部 Agents</SelectItem>
@@ -361,14 +538,65 @@ function SessionWorkspace({
                 )}
               </SelectContent>
             </Select>
-            <SessionDateFilter
-              value={days}
-              onChange={(value) => {
-                setDays(value);
-              }}
-            />
+            <div className="w-31">
+              <Combobox<string>
+                size="sm"
+                items={["全部模型", ...modelChoices]}
+                inputValue={model}
+                value={model || null}
+                onInputValueChange={(value, details) => {
+                  if (
+                    details.reason === "input-change" ||
+                    details.reason === "input-clear"
+                  )
+                    changeListView("model", value);
+                }}
+                onValueChange={(value) =>
+                  changeListView(
+                    "model",
+                    value === "全部模型" ? "" : (value ?? ""),
+                  )
+                }
+              >
+                <ComboboxInput
+                  aria-label="筛选会话模型"
+                  triggerAriaLabel="展开模型筛选"
+                  placeholder="全部模型"
+                  maxLength={160}
+                />
+                <ComboboxContent>
+                  <ComboboxEmpty>按输入的模型名称查询</ComboboxEmpty>
+                  <ComboboxList>
+                    {(value: string) => (
+                      <ComboboxItem key={value} value={value}>
+                        {value}
+                      </ComboboxItem>
+                    )}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <Select
+              size="sm"
+              value={sort}
+              onValueChange={(value) =>
+                changeListView("sort", value as SessionSort)
+              }
+            >
+              <SelectTrigger
+                aria-label="会话排序方式"
+                wrapperClassName="min-w-0"
+                className="w-full min-w-0"
+                contentSized
+              />
+              <SelectContent>
+                <SelectItem value="updated">按最近活动 ↓</SelectItem>
+                <SelectItem value="tokens">按 Token 消耗 ↓</SelectItem>
+                <SelectItem value="duration">按持续耗时 ↓</SelectItem>
+              </SelectContent>
+            </Select>
             <ExtensionSlot points={["sessions.toolbar.actions"]} />
             {data?.agents.some(
               (agent) => agent.sourceId && agent.connected,
@@ -377,25 +605,40 @@ function SessionWorkspace({
                 <a href="#/sessions">查看全部来源</a>
               </Button>
             )}
-            <Tabs
-              value={grouped ? "project" : "time"}
-              onValueChange={(value) => setGrouped(value === "project")}
-              variant="segment"
-              color="default"
-            >
-              <TabsList aria-label="会话排列">
-                <TabItem value="project" label="按项目分组" />
-                <TabItem value="time" label="按时间排序" />
-              </TabsList>
-            </Tabs>
-            <Button
-              variant="ghost"
-              size="sm"
-              loading={refreshing}
-              onClick={() => void refresh()}
-            >
-              重新检查来源
-            </Button>
+            <Popover>
+              <PopoverTrigger
+                render={
+                  <Button variant="ghost" size="sm">
+                    列表选项
+                  </Button>
+                }
+              />
+              <PopoverContent className="space-y-2">
+                <Tabs
+                  value={grouped ? "project" : "time"}
+                  onValueChange={(value) => setGrouped(value === "project")}
+                  variant="segment"
+                  color="default"
+                >
+                  <TabsList aria-label="会话排列">
+                    <TabItem value="project" label="按项目分组" />
+                    <TabItem value="time" label="按时间排序" />
+                  </TabsList>
+                </Tabs>
+                <SessionDateFilter
+                  value={days}
+                  onChange={(value) => changeListView("days", value)}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={refreshing}
+                  onClick={() => void refresh()}
+                >
+                  重新检查来源
+                </Button>
+              </PopoverContent>
+            </Popover>
           </div>
         </div>
         {data?.sessionSources.some(
@@ -406,6 +649,13 @@ function SessionWorkspace({
           </p>
         )}
       </div>
+    </>
+  );
+  const sidebar = (listRef: RefObject<HTMLDivElement | null>) => (
+    <aside
+      aria-label="会话列表"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+    >
       <div
         ref={listRef}
         aria-label="会话列表滚动区域"
@@ -446,13 +696,34 @@ function SessionWorkspace({
                     )}
                 </div>
                 <AccordionContent>
-                  <SessionRecords items={group} href={rowHref} />
+                  <SessionRecords
+                    items={group}
+                    href={rowHref}
+                    compact={readerOpen || !wide}
+                    selectedId={readerId ?? undefined}
+                    onSelect={
+                      readerOpen
+                        ? (session) => changeListView("splitId", session.id)
+                        : undefined
+                    }
+                  />
                 </AccordionContent>
               </AccordionItem>
             ))}
           </Accordion>
         ) : items.length > 0 ? (
-          <SessionRecords items={items} href={rowHref} />
+          <SessionRecords
+            items={items}
+            href={rowHref}
+            flush
+            compact={readerOpen || !wide}
+            selectedId={readerId ?? undefined}
+            onSelect={
+              readerOpen
+                ? (session) => changeListView("splitId", session.id)
+                : undefined
+            }
+          />
         ) : null}
         {!sessions.loading && sessions.data && items.length === 0 && (
           <ConnectionEmpty
@@ -470,15 +741,19 @@ function SessionWorkspace({
             }
             description={
               hasFilter || agent !== "all"
-                ? "可调整搜索、Agent 或日期。"
+                ? "可调整搜索、Agent、日期或模型。"
                 : "有会话标识的模型请求会自动出现在这里。客户端保存的对话可在 Agents 中授权读取。"
             }
             action={hasFilter || agent !== "all" ? "清除筛选" : "查看 Agents"}
             onAction={() => {
               if (hasFilter || agent !== "all") {
-                setSearch("");
-                setDays("all");
-                setAgent("all");
+                setListView((view) => ({
+                  ...view,
+                  search: "",
+                  days: "all",
+                  agent: "all",
+                  model: "",
+                }));
               } else navigate("agents");
             }}
           />
@@ -517,7 +792,82 @@ function SessionWorkspace({
       )}
     </aside>
   );
-  if (!selectedId) return sidebar(desktopList);
+  if (!selectedId) {
+    if (!readerOpen)
+      return (
+        <>
+          {toolbar}
+          {sidebar(desktopList)}
+        </>
+      );
+    const activeSplitId = readerId;
+    const splitSession = items.find((s) => s.id === activeSplitId) ?? null;
+    const splitSourceEnabled =
+      activeSplitId &&
+      data?.sessionSources.some(
+        (s) => s.enabled && s.agentId === activeSplitId.split(":")[0],
+      );
+    const splitCanRead = Boolean(
+      splitSourceEnabled && splitSession?.status !== "observed",
+    );
+    return (
+      <>
+        {toolbar}
+        <ResizablePanelGroup orientation="horizontal" className="flex-1">
+          <ResizablePanel
+            defaultSize="43.6%"
+            minSize="28%"
+            className="flex flex-col"
+          >
+            {sidebar(desktopList)}
+          </ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel
+            defaultSize="56.4%"
+            minSize="32%"
+            className="flex flex-col"
+          >
+            {activeSplitId && splitCanRead ? (
+              <ConversationReader
+                key={activeSplitId}
+                embedded
+                id={activeSplitId}
+                summary={splitSession}
+                requestsActive={false}
+                onRequestsChange={(active) =>
+                  openSession(activeSplitId, active ? "requests" : undefined)
+                }
+                cache={cache.current}
+                onSummary={onSummary}
+              />
+            ) : activeSplitId && splitSession?.status === "observed" ? (
+              <SessionRequests
+                key={activeSplitId}
+                id={activeSplitId}
+                title={splitSession.title}
+              />
+            ) : (
+              <section
+                aria-label="会话预览"
+                className="flex min-h-0 flex-1 items-center justify-center p-6"
+              >
+                <ConnectionEmpty
+                  compact
+                  title={activeSplitId ? "所选会话暂不可读" : "选择会话预览"}
+                  description={
+                    activeSplitId
+                      ? undefined
+                      : "选择左侧会话行可预览，点击标题可打开独立标签。"
+                  }
+                  icon="message-circle"
+                />
+              </section>
+            )}
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </>
+    );
+  }
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {effectiveId && canReadConversation ? (

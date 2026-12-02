@@ -61,6 +61,17 @@ pub(crate) fn management(state: AppState) -> Router {
         )
         .merge_host(crate::plugin_host::external::api::routes())
         .merge_host(crate::plugin_host::external::advanced::api::routes())
+        .route(
+            "/api/iam-client",
+            get(crate::iam::client::view)
+                .post(crate::iam::client::action)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/iam-client/bindings",
+            axum::routing::post(crate::iam::client::binding::prepare)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/api/gateway-lan", get(crate::lan::status))
         .route(
             "/api/gateway-lan/operations",
@@ -146,9 +157,11 @@ pub(crate) fn management(state: AppState) -> Router {
 }
 
 pub(crate) fn lan(state: AppState) -> Router {
-    crate::lan::routes()
-        .guarded(state.clone(), true)
-        .with_state(state)
+    let mut routes = crate::lan::routes();
+    if state.gateway.lan.member_enabled() {
+        routes = routes.merge(crate::iam::member_gateway::routes());
+    }
+    routes.guarded(state.clone(), true).with_state(state)
 }
 
 pub(crate) fn gateway(state: AppState) -> Router {

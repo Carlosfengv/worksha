@@ -102,6 +102,7 @@ impl Outcome {
         super::Config {
             listen,
             concurrency: 1,
+            member_gateway: false,
         }
         .validate()
         .map_err(|_| registry::invalid())?;

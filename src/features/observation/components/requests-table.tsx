@@ -1,4 +1,12 @@
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { Badge } from "@/components/ui/badge";
 import { compactNumber } from "@/shared/lib/format";
@@ -79,22 +87,37 @@ export function RequestsTable({
         header: "Agent / 模型",
         enableSorting: false,
         meta: { label: "Agent / 模型" },
-        cell: ({ row }) => (
-          <>
-            <p>{requestAgentName(row.original, agentNames)}</p>
-            {row.original.client && (
-              <p className="text-label text-fg-muted">
-                局域网 · {row.original.client.name}
-              </p>
-            )}
-            <p
-              className="max-w-48 truncate text-label text-fg-muted"
-              title={row.original.model ?? "模型未知"}
-            >
-              {row.original.model ?? "模型未知"}
-            </p>
-          </>
-        ),
+        cell: ({ row }) => {
+          const agentLabel = requestAgentName(row.original, agentNames);
+          return (
+            <InfoItem className="px-0 py-0.5">
+              <InfoItemLeading className="size-7 rounded-md border border-border-subtle bg-surface-raised">
+                <EntityMark kind="agent" name={agentLabel} size={14} />
+              </InfoItemLeading>
+              <InfoItemContent>
+                <InfoItemTitle className="truncate">{agentLabel}</InfoItemTitle>
+                {row.original.client && (
+                  <InfoItemDescription className="truncate">
+                    局域网 · {row.original.client.name}
+                  </InfoItemDescription>
+                )}
+                <InfoItemDescription
+                  className="flex max-w-48 items-center gap-1 truncate font-mono"
+                  title={row.original.model ?? "模型未知"}
+                >
+                  <EntityMark
+                    kind="model"
+                    name={row.original.model}
+                    size={12}
+                  />
+                  <span className="truncate">
+                    {row.original.model ?? "模型未知"}
+                  </span>
+                </InfoItemDescription>
+              </InfoItemContent>
+            </InfoItem>
+          );
+        },
       },
       {
         id: "source",

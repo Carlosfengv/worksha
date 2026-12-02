@@ -1,4 +1,10 @@
 import { useState } from "react";
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,10 +15,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  InlineNotice,
-  InlineNoticeContent,
-} from "@/components/ui/inline-notice";
 import { number, sessionLink } from "@/features/sessions/display";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
@@ -90,46 +92,55 @@ export function LoopGuardAttention() {
   return (
     <section aria-label="本机熔断与预警" className="space-y-2">
       {feedback && (
-        <p role="status" className="text-label">
+        <p role="status" className="text-label text-fg-muted">
           {feedback}
         </p>
       )}
       {guards.error && (
-        <p role="alert" className="text-label">
-          本机熔断状态暂不可读取。{guards.error}
-        </p>
+        <Alert status="warning" role="alert">
+          <AlertTitle>本机熔断状态暂不可读取</AlertTitle>
+          <AlertDescription>{guards.error}</AlertDescription>
+        </Alert>
       )}
       <ul className="space-y-2">
         {alerts.map((alert) => (
           <li key={JSON.stringify([alert.bindingId, alert.sessionId])}>
-            <InlineNotice className="w-full gap-x-2 px-2 text-label">
-              <Badge
-                variant="plain"
-                size="sm"
-                status={alert.status === "tripped" ? "danger" : "warning"}
-              >
-                {alert.status === "tripped" ? "熔断" : "预警"}
-              </Badge>
-              <InlineNoticeContent className="flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere">
-                <span className="font-medium">{reasonTitle[alert.reason]}</span>
-                <span className="text-fg-muted">
+            <Alert
+              role="group"
+              status={alert.status === "tripped" ? "warning" : "default"}
+              className="py-2"
+            >
+              <AlertTitle className="flex flex-wrap items-center gap-2">
+                <Badge
+                  size="sm"
+                  status={alert.status === "tripped" ? "danger" : "warning"}
+                >
+                  {alert.status === "tripped" ? "熔断" : "预警"}
+                </Badge>
+                <span>{reasonTitle[alert.reason]}</span>
+              </AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere">
+                <span>
                   {alert.bindingName ??
                     agentNames[alert.agentId] ??
                     alert.agentId}{" "}
                   · {detail(alert)}
                 </span>
-                <a
-                  href={`#${sessionLink(alert.sessionId, { view: "requests" })}`}
-                  className="rounded-sm underline decoration-border underline-offset-2 hover:decoration-current focus-visible:ring-1 focus-visible:ring-focus-ring"
-                >
-                  查看会话详情
-                </a>
+              </AlertDescription>
+              <AlertAction className="flex flex-wrap items-center gap-2">
+                <Button size="xs" variant="tertiary" asChild>
+                  <a
+                    href={`#${sessionLink(alert.sessionId, { view: "requests" })}`}
+                  >
+                    查看会话详情
+                  </a>
+                </Button>
                 {alert.status === "tripped" &&
                   alert.reason !== "dedupCapacity" &&
                   storeId &&
                   !guards.error && (
                     <Button
-                      size="sm"
+                      size="xs"
                       variant="secondary"
                       disabled={busy}
                       onClick={() => {
@@ -148,8 +159,8 @@ export function LoopGuardAttention() {
                       放行本轮
                     </Button>
                   )}
-              </InlineNoticeContent>
-            </InlineNotice>
+              </AlertAction>
+            </Alert>
           </li>
         ))}
       </ul>
@@ -167,7 +178,11 @@ export function LoopGuardAttention() {
               时将再次熔断。连续报错和重复工具调用仍受保护。
             </DialogDescription>
           </DialogHeader>
-          {error && <p role="alert">{error}</p>}
+          {error && (
+            <Alert status="danger" role="alert">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
           <DialogFooter>
             <Button
               variant="secondary"
@@ -176,7 +191,11 @@ export function LoopGuardAttention() {
             >
               取消
             </Button>
-            <Button disabled={busy} onClick={() => void release()}>
+            <Button
+              disabled={busy}
+              loading={busy}
+              onClick={() => void release()}
+            >
               {busy ? "正在放行" : "确认放行"}
             </Button>
           </DialogFooter>

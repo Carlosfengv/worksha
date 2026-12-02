@@ -117,6 +117,23 @@ pub(super) async fn prepare_service(backend: &Backend, input: Value) -> Result<V
         )
         .await
 }
+pub(super) async fn prepare_iam_client(backend: &Backend, input: Value) -> Result<Value, String> {
+    let identity: IdentityV3 = serde_json::from_value(
+        input
+            .get("operation")
+            .cloned()
+            .ok_or_else(|| error("成员服务绑定需要原入口编号"))?,
+    )
+    .map_err(|_| error("成员服务绑定入口身份无效"))?;
+    context(backend, &identity)
+        .await?
+        .request(
+            reqwest::Method::POST,
+            "/api/iam-client/bindings",
+            Some(input),
+        )
+        .await
+}
 async fn action(backend: &Backend, input: IdentityV3, action: &str) -> Result<Value, String> {
     context(backend, &input)
         .await?

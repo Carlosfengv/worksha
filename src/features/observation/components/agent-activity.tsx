@@ -25,6 +25,7 @@ import { type AgentDiscovery } from "@/shared/types/agent";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import {
   activityGroup,
+  gatewayEventTime,
   liveMeasurements,
   nativeMeasurements,
   nativeRunningPhases,
@@ -43,16 +44,6 @@ const activityTime = (value: string) => {
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : 0;
 };
-function gatewayEventTime(activity: ActivityGroup["gateway"][number]) {
-  const { request } = activity;
-  if (request.endedAt) return request.endedAt;
-  const lastText = recordedNumber(request.lastTextMs);
-  const timestamp = Date.parse(request.startedAt) + (lastText ?? 0);
-  return Number.isFinite(timestamp) && Math.abs(timestamp) <= 8.64e15
-    ? new Date(timestamp).toISOString()
-    : request.startedAt;
-}
-
 function messageTime(activity: ActivityGroup["native"][number] | undefined) {
   const time =
     activity?.messageStartedAt === undefined

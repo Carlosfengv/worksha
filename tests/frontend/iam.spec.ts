@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("系统 IAM 按需开启，Owner 分配模型服务后成员可查看创建者", async ({
+test("Owner 为获授权的成员服务保存日额度，成员可查看服务创建者", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/iam.html#/plugins");
@@ -39,7 +39,7 @@ test("系统 IAM 按需开启，Owner 分配模型服务后成员可查看创建
   await page
     .getByRole("menuitem", { name: "系统与账号设置", exact: true })
     .click();
-  await page.getByRole("link", { name: "账号管理", exact: true }).click();
+  await page.getByRole("link", { name: "账号管理与 IAM", exact: true }).click();
   await page.getByRole("button", { name: "新建账号" }).click();
   const create = page.getByRole("dialog");
   await create.getByLabel("登录名", { exact: true }).fill("member");
@@ -55,6 +55,18 @@ test("系统 IAM 按需开启，Owner 分配模型服务后成员可查看创建
   await expect(page.getByRole("region", { name: "已关联资源" })).toContainText(
     "文档助手",
   );
+  await page.setViewportSize({ width: 720, height: 840 });
+  const assigned = page.getByRole("region", { name: "已关联资源" });
+  const limit = assigned.getByRole("spinbutton", {
+    name: "日 Token 上限（UTC）",
+  });
+  const save = assigned.getByRole("button", { name: "保存日额度" });
+  await expect(save).toBeDisabled();
+  await limit.fill("250");
+  await save.click();
+  await expect(assigned).toContainText("已用 0 / 250 Token · 可用 250");
+  await expect(save).toBeDisabled();
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   await page.getByRole("button", { name: /林青/ }).click();
   await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
@@ -62,6 +74,7 @@ test("系统 IAM 按需开启，Owner 分配模型服务后成员可查看创建
   await page.getByLabel("密码", { exact: true }).fill("fixture-password");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.getByRole("heading", { name: "我的资源" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "保存日额度" })).toHaveCount(0);
   await page.getByRole("row", { name: "文档助手" }).click();
   await expect(page.getByRole("dialog")).toContainText("创建者");
   await expect(page.getByRole("dialog")).toContainText("林青");

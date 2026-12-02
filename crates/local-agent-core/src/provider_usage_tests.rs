@@ -236,6 +236,8 @@ fn native(id: &str, provider: Option<&str>, model: &str) -> CallSummary {
         id: id.into(),
         session_id: "session".into(),
         session_title: "session".into(),
+        project_id: None,
+        project_name: None,
         agent_id: "codex".into(),
         turn_id: "turn".into(),
         kind: "model".into(),

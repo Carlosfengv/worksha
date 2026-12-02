@@ -5,11 +5,14 @@ import type { ComponentType } from "react";
 export interface OverviewPageProps {
   data: Snapshot | null;
   navigate: (page: Page) => void;
+  refresh?: () => Promise<void>;
+  canManageModelServices?: boolean;
 }
 
 export interface RequestsPageProps {
   selectedId?: string;
   routeSearch?: string;
+  canReadSessionCalls?: boolean;
 }
 
 export function createOverviewPlugin(
@@ -22,13 +25,18 @@ export function createOverviewPlugin(
       {
         id: "overview",
         label: "总览",
-        icon: "home",
+        icon: "doc-semantic-tokens",
         footer: false,
-        ownsBody: false,
+        ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
-        render: ({ data, navigate }) => (
-          <OverviewPage data={data} navigate={navigate} />
+        render: ({ data, navigate, refresh, featureAvailable }) => (
+          <OverviewPage
+            data={data}
+            navigate={navigate}
+            refresh={refresh}
+            canManageModelServices={featureAvailable("model-services")}
+          />
         ),
       },
     ],
@@ -44,14 +52,18 @@ export function createRequestsPlugin(
     pages: [
       {
         id: "requests",
-        label: "调用与工具",
-        icon: "file-text",
+        label: "请求与调用日志",
+        icon: "list",
         footer: false,
         ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
-        render: ({ route, routeSearch }) => (
-          <RequestsPage selectedId={route.objectId} routeSearch={routeSearch} />
+        render: ({ route, routeSearch, featureAvailable }) => (
+          <RequestsPage
+            selectedId={route.objectId}
+            routeSearch={routeSearch}
+            canReadSessionCalls={featureAvailable("sessions")}
+          />
         ),
       },
     ],

@@ -6,7 +6,7 @@ test("local connection lifecycle and evidence-based budget release", async ({
   await page.goto(
     "/tests/frontend/tables.html?mode=agents&localConnections=1#/agents",
   );
-  await page.getByRole("button", { name: "添加本机连接 / 管理预算" }).click();
+  await page.getByRole("button", { name: "添加本机通用连接" }).click();
   await page
     .getByRole("textbox", { name: "本机连接名称" })
     .fill("本机测试连接");

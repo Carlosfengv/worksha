@@ -52,9 +52,15 @@ pub(super) async fn prepare_wire(
         && local_agent_core::providers::subscription::intrinsic_reasoning(&binding.provider);
     // Decode text-only replies even on the same protocol: a client can still
     // have tools registered, so unexpected upstream tool calls must not reach it.
+    let public_model = ingress
+        .parts
+        .extensions
+        .get::<crate::iam::member_gateway::SendFence>()
+        .map(|member| member.public_model.clone());
     let converted = binding.client_protocol != binding.provider.protocol
         || !tool_calls_allowed
-        || hide_intrinsic_reasoning;
+        || hide_intrinsic_reasoning
+        || public_model.is_some();
     let activity_message = ingress
         .classifier
         .is_none()
@@ -89,7 +95,8 @@ pub(super) async fn prepare_wire(
         tool_calls_allowed,
         binding.managed,
     )
-    .hide_intrinsic_reasoning(hide_intrinsic_reasoning);
+    .hide_intrinsic_reasoning(hide_intrinsic_reasoning)
+    .response_model(public_model);
     let parsed_value = match native_protocol
         .open(Open {
             stream: parsed_value["stream"] == true,

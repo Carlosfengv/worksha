@@ -1,7 +1,11 @@
 import { createRoot } from "react-dom/client";
 import App from "@/app/App";
 import { iamApi } from "@/features/iam/api";
-import { IAM_PLUGIN_ID, type Account } from "@/features/iam/types";
+import {
+  IAM_PLUGIN_ID,
+  type Account,
+  type MemberQuota,
+} from "@/features/iam/types";
 import { builtinPluginsApi } from "@/features/plugins/api";
 import {
   builtinBusinessPlugins,
@@ -24,6 +28,7 @@ const owner: Account = {
 let member: Account | undefined;
 const resource = { id: "document-helper", name: "文档助手" };
 let assigned = false;
+let quota: MemberQuota = { serviceId: resource.id, revision: 0, daily: null };
 const available = () =>
   account?.role === "owner" || (account?.role === "member" && assigned);
 const builtin = builtinPluginsApi.catalog;
@@ -97,6 +102,38 @@ iamApi.resources = async () => (available() ? [resource] : []);
 iamApi.grants = async () => (assigned ? [resource.id] : []);
 iamApi.grant = async (_, id, allow) => {
   if (id === resource.id) assigned = allow;
+};
+iamApi.memberQuotas = async (id) => {
+  if (account?.role !== "owner" || id !== member?.id)
+    throw new Error("当前账号无权读取成员额度");
+  return {
+    storeId: emptyBuiltinCatalog.storeId,
+    quotas: assigned ? [quota] : [],
+  };
+};
+iamApi.setMemberQuota = async (input) => {
+  if (
+    account?.role !== "owner" ||
+    !assigned ||
+    input.accountId !== member?.id ||
+    input.serviceId !== quota.serviceId ||
+    input.expectedRevision !== quota.revision ||
+    input.storeId !== emptyBuiltinCatalog.storeId
+  )
+    throw new Error("成员授权已变化");
+  quota = {
+    ...quota,
+    revision: quota.revision + 1,
+    daily: {
+      limit: input.dailyTokens,
+      used: 0,
+      reserved: 0,
+      uncertain: 0,
+      remaining: input.dailyTokens,
+      resetsAt: "2027-01-01T00:00:00Z",
+    },
+  };
+  return quota;
 };
 iamApi.resource = async (id) => {
   if (!available() || id !== resource.id) throw new Error("当前资源不可查看");

@@ -1,12 +1,75 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./provider-model-inventory-harness";
 
+test("IAM Client 登录、读取额度、处理远端失效和断开", async ({ page }) => {
+  await page.goto("/tests/frontend/provider-model-inventory.html");
+  await page.setViewportSize({ width: 720, height: 840 });
+  await page.getByRole("tab", { name: "IAM 网关账号" }).click();
+  const form = page.getByRole("form", { name: "登录 IAM 网关" });
+  const host = form.getByLabel("Host 地址");
+  const username = form.getByLabel("成员登录名");
+  const password = form.getByLabel("成员密码");
+  const login = form.getByRole("button", { name: "登录网关" });
+  await host.fill("https://gateway.fixture.test");
+  await username.fill("fixture-member");
+  await password.fill("wrong-fixture-password");
+  await login.click();
+  await expect(page.getByRole("alert")).toContainText("远端账号或密码不正确");
+  await expect(password).toHaveValue("");
+  await password.fill("fixture-password");
+  await password.press("Enter");
+
+  const catalog = page
+    .getByRole("region", { name: "IAM 网关账号" })
+    .getByRole("table");
+  await expect(
+    catalog.getByRole("row", { name: /远端文档助手/ }),
+  ).toContainText("已用 12 / 500 Token · 可用 488");
+  await expect(catalog.locator("time")).toHaveAttribute(
+    "datetime",
+    "2026-12-03T00:00:00+00:00",
+  );
+  await expect(form).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const refresh = page.getByRole("button", { name: "刷新目录" });
+  await page.evaluate(() => {
+    window.providerModelsFixture.iamClient = {
+      state: "unavailable",
+      endpoint: "https://gateway.fixture.test",
+      displayName: "验收成员",
+    };
+  });
+  await refresh.click();
+  await expect(
+    page.getByText("暂时无法读取远端目录，请检查连接后刷新。"),
+  ).toBeVisible();
+  await expect(catalog).toHaveCount(0);
+  await page.evaluate(() => {
+    window.providerModelsFixture.iamClient = {
+      state: "expired",
+      endpoint: "https://gateway.fixture.test",
+      username: "fixture-member",
+    };
+  });
+  await refresh.click();
+  await expect(page.getByText("远端会话已失效，请重新登录。")).toBeVisible();
+  await expect(host).toHaveValue("https://gateway.fixture.test");
+  await expect(username).toHaveValue("fixture-member");
+  await expect(password).toHaveValue("");
+  await password.fill("fixture-password");
+  await login.click();
+  await expect(catalog).toBeVisible();
+  await page.getByRole("button", { name: "断开连接" }).click();
+  await expect(form).toBeVisible();
+  await expect(catalog).toHaveCount(0);
+});
+
 for (const change of ["database", "recovery"] as const) {
   test(`${change}: identical provider metadata cannot reuse the old catalog`, async ({
     page,
   }) => {
     await page.goto("/tests/frontend/provider-model-inventory.html");
-    await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
     await page.getByRole("button", { name: "读取全部模型目录" }).click();
     await expect(
       page.getByRole("status").filter({ hasText: "显示" }),
@@ -37,7 +100,7 @@ for (const change of ["database", "recovery"] as const) {
     await page.goto(
       "/tests/frontend/provider-model-inventory.html?mode=source-hold",
     );
-    await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
     await page.getByRole("button", { name: "读取全部模型目录" }).click();
     await expect
       .poll(() =>
@@ -71,7 +134,7 @@ test("a fresh batch can finish after recovery while the old first reply is still
   await page.goto(
     "/tests/frontend/provider-model-inventory.html?mode=source-hold",
   );
-  await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
   const read = page.getByRole("button", { name: "读取全部模型目录" });
   await read.click();
   await expect
@@ -97,7 +160,7 @@ test("missing database identity keeps registered models and prevents catalog dis
   await page.goto(
     "/tests/frontend/provider-model-inventory.html?mode=source-missing",
   );
-  await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "读取全部模型目录" }),
   ).toBeDisabled();
@@ -118,7 +181,7 @@ for (const phase of ["before", "after"] as const) {
     await page.goto(
       `/tests/frontend/provider-model-inventory.html?mode=source-mismatch-${phase}`,
     );
-    await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
     await page.getByRole("button", { name: "读取全部模型目录" }).click();
     await expect(
       page.getByText(/草稿属于另一个本机数据库/).first(),
@@ -138,7 +201,7 @@ test("all-models tab isolates provider-model usage and displays directory metada
   page,
 }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html");
-  await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
   const table = page.getByRole("region", {
     name: "全部 Provider 模型",
     exact: true,
@@ -199,7 +262,7 @@ test("catalog loading, per-provider denial and retry preserve other providers an
   page,
 }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html?mode=loading");
-  await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
   await page
     .getByRole("textbox", { name: "搜索模型或 Provider" })
     .fill("shared");
@@ -236,11 +299,11 @@ test("source and provider filters retain unknown permission state and narrow lay
 }) => {
   await page.setViewportSize({ width: 720, height: 700 });
   await page.goto("/tests/frontend/provider-model-inventory.html");
-  await page.getByRole("tab", { name: "供应商连接", exact: true }).focus();
-  await page.keyboard.press("ArrowRight");
+  await page.getByRole("tab", { name: "按供应商与订阅", exact: true }).focus();
+  await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Enter");
   await expect(
-    page.getByRole("tab", { name: "全部模型", exact: true }),
+    page.getByRole("tab", { name: "按模型聚合", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "读取全部模型目录" }).click();
   await page
@@ -278,10 +341,13 @@ test("partial coverage, older services and missing providers do not fabricate ze
     await page.goto(
       `/tests/frontend/provider-model-inventory.html?mode=${mode}`,
     );
-    await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
     if (mode === "empty") {
       await expect(
-        page.getByText("尚未添加 Provider", { exact: true }),
+        page.getByRole("heading", {
+          name: "尚无已配置的模型渠道",
+          exact: true,
+        }),
       ).toBeVisible();
       continue;
     }
@@ -307,7 +373,7 @@ test("same-authority refresh preserves the committed model page while metadata a
   page,
 }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html");
-  await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
   const read = page.getByRole("button", { name: "读取全部模型目录" });
   await read.click();
   await expect(

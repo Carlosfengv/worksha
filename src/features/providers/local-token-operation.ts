@@ -25,7 +25,7 @@ export interface LocalTokenSource {
   active: boolean;
 }
 export type LocalTokenPurpose =
-  "fixed_route" | "dynamic_binding" | "model_service";
+  "fixed_route" | "dynamic_binding" | "model_service" | "iam_client";
 export interface LocalTokenOperation {
   version: 1;
   status: "pending" | "committed" | "cancelled";
@@ -93,7 +93,9 @@ const agent = (value: unknown): value is string =>
   ["claude", "codex", "opencode", "claude-desktop"].includes(value);
 const purpose = (value: unknown): value is LocalTokenPurpose =>
   typeof value === "string" &&
-  ["fixed_route", "dynamic_binding", "model_service"].includes(value);
+  ["fixed_route", "dynamic_binding", "model_service", "iam_client"].includes(
+    value,
+  );
 const revision = (value: unknown): value is string =>
   value === "absent" ||
   (typeof value === "string" && /^[a-f0-9]{64}$/u.test(value));
@@ -153,8 +155,11 @@ export function localTokenOperation(value: unknown): LocalTokenOperation {
       "expectedRevision",
       "provider",
       "service",
+      "iamClientCapabilities",
     ]) ||
     !purpose(request.purpose) ||
+    (request.purpose === "iam_client") !==
+      object(request.iamClientCapabilities) ||
     !agent(request.agentId) ||
     (request.purpose !== "fixed_route" &&
       !["claude", "opencode"].includes(request.agentId)) ||

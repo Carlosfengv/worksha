@@ -6,6 +6,8 @@ import { IconProvider } from "@/lib/icon-context";
 import { ProvidersPage } from "@/features/providers/page";
 import { providersApi, providerSourceApi } from "@/features/providers/api";
 import { accountsApi } from "@/features/accounts/api";
+import { iamApi } from "@/features/iam/api";
+import type { ClientConnection } from "@/features/iam/types";
 import { pluginsApi } from "@/features/plugins/api";
 import type { Snapshot } from "@/app/types";
 import type {
@@ -62,6 +64,7 @@ type InventoryFixture = {
   changeStore: (storeId: string | undefined) => void;
   recover: () => void;
   backendStoreId: string | undefined;
+  iamClient: ClientConnection;
 };
 const fixture: InventoryFixture = Object.assign(window, {
   providerModelsFixture: {
@@ -76,6 +79,7 @@ const fixture: InventoryFixture = Object.assign(window, {
       mode === "source-mismatch-before"
         ? "6087597b-0625-42ea-8fd0-e51f6ad16d01"
         : "c9e027fe-4536-4d08-8a55-74e6cbaf6313",
+    iamClient: { state: "disconnected" } as ClientConnection,
   },
 }).providerModelsFixture;
 providersApi.writeProtocol = async (expectedStoreId) => {
@@ -107,6 +111,43 @@ accountsApi.accounts = async () => ({
   accounts: [],
   asOf: new Date().toISOString(),
 });
+iamApi.clientView = async () => fixture.iamClient;
+iamApi.clientLogin = async ({ endpoint, username, password }) => {
+  if (username !== "fixture-member" || password !== "fixture-password")
+    throw Error("远端账号或密码不正确");
+  fixture.iamClient = {
+    state: "connected",
+    endpoint,
+    displayName: "验收成员",
+    services: [
+      {
+        id: "cafc9d86-fd2b-4112-9a0c-34e85e53060a",
+        name: "远端文档助手",
+        model: "local-agent-service-cafc9d86-fd2b-4112-9a0c-34e85e53060a",
+        capabilities: {
+          contextWindow: 32000,
+          maxOutputTokens: 4096,
+          tools: true,
+          thinking: false,
+          inputModalities: ["text"],
+        },
+        dailyQuota: {
+          limit: 500,
+          used: 12,
+          reserved: 0,
+          uncertain: 0,
+          remaining: 488,
+          resetsAt: "2026-12-03T00:00:00+00:00",
+        },
+      },
+    ],
+  };
+  return null;
+};
+iamApi.clientDisconnect = async () => {
+  fixture.iamClient = { state: "disconnected" };
+  return null;
+};
 pluginsApi.list = async () => ({
   items: [],
   apiVersion: "1.0.0",
