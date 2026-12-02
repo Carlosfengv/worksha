@@ -8,7 +8,9 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { createHash, randomUUID } from "node:crypto";
 const binary = path.resolve(
-  process.env.DOMAIN_SOURCES_BINARY ?? "target/debug/local-agent-service",
+  process.env.DOMAIN_SOURCES_BINARY ??
+    process.env.LOCAL_AGENT_TEST_SERVICE_BINARY ??
+    "target/debug/local-agent-service",
 );
 const root = fs.realpathSync(
   fs.mkdtempSync(path.join(tmpdir(), "local-agent-domain-sources-")),
@@ -442,46 +444,67 @@ async function legacy() {
 try {
   await boot();
   const capabilities = await api("/api/domain/capabilities");
-  assert.equal(capabilities.entries.length, 29);
+  const nativeSourceIds = ["claude", "codex", "opencode"];
+  const entriesByCapability = Object.groupBy(
+    capabilities.entries,
+    (entry) => entry.provider.capability.name,
+  );
   assert.equal(capabilities.externalProblem, null);
-  assert.equal(
-    capabilities.entries.filter(
-      (e) => e.provider.capability.name === "domain.session-source",
-    ).length,
-    3,
-  );
-  assert.equal(
-    capabilities.entries.filter(
-      (e) => e.provider.capability.name === "domain.mcp-source",
-    ).length,
-    4,
-  );
-  assert.equal(
-    capabilities.entries.filter(
-      (e) => e.provider.capability.name === "domain.account-source",
-    ).length,
-    6,
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(entriesByCapability).map(([name, entries]) => [
+        name,
+        entries.map((entry) => entry.provider.capability.instanceId).sort(),
+      ]),
+    ),
+    {
+      "domain.account-source": [
+        "claude",
+        "codex",
+        "deepseek",
+        "kimi-cn",
+        "kimi-global",
+        "minimax-plan",
+        "openrouter",
+      ],
+      "domain.activity-source": ["claude", "codex", "gateway", "opencode"],
+      "domain.call-source": nativeSourceIds,
+      "domain.mcp-source": ["claude", "codex", "native", "opencode"],
+      "domain.memory-source": nativeSourceIds,
+      "domain.request-source": ["gateway", "native"],
+      "domain.session-source": nativeSourceIds,
+    },
   );
   assert(
-    capabilities.entries
-      .filter((e) => e.provider.capability.name === "domain.account-source")
-      .every(
-        (e) =>
-          e.status.authorization === "required" &&
-          e.status.freshness === "unread",
-      ),
+    entriesByCapability["domain.account-source"].every(
+      (entry) =>
+        entry.status.authorization === "required" &&
+        entry.status.freshness === "unread",
+    ),
   );
   const directory = await api("/api/domain/directory");
-  assert.equal(directory.catalog.sources.length, 3);
+  assert.deepEqual(
+    directory.catalog.sources.map((source) => source.id).sort(),
+    nativeSourceIds,
+  );
   assert.equal(directory.catalog.products.length, 6);
   assert(
     directory.catalog.sources.every(
-      (s) => s.status.authorization === "required",
+      (source) =>
+        source.status.enabled && source.status.authorization === "authorized",
     ),
   );
+  for (const agentId of nativeSourceIds)
+    await api("/api/session-sources", { agentId, enabled: false }, 200, "PUT");
   const unavailable = await page(query(["codex", "opencode"]));
   assert.equal(unavailable.coverage, "unavailable");
   assert.equal(unavailable.sourceStates.length, 2);
+  assert(
+    unavailable.sourceStates.every(
+      (source) =>
+        source.authorization === "revoked" && source.coverage === "unavailable",
+    ),
+  );
   assert.deepEqual(unavailable.sourceSummaries, []);
   await api("/api/domain/sessions", query(["codex"], "external"), 400);
   await api(
@@ -705,8 +728,8 @@ try {
     400,
   );
   report.cases.push(
-    "three mounted sources represent five products; explicit multi-native scope, deduplication, body and cross-scope denial preserve the original reader",
-    "a separate 29-entry read-only capability catalog includes actual source, project, Git, listener, account, MCP, activity and native/gateway request projection facades without refreshing resources",
+    "three default-authorized native sources represent six products; explicit revocation, multi-source scope, deduplication and cross-scope denial preserve the original reader",
+    "the default read-only capability catalog enumerates the actual native, account, MCP, activity and native/gateway request providers without loading optional project readers",
   );
   await api(
     "/api/session-sources",

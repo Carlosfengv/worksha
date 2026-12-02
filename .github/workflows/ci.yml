@@ -99,6 +99,7 @@ jobs:
       - run: pnpm test:read-admission 2>&1 | tee .work/ci/read-admission.log
       - run: pnpm test:service 2>&1 | tee .work/ci/service.log
       - run: pnpm test:observation
+      - run: pnpm test:domain-sources 2>&1 | tee .work/ci/domain-sources.log
       - run: pnpm test:projects
       - run: node scripts/test-providers.mjs
       - run: node scripts/test-accounts.mjs
