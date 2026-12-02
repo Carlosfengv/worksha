@@ -3,6 +3,8 @@ use crate::{Store, plugin::PluginError};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+pub mod member_gateway;
+
 pub const PLUGIN_ID: &str = "builtin.iam";
 pub const PROTECTED_SCHEMA_VERSION: u32 = 19;
 pub const DEFAULT_TENANT: &str = "local";
@@ -75,6 +77,7 @@ pub(crate) fn initialize(db: &Connection, original_version: u32) -> Result<()> {
     if enabled(db)? != matches!(original_version, 17 | PROTECTED_SCHEMA_VERSION) {
         return Err(unavailable("IAM schema marker"));
     }
+    member_gateway::initialize(db)?;
     Ok(())
 }
 

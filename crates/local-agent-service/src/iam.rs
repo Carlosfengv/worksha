@@ -27,6 +27,8 @@ use std::{
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock, Semaphore};
 use zeroize::Zeroizing;
 
+pub(crate) mod member_gateway;
+
 const SESSION_HEADER: &str = "x-local-agent-session";
 const SESSION_LIFETIME: Duration = Duration::from_secs(8 * 3600);
 const SETUP_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -40,6 +42,24 @@ struct Session {
     account: String,
     auth_revision: u32,
     until: Instant,
+    audience: Audience,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Audience {
+    Desktop,
+    MemberCatalog,
+    MemberMessages,
+}
+
+impl Audience {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Desktop => "",
+            Self::MemberCatalog => "iam_session_",
+            Self::MemberMessages => member_gateway::MODEL_KEY_PREFIX,
+        }
+    }
 }
 
 struct Challenge {
@@ -143,9 +163,21 @@ impl Iam {
     }
 
     fn authenticate(&self, store: &Store, digest: Option<[u8; 32]>) -> Result<Account, Failure> {
+        self.authenticate_for(store, digest, Audience::Desktop)
+    }
+
+    fn authenticate_for(
+        &self,
+        store: &Store,
+        digest: Option<[u8; 32]>,
+        audience: Audience,
+    ) -> Result<Account, Failure> {
         let digest = digest.ok_or_else(login_required)?;
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
         let session = sessions.get(&digest).ok_or_else(login_required)?;
+        if session.audience != audience {
+            return Err(login_required());
+        }
         let account = store.iam_account(&session.account).map_err(|error| {
             if error.code == "not_found" {
                 login_required()
@@ -164,22 +196,37 @@ impl Iam {
     }
 
     fn create_session(&self, account: &Account) -> Result<Zeroizing<String>, Failure> {
+        let [session] = self.create_sessions(account, [Audience::Desktop])?;
+        Ok(session)
+    }
+
+    fn create_sessions<const N: usize>(
+        &self,
+        account: &Account,
+        audiences: [Audience; N],
+    ) -> Result<[Zeroizing<String>; N], Failure> {
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
-        sessions
-            .retain(|_, session| session.until > Instant::now() && session.account != account.id);
-        if sessions.len() >= 128 {
+        let now = Instant::now();
+        sessions.retain(|_, session| {
+            session.until > now
+                && (session.account != account.id || !audiences.contains(&session.audience))
+        });
+        if sessions.len() + N > 128 {
             return Err(busy());
         }
-        let token = Zeroizing::new(secret());
-        sessions.insert(
-            Sha256::digest(token.as_bytes()).into(),
-            Session {
-                account: account.id.clone(),
-                auth_revision: account.auth_revision,
-                until: Instant::now() + SESSION_LIFETIME,
-            },
-        );
-        Ok(token)
+        Ok(audiences.map(|audience| {
+            let token = Zeroizing::new(format!("{}{}", audience.prefix(), secret()));
+            sessions.insert(
+                Sha256::digest(token.as_bytes()).into(),
+                Session {
+                    account: account.id.clone(),
+                    auth_revision: account.auth_revision,
+                    until: now + SESSION_LIFETIME,
+                    audience,
+                },
+            );
+            token
+        }))
     }
 
     fn attempt(&self) -> Result<(), Failure> {
@@ -497,6 +544,12 @@ enum Action {
         service_id: String,
         allow: bool,
     },
+    MemberQuotas {
+        account_id: String,
+    },
+    SetMemberQuota {
+        input: local_agent_core::iam::member_gateway::SetQuota,
+    },
     Resources,
     Resource {
         service_id: String,
@@ -513,7 +566,11 @@ async fn action(
         Action::Login { username, password } => login(&state, digest, username, password)
             .await
             .map(IntoResponse::into_response),
-        Action::Accounts | Action::Grants { .. } | Action::Resources | Action::Resource { .. } => {
+        Action::Accounts
+        | Action::Grants { .. }
+        | Action::MemberQuotas { .. }
+        | Action::Resources
+        | Action::Resource { .. } => {
             let permit = state
                 .iam
                 .gate
@@ -550,12 +607,11 @@ fn model_unavailable() -> Failure {
     )
 }
 
-async fn login(
+async fn verify_login(
     state: &AppState,
-    digest: Option<[u8; 32]>,
     username: String,
     password: String,
-) -> ApiResult {
+) -> Result<(String, u32), Failure> {
     if password.len() > 256 || !state.iam.enabled.load(Ordering::Acquire) {
         return Err(invalid_credentials());
     }
@@ -568,7 +624,7 @@ async fn login(
     })
     .await?;
     let password = Zeroizing::new(password);
-    let (id, revision) = state
+    state
         .iam
         .crypto(move || {
             if let Some((id, hash, revision)) = record {
@@ -580,7 +636,30 @@ async fn login(
             }
             Err(invalid_credentials())
         })
-        .await?;
+        .await
+}
+
+fn verified_account(store: &Store, id: &str, revision: u32) -> Result<Account, Failure> {
+    let account = store.iam_account(id).map_err(|error| {
+        if error.code == "not_found" {
+            invalid_credentials()
+        } else {
+            plugin_error(error)
+        }
+    })?;
+    if !account.enabled || account.auth_revision != revision {
+        return Err(invalid_credentials());
+    }
+    Ok(account)
+}
+
+async fn login(
+    state: &AppState,
+    digest: Option<[u8; 32]>,
+    username: String,
+    password: String,
+) -> ApiResult {
+    let (id, revision) = verify_login(state, username, password).await?;
 
     // Password verification can run alongside normal business I/O. Revalidate
     // the account before publishing its session under the mutation gate.
@@ -598,16 +677,7 @@ async fn login(
             Err((StatusCode::UNAUTHORIZED, _)) => {}
             Err(error) => return Err(error),
         }
-        let account = store.iam_account(&id).map_err(|error| {
-            if error.code == "not_found" {
-                invalid_credentials()
-            } else {
-                plugin_error(error)
-            }
-        })?;
-        if !account.enabled || account.auth_revision != revision {
-            return Err(invalid_credentials());
-        }
+        let account = verified_account(store, &id, revision)?;
         let token = iam.create_session(&account)?;
         Ok(Json(json!({"account":account,"session":token.as_str()})))
     })
@@ -722,7 +792,10 @@ async fn account_action(state: AppState, digest: Option<[u8; 32]>, input: Action
     require_plugin(&state)?;
     if matches!(
         &input,
-        Action::Resources | Action::Resource { .. } | Action::Grant { allow: true, .. }
+        Action::Resources
+            | Action::Resource { .. }
+            | Action::Grant { allow: true, .. }
+            | Action::SetMemberQuota { .. }
     ) && !crate::plugin_host::features::active(&state, "builtin.model-services")
     {
         return Err(model_unavailable());
@@ -841,6 +914,24 @@ async fn account_action(state: AppState, digest: Option<[u8; 32]>, input: Action
             .await?;
             Ok(Json(json!({"allowed":allow})))
         }
+        Action::MemberQuotas { account_id } => {
+            with_store(&state, move |store| {
+                let store_id = store.database_id().map_err(|_| unavailable())?;
+                let quotas = store
+                    .iam_member_quotas(&account_id, chrono::Utc::now())
+                    .map_err(plugin_error)?;
+                Ok(Json(json!({"storeId":store_id,"quotas":quotas})))
+            })
+            .await
+        }
+        Action::SetMemberQuota { input } => json_value(
+            with_store(&state, move |store| {
+                store
+                    .iam_set_member_quota(&actor, input, chrono::Utc::now())
+                    .map_err(plugin_error)
+            })
+            .await?,
+        ),
         Action::Resources => json_value(
             with_store(&state, move |store| {
                 let grants = store.iam_grants(&actor).map_err(plugin_error)?;

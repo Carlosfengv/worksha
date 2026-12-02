@@ -447,7 +447,7 @@ fn verify_binding(db: &Connection, expected: &Binding) -> Result<(), ConfigError
     }
     Ok(())
 }
-fn create_binding(
+pub(crate) fn create_binding(
     db: &Connection,
     id: &str,
     agent: &str,
@@ -459,6 +459,11 @@ fn create_binding(
     if !crate::model_services::CONNECTION_AGENTS.contains(&agent)
         && agent_connection_digest(agent, scope).is_none()
         && (agent, scope) != (chat::AGENT, chat::SCOPE)
+        && (agent, scope)
+            != (
+                crate::iam::member_gateway::AGENT,
+                crate::iam::member_gateway::SCOPE,
+            )
     {
         return fail("unsupported", "此 Agent 尚未支持模型服务接入");
     }

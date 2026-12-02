@@ -145,9 +145,11 @@ pub(crate) fn management(state: AppState) -> Router {
 }
 
 pub(crate) fn lan(state: AppState) -> Router {
-    crate::lan::routes()
-        .guarded(state.clone(), true)
-        .with_state(state)
+    let mut routes = crate::lan::routes();
+    if state.gateway.lan.member_enabled() {
+        routes = routes.merge(crate::iam::member_gateway::routes());
+    }
+    routes.guarded(state.clone(), true).with_state(state)
 }
 
 pub(crate) fn gateway(state: AppState) -> Router {

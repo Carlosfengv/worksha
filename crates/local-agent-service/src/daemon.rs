@@ -66,7 +66,7 @@ pub async fn command(args: Vec<String>) -> Result<Option<Options>, String> {
     let verb = args.get(1).map(String::as_str).unwrap_or("help");
     if verb == "help" {
         println!(
-            "local-agent-service gateway <configure|serve|install|start|stop|uninstall|status|client-add|client-revoke|client-operation|requests|providers> --data-dir <absolute-path>\nconfigure: --listen <private-ip:port> [--concurrency 16]\nclient-add: --name <name> --agent <claude|opencode|codex> --provider <id> --models <model,model> [--concurrency 4] [--operation-id <original-uuid> --store-id <original-store-uuid>]\nclient-revoke: --id <client-id> [--operation-id <original-uuid> --store-id <original-store-uuid>]\nclient-operation: --operation-id <original-uuid> --store-id <original-store-uuid>\nrequests: [--id <request-id>]\nThe default data directory is separate from the desktop service. Only first client-add returns a new downstream key. Scoped replay returns key:null; operation queries never return a key. Unscoped legacy commands have no durable operation receipt."
+            "local-agent-service gateway <configure|serve|install|start|stop|uninstall|status|client-add|client-revoke|client-operation|requests|providers> --data-dir <absolute-path>\nconfigure: --listen <private-or-loopback-ip:port> [--concurrency 16] [--member-gateway true|false]\nThe member gateway defaults to false and requires a loopback listen address.\nclient-add: --name <name> --agent <claude|opencode|codex> --provider <id> --models <model,model> [--concurrency 4] [--operation-id <original-uuid> --store-id <original-store-uuid>]\nclient-revoke: --id <client-id> [--operation-id <original-uuid> --store-id <original-store-uuid>]\nclient-operation: --operation-id <original-uuid> --store-id <original-store-uuid>\nrequests: [--id <request-id>]\nThe default data directory is separate from the desktop service. Only first client-add returns a new downstream key. Scoped replay returns key:null; operation queries never return a key. Unscoped legacy commands have no durable operation receipt."
         );
         return Ok(None);
     }
@@ -110,6 +110,11 @@ pub async fn command(args: Vec<String>) -> Result<Option<Options>, String> {
                 .unwrap_or("16".into())
                 .parse()
                 .map_err(|_| "并发数无效")?,
+            member_gateway: values
+                .remove("--member-gateway")
+                .unwrap_or("false".into())
+                .parse()
+                .map_err(|_| "--member-gateway 需要 true 或 false")?,
         };
         no_more(&values)?;
         config.validate()?;
@@ -124,7 +129,7 @@ pub async fn command(args: Vec<String>) -> Result<Option<Options>, String> {
         .map_err(|e| e.message)?;
         println!(
             "{}",
-            serde_json::json!({"configured":true,"listen":config.listen,"dataDirectory":directory})
+            serde_json::json!({"configured":true,"listen":config.listen,"dataDirectory":directory,"memberGateway":config.member_gateway})
         );
         return Ok(None);
     }

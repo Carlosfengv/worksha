@@ -402,7 +402,7 @@ export function ModelServicesPage({
               className="m-0 max-w-full rounded-lg bg-surface-raised p-0.5"
             >
               <TabItem value="services" label="高可用模型服务" />
-              {showIamTab && <TabItem value="iam" label="IAM 跨机网关分发" />}
+              {showIamTab && <TabItem value="iam" label="IAM 成员网关" />}
               {policyStore && <TabItem value="routing" label="外部路由策略" />}
             </TabsList>
           </div>

@@ -49,6 +49,11 @@ pub(super) async fn admit_send(
         .extensions
         .get::<local_agent_core::routing::chat::SendFence>()
         .cloned();
+    let member = ingress
+        .parts
+        .extensions
+        .get::<crate::iam::member_gateway::SendFence>()
+        .cloned();
     let budget_scope = ingress
         .parts
         .extensions
@@ -65,6 +70,9 @@ pub(super) async fn admit_send(
         .or(classifier_size);
     let id = uuid::Uuid::new_v4().to_string();
     let classifier = ingress.classifier.clone();
+    if member.is_some() && (budget_scope.is_none() || budget_size.is_none()) {
+        return Err(reject(StatusCode::SERVICE_UNAVAILABLE, "成员额度无法核验"));
+    }
     if account.is_some()
         || pending.is_some()
         || authority.is_some()
@@ -72,6 +80,7 @@ pub(super) async fn admit_send(
         || check_quota.is_some()
         || check_http_cooldown
         || key.is_some()
+        || member.is_some()
         || budget_scope.is_some()
         || classifier.is_some()
     {
@@ -80,6 +89,14 @@ pub(super) async fn admit_send(
         let accounting = accounting.clone();
         let observation_id = id.clone();
         match crate::blocking::store(state.store.clone(), move |store| {
+            if let Some(member) = &member
+                && let Err(error) = member.check(&state_copy, store)
+            {
+                use axum::response::IntoResponse;
+                let mut response = error.into_response();
+                response.extensions_mut().insert(LocalCapacity);
+                return Ok(Err(Box::new(response)));
+            }
             if authority.is_some_and(|authority| !authority.valid(&state_copy.plugins)) {
                 let mut response = crate::observation::policy::rejection(
                     StatusCode::SERVICE_UNAVAILABLE,

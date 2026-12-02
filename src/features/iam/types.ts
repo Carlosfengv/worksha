@@ -27,6 +27,30 @@ export interface ResourceDetail extends Resource {
   creator: string;
   tenantId: string;
 }
+export interface MemberDailyQuota {
+  limit: number;
+  used: number;
+  reserved: number;
+  uncertain: number;
+  remaining: number;
+  resetsAt: string;
+}
+export interface MemberQuota {
+  serviceId: string;
+  revision: number;
+  daily: MemberDailyQuota | null;
+}
+export interface MemberQuotas {
+  storeId: string;
+  quotas: MemberQuota[];
+}
+export interface SetMemberQuota {
+  storeId: string;
+  accountId: string;
+  serviceId: string;
+  expectedRevision: number;
+  dailyTokens: number;
+}
 export interface AccountInput {
   username: string;
   displayName: string;

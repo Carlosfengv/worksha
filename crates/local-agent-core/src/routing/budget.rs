@@ -553,6 +553,63 @@ fn grace(
     Ok(())
 }
 
+fn write_policy(db: &Connection, binding: &str, input: Policy) -> Result<Policy, ConfigError> {
+    let revision = input.revision.checked_add(1).ok_or_else(invalid)?;
+    db.execute("INSERT INTO agent_budget_settings VALUES(?1,?2,?3,?4,?5)
+        ON CONFLICT(binding) DO UPDATE SET revision=excluded.revision,fallback_service=excluded.fallback_service,warn_ratio=excluded.warn_ratio",
+        params![binding,revision,input.timezone,input.fallback_service_id,input.warn_percent]).map_err(db_error)?;
+    db.execute(
+        "DELETE FROM agent_budget_policies WHERE binding=?1",
+        [binding],
+    )
+    .map_err(db_error)?;
+    for window in &input.windows {
+        db.execute(
+            "INSERT INTO agent_budget_policies VALUES(?1,?2,?3)",
+            params![binding, window.kind.key(), encode(window)?],
+        )
+        .map_err(db_error)?;
+    }
+    Ok(Policy { revision, ..input })
+}
+
+pub(crate) fn save_member_daily(
+    db: &Connection,
+    binding: &str,
+    revision: u32,
+    tokens: u64,
+) -> Result<(), ConfigError> {
+    if tokens == 0 || tokens > MAX_AMOUNT {
+        return fail("invalid_input", "日 Token 上限须为有效正整数");
+    }
+    is_active_local(db, binding)?;
+    if super::required(db, binding)?.agent_id != crate::iam::member_gateway::AGENT {
+        return fail("conflict", "该绑定不属于成员网关");
+    }
+    if policy(db, binding)?.as_ref().map_or(0, |p| p.revision) != revision {
+        return fail("conflict", "成员额度版本已变化，请重新读取");
+    }
+    write_policy(
+        db,
+        binding,
+        Policy {
+            revision,
+            timezone: "UTC".into(),
+            fallback_service_id: None,
+            warn_percent: 100,
+            windows: vec![WindowPolicy {
+                kind: WindowKind::Daily,
+                primary: Amounts {
+                    tokens: Some(tokens),
+                    usd_micros: None,
+                },
+                fallback: Amounts::default(),
+            }],
+        },
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn budget_policy(&self, binding: &str) -> Result<Option<Policy>, ConfigError> {
         policy(&self.connection, binding)
@@ -570,6 +627,9 @@ impl Store {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
             .map_err(db_error)?;
         is_active_local(&tx, binding)?;
+        if super::required(&tx, binding)?.agent_id == crate::iam::member_gateway::AGENT {
+            return fail("invalid_input", "成员额度须在账号授权中设置");
+        }
         let existing = policy(&tx, binding)?;
         if existing.as_ref().map_or(0, |p| p.revision) != input.revision
             || existing
@@ -615,24 +675,9 @@ impl Store {
                 return fail("invalid_input", "主备预算须按已启用指标填写正数上限");
             }
         }
-        let revision = input.revision.checked_add(1).ok_or_else(invalid)?;
-        tx.execute("INSERT INTO agent_budget_settings VALUES(?1,?2,?3,?4,?5)
-            ON CONFLICT(binding) DO UPDATE SET revision=excluded.revision,fallback_service=excluded.fallback_service,warn_ratio=excluded.warn_ratio",
-            params![binding,revision,input.timezone,input.fallback_service_id,input.warn_percent]).map_err(db_error)?;
-        tx.execute(
-            "DELETE FROM agent_budget_policies WHERE binding=?1",
-            [binding],
-        )
-        .map_err(db_error)?;
-        for window in &input.windows {
-            tx.execute(
-                "INSERT INTO agent_budget_policies VALUES(?1,?2,?3)",
-                params![binding, window.kind.key(), encode(window)?],
-            )
-            .map_err(db_error)?;
-        }
+        let saved = write_policy(&tx, binding, input)?;
         tx.commit().map_err(db_error)?;
-        Ok(Policy { revision, ..input })
+        Ok(saved)
     }
 
     pub fn budget_prepare(&self, p: &Prepare<'_>) -> Result<Option<Attempt>, ConfigError> {

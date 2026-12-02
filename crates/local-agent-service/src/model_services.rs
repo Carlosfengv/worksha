@@ -112,8 +112,9 @@ pub async fn list(State(state): State<AppState>) -> ApiResult {
         state.store_readers.read(unavailable, |store| {
         let services=store.model_services().map_err(providers::error)?;
         let bindings=store.dynamic_bindings().map_err(providers::error)?;
-        let attachments=store.model_service_attachments().map_err(providers::error)?.into_iter().map(|a|{
+        let attachments=store.model_service_attachments().map_err(providers::error)?.into_iter().filter_map(|a|{
             let binding=bindings.iter().find(|b|b.id==a.binding_id);
+            if binding.is_some_and(|b| b.agent_id == local_agent_core::iam::member_gateway::AGENT) { return None; }
             let endpoint=binding.map(|b|crate::gateway::dynamic::configured_endpoint(&state,b));
             let attached=binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.endpoint==endpoint && c.error.is_none()));
             let referenced=binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.error.is_none() && (c.endpoint==endpoint || endpoint.as_ref().is_some_and(|e|c.catalog_endpoints.contains(e)))));
@@ -125,7 +126,7 @@ pub async fn list(State(state): State<AppState>) -> ApiResult {
                 a_ids!=b_ids || a.installed.name!=s.name
             }) || (attached && binding.is_some_and(|b| b.agent_id == "codex")
                 && !m.codex_catalog_current(&crate::gateway::codex_catalog::service_catalog_bytes(&a)));
-            json!({"bindingId":a.binding_id,"serviceId":a.service_id,"installed":a.installed,"agentId":binding.map(|b|&b.agent_id),"localEndpoint":endpoint,"attached":attached,"referenced":referenced,"configurationUnknown":configuration_unknown,"directorySyncRequired":directory_sync_required})
+            Some(json!({"bindingId":a.binding_id,"serviceId":a.service_id,"installed":a.installed,"agentId":binding.map(|b|&b.agent_id),"localEndpoint":endpoint,"attached":attached,"referenced":referenced,"configurationUnknown":configuration_unknown,"directorySyncRequired":directory_sync_required}))
         }).collect::<Vec<_>>();
         let cooldowns=CooldownSnapshot::read(&state,store);
         let health=services.iter().flat_map(|s|s.models.iter().map(|m|json!({

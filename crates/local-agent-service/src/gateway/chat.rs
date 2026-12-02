@@ -7,7 +7,7 @@ use local_agent_core::{
 use serde::Deserialize;
 use serde_json::json;
 
-pub(super) fn token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn token(headers: &HeaderMap) -> Option<&str> {
     let mut token = None;
     for name in ["authorization", "x-api-key"] {
         let mut values = headers.get_all(name).iter();

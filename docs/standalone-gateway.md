@@ -53,6 +53,20 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 当前不提供 Chat Completions/Gemini 原生下游入口。上游复用现有 Messages / Responses / Chat Completions 转发与转换规则。
 
+## IAM 成员网关
+
+在单独的常驻数据目录中启用账号管理，创建 Member 并分配已发布的模型服务。在成员的「已关联资源」里设置日 Token 上限，模型服务才进入该成员的网关目录。计费日按 UTC 切换，账本按成员和模型服务持久保存。发送前按输入估算和请求输出上限预留额度，完成后按上游报告的用量结算。预留和待确认用量计入可用余额。
+
+在服务停止时，以 `gateway configure --listen 127.0.0.1:43210 --member-gateway true` 显式开启成员入口，然后启动常驻服务。配置只接受回环监听。跨设备使用需要部署 HTTPS 或经过验证的安全隧道，成员端接入另行完成。
+
+成员入口提供三条接口。登录和目录的成功响应带 `Cache-Control: no-store`。
+
+- `POST /iam/v1/auth/login` 接收 `username` 和 `password`，返回有效期 8 小时的目录 `session` 和推理 `gatewayKey`。凭据摘要保存在进程内存，重启后需重新登录。
+- `GET /iam/v1/catalog` 使用 `Authorization: Bearer <session>`，返回获授权并设置额度的服务名称、`model`、能力声明及该成员的 `dailyQuota`。
+- `POST /v1/messages` 使用 `Authorization: Bearer <gatewayKey>` 或 `x-api-key`，请求体的 `model` 使用目录返回值。网关复用该服务的默认选路、流式转发和费用结算。超额或容量不足返回 429。
+
+模型服务重新发布后，目录和新请求使用新版本，已有额度与用量保留。撤回服务授权即时阻止新的上游发送，已发送的流可完成结算。重新授权沿用原日账本。停用账号或重置其密码后，两种凭据都失效。Host 请求详情按成员账号归属显示。
+
 ## 并发与记录
 
 本机转发继续使用原来的 64 个槽位；局域网使用另一组槽位（默认 16，可设 1–64），每客户端另设 1–16。额度不足立即 429，不建立无界队列。槽位跟随响应体生命周期，正常结束、失败、取消、背压超时都会释放。局域网活动不冒充本机 Agent 的配置切换占用。

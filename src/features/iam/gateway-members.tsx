@@ -6,7 +6,13 @@ import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useIam } from "./context";
-import { accountsResource, grantsResource, iamResources } from "./queries";
+import {
+  accountsResource,
+  grantsResource,
+  iamResources,
+  memberQuotasResource,
+} from "./queries";
+import { QuotaUsage } from "./member-quota";
 import type { Account } from "./types";
 
 function AccountServices({ id }: { id: string }) {
@@ -24,27 +30,49 @@ function AccountServices({ id }: { id: string }) {
   );
 }
 
+function AccountQuota({ id }: { id: string }) {
+  const quotas = useSharedQuery(memberQuotasResource, id);
+  const resources = useSharedRead(iamResources);
+  if (quotas.error) return "额度暂不可读取";
+  if (!quotas.data) return "正在读取额度…";
+  const configured = quotas.data.quotas.filter(({ daily }) => daily != null);
+  if (!configured.length) return "暂无日额度";
+  return (
+    <ul className="space-y-1 text-label">
+      {configured.map(({ serviceId, daily }) => (
+        <li key={serviceId} className="wrap-anywhere">
+          {resources.data?.find((service) => service.id === serviceId)?.name ??
+            "模型服务"}
+          {" · "}
+          {daily && <QuotaUsage daily={daily} />}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 const columns: ColumnDef<Account>[] = [
   { accessorKey: "username", header: "成员账号" },
-  {
-    id: "role",
-    header: "角色",
-    cell: ({ row }) => (row.original.role === "owner" ? "Owner" : "Member"),
-  },
   {
     id: "services",
     header: "已授权模型服务",
     cell: ({ row }) => <AccountServices id={row.original.id} />,
   },
-  { id: "quota", header: "今日配额消耗", cell: () => "待接入" },
-  { id: "devices", header: "在线设备", cell: () => "待接入" },
+  {
+    id: "quota",
+    header: "今日 Token（UTC）",
+    cell: ({ row }) => <AccountQuota id={row.original.id} />,
+  },
 ];
 
 export function GatewayMembers() {
   const { status } = useIam();
   const canManage = status?.enabled && status.account?.role === "owner";
   const accounts = useSharedRead(accountsResource, Boolean(canManage));
-  const rows = canManage && !accounts.error ? (accounts.data ?? []) : [];
+  const rows =
+    canManage && !accounts.error
+      ? (accounts.data ?? []).filter(({ role }) => role === "member")
+      : [];
   const pagination = useTablePagination(rows.length, 10);
   const { table } = useDataTable({
     data: rows,
@@ -59,8 +87,7 @@ export function GatewayMembers() {
     <section className="space-y-3">
       <Alert>
         <AlertDescription>
-          IAM 跨设备模型分发网关 ·
-          模型服务授权按成员读取，日配额和在线设备待接入。
+          启用本机回环网关后，成员可调用已设置日 Token 上限的授权服务。
         </AlertDescription>
       </Alert>
       {canManage && (

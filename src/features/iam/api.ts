@@ -5,10 +5,13 @@ import type {
   AccountInput,
   ChangePassword,
   IamStatus,
+  MemberQuota,
+  MemberQuotas,
   Resource,
   ResourceDetail,
   Role,
   SetupPermit,
+  SetMemberQuota,
 } from "./types";
 
 type Action =
@@ -28,6 +31,8 @@ type Action =
   | ({ kind: "password" } & ChangePassword)
   | { kind: "grants"; accountId: string }
   | { kind: "grant"; accountId: string; serviceId: string; allow: boolean }
+  | { kind: "memberQuotas"; accountId: string }
+  | { kind: "setMemberQuota"; input: SetMemberQuota }
   | { kind: "resource"; serviceId: string };
 
 const perform = <T>(input: Action) => command<T>("perform_iam", { input });
@@ -55,6 +60,10 @@ export const iamApi = {
     perform<string[]>({ kind: "grants", accountId }),
   grant: (accountId: string, serviceId: string, allow: boolean) =>
     perform({ kind: "grant", accountId, serviceId, allow }),
+  memberQuotas: (accountId: string) =>
+    perform<MemberQuotas>({ kind: "memberQuotas", accountId }),
+  setMemberQuota: (input: SetMemberQuota) =>
+    perform<MemberQuota>({ kind: "setMemberQuota", input }),
   resources: () => perform<Resource[]>({ kind: "resources" }),
   resource: (serviceId: string) =>
     perform<ResourceDetail>({ kind: "resource", serviceId }),
