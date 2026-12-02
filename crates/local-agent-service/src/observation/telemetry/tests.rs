@@ -14,6 +14,27 @@ const SESSION: &str = "2a2ddb1a-6063-4abc-937f-297c53424065";
 const CODEX: TelemetryAgent = TelemetryAgent::Codex;
 const CLAUDE: TelemetryAgent = TelemetryAgent::Claude;
 
+#[tokio::test]
+async fn activation_does_not_commit_after_admission_closes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap();
+    let runtime = crate::plugin_host::ReadonlyRuntime::builtin().unwrap();
+    let receiver = Telemetry::new(&path, CODEX);
+    let config = receiver.prepare(0).unwrap();
+    let scope = runtime.telemetry_scope().unwrap();
+
+    let transition = runtime.intake.transition(Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        receiver.enable(0, config.port, token_digest(TOKEN), scope),
+        Err(ChangeError::Unavailable)
+    );
+    let status = receiver.status().unwrap();
+    assert_eq!(status.revision, 0);
+    assert!(!status.enabled);
+    assert!(status.endpoint.is_none());
+    drop(transition);
+}
+
 fn attr(key: &str, value: &str) -> KeyValue {
     KeyValue {
         key: key.into(),

@@ -38,12 +38,26 @@ pub(crate) const OWNER: &str = "builtin.requests";
 const TOKEN_HEADER: &str = "x-worksha-telemetry-token";
 const PROTOBUF: &str = "application/x-protobuf";
 const DRAIN: Duration = Duration::from_secs(2);
+const RETENTION_INTERVAL: Duration = Duration::from_secs(3600);
 const UNAVAILABLE: &str = "遥测接收端暂不可用";
 
 #[derive(Clone)]
 pub(crate) struct Scope {
     pub intake: Arc<Intake>,
     pub lease: PluginLease,
+}
+
+impl Scope {
+    fn admit(&self) -> Result<crate::plugin_host::intake::Permit, ChangeError> {
+        let permit = self
+            .intake
+            .acquire_for(Some(OWNER))
+            .ok_or(ChangeError::Unavailable)?;
+        self.lease
+            .ensure_active()
+            .map_err(|_| ChangeError::Changed)?;
+        Ok(permit)
+    }
 }
 
 pub(crate) struct Receivers {
@@ -88,6 +102,31 @@ impl Receivers {
     pub(crate) async fn drain(&self, budget: Duration) {
         self.opencode.stop();
         tokio::join!(self.codex.drain(budget), self.claude.drain(budget));
+    }
+
+    pub(crate) fn start_retention(&self, runtime: crate::runtime::Runtime) {
+        let directories = [self.codex.directory.clone(), self.claude.directory.clone()];
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(RETENTION_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = runtime.stopped() => return,
+                    _ = ticks.tick() => {}
+                }
+                let directories = directories.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let now = Utc::now().timestamp_millis();
+                    for directory in directories {
+                        if let Ok(Some(mut store)) = Store::existing(&directory) {
+                            let _ = store.expire(now);
+                        }
+                    }
+                })
+                .await;
+            }
+        });
     }
 }
 
@@ -271,6 +310,8 @@ impl Telemetry {
         if port == 0 {
             return Err(ChangeError::Changed);
         }
+        // The blocking activation can outlive the caller's route admission.
+        let _permit = scope.admit()?;
         let mut state = self.state.lock().map_err(unavailable)?;
         let mut store = Store::existing(&self.directory)
             .map_err(unavailable)?
@@ -399,12 +440,9 @@ async fn ingest(State(collector): State<Collector>, request: Request) -> Respons
             );
         }
     };
-    let Some(permit) = collector.scope.intake.acquire_for(Some(OWNER)) else {
+    let Ok(permit) = collector.scope.admit() else {
         return protocol_error(StatusCode::SERVICE_UNAVAILABLE, 14, "collector_paused");
     };
-    if collector.scope.lease.ensure_active().is_err() {
-        return protocol_error(StatusCode::SERVICE_UNAVAILABLE, 14, "collector_paused");
-    }
     let Ok(capacity) = collector.capacity.try_acquire_owned() else {
         return protocol_error(StatusCode::TOO_MANY_REQUESTS, 8, "collector_busy");
     };
@@ -577,6 +615,11 @@ async fn status(
 
 async fn prepare(State(state): State<AppState>, Json(input): Json<Prepare>) -> ApiResult {
     crate::blocking::management(move || {
+        let scope = state
+            .readonly
+            .telemetry_scope()
+            .map_err(|_| api_failure(ChangeError::Changed))?;
+        let _permit = scope.admit().map_err(api_failure)?;
         crate::json_value(
             state
                 .observation
@@ -664,7 +707,11 @@ async fn samples(State(state): State<AppState>, Path(id): Path<String>) -> ApiRe
             ));
         }
         let Some(producer) = producer else {
-            let response = state.observation.telemetry.opencode.samples(&identifier)?;
+            let response = state
+                .observation
+                .telemetry
+                .opencode
+                .samples(&identifier, authorization)?;
             if session_grant(&state, agent)? != authorization {
                 return Err(api_failure(ChangeError::Changed));
             }

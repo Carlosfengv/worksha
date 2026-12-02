@@ -1,5 +1,5 @@
 //! Volatile metadata from OpenCode's authenticated native event stream.
-use super::{ChangeError, Failure, OWNER, Scope, api_failure};
+use super::{ChangeError, Failure, Scope, api_failure, session_grant};
 use crate::{ApiResult, AppState, routes::Routes, workbench::OpenCodeEventStream};
 use axum::{Json, extract::State, routing::get};
 use chrono::Utc;
@@ -45,7 +45,6 @@ enum Phase {
     #[default]
     Waiting,
     Streaming,
-    SourcePaused,
     Unavailable,
 }
 
@@ -63,12 +62,14 @@ struct Live {
     revision: u64,
     worker: Option<JoinHandle<()>>,
     phase: Phase,
+    authorization: Option<u64>,
     frames: VecDeque<Frame>,
 }
 
 impl Live {
     fn reset(&mut self, phase: Phase) {
         self.phase = phase;
+        self.authorization = None;
         self.frames.clear();
     }
 
@@ -80,12 +81,17 @@ impl Live {
         self.reset(Phase::Waiting);
     }
 
-    fn receive(&mut self, value: &Value, now: i64) {
+    fn streaming(&self, authorization: u64) -> bool {
+        matches!(self.phase, Phase::Streaming) && self.authorization == Some(authorization)
+    }
+
+    fn receive(&mut self, value: &Value, now: i64, authorization: u64) {
         if value["type"] == "server.connected" {
             self.reset(Phase::Streaming);
+            self.authorization = Some(authorization);
             return;
         }
-        if !matches!(self.phase, Phase::Streaming) {
+        if !self.streaming(authorization) {
             return;
         }
         let Some(mut frame) = normalize(value, now) else {
@@ -236,7 +242,7 @@ impl OpenCodeEvents {
 
     pub(super) fn forget(&self) {
         if let Ok(mut live) = self.live.lock() {
-            live.reset(Phase::SourcePaused);
+            live.reset(Phase::Waiting);
         }
     }
 
@@ -251,10 +257,11 @@ impl OpenCodeEvents {
         true
     }
 
-    fn status(&self, paused: bool) -> Result<Value, ChangeError> {
+    fn status(&self, paused: bool, authorization: Option<u64>) -> Result<Value, ChangeError> {
         let live = self.live.lock().map_err(|_| ChangeError::Unavailable)?;
         let consent = self.consent()?;
-        let visible = consent.enabled && !paused;
+        let streaming = authorization.is_some_and(|revision| live.streaming(revision));
+        let visible = consent.enabled && !paused && streaming;
         let cutoff = Utc::now().timestamp_millis().saturating_sub(WINDOW_MS);
         let last = visible
             .then(|| live.frames.back().map(|frame| frame.sample.received_ms))
@@ -264,11 +271,13 @@ impl OpenCodeEvents {
             "paused"
         } else if !consent.enabled {
             "disabled"
+        } else if authorization.is_none() {
+            "source_paused"
+        } else if streaming {
+            "streaming"
         } else {
             match live.phase {
-                Phase::Waiting => "waiting",
-                Phase::Streaming => "streaming",
-                Phase::SourcePaused => "source_paused",
+                Phase::Waiting | Phase::Streaming => "waiting",
                 Phase::Unavailable => "unavailable",
             }
         };
@@ -277,13 +286,13 @@ impl OpenCodeEvents {
         )
     }
 
-    pub(super) fn samples(&self, session: &str) -> Result<Value, Failure> {
+    pub(super) fn samples(&self, session: &str, authorization: u64) -> Result<Value, Failure> {
         let live = self
             .live
             .lock()
             .map_err(|_| api_failure(ChangeError::Unavailable))?;
         let consent = self.consent().map_err(api_failure)?;
-        let streaming = consent.enabled && matches!(live.phase, Phase::Streaming);
+        let streaming = consent.enabled && live.streaming(authorization);
         let cutoff = Utc::now().timestamp_millis().saturating_sub(WINDOW_MS);
         let samples: Vec<_> = live
             .frames
@@ -332,7 +341,7 @@ async fn follow(
             if !current.publish(revision, |live| live.reset(Phase::Unavailable)) {
                 return;
             }
-        } else if !current.publish(revision, |live| live.reset(Phase::SourcePaused)) {
+        } else if !current.publish(revision, |live| live.reset(Phase::Waiting)) {
             return;
         }
         drop(current);
@@ -362,7 +371,9 @@ async fn read_events(
                 let Ok(event) = event else { return };
                 last = Instant::now();
                 if scope.lease.ensure_active().is_err() || source.ensure_current(sessions).is_err()
-                    || !current.publish(revision, |live| live.receive(&event, Utc::now().timestamp_millis())) {
+                    || !current.publish(revision, |live| {
+                        live.receive(&event, Utc::now().timestamp_millis(), source.authorization_revision());
+                    }) {
                     return;
                 }
             }
@@ -452,16 +463,20 @@ pub(super) fn routes() -> Routes {
 }
 
 async fn status(State(state): State<AppState>) -> ApiResult {
-    crate::blocking::query(state.query_capacity.clone(), move || {
-        let result = state
-            .observation
-            .telemetry
-            .opencode
-            .status(state.readonly.telemetry_scope().is_err())
-            .map_err(api_failure)?;
-        crate::json_value(result)
-    })
-    .await
+    crate::blocking::query(state.query_capacity.clone(), move || current_status(&state)).await
+}
+
+fn current_status(state: &AppState) -> ApiResult {
+    let result = state
+        .observation
+        .telemetry
+        .opencode
+        .status(
+            state.readonly.telemetry_scope().is_err(),
+            session_grant(state, "opencode").ok(),
+        )
+        .map_err(api_failure)?;
+    crate::json_value(result)
 }
 
 async fn change(State(state): State<AppState>, Json(input): Json<Consent>) -> ApiResult {
@@ -479,18 +494,14 @@ async fn change(State(state): State<AppState>, Json(input): Json<Consent>) -> Ap
         };
         let _permit = scope
             .as_ref()
-            .map(|scope| {
-                scope
-                    .intake
-                    .acquire_for(Some(OWNER))
-                    .ok_or_else(|| api_failure(ChangeError::Unavailable))
-            })
-            .transpose()?;
+            .map(Scope::admit)
+            .transpose()
+            .map_err(api_failure)?;
         source.change(input).map_err(api_failure)?;
         if let Some(scope) = scope {
             source.restore(state.sessions.clone(), state.host.clone(), scope);
         }
-        crate::json_value(source.status(false).map_err(api_failure)?)
+        current_status(&state)
     })
     .await
 }
@@ -500,6 +511,7 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_800_000_000_000;
+    const AUTHORIZATION: u64 = 1;
 
     fn frame(kind: &str, id: &str, seq: u64, message: &str) -> Value {
         json!({
@@ -517,13 +529,29 @@ mod tests {
     #[test]
     fn step_timing_requires_a_same_message_start_in_the_current_stream() {
         let mut live = Live::default();
-        live.receive(&frame("session.step.started", "evt_a", 2, "msg_a"), NOW);
+        live.receive(
+            &frame("session.step.started", "evt_a", 2, "msg_a"),
+            NOW,
+            AUTHORIZATION,
+        );
         assert!(live.frames.is_empty());
-        live.receive(&json!({"type":"server.connected"}), NOW);
-        live.receive(&frame("session.step.started", "evt_a", 2, "msg_a"), NOW);
-        live.receive(&frame("session.step.first-token", "evt_b", 5, "msg_a"), NOW);
+        live.receive(&json!({"type":"server.connected"}), NOW, AUTHORIZATION);
+        live.receive(
+            &frame("session.step.started", "evt_a", 2, "msg_a"),
+            NOW,
+            AUTHORIZATION,
+        );
+        live.receive(
+            &frame("session.step.first-token", "evt_b", 5, "msg_a"),
+            NOW,
+            AUTHORIZATION,
+        );
         assert_eq!(live.frames.back().unwrap().sample.event.ttft_ms, Some(120));
-        live.receive(&frame("session.step.first-token", "evt_c", 3, "msg_a"), NOW);
+        live.receive(
+            &frame("session.step.first-token", "evt_c", 3, "msg_a"),
+            NOW,
+            AUTHORIZATION,
+        );
         assert_eq!(live.frames.len(), 2);
         assert!(
             !serde_json::to_string(&live.frames.back().unwrap().sample)
@@ -532,13 +560,22 @@ mod tests {
         );
         live.reset(Phase::Unavailable);
         assert!(live.frames.is_empty());
-        live.receive(&json!({"type":"server.connected"}), NOW);
-        live.receive(&frame("session.step.first-token", "evt_d", 8, "msg_a"), NOW);
+        live.receive(&json!({"type":"server.connected"}), NOW, AUTHORIZATION);
+        live.receive(
+            &frame("session.step.first-token", "evt_d", 8, "msg_a"),
+            NOW,
+            AUTHORIZATION,
+        );
         assert_eq!(live.frames.back().unwrap().sample.event.ttft_ms, None);
-        live.receive(&frame("session.step.started", "evt_e", 9, "msg_a"), NOW);
+        live.receive(
+            &frame("session.step.started", "evt_e", 9, "msg_a"),
+            NOW,
+            AUTHORIZATION,
+        );
         live.receive(
             &frame("session.step.first-token", "evt_f", 10, "msg_b"),
             NOW,
+            AUTHORIZATION,
         );
         assert_eq!(live.frames.back().unwrap().sample.event.ttft_ms, None);
     }
@@ -548,7 +585,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let directory = folder.path().canonicalize().unwrap();
         let source = OpenCodeEvents::new(&directory);
-        assert_eq!(source.status(false).unwrap()["state"], "disabled");
+        assert_eq!(source.status(false, None).unwrap()["state"], "disabled");
         assert!(!source.path.exists());
         source
             .change(Consent {
@@ -556,16 +593,20 @@ mod tests {
                 revision: 0,
             })
             .unwrap();
-        source
-            .live
-            .lock()
-            .unwrap()
-            .receive(&json!({"type":"server.connected"}), NOW);
+        source.live.lock().unwrap().receive(
+            &json!({"type":"server.connected"}),
+            NOW,
+            AUTHORIZATION,
+        );
         source.live.lock().unwrap().receive(
             &frame("session.execution.started", "evt_a", 1, "msg_a"),
             NOW,
+            AUTHORIZATION,
         );
-        assert_eq!(source.status(false).unwrap()["state"], "streaming");
+        assert_eq!(
+            source.status(false, Some(AUTHORIZATION)).unwrap()["state"],
+            "streaming"
+        );
         assert_eq!(
             source.change(Consent {
                 enabled: false,
@@ -581,7 +622,63 @@ mod tests {
             .unwrap();
         assert!(source.live.lock().unwrap().frames.is_empty());
         let reopened = OpenCodeEvents::new(&directory);
-        assert_eq!(reopened.status(false).unwrap()["revision"], 2);
-        assert_eq!(reopened.status(false).unwrap()["state"], "disabled");
+        assert_eq!(reopened.status(false, None).unwrap()["revision"], 2);
+        assert_eq!(reopened.status(false, None).unwrap()["state"], "disabled");
+    }
+
+    #[test]
+    fn delayed_cleanup_cannot_publish_before_source_reauthorization() {
+        let folder = tempfile::tempdir().unwrap();
+        let directory = folder.path().canonicalize().unwrap();
+        let source = OpenCodeEvents::new(&directory);
+        source
+            .change(Consent {
+                enabled: true,
+                revision: 0,
+            })
+            .unwrap();
+        let now = Utc::now().timestamp_millis();
+        let mut live = source.live.lock().unwrap();
+        live.receive(&json!({"type":"server.connected"}), now, 1);
+        live.receive(
+            &frame("session.execution.started", "evt_old", 1, "msg_a"),
+            now,
+            1,
+        );
+        drop(live);
+        assert_eq!(
+            source.samples("ses_workshop", 1).unwrap()["samples"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // The native source has been revoked and reauthorized, but the cleanup
+        // worker hasn't cleared the old stream yet.
+        let status = source.status(false, Some(3)).unwrap();
+        assert_eq!(status["state"], "waiting");
+        assert!(status["lastReceivedMs"].is_null());
+        let samples = source.samples("ses_workshop", 3).unwrap();
+        assert_eq!(samples["live"], false);
+        assert_eq!(samples["samples"], json!([]));
+
+        let mut live = source.live.lock().unwrap();
+        live.receive(&json!({"type":"server.connected"}), now, 3);
+        live.receive(
+            &frame("session.execution.started", "evt_delayed", 2, "msg_a"),
+            now,
+            1,
+        );
+        live.receive(
+            &frame("session.execution.started", "evt_current", 3, "msg_b"),
+            now,
+            3,
+        );
+        drop(live);
+        let samples = source.samples("ses_workshop", 3).unwrap();
+        assert_eq!(samples["live"], true);
+        assert_eq!(samples["samples"].as_array().unwrap().len(), 1);
+        assert_eq!(samples["samples"][0]["id"], files::hash(b"evt_current"));
     }
 }

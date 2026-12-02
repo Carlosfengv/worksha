@@ -242,6 +242,15 @@ impl Store {
         grant(&self.0)
     }
 
+    pub fn expire(&mut self, now: i64) -> Result<(), &'static str> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(unavailable)?;
+        delete_expired(&tx, now).map_err(unavailable)?;
+        tx.commit().map_err(unavailable)
+    }
+
     /// A configured endpoint and its credential digest become active together.
     /// A revoke advances the revision even if writes with an older grant are queued.
     pub fn change(
@@ -399,10 +408,15 @@ fn grant(db: &Connection) -> Result<Grant, &'static str> {
     .map_err(unavailable)
 }
 
-fn prune(db: &Connection, now: i64) -> rusqlite::Result<()> {
+fn delete_expired(db: &Connection, now: i64) -> rusqlite::Result<()> {
     let cutoff = now.saturating_sub(TTL_MS);
     db.execute("DELETE FROM log_events WHERE received_ms<?1", [cutoff])?;
     db.execute("DELETE FROM log_batches WHERE received_ms<?1", [cutoff])?;
+    Ok(())
+}
+
+fn prune(db: &Connection, now: i64) -> rusqlite::Result<()> {
+    delete_expired(db, now)?;
     // Select only the excess by the retention index, keeping bounded batches
     // separate from gateway history and its writer lock.
     for (table, index) in [
@@ -420,4 +434,63 @@ fn prune(db: &Connection, now: i64) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiration_removes_idle_rows_and_receipts_with_the_receiver_disabled() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().canonicalize().unwrap().join("diagnostics");
+        let mut store = Store::prepare(&directory).unwrap();
+        let now = 1_800_000_000_000;
+        let cutoff = now - TTL_MS;
+        for (id, time) in [("expired", cutoff - 1), ("retained", cutoff)] {
+            store
+                .0
+                .execute(
+                    "INSERT INTO log_events VALUES (1,?1,'session',?2,NULL,'{}')",
+                    params![id, time],
+                )
+                .unwrap();
+            store
+                .0
+                .execute(
+                    "INSERT INTO log_batches VALUES (1,?1,?2,0)",
+                    params![id.as_bytes(), time],
+                )
+                .unwrap();
+        }
+        assert!(!store.grant().unwrap().enabled());
+        store.expire(now).unwrap();
+
+        let event: String = store
+            .0
+            .query_row("SELECT id FROM log_events", [], |row| row.get(0))
+            .unwrap();
+        let receipt: Vec<u8> = store
+            .0
+            .query_row("SELECT digest FROM log_batches", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(event, "retained");
+        assert_eq!(receipt, b"retained");
+        assert_eq!(
+            store
+                .0
+                .query_row("SELECT count(*) FROM log_events", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .0
+                .query_row("SELECT count(*) FROM log_batches", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
 }
