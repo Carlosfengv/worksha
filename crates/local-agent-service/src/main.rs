@@ -289,6 +289,7 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
     // Installing jobs does not start a disabled collector. A background/recovery
     // combination can later activate its declared scopes without a UI runtime.
     tasks::start(&state);
+    state.observation.telemetry.start_retention(runtime.clone());
     tokio::spawn(plugin_host::external::platform::run_sources(
         state.clone(),
         runtime.clone(),
@@ -420,6 +421,10 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
     if !session_work.drain(remaining).await {
         eprintln!("会话清理工作尚未排空，来源读取已停止");
     }
+    observation
+        .telemetry
+        .drain(std::time::Duration::from_secs(10).saturating_sub(draining_at.elapsed()))
+        .await;
     // Listener completion is separate from the durable metadata acknowledgement.
     if let Err(message) = tokio::task::spawn_blocking(move || observation.flush()).await? {
         eprintln!("{message}");

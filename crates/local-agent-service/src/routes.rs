@@ -128,6 +128,7 @@ pub(crate) fn management(state: AppState) -> Router {
         .merge(crate::sessions::mcp_routes())
         .merge(observation::overview_routes())
         .merge(observation::request_routes())
+        .merge(observation::telemetry::routes())
         .merge(projects::routes())
         .guarded(state.clone(), true)
         .layer(middleware::from_fn_with_state(

@@ -888,6 +888,14 @@ impl NativeSessions {
         })
     }
 
+    pub fn contains_session(&self, agent: &str, id: &str) -> NativeResult<bool> {
+        let state = self.lock()?;
+        Ok(state
+            .files
+            .values()
+            .any(|file| file.agent == agent && file.summary.id == id))
+    }
+
     pub fn conversation(
         &self,
         id: &str,

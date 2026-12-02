@@ -1,11 +1,60 @@
 import { command } from "@/shared/lib/desktop-command";
+import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 import type {
   AgentUsage,
   AgentUsageQuery,
   MemorySnapshot,
 } from "@/features/agents/types";
 
+export type TelemetryAgent = "codex" | "claude" | "opencode";
+
+export type TelemetryStatus = {
+  revision: number;
+  enabled: boolean;
+  state:
+    | "disabled"
+    | "waiting"
+    | "receiving"
+    | "idle"
+    | "unavailable"
+    | "paused"
+    | "streaming"
+    | "source_paused";
+  lastReceivedMs: number | null;
+};
+
 export const agentsApi = {
+  nativeTelemetry(agentId: TelemetryAgent): Promise<TelemetryStatus> {
+    if (agentId === "opencode") return command("get_opencode_event_status", {});
+    return command("get_native_telemetry", { agentId });
+  },
+  async changeNativeTelemetry(
+    agentId: TelemetryAgent,
+    enabled: boolean,
+    expectedRevision: number,
+  ) {
+    if (!enabled) invalidateCapabilityAccess();
+    try {
+      if (agentId === "opencode") {
+        return await command<TelemetryStatus>("set_opencode_events", {
+          enabled,
+          revision: expectedRevision,
+        });
+      }
+      if (enabled) {
+        return await command<TelemetryStatus | { cancelled: true }>(
+          "enable_native_telemetry",
+          { agentId, expectedRevision },
+        );
+      }
+      return await command<TelemetryStatus>("revoke_native_telemetry", {
+        agentId,
+        expectedRevision,
+      });
+    } finally {
+      invalidateCapabilityAccess();
+    }
+  },
   memory(agentId: string, fileId?: string): Promise<MemorySnapshot> {
     return command("query_agent_memory", { agentId, fileId: fileId ?? null });
   },

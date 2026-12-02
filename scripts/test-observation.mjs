@@ -256,6 +256,10 @@ const run = (url, model, extra = {}) =>
   });
 try {
   base = await start();
+  for (const agentId of ["claude", "codex"]) {
+    const response = await put("/api/session-sources", { agentId, enabled: false });
+    assert.equal(response.status, 200);
+  }
   for (const [id, protocol] of [
     ["anthropic", "messages"],
     ["openai", "responses"],

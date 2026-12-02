@@ -22,6 +22,9 @@ impl Scope {
     pub fn source_id(&self) -> &str {
         &self.source_id
     }
+    pub fn authorization_revision(&self) -> u64 {
+        self.revision
+    }
     pub fn ensure_current(&self, sessions: &NativeSessions) -> NativeResult<()> {
         self.lease
             .ensure_active()

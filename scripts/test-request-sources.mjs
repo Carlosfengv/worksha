@@ -25,6 +25,10 @@ const dashboard=q=>api('/api/request-dashboard?'+new URLSearchParams(q));
 try {
  child=spawn(process.env.LOCAL_AGENT_TEST_SERVICE_BINARY??'target/debug/local-agent-service',['--data-dir',dir],{env:{...process.env,LOCAL_AGENT_SERVICE_TOKEN:token,LOCAL_AGENT_SOURCE_HOME:home,LOCAL_AGENT_TEST_MEMORY_VAULT:'1'},stdio:['ignore','pipe','pipe']});child.stderr.on('data',b=>stderr+=b);
  const lines=createInterface({input:child.stdout});const [line]=await Promise.race([once(lines,'line'),once(child,'exit').then(()=>{throw Error(stderr)}),new Promise((_,reject)=>setTimeout(()=>reject(Error('service timeout')),10000).unref())]);base='http://127.0.0.1:'+JSON.parse(line).port;
+ await api('/api/session-sources', {
+  method: 'PUT',
+  body: JSON.stringify({agentId: 'claude', enabled: false}),
+ });
  assert.equal((await dashboard({source:'native'})).total,0);
  await api('/api/session-sources',{method:'PUT',body:JSON.stringify({agentId:'claude',enabled:true})});
  let native;

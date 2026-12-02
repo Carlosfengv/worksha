@@ -42,6 +42,7 @@ import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AgentCalls } from "./agent-calls";
 import { AgentMemory } from "./agent-memory";
+import { NativeTelemetry } from "./native-telemetry";
 import {
   AgentDetailLayout,
   agentDetailHref,
@@ -416,6 +417,12 @@ export function AgentDetail({
                       </AccordionContent>
                     </AccordionItem>
                   </Accordion>
+                )}
+              {value === "connection" &&
+                (agent.family === "codex" ||
+                  agent.family === "claude" ||
+                  agent.family === "opencode") && (
+                  <NativeTelemetry key={agent.family} agent={agent.family} />
                 )}
               {value === "connection" && agent.family === "claude" && (
                 <AgentMemory

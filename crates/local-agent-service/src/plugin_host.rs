@@ -89,6 +89,20 @@ impl ReadonlyRuntime {
     pub(crate) fn bind_resources(&self, state: &crate::AppState) -> Result<(), PluginError> {
         self.bind_changed_resources(state, |_| true)
     }
+    pub(crate) fn telemetry_scope(
+        &self,
+    ) -> Result<crate::observation::telemetry::Scope, PluginError> {
+        Ok(crate::observation::telemetry::Scope {
+            intake: self.intake.clone(),
+            lease: self
+                .host
+                .acquire(&local_agent_core::plugin::CapabilityKey {
+                    name: "business.feature",
+                    version: 1,
+                    instance: crate::observation::telemetry::OWNER,
+                })?,
+        })
+    }
     pub(crate) fn bind_changed_resources(
         &self,
         state: &crate::AppState,
@@ -105,7 +119,13 @@ impl ReadonlyRuntime {
         {
             let retained = self.retain_request_views.clone();
             let observation = Arc::downgrade(&state.observation);
+            let telemetry = observation.clone();
             let mut resources = PluginResources::default();
+            resources.own(ResourceKind::Listener, move || {
+                if let Some(observation) = telemetry.upgrade() {
+                    observation.telemetry.stop();
+                }
+            });
             resources.own(ResourceKind::Cache, move || {
                 if retained.load(std::sync::atomic::Ordering::Acquire) {
                     return;
@@ -126,6 +146,13 @@ impl ReadonlyRuntime {
                 lease.epoch,
                 resources,
             )?;
+            state.observation.telemetry.restore(
+                state,
+                crate::observation::telemetry::Scope {
+                    intake: self.intake.clone(),
+                    lease,
+                },
+            );
         }
         let sessions = &state.sessions;
         for source in sessions.directory().sources() {
