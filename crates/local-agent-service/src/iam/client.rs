@@ -17,17 +17,20 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashSet,
     net::IpAddr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
+
+pub(crate) mod binding;
 
 // A desktop IAM login, when required locally, owns the remote session.
 type LocalScope = Option<[u8; 32]>;
 
 #[derive(Default)]
 pub(super) struct Client {
-    active: Mutex<Option<Connection>>,
+    active: Arc<Mutex<Option<Connection>>>,
 }
 
 impl Client {
@@ -43,13 +46,19 @@ impl Client {
 }
 
 struct Connection {
+    generation: uuid::Uuid,
     scope: LocalScope,
     origin: Url,
     http: Http,
+    account_id: String,
     username: String,
     display_name: String,
-    token: Option<Zeroizing<String>>,
+    tokens: Option<MemberTokens>,
     expires: Instant,
+}
+struct MemberTokens {
+    catalog: Zeroizing<String>,
+    gateway: Zeroizing<String>,
 }
 
 #[derive(Deserialize)]
@@ -82,7 +91,7 @@ enum View<'a> {
     Connected {
         endpoint: &'a str,
         display_name: &'a str,
-        services: Vec<PublishedService>,
+        services: Vec<Published>,
     },
 }
 
@@ -91,6 +100,7 @@ enum View<'a> {
 struct LoginReply {
     account: Member,
     session: String,
+    gateway_key: String,
     expires_in: u64,
 }
 
@@ -103,12 +113,21 @@ struct Credentials<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Member {
+    id: String,
     display_name: String,
 }
 
 #[derive(Deserialize)]
 struct Catalog {
     services: Vec<PublishedService>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Published {
+    #[serde(flatten)]
+    service: PublishedService,
+    binding_target_id: String,
 }
 
 fn local_scope(
@@ -249,7 +268,7 @@ async fn login(
     let http = Http::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(4))
+        .connect_timeout(Duration::from_secs(4))
         .build()
         .map_err(|_| transport_failure())?;
     let login_url = origin
@@ -258,6 +277,7 @@ async fn login(
     let started = Instant::now();
     let reply = http
         .post(login_url)
+        .timeout(Duration::from_secs(4))
         .json(&Credentials {
             username: &username,
             password: password.as_str(),
@@ -276,54 +296,79 @@ async fn login(
         )
     };
     let reply: LoginReply = body(reply, 4096).await.ok_or_else(invalid)?;
-    let token = Zeroizing::new(reply.session);
-    if !token
-        .strip_prefix(Audience::MemberCatalog.prefix())
-        .is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    let tokens = MemberTokens {
+        catalog: Zeroizing::new(reply.session),
+        gateway: Zeroizing::new(reply.gateway_key),
+    };
+    let valid = |token: &str, audience: Audience| {
+        token
+            .strip_prefix(audience.prefix())
+            .is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    };
+    if !valid(&tokens.catalog, Audience::MemberCatalog)
+        || !valid(&tokens.gateway, Audience::MemberMessages)
+        || !local_agent_core::providers::operations::valid_id(&reply.account.id)
         || !(1..=SESSION_LIFETIME.as_secs()).contains(&reply.expires_in)
         || !good_label(&reply.account.display_name, 64)
     {
         return Err(invalid());
     }
     Ok(Connection {
+        generation: uuid::Uuid::new_v4(),
         scope,
         origin,
         http,
+        account_id: reply.account.id,
         username,
         display_name: reply.account.display_name,
-        token: Some(token),
+        tokens: Some(tokens),
         expires: started + Duration::from_secs(reply.expires_in),
     })
 }
 
 impl Connection {
-    async fn view(&mut self) -> View<'_> {
+    async fn catalog(&mut self) -> Option<Catalog> {
         if Instant::now() >= self.expires {
-            self.token = None;
+            self.tokens = None;
         }
-        if let Some(token) = &self.token
+        if let Some(tokens) = &self.tokens
             && let Ok(catalog) = self.origin.join("iam/v1/catalog")
             && let Ok(reply) = self
                 .http
                 .get(catalog)
-                .bearer_auth(token.as_str())
+                .timeout(Duration::from_secs(4))
+                .bearer_auth(tokens.catalog.as_str())
                 .send()
                 .await
         {
             if reply.status() == StatusCode::UNAUTHORIZED {
-                self.token = None;
+                self.tokens = None;
             } else if reply.status() == StatusCode::OK
                 && let Some(catalog) = body::<Catalog>(reply, 256 * 1024).await
                 && valid_catalog(&catalog)
             {
-                return View::Connected {
-                    endpoint: self.origin.as_str(),
-                    display_name: &self.display_name,
-                    services: catalog.services,
-                };
+                return Some(catalog);
             }
         }
-        if self.token.is_none() {
+        None
+    }
+
+    async fn view(&mut self) -> View<'_> {
+        if let Some(catalog) = self.catalog().await {
+            return View::Connected {
+                endpoint: self.origin.as_str(),
+                display_name: &self.display_name,
+                services: catalog
+                    .services
+                    .into_iter()
+                    .map(|service| Published {
+                        binding_target_id: self.binding_target_id(&service.id),
+                        service,
+                    })
+                    .collect(),
+            };
+        }
+        if self.tokens.is_none() {
             View::Expired {
                 endpoint: self.origin.as_str(),
                 username: &self.username,

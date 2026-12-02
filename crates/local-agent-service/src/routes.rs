@@ -67,6 +67,11 @@ pub(crate) fn management(state: AppState) -> Router {
                 .post(crate::iam::client::action)
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
+        .route(
+            "/api/iam-client/bindings",
+            axum::routing::post(crate::iam::client::binding::prepare)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/api/gateway-lan", get(crate::lan::status))
         .route(
             "/api/gateway-lan/operations",

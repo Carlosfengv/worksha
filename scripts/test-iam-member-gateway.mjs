@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
@@ -16,7 +17,11 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { cleanFixtureKeychain } from "./fixtures/service-keychain.mjs";
+import { verifyClaudeBinding } from "./fixtures/iam-client-claude.mjs";
 
+const claudeBinding = process.argv.includes("--claude-binding");
+if (claudeBinding) assert.equal(process.platform, "darwin");
 const binary = path.resolve(
   process.env.LOCAL_AGENT_TEST_SERVICE_BINARY ??
     "target/debug/local-agent-service",
@@ -46,6 +51,7 @@ let release;
 let child;
 let clientChild;
 let runtime;
+let keychainFixture;
 
 async function fixture(label, latency) {
   const server = createServer(async (request, reply) => {
@@ -578,17 +584,33 @@ try {
   const clientData = path.join(root, "client-data");
   const clientSource = path.join(root, "client-source");
   mkdirSync(clientSource, { mode: 0o700 });
-  clientChild = spawn(binary, ["--data-dir", clientData], {
-    env: {
-      ...env,
-      LOCAL_AGENT_SOURCE_HOME: clientSource,
-      LOCAL_AGENT_SERVICE_TOKEN: randomUUID(),
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const clientRuntime = await ready(clientChild, clientData);
-  const clientApi = (options = {}) =>
-    local("/api/iam-client", { target: clientRuntime, ...options });
+  const clientEnv = {
+    ...env,
+    LOCAL_AGENT_SOURCE_HOME: clientSource,
+    LOCAL_AGENT_SERVICE_TOKEN: randomUUID(),
+  };
+  if (claudeBinding) {
+    keychainFixture = clientData;
+    delete clientEnv.LOCAL_AGENT_TEST_MEMORY_VAULT;
+    mkdirSync(path.join(clientSource, ".claude"), { mode: 0o700 });
+    writeFileSync(
+      path.join(clientSource, ".claude", "settings.json"),
+      '{"permissions":{"allow":["Read"]},"env":{"FIXTURE_KEEP":"yes"}}\n',
+      { mode: 0o600 },
+    );
+  }
+  let clientRuntime;
+  async function startClient() {
+    clientChild = spawn(binary, ["--data-dir", clientData], {
+      env: clientEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    clientRuntime = await ready(clientChild, clientData);
+  }
+  await startClient();
+  const clientRequest = (route, options = {}) =>
+    local(route, { target: clientRuntime, ...options });
+  const clientApi = (options = {}) => clientRequest("/api/iam-client", options);
   const connect = (
     address = endpoint,
     options = {},
@@ -678,6 +700,27 @@ try {
   );
   for (const secret of ["iam_session_", "iam_model_", secondInput.password])
     assert(!clientDatabase.includes(secret));
+  if (claudeBinding) {
+    admin = (await localLogin(ownerInput)).session;
+    await setQuota(second, 100000);
+    await verifyClaudeBinding({
+      source: clientSource,
+      data: clientData,
+      clientRequest,
+      hostRequests: () => api("/api/requests"),
+      service: (await clientApi()).services[0],
+      memberId: second.id,
+      quota: () => quota(second),
+      grant: (allow) => grant(second, allow),
+      disconnect: () => clientApi({ body: { kind: "clientDisconnect" } }),
+      reconnect: () => connect(),
+      restart: async () => {
+        await stop(clientChild, clientRuntime);
+        await startClient();
+      },
+      awaitValue,
+    });
+  }
   await clientApi({ body: { kind: "clientDisconnect" } });
   assert.deepEqual(await clientApi(), { state: "disconnected" });
 
@@ -723,5 +766,7 @@ try {
     server.closeAllConnections();
     server.close();
   }
+  if (keychainFixture)
+    console.log(JSON.stringify(cleanFixtureKeychain(keychainFixture)));
   rmSync(root, { recursive: true, force: true });
 }

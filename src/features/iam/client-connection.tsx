@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { createReadResource } from "@/shared/lib/read-resource";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
 import { field, useIamAction } from "./actions";
 import { iamApi } from "./api";
+import { IamClaudeBinding } from "./claude-binding";
 import { QuotaUsage } from "./member-quota";
 import type { ClientLogin, RemoteModelService } from "./types";
 
@@ -53,11 +54,37 @@ const columns: ColumnDef<RemoteModelService>[] = [
   },
 ];
 
-function CatalogTable({ services }: { services: RemoteModelService[] }) {
+function CatalogTable({
+  services,
+  onBind,
+}: {
+  services: RemoteModelService[];
+  onBind: (service: RemoteModelService) => void;
+}) {
   const pagination = useTablePagination(services.length, 10);
+  const tableColumns = useMemo<ColumnDef<RemoteModelService>[]>(
+    () => [
+      ...columns,
+      {
+        id: "bind",
+        header: "接入",
+        cell: ({ row }) =>
+          row.original.bindingTargetId && (
+            <Button
+              size="sm"
+              variant="tertiary"
+              onClick={() => onBind(row.original)}
+            >
+              绑定 Claude Code
+            </Button>
+          ),
+      },
+    ],
+    [onBind],
+  );
   const { table } = useDataTable({
     data: services,
-    columns,
+    columns: tableColumns,
     getRowId: (service) => service.id,
     enableSorting: false,
     enableRowSelection: false,
@@ -155,6 +182,7 @@ export function IamClientConnection() {
   );
   const snapshot = useSharedRead(resource);
   const action = useIamAction();
+  const [binding, setBinding] = useState<RemoteModelService | null>(null);
   const view = snapshot.error ? null : snapshot.data;
   const readPending = snapshot.loading || action.busy;
   return (
@@ -233,7 +261,7 @@ export function IamClientConnection() {
             </div>
           </div>
           {view.state === "connected" ? (
-            <CatalogTable services={view.services} />
+            <CatalogTable services={view.services} onBind={setBinding} />
           ) : (
             <Alert status="danger">
               <AlertDescription>
@@ -242,6 +270,9 @@ export function IamClientConnection() {
             </Alert>
           )}
         </>
+      )}
+      {binding && (
+        <IamClaudeBinding service={binding} close={() => setBinding(null)} />
       )}
     </section>
   );

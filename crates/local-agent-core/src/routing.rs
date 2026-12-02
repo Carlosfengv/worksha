@@ -663,8 +663,8 @@ impl Store {
         &self,
         operation: &crate::providers::local_tokens::Operation,
     ) -> Result<Binding, ConfigError> {
-        use crate::providers::local_tokens::{Purpose, Status};
-        if operation.status != Status::Pending || operation.request.purpose == Purpose::FixedRoute {
+        use crate::providers::local_tokens::Status;
+        if operation.status != Status::Pending || operation.request.purpose.uses_fixed_route() {
             return fail("local_token_cancelled", "此本机令牌操作不可再创建动态绑定");
         }
         let request = &operation.request;

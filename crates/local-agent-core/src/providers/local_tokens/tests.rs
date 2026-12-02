@@ -125,6 +125,7 @@ impl Fixture {
             expected_revision: "absent".into(),
             provider,
             service,
+            iam_client_capabilities: None,
         }
     }
     fn count(&self, table: &str) -> i64 {

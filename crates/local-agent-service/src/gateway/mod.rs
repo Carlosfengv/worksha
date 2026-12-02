@@ -43,6 +43,8 @@ pub struct Route {
     local_credential_ref: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_token_owner: Option<local_agent_core::providers::credential_scope::IdentityV3>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    iam_client: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     models: Vec<String>,
 }
@@ -62,6 +64,13 @@ fn route_revision(id: &str) -> u64 {
         >> 4
 }
 impl Gateway {
+    pub(crate) fn iam_client_route(&self, id: &str) -> bool {
+        self.routes
+            .lock()
+            .ok()
+            .is_some_and(|routes| routes.get(id).is_some_and(|route| route.iam_client))
+    }
+
     fn client_provider(&self, id: &str, route: &Route) -> Provider {
         let mut p = route.provider.clone();
         if local_agent_core::providers::subscription::minimax_plan(&p) {
@@ -284,6 +293,7 @@ impl Gateway {
                     .iter()
                     .find(|(_, r)| {
                         r.agent == agent
+                            && !r.iam_client
                             && r.models == models
                             && fingerprint(&r.provider) == fingerprint(provider)
                     })
@@ -325,7 +335,7 @@ impl Gateway {
         use local_agent_core::providers::local_tokens::{Purpose, Status};
         let operation = session.operation().clone();
         let request = &operation.request;
-        if request.purpose != Purpose::FixedRoute || operation.status != Status::Pending {
+        if !request.purpose.uses_fixed_route() || operation.status != Status::Pending {
             return Err(ConfigError::new(
                 "local_token_cancelled",
                 "原本机路由操作不可再创建入口",
@@ -351,6 +361,7 @@ impl Gateway {
             local_credential_ref: operation.credential_ref.clone(),
             models,
             local_token_owner: Some(request.identity.clone()),
+            iam_client: request.purpose == Purpose::IamClient,
         };
         let file = self
             .directory
@@ -397,9 +408,13 @@ impl Gateway {
         Ok(self.rendered_route(&operation.owner_id, &route))
     }
     pub fn validate_token_owners(&self, store: &local_agent_core::Store) -> Result<(), String> {
+        use local_agent_core::providers::local_tokens::Purpose;
         let routes = self.routes.lock().map_err(|_| "本机路由归属暂不可用")?;
         for (id, route) in routes.iter() {
             let Some(identity) = &route.local_token_owner else {
+                if route.iam_client {
+                    return Err("成员客户端路由缺少原令牌归属".into());
+                }
                 continue;
             };
             let operation = store
@@ -407,8 +422,8 @@ impl Gateway {
                 .map_err(|e| e.message)?
                 .ok_or("本机路由的原令牌归属缺失；未认领旧材料")?;
             if operation.owner_id != *id
-                || operation.request.purpose
-                    != local_agent_core::providers::local_tokens::Purpose::FixedRoute
+                || !operation.request.purpose.uses_fixed_route()
+                || route.iam_client != (operation.request.purpose == Purpose::IamClient)
                 || operation.request.agent_id != route.agent
                 || operation.credential_ref != route.local_credential_ref
                 || fingerprint(&operation.request.provider) != fingerprint(&route.provider)
@@ -439,6 +454,7 @@ impl Gateway {
                 || saved.local_credential_ref != current.local_credential_ref
                 || saved.agent != current.agent
                 || saved.models != current.models
+                || saved.iam_client != current.iam_client
                 || serde_json::to_vec(&saved.local_token_owner).ok()
                     != serde_json::to_vec(&current.local_token_owner).ok()
             {
@@ -581,7 +597,24 @@ pub async fn capture(
         )
         .into_response();
     }
-    let upstream = if let Some(reference) = &route.provider.credential_ref {
+    let mut provider = route.provider;
+    let mut request = request;
+    let mut models = route.models;
+    let upstream = if route.iam_client {
+        let target = match crate::iam::client::binding::SendTarget::resolve(
+            &state,
+            &mut provider,
+            id.clone(),
+        )
+        .await
+        {
+            Ok(target) => target,
+            Err(error) => return error.into_response(),
+        };
+        models = vec![provider.model.clone()];
+        request.extensions_mut().insert(target);
+        None
+    } else if let Some(reference) = &provider.credential_ref {
         match crate::blocking::secret(state.credentials.clone(), reference.clone()).await {
             Ok(secret) => Some(secret),
             Err(e) => return (StatusCode::SERVICE_UNAVAILABLE, e.message).into_response(),
@@ -597,7 +630,7 @@ pub async fn capture(
                 "claude" => Some("claude-code-cli".into()),
                 _ => None,
             },
-            provider: route.provider,
+            provider,
             agent: if route.agent == "claude-desktop" {
                 "claude".into()
             } else {
@@ -607,7 +640,7 @@ pub async fn capture(
             client_protocol: client.into(),
             credential: upstream,
             managed: true,
-            models: route.models,
+            models,
         },
         request,
     )

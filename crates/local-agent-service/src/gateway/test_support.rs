@@ -39,6 +39,7 @@ impl Gateway {
                 local_credential_ref: credential.credential_ref,
                 local_token_owner: None,
                 models: models.clone(),
+                iam_client: false,
             };
             files::atomic_write(
                 &self.directory.join(format!("route-{id}.json")),

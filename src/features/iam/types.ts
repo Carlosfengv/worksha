@@ -39,6 +39,7 @@ export interface MemberDailyQuota {
 }
 export interface RemoteModelService extends Resource {
   model: string;
+  bindingTargetId?: string;
   capabilities: ModelCapabilities;
   dailyQuota: MemberDailyQuota;
 }

@@ -43,6 +43,7 @@ const purposeNames = {
   fixed_route: "配置路由",
   dynamic_binding: "固定动态入口",
   model_service: "模型服务入口",
+  iam_client: "IAM 成员服务",
 };
 
 export function LocalTokenRecovery({

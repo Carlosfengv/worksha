@@ -5,7 +5,7 @@ use super::{
 use crate::AppState;
 use axum::{
     http::{HeaderValue, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use local_agent_core::{observation::ModelObservation, sessions::Usage};
 use std::time::Duration;
@@ -30,6 +30,21 @@ pub(super) async fn send_upstream(
     wire: &mut PreparedWire,
     gate: SendGateOutcome,
 ) -> Result<UpstreamReply, Response> {
+    let remote = if let Some(target) = ingress
+        .parts
+        .extensions
+        .get::<crate::iam::client::binding::SendTarget>()
+    {
+        Some(
+            target
+                .authorize(state)
+                .await
+                .map_err(IntoResponse::into_response)?,
+        )
+    } else {
+        None
+    };
+    let remote_session = remote.as_ref().and(ingress.session_id.clone());
     let id = gate.id;
     state.observation.hub.start(
         ModelObservation {
@@ -96,10 +111,10 @@ pub(super) async fn send_upstream(
         confirmed_output: false,
         settlement: None,
     };
-    let request_client = wire
-        .external_protocol
+    let request_client = remote
         .as_ref()
-        .map(|p| &p.client)
+        .map(|auth| &auth.http)
+        .or_else(|| wire.external_protocol.as_ref().map(|p| &p.client))
         .unwrap_or(&state.observation.client);
     let builtin_upstream = wire.external_protocol.is_none();
     let openrouter_reply =
@@ -131,7 +146,12 @@ pub(super) async fn send_upstream(
         }
     }
     if binding.managed {
-        if let Some(key) = binding.credential.as_deref() {
+        if let Some(auth) = &remote {
+            call = call.bearer_auth(auth.key.as_str());
+            if let Some(session) = remote_session {
+                call = call.header("x-local-agent-session-id", session);
+            }
+        } else if let Some(key) = binding.credential.as_deref() {
             let Ok(key) = std::str::from_utf8(key) else {
                 return Err(reject(StatusCode::BAD_GATEWAY, "上游凭据不可读取"));
             };
@@ -162,6 +182,7 @@ pub(super) async fn send_upstream(
     {
         evidence.mark_sent();
     }
+    drop(remote);
     let response = match tokio::time::timeout(Duration::from_secs(120), call.send()).await {
         Ok(Ok(r)) => r,
         Ok(Err(reason)) => {

@@ -116,18 +116,18 @@ export function AgentServiceControl({
     catalog?.connectionAgents ?? ["claude", "opencode"]
   ).includes(agentId);
   const native = ["claude", "codex"].includes(agentId);
-  const activeRoute =
-    config?.endpoint &&
-    status?.transactions.find(
-      (t) =>
-        t.agentId === agentId &&
-        t.before.path === config.path &&
-        t.state === "applied" &&
-        (t.routing?.localEndpoint === config.endpoint ||
-          (agentId === "opencode" &&
-            t.routing &&
-            `${t.routing.localEndpoint}/v1` === config.endpoint)),
-    );
+  const activeRoute = config?.endpoint
+    ? status?.transactions.find(
+        (t) =>
+          t.agentId === agentId &&
+          t.before.path === config.path &&
+          t.state === "applied" &&
+          (t.routing?.localEndpoint === config.endpoint ||
+            (agentId === "opencode" &&
+              t.routing &&
+              `${t.routing.localEndpoint}/v1` === config.endpoint)),
+      )
+    : undefined;
   const dynamic =
     status && config ? dynamicBindingFor(status, config) : undefined;
   const serviceRoute =
@@ -141,22 +141,24 @@ export function AgentServiceControl({
     );
   const providerName =
     dynamic?.target.provider.name ||
-    (activeRoute && activeRoute.provider?.name) ||
+    activeRoute?.provider?.name ||
     config?.providerName;
   const currentLabel =
     unavailable || config?.error
       ? "当前连接待核对"
       : attachment
         ? `模型服务 · ${current?.name ?? attachment.installed.name}`
-        : serviceRoute
-          ? "模型服务 · 目录未读取"
-          : config?.mode === "native" && native
-            ? "官方原生登录"
-            : config?.endpoint && providerName
-              ? `Provider · ${providerName}`
-              : !config
-                ? "正在读取当前连接…"
-                : "尚未选择连接";
+        : activeRoute?.provider?.id.startsWith("iam-client-")
+          ? activeRoute.provider.name
+          : serviceRoute
+            ? "模型服务 · 目录未读取"
+            : config?.mode === "native" && native
+              ? "官方原生登录"
+              : config?.endpoint && providerName
+                ? `Provider · ${providerName}`
+                : !config
+                  ? "正在读取当前连接…"
+                  : "尚未选择连接";
   const open = (service: ModelService) => {
     setSourceConfig(config ? { ...config } : null);
     try {
@@ -402,12 +404,17 @@ export function AgentServiceControl({
             </Button>
           )}
           {agentId === "claude" && (
-            <p className="text-label text-fg-muted">
-              Claude Code
-              菜单显示各模型能力声明；实际上下文与输出预算使用组内共同保守上限。OpenCode
-              按模型注入独立上限。Claude
-              仍可能显示通用思考选项，请保持关闭；网关会拒绝未发布能力。首批仅发布文本与标准工具。
-            </p>
+            <>
+              <Button size="sm" variant="link" asChild>
+                <a href="#/providers?tab=iam-client">绑定 IAM 远端服务</a>
+              </Button>
+              <p className="text-label text-fg-muted">
+                Claude Code
+                菜单显示各模型能力声明；实际上下文与输出预算使用组内共同保守上限。OpenCode
+                按模型注入独立上限。Claude
+                仍可能显示通用思考选项，请保持关闭；网关会拒绝未发布能力。首批仅发布文本与标准工具。
+              </p>
+            </>
           )}
         </>
       )}

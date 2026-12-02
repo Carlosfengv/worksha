@@ -707,7 +707,10 @@ export function ProviderConfigControl({
                   <p className="break-all text-label text-fg-muted">
                     {t.provider.protocol} · {t.provider.endpoint} ·{" "}
                     {t.model ?? t.provider.model} · 凭据：
-                    {t.provider.credentialLabel ?? "本地无鉴权"}
+                    {t.provider.credentialLabel ??
+                      (t.routing && t.provider.id.startsWith("iam-client-")
+                        ? "本机入口令牌"
+                        : "本地无鉴权")}
                   </p>
                 )}
                 {t.routing && (

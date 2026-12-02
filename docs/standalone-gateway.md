@@ -67,13 +67,17 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 模型服务重新发布后，目录和新请求使用新版本，已有额度与用量保留。撤回服务授权即时阻止新的上游发送，已发送的流可完成结算。重新授权沿用原日账本。停用账号或重置其密码后，两种凭据都失效。Host 请求详情按成员账号归属显示。
 
-### 成员端登录与目录
+### 成员端登录、目录与 Claude Code
 
 在成员设备的 Local Agent 中打开「可用模型」的「IAM 网关账号」，输入 Host 地址及成员账号密码。登录后可以查看授权服务的能力、UTC 日 Token 额度、剩余量和重置时间。打开目录时会读取 Host，支持手动刷新。Host 暂时无法连接时提示目录不可用，会话失效时提示重新登录。
 
 连接地址填写受信任的 HTTPS 源地址，或数字形式的本机回环地址，例如 `http://127.0.0.1:43210`。使用 SSH 本地转发时，先核对 SSH 主机密钥，让本机监听端口与 Host 的成员入口端口一致。使用 HTTPS 前置代理时，代理转发到 Host 的成员回环入口，并将请求 Host 头部设为该回环监听地址和端口。客户端会验证 HTTPS 证书，也会拒绝明文的非回环地址和远端重定向。
 
-本机 sidecar 在内存中保留当前目录会话，断开连接或重启本机后台后需要重新登录。本机开启 IAM 时，由当前 Owner 会话管理此连接。此阶段提供登录和目录，Claude Code 与 OpenCode 的远端服务绑定在下一阶段接入。
+本机 sidecar 在内存中保留目录会话和推理凭据。断开连接、会话到期或任一侧重启后，重新登录原 Host 的同一成员账号即可继续使用已有绑定。启用本机 IAM 时，由当前 Owner 会话管理连接。
+
+在授权服务所在行点击「绑定 Claude Code」，生成配置预览。确认应用前先退出 Claude Code。应用时会重新检查远端授权和本机配置版本。应用后重新打开 Claude Code，保持 Local Agent 运行并登录该 Host。仅支持文本的服务需用 `--tools ""` 启动 Claude Code。Claude Code 通过本机回环入口访问所选服务，Client 能查看请求用量和首 Token 时间，Host 按远端成员身份结算额度。
+
+通过「Agent」中 Claude Code 的「连接」进入配置备份与恢复，可预览并确认恢复原有配置。已经恢复的远端绑定会停止接收请求。OpenCode 的远端服务绑定待接入。
 
 ## 并发与记录
 
@@ -95,5 +99,7 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 ## 验证边界
 
 `node scripts/test-lan-gateway.mjs --launchd` 使用全新临时目录、独立私有地址端口、临时来源目录及本机 HTTP 测试上游。覆盖真实 TCP 流式转发、协议回放、每客户端与总并发、双向本机/局域网隔离、撤销、取消、上游失败、搜索/导出、重启持久化和实际 launchd 安装/失败重启/停止/卸载。
+
+在 macOS 执行 `pnpm prepare:service` 后运行 `pnpm test:iam-claude-binding`，可用已安装的 Claude Code CLI 验证隔离 Client、Host 和模拟上游。测试覆盖配置预览与恢复、重启后重新登录、撤权、断开连接、两端用量及 Host 入账。`LOCAL_AGENT_TEST_CLAUDE_BINARY` 可指定 CLI 路径。
 
 真实模型调用和第二台局域网设备的防火墙、跨机连通需分别验证，同机私有 IP 测试不能替代。

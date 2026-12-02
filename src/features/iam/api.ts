@@ -1,4 +1,11 @@
 import { command } from "@/shared/lib/desktop-command";
+import {
+  acceptLocalTokenPreview,
+  LocalTokenPreparationError,
+  requireLocalTokenSource,
+  stageLocalToken,
+  type LocalTokenSource,
+} from "@/features/providers/local-token-operation";
 import type {
   Account,
   AccountEdit,
@@ -37,6 +44,15 @@ type Action =
   | { kind: "setMemberQuota"; input: SetMemberQuota }
   | { kind: "clientView" | "clientDisconnect" }
   | ({ kind: "clientLogin" } & ClientLogin)
+  | {
+      kind: "clientPrepareBinding";
+      draft: {
+        operation: LocalTokenSource["identity"];
+        expectedRevision: string;
+        bindingTargetId: string;
+        model: string;
+      };
+    }
   | { kind: "resource"; serviceId: string };
 
 const perform = <T>(input: Action) => command<T>("perform_iam", { input });
@@ -72,6 +88,29 @@ export const iamApi = {
   clientLogin: (input: ClientLogin) =>
     perform<null>({ kind: "clientLogin", ...input }),
   clientDisconnect: () => perform<null>({ kind: "clientDisconnect" }),
+  async prepareClaudeBinding(
+    input: { expectedRevision: string; bindingTargetId: string; model: string },
+    source: LocalTokenSource,
+  ) {
+    const origin = requireLocalTokenSource(source);
+    const hint = stageLocalToken(origin, {
+      purpose: "iam_client",
+      agentId: "claude",
+      expectedRevision: input.expectedRevision,
+      providerId: input.bindingTargetId,
+      providerRevision: 1,
+      model: input.model,
+    });
+    try {
+      const preview = await perform({
+        kind: "clientPrepareBinding",
+        draft: { ...input, operation: origin.identity },
+      });
+      return acceptLocalTokenPreview(preview, origin, hint);
+    } catch (error) {
+      throw new LocalTokenPreparationError(error, origin.identity);
+    }
+  },
   resources: () => perform<Resource[]>({ kind: "resources" }),
   resource: (serviceId: string) =>
     perform<ResourceDetail>({ kind: "resource", serviceId }),
