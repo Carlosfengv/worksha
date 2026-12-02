@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Field, FieldGroup, FieldLabel, Fieldset } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -101,93 +103,129 @@ function BudgetEditor({
   };
 
   return (
-    <section aria-label="预算设置" className="space-y-3">
-      <fieldset disabled={busy} className="space-y-3">
-        <label className="block">
-          计费时区
-          <Input
-            value={draft.timezone}
-            readOnly={policy !== null}
-            onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}
-          />
-        </label>
-        <label className="block">
-          预警百分比
-          <Input
-            type="number"
-            min="1"
-            max="100"
-            value={draft.warnPercent}
-            onChange={(e) =>
-              setDraft({ ...draft, warnPercent: Number(e.target.value) })
-            }
-          />
-        </label>
-        <Select
-          value={draft.fallbackServiceId ?? "stop"}
-          onValueChange={(value) =>
-            setDraft({
-              ...draft,
-              fallbackServiceId: value === "stop" ? null : value,
-            })
-          }
-        >
-          <SelectTrigger aria-label="超额处理" />
-          <SelectContent>
-            <SelectItem value="stop">超额拦截</SelectItem>
-            {services.map((service) => (
-              <SelectItem key={service.id} value={service.id}>
-                降级至 {service.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+    <section
+      aria-label="预算设置"
+      className="space-y-4 rounded-lg border border-border-subtle bg-surface-base p-3.5"
+    >
+      <Fieldset disabled={busy} className="space-y-4">
+        <FieldGroup className="grid gap-3 md:grid-cols-3">
+          <Field>
+            <FieldLabel htmlFor={`budget-tz-${bindingId}`}>计费时区</FieldLabel>
+            <Input
+              id={`budget-tz-${bindingId}`}
+              value={draft.timezone}
+              readOnly={policy !== null}
+              onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`budget-warn-${bindingId}`}>
+              预警百分比
+            </FieldLabel>
+            <Input
+              id={`budget-warn-${bindingId}`}
+              type="number"
+              min="1"
+              max="100"
+              value={draft.warnPercent}
+              onChange={(e) =>
+                setDraft({ ...draft, warnPercent: Number(e.target.value) })
+              }
+            />
+          </Field>
+          <Field>
+            <FieldLabel>超额处理</FieldLabel>
+            <Select
+              value={draft.fallbackServiceId ?? "stop"}
+              onValueChange={(value) =>
+                setDraft({
+                  ...draft,
+                  fallbackServiceId: value === "stop" ? null : value,
+                })
+              }
+            >
+              <SelectTrigger aria-label="超额处理" />
+              <SelectContent>
+                <SelectItem value="stop">超额拦截</SelectItem>
+                {services.map((service) => (
+                  <SelectItem key={service.id} value={service.id}>
+                    降级至 {service.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        </FieldGroup>
+
         <p className="text-label text-fg-muted">
           留空表示该指标没有限额。会话限额需要客户端提供有效会话 ID。
         </p>
-        {kinds.map((kind) => (
-          <fieldset key={kind} className="space-y-2">
-            <legend className="text-label font-medium">{names[kind]}</legend>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {(["primary", "fallback"] as const)
-                .filter((tier) => tier === "primary" || draft.fallbackServiceId)
-                .map((tier) =>
-                  (["tokens", "usdMicros"] as const).map((metric) => {
-                    const limit = draft.windows.find(
-                      (row) => row.kind === kind,
-                    )?.[tier][metric];
-                    const label = `${names[kind]}${tier === "primary" ? "主池" : "备用池"} ${metric === "tokens" ? "Token" : "USD"} 上限`;
-                    return (
-                      <label key={`${tier}-${metric}`}>
-                        {label}
-                        <Input
-                          type="number"
-                          min="0"
-                          step={metric === "tokens" ? 1 : 0.000001}
-                          value={
-                            limit == null
-                              ? ""
-                              : metric === "usdMicros"
-                                ? limit / 1_000_000
-                                : limit
-                          }
-                          aria-label={label}
-                          onChange={(event) =>
-                            change(kind, tier, metric, event.target.value)
-                          }
-                        />
-                      </label>
-                    );
-                  }),
-                )}
+
+        <div className="grid gap-3 lg:grid-cols-3">
+          {kinds.map((kind) => (
+            <div
+              key={kind}
+              className="space-y-3 rounded-lg border border-border-subtle bg-surface-floating p-3"
+            >
+              <p className="text-label font-semibold text-fg-default">
+                {names[kind]}窗口限额
+              </p>
+              <FieldGroup className="space-y-2.5">
+                {(["primary", "fallback"] as const)
+                  .filter(
+                    (tier) => tier === "primary" || draft.fallbackServiceId,
+                  )
+                  .map((tier) =>
+                    (["tokens", "usdMicros"] as const).map((metric) => {
+                      const limit = draft.windows.find(
+                        (row) => row.kind === kind,
+                      )?.[tier][metric];
+                      const label = `${names[kind]}${tier === "primary" ? "主池" : "备用池"} ${metric === "tokens" ? "Token" : "USD"} 上限`;
+                      return (
+                        <Field key={`${tier}-${metric}`}>
+                          <FieldLabel>{label}</FieldLabel>
+                          <Input
+                            type="number"
+                            min="0"
+                            step={metric === "tokens" ? 1 : 0.000001}
+                            placeholder="不限"
+                            value={
+                              limit == null
+                                ? ""
+                                : metric === "usdMicros"
+                                  ? limit / 1_000_000
+                                  : limit
+                            }
+                            aria-label={label}
+                            onChange={(event) =>
+                              change(kind, tier, metric, event.target.value)
+                            }
+                          />
+                        </Field>
+                      );
+                    }),
+                  )}
+              </FieldGroup>
             </div>
-          </fieldset>
-        ))}
-      </fieldset>
-      <Button disabled={busy} onClick={() => void save()}>
-        保存预算
-      </Button>
-      {error && <p role="alert">{error}</p>}
+          ))}
+        </div>
+      </Fieldset>
+
+      <div className="flex items-center justify-end gap-2">
+        <Button
+          size="sm"
+          loading={busy}
+          disabled={busy}
+          onClick={() => void save()}
+        >
+          保存预算
+        </Button>
+      </div>
+      {error && (
+        <Alert status="danger" role="alert">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
     </section>
   );
 }
@@ -207,33 +245,63 @@ export function BindingBudget({
   const attempt = data.data?.attempts.find(
     (item) => item.attemptKey === selected,
   );
-  if (data.error) return <p role="alert">{data.error}</p>;
-  if (!data.data) return <p role="status">正在读取预算…</p>;
+  if (data.error)
+    return (
+      <Alert status="danger" role="alert">
+        <AlertDescription>{data.error}</AlertDescription>
+      </Alert>
+    );
+  if (!data.data)
+    return (
+      <p role="status" className="text-label text-fg-muted">
+        正在读取预算…
+      </p>
+    );
   const { policy, storeId, windows, attempts } = data.data;
   return (
     <section aria-label="绑定预算" className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-heading-sm font-medium">绑定预算</h3>
-        {!revoked && (
-          <Button variant="tertiary" onClick={() => setEditing(!editing)}>
-            {editing ? "关闭预算设置" : "编辑预算"}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h3 className="text-body font-semibold text-fg-default">绑定预算</h3>
+          {!policy && (
+            <span className="text-label text-fg-muted">此绑定未配置预算</span>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {!revoked && (
+            <Button
+              size="sm"
+              variant="tertiary"
+              onClick={() => setEditing(!editing)}
+            >
+              {editing ? "关闭预算设置" : "编辑预算"}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="tertiary"
+            onClick={() => void data.invalidate()}
+          >
+            刷新预算
           </Button>
-        )}
-        <Button variant="tertiary" onClick={() => void data.invalidate()}>
-          刷新预算
-        </Button>
+        </div>
       </div>
-      {!policy && (
-        <p className="text-label text-fg-muted">此绑定未配置预算。</p>
-      )}
+
       {windows
         .filter((window) => window.warned)
         .map((window) => (
-          <p key={`${window.tier}-${window.kind}-${window.key}`} role="status">
-            {window.tier === "primary" ? "主池" : "备用池"} ·{" "}
-            {names[window.kind]} {window.key} 已达到预警阈值
-          </p>
+          <Alert
+            key={`${window.tier}-${window.kind}-${window.key}`}
+            status="warning"
+            role="status"
+          >
+            <AlertDescription>
+              {window.tier === "primary" ? "主池" : "备用池"} ·{" "}
+              {names[window.kind]} {window.key} 已达到预警阈值
+            </AlertDescription>
+          </Alert>
         ))}
+
       {editing && (
         <BudgetEditor
           key={policy?.revision ?? 0}
@@ -247,20 +315,28 @@ export function BindingBudget({
           }}
         />
       )}
+
       {attempts.length > 0 && (
-        <Select value={selected ?? ""} onValueChange={setSelected}>
-          <SelectTrigger aria-label="选择待核查预算尝试" />
-          <SelectContent>
-            {attempts.map((item) => (
-              <SelectItem key={item.attemptKey} value={item.attemptKey}>
-                {item.model} ·{" "}
-                {new Date(item.createdAt).toLocaleString("zh-CN")} ·{" "}
-                {item.attemptKey.slice(0, 8)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <Field className="max-w-md">
+          <FieldLabel>选择待核查预算尝试</FieldLabel>
+          <Select value={selected ?? ""} onValueChange={setSelected}>
+            <SelectTrigger
+              aria-label="选择待核查预算尝试"
+              placeholder="选择一条冻结记录进行核查"
+            />
+            <SelectContent>
+              {attempts.map((item) => (
+                <SelectItem key={item.attemptKey} value={item.attemptKey}>
+                  {item.model} ·{" "}
+                  {new Date(item.createdAt).toLocaleString("zh-CN")} ·{" "}
+                  {item.attemptKey.slice(0, 8)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
       )}
+
       {attempt && (
         <BudgetReviewControls
           key={`${attempt.attemptKey}:${attempt.revision}`}

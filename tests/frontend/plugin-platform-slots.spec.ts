@@ -42,14 +42,14 @@ test("插件入口归入现有分组并可搜索，工具栏保持紧凑", async
   ).toBeVisible();
   await expect(
     page
-      .getByRole("navigation", { name: "供给与网关" })
+      .getByRole("navigation", { name: "供给与连接" })
       .getByRole("link", { name: "测试归档" }),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "查看归档" })).toBeVisible();
   const toolbar = (await page.locator("[data-request-toolbar]").boundingBox())!;
   expect(toolbar.y + toolbar.height).toBeLessThanOrEqual(172);
   await observation
-    .getByRole("link", { name: "会话列表", exact: true })
+    .getByRole("link", { name: "会话与任务流", exact: true })
     .click();
   await expect(page.getByRole("link", { name: "查看归档" })).toBeVisible();
   const sessions = (await page
@@ -57,7 +57,7 @@ test("插件入口归入现有分组并可搜索，工具栏保持紧凑", async
     .boundingBox())!;
   expect(sessions.y + sessions.height).toBeLessThanOrEqual(172);
   await page.keyboard.press("Meta+k");
-  await page.getByPlaceholder("搜索标签与插件入口…").fill("测试任务看板");
+  await page.getByPlaceholder("搜索页面、标签或插件入口…").fill("测试任务看板");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(board + "$"));
   const directoryCard = page.getByText("目录来源卡片", { exact: true });
@@ -157,7 +157,7 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
   await expect(toggle).toBeChecked();
   await toggle.click();
   await page
-    .getByRole("dialog", { name: "确认停用" })
+    .getByRole("dialog", { name: "确认停用「测试插件」" })
     .getByRole("button", { name: "确认操作" })
     .click();
   await expect(toggle).not.toBeChecked();
@@ -178,7 +178,7 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
   await expect(toggle).not.toBeChecked();
   await toggle.click();
   await page
-    .getByRole("dialog", { name: "确认启用" })
+    .getByRole("dialog", { name: "确认启用「测试插件」" })
     .getByRole("button", { name: "确认操作" })
     .click();
   await expect(toggle).toBeChecked();

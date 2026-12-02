@@ -7,9 +7,7 @@ for (const failRefresh of [false, true]) {
     await page.goto(
       `/tests/frontend/provider-verification-notice.html${failRefresh ? "?fail-refresh" : ""}`,
     );
-    await page
-      .getByRole("button", { name: "验证默认模型", exact: true })
-      .click();
+    await page.getByRole("button", { name: "验证连接", exact: true }).click();
     await page
       .getByRole("button", { name: "验证协议与模型", exact: true })
       .click();
@@ -31,9 +29,7 @@ for (const failRefresh of [false, true]) {
       page.getByText("验证成功：model-a", { exact: true }),
     ).toHaveCount(0);
     if (!failRefresh) {
-      await page
-        .getByRole("button", { name: "验证默认模型", exact: true })
-        .click();
+      await page.getByRole("button", { name: "验证连接", exact: true }).click();
       await expect(page.getByRole("dialog")).toContainText("model-b");
       await page
         .getByRole("button", { name: "验证协议与模型", exact: true })

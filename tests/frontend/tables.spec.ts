@@ -126,6 +126,58 @@ test("native Agent rows navigate to their own details alongside bundled DSH", as
       .click();
   }
 });
+
+test("agent list uses InfoItem typography and fills the space when its inspector closes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/tests/frontend/tables.html?mode=agents#/agents");
+  const list = page.getByRole("region", { name: "Agent 列表" });
+  const layout = page
+    .locator('[data-slot="page-columns"]')
+    .filter({ has: list });
+  const inspector = page.getByRole("complementary", {
+    name: "Agent 详情检视器",
+  });
+  const title = list.getByRole("link", { name: "详情 Claude Code CLI" });
+  const row = list.getByRole("row").filter({
+    has: page.getByRole("link", { name: "详情 Claude Code CLI", exact: true }),
+  });
+  await expect(title).toHaveCSS("text-decoration-line", "none");
+  const colors = await title.evaluate((link) => {
+    const style = getComputedStyle(link);
+    const description = link
+      .closest('[data-slot="info-item"]')!
+      .querySelector('[data-slot="info-item-description"]')!;
+    return {
+      titleUsesInheritedColor:
+        style.color === getComputedStyle(link.parentElement!).color,
+      descriptionUsesSmallerText:
+        parseFloat(getComputedStyle(description).fontSize) <
+        parseFloat(style.fontSize),
+    };
+  });
+  expect(colors).toEqual({
+    titleUsesInheritedColor: true,
+    descriptionUsesSmallerText: true,
+  });
+  await row.press("Enter");
+  await expect(inspector).toBeVisible();
+  const leftoverWidth = () =>
+    layout.evaluate(
+      (box) =>
+        box.getBoundingClientRect().right -
+        box.querySelector('[aria-label="Agent 列表"]')!.getBoundingClientRect()
+          .right,
+    );
+  expect(await leftoverWidth()).toBeGreaterThan(300);
+  await inspector.getByRole("button", { name: "收起面板" }).click();
+  await expect(inspector).toHaveCount(0);
+  await expect.poll(leftoverWidth).toBeCloseTo(0, 0);
+  await row.press("Enter");
+  await expect(inspector).toBeVisible();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+});
 import type {} from "./tables-harness";
 
 test("MCP pagination waits for a refresh and merges overlapping calls once", async ({
@@ -649,13 +701,16 @@ for (const [width, height] of [
         page.getByRole("region", { name: "本地已安装插件管理", exact: true }),
       ).toHaveCount(0);
       await expect(
-        page.getByRole("combobox", { name: "记录保留期", exact: true }),
+        page.getByRole("combobox", {
+          name: "观测历史留存周期 (retentionDays)",
+          exact: true,
+        }),
       ).toBeDisabled();
       await expect(
         page.getByRole("button", { name: "保存偏好", exact: true }),
       ).toBeDisabled();
       await page
-        .getByRole("link", { name: "本机连接诊断", exact: true })
+        .getByRole("link", { name: "本机连接诊断与常驻网关", exact: true })
         .click();
       await expect(
         page.getByRole("heading", { name: "待开放能力", exact: true }),

@@ -18,7 +18,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -998,126 +1003,130 @@ export function ProviderConfigControl({
                   <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
-              <Field>
-                <FieldLabel>目标连接</FieldLabel>
-                <Select
-                  value={selection}
-                  disabled={!!busy}
-                  onValueChange={(value) => {
-                    const id = String(value);
-                    const next = providers.find(
-                      (p) => p.id === id && p.configured,
-                    );
-                    setSelection(id);
-                    setModel(
-                      (next ? availableProviderModelIds(next)[0] : "") || "",
-                    );
-                    setError(null);
-                  }}
-                >
-                  <SelectTrigger
-                    aria-label="目标 Provider"
-                    placeholder="选择已配置的 Provider 或官方登录"
-                  />
-                  <SelectContent>
-                    {draft.agentId !== "opencode" &&
-                      draft.agentId !== "claude-desktop" && (
-                        <SelectItem value="native">
-                          官方原生登录 · 模型由 Agent 管理
-                        </SelectItem>
-                      )}
-                    {providers
-                      .filter((p) => p.configured)
-                      .map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {providerCatalog[providerVendor(p)]?.name ?? p.name}
-                          {p.name !== providerCatalog[providerVendor(p)]?.name
-                            ? ` · ${p.name}`
-                            : ""}{" "}
-                          · {availableProviderModelIds(p).length} 个已启用模型
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-                <FieldDescription>
-                  官方 API、第三方及本地连接均从已保存的服务商中选择。
-                </FieldDescription>
-              </Field>
-              {!providers.some((p) => p.configured) && (
-                <p className="text-body text-fg-muted">
-                  尚无已配置的供应商连接。可先在 Providers 保存
-                  Endpoint、模型和凭据，再回到此处切换。
-                </p>
-              )}
-              {chosen && (
-                <>
-                  <Field>
-                    <FieldLabel>
-                      {!usingDynamic &&
-                      ["opencode", "claude-desktop", "codex"].includes(
-                        draft.agentId,
-                      )
-                        ? "分组默认模型"
-                        : "目标模型"}
-                    </FieldLabel>
-                    <Combobox<string>
-                      items={modelIds}
-                      value={modelIds.includes(model) ? model : null}
-                      disabled={!!busy || !modelIds.length}
-                      limit={200}
-                      onValueChange={(value) => {
-                        if (value && modelIds.includes(value)) {
-                          setModel(value);
-                          setError(null);
-                        }
-                      }}
-                    >
-                      <ComboboxInput
-                        aria-label="目标模型"
-                        placeholder="搜索已启用的模型 ID"
-                        triggerAriaLabel="展开可用模型"
-                      />
-                      <ComboboxContent>
-                        <ComboboxEmpty>没有匹配的已启用模型。</ComboboxEmpty>
-                        <ComboboxList>
-                          {(id: string) => (
-                            <ComboboxItem key={id} value={id}>
-                              {id}
-                              {id === chosen.model ? " · Provider 默认" : ""}
-                            </ComboboxItem>
-                          )}
-                        </ComboboxList>
-                      </ComboboxContent>
-                    </Combobox>
-                    <FieldDescription>
-                      {modelIds.length
-                        ? `已启用 ${modelIds.length} 个模型。输入 ID 搜索，每次最多显示 200 项；当前选择在筛选时保留。`
-                        : "此连接没有已启用模型，请先到供应商详情启用模型。"}
-                      {!usingDynamic &&
-                      ["opencode", "claude-desktop", "codex"].includes(
-                        draft.agentId,
-                      )
-                        ? "选择分组默认值，全部已启用模型将同时发布；不改变 Provider 默认模型。"
-                        : "仅用于本次 Agent 切换，不改变 Provider 默认模型。"}
-                    </FieldDescription>
-                  </Field>
-                  <p className="break-all text-body text-fg-muted">
-                    {chosen.endpoint} · {model || "未选择模型"} · 凭据：
-                    {chosen.credentialLabel ?? "本地无鉴权"}
-                  </p>
-                  <Button
-                    variant="tertiary"
-                    size="sm"
+              <FieldGroup className="rounded-xl border border-border-subtle bg-surface-base p-4">
+                <Field>
+                  <FieldLabel>目标连接</FieldLabel>
+                  <Select
+                    value={selection}
                     disabled={!!busy}
-                    onClick={() => {
-                      setDraft(null);
-                      window.location.hash = `/providers/${encodeURIComponent(chosen.id)}`;
+                    onValueChange={(value) => {
+                      const id = String(value);
+                      const next = providers.find(
+                        (p) => p.id === id && p.configured,
+                      );
+                      setSelection(id);
+                      setModel(
+                        (next ? availableProviderModelIds(next)[0] : "") || "",
+                      );
+                      setError(null);
                     }}
                   >
-                    管理供应商可用模型
-                  </Button>
-                </>
-              )}
+                    <SelectTrigger
+                      aria-label="目标 Provider"
+                      placeholder="选择已配置的 Provider 或官方登录"
+                    />
+                    <SelectContent>
+                      {draft.agentId !== "opencode" &&
+                        draft.agentId !== "claude-desktop" && (
+                          <SelectItem value="native">
+                            官方原生登录 · 模型由 Agent 管理
+                          </SelectItem>
+                        )}
+                      {providers
+                        .filter((p) => p.configured)
+                        .map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {providerCatalog[providerVendor(p)]?.name ?? p.name}
+                            {p.name !== providerCatalog[providerVendor(p)]?.name
+                              ? ` · ${p.name}`
+                              : ""}{" "}
+                            · {availableProviderModelIds(p).length} 个已启用模型
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  <FieldDescription>
+                    官方 API、第三方及本地连接均从已保存的服务商中选择。
+                  </FieldDescription>
+                </Field>
+                {!providers.some((p) => p.configured) && (
+                  <p className="text-body text-fg-muted">
+                    尚无已配置的供应商连接。可先在 Providers 保存
+                    Endpoint、模型和凭据，再回到此处切换。
+                  </p>
+                )}
+                {chosen && (
+                  <>
+                    <Field>
+                      <FieldLabel>
+                        {!usingDynamic &&
+                        ["opencode", "claude-desktop", "codex"].includes(
+                          draft.agentId,
+                        )
+                          ? "分组默认模型"
+                          : "目标模型"}
+                      </FieldLabel>
+                      <Combobox<string>
+                        items={modelIds}
+                        value={modelIds.includes(model) ? model : null}
+                        disabled={!!busy || !modelIds.length}
+                        limit={200}
+                        onValueChange={(value) => {
+                          if (value && modelIds.includes(value)) {
+                            setModel(value);
+                            setError(null);
+                          }
+                        }}
+                      >
+                        <ComboboxInput
+                          aria-label="目标模型"
+                          placeholder="搜索已启用的模型 ID"
+                          triggerAriaLabel="展开可用模型"
+                        />
+                        <ComboboxContent>
+                          <ComboboxEmpty>没有匹配的已启用模型。</ComboboxEmpty>
+                          <ComboboxList>
+                            {(id: string) => (
+                              <ComboboxItem key={id} value={id}>
+                                {id}
+                                {id === chosen.model ? " · Provider 默认" : ""}
+                              </ComboboxItem>
+                            )}
+                          </ComboboxList>
+                        </ComboboxContent>
+                      </Combobox>
+                      <FieldDescription>
+                        {modelIds.length
+                          ? `已启用 ${modelIds.length} 个模型。输入 ID 搜索，每次最多显示 200 项；当前选择在筛选时保留。`
+                          : "此连接没有已启用模型，请先到供应商详情启用模型。"}
+                        {!usingDynamic &&
+                        ["opencode", "claude-desktop", "codex"].includes(
+                          draft.agentId,
+                        )
+                          ? "选择分组默认值，全部已启用模型将同时发布；不改变 Provider 默认模型。"
+                          : "仅用于本次 Agent 切换，不改变 Provider 默认模型。"}
+                      </FieldDescription>
+                    </Field>
+                    <p className="break-all font-mono text-label text-fg-muted">
+                      {chosen.endpoint} · {model || "未选择模型"} · 凭据：
+                      {chosen.credentialLabel ?? "本地无鉴权"}
+                    </p>
+                    <div>
+                      <Button
+                        variant="tertiary"
+                        size="sm"
+                        disabled={!!busy}
+                        onClick={() => {
+                          setDraft(null);
+                          window.location.hash = `/providers/${encodeURIComponent(chosen.id)}`;
+                        }}
+                      >
+                        管理供应商可用模型
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </FieldGroup>
               {chosen && draft.agentId === "claude" && !usingDynamic && (
                 <p className="text-label text-fg-muted">
                   Claude 主模型、后台模型档位及子 Agent

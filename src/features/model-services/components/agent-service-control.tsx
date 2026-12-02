@@ -3,6 +3,12 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  DetailList,
+  DetailListItem,
+  DetailListLabel,
+  DetailListValue,
+} from "@/components/ui/detail-list";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -10,6 +16,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { providersApi } from "@/features/providers/api";
 import { LocalTokenRecovery } from "@/features/providers/components/local-token-recovery";
 import { NativeProviderImport } from "@/features/providers/components/native-provider-import";
@@ -406,7 +420,7 @@ export function AgentServiceControl({
           }
         }}
       >
-        <DialogContent className="flex max-h-[85dvh] flex-col">
+        <DialogContent size="lg" className="flex max-h-[85dvh] flex-col">
           <DialogHeader>
             <DialogTitle>
               {transaction?.state === "applied"
@@ -421,6 +435,23 @@ export function AgentServiceControl({
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 space-y-4 overflow-y-auto px-1">
+            <div className="rounded-lg border border-border-subtle bg-surface-base p-3">
+              <InfoItem className="px-0 py-0">
+                <InfoItemLeading className="size-8 rounded-lg border border-border-subtle bg-surface-raised">
+                  <EntityMark kind="agent" name={name} size={16} />
+                </InfoItemLeading>
+                <InfoItemContent>
+                  <InfoItemTitle>
+                    {name} → {choice?.name ?? transaction?.targetName}
+                  </InfoItemTitle>
+                  <InfoItemDescription>
+                    {choice
+                      ? `注入“默认”及 ${choice.models.length} 个指定模型；保持现有 MCP、权限及其他配置。`
+                      : "原生配置文件受加密备份保护。"}
+                  </InfoItemDescription>
+                </InfoItemContent>
+              </InfoItem>
+            </div>
             <LocalTokenRecovery
               protocol={status?.localTokenProtocol}
               agentId={agentId}
@@ -435,29 +466,32 @@ export function AgentServiceControl({
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             )}
-            {choice && (
-              <p className="text-body">
-                注入“默认”及 {choice?.models.length ?? 0} 个指定模型；保持现有
-                MCP、权限及其他配置。
-              </p>
-            )}
             {transaction && (
-              <>
-                <p className="text-label text-fg-muted">
-                  原配置加密备份已保存。
-                  {transaction.state === "applied"
-                    ? "请重新启动客户端，在新会话中选择模型。调用期间请保持 Local Agent 运行。"
-                    : "确认写入后，按原方式重新启动客户端。关闭此窗口会保留待应用事务，可在连接页继续。"}
-                </p>
-                <p className="break-all text-label text-fg-muted">
-                  本机入口：{transaction.routing?.localEndpoint}
-                </p>
+              <DetailList>
+                <DetailListItem>
+                  <DetailListLabel>配置备份状态</DetailListLabel>
+                  <DetailListValue>
+                    原配置加密备份已保存。
+                    {transaction.state === "applied"
+                      ? "请重新启动客户端，在新会话中选择模型。调用期间请保持 Local Agent 运行。"
+                      : "确认写入后，按原方式重新启动客户端。关闭此窗口会保留待应用事务，可在连接页继续。"}
+                  </DetailListValue>
+                </DetailListItem>
+                <DetailListItem>
+                  <DetailListLabel>本机入口</DetailListLabel>
+                  <DetailListValue className="break-all font-mono text-label">
+                    {transaction.routing?.localEndpoint}
+                  </DetailListValue>
+                </DetailListItem>
                 {agentId === "codex" && transaction.state === "applied" && (
-                  <p className="text-label text-fg-muted">
-                    如果启用了系统代理或代理工具，请将 127.0.0.1 设为直连。
-                  </p>
+                  <DetailListItem>
+                    <DetailListLabel>系统代理提示</DetailListLabel>
+                    <DetailListValue>
+                      如果启用了系统代理或代理工具，请将 127.0.0.1 设为直连。
+                    </DetailListValue>
+                  </DetailListItem>
                 )}
-              </>
+              </DetailList>
             )}
             <p role="status" className="text-label text-fg-muted">
               {progress ||

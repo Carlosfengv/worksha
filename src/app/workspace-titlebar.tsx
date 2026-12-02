@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShellHeader } from "@/components/ui/app-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Command,
   CommandEmpty,
+  CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
@@ -15,8 +15,8 @@ import {
   DropdownMenu,
   DropdownTrigger,
 } from "@/components/ui/dropdown";
-import { MenuItem } from "@/components/ui/menu-item";
 import { Kbd } from "@/components/ui/kbd";
+import { MenuItem } from "@/components/ui/menu-item";
 import {
   NavItem,
   NavItemAction,
@@ -32,157 +32,131 @@ import {
   TopNavBrand,
   TopNavNavigation,
 } from "@/components/ui/top-nav";
-import { useIam } from "@/features/iam/context";
 import { useIamAction } from "@/features/iam/actions";
+import { useIam } from "@/features/iam/context";
 import { useIcon, type IconName } from "@/lib/icon-context";
 import { pageRegistry } from "./builtin-plugins";
 import type { WorkspaceTabs } from "./workspace-tabs";
 
-type Theme = "system" | "light" | "dark";
-const themeKey = "local-agent.theme";
+type Destination = { id: string; href: string; label: string; icon: IconName };
 
-function SystemMenu({ open }: { open: (href: string) => void }) {
+export function IamAccountDock({
+  open,
+  menuSide = "top",
+  menuAlign = "start",
+}: {
+  open: (href: string) => void;
+  menuSide?: "top" | "bottom";
+  menuAlign?: "start" | "end";
+}) {
   const { status, logout } = useIam();
   const action = useIamAction();
-  const Settings = useIcon("settings");
-  const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem(themeKey);
-    return saved === "light" || saved === "dark" ? saved : "system";
-  });
-  useEffect(() => {
-    const scheme = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () =>
-      document.documentElement.classList.toggle(
-        "dark",
-        theme === "dark" || (theme === "system" && scheme.matches),
-      );
-    apply();
-    scheme.addEventListener("change", apply);
-    localStorage.setItem(themeKey, theme);
-    return () => scheme.removeEventListener("change", apply);
-  }, [theme]);
 
-  if (status?.enabled && status.account) {
-    return (
-      <div className="max-w-40">
-        <SidebarAccountMenu
-          primary={status.account.displayName}
-          description={status.account.username}
-          menuSide="bottom"
-          menuAlign="end"
-          sections={[
-            {
-              items: [
-                {
-                  id: "plugins",
-                  label: "插件中心",
-                  onSelect: () => open("#/plugins"),
-                },
-                {
-                  id: "settings",
-                  label: "系统与账号设置",
-                  onSelect: () => open("#/settings"),
-                },
-              ],
-            },
-            {
-              items: [
-                {
-                  id: "logout",
-                  label: "退出登录",
-                  disabled: action.busy,
-                  onSelect: () =>
-                    void action.run(async () => {
-                      await logout?.();
-                    }),
-                },
-              ],
-            },
-          ]}
-        />
-        {action.error && (
-          <span role="alert" className="sr-only">
-            {action.error}
-          </span>
-        )}
-      </div>
-    );
-  }
+  if (!status?.enabled || !status.account) return null;
 
   return (
-    <DropdownMenu>
-      <DropdownTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="设置与扩展"
-            leadingIcon={Settings}
-          />
-        }
+    <div className="min-w-0">
+      <SidebarAccountMenu
+        primary={status.account.displayName}
+        description={status.account.username}
+        menuSide={menuSide}
+        menuAlign={menuAlign}
+        sections={[
+          {
+            items: [
+              {
+                id: "plugins",
+                label: "插件中心",
+                onSelect: () => open("#/plugins"),
+              },
+              {
+                id: "settings",
+                label: "系统与账号设置",
+                onSelect: () => open("#/settings"),
+              },
+            ],
+          },
+          {
+            items: [
+              {
+                id: "logout",
+                label: "退出登录",
+                disabled: action.busy,
+                onSelect: () =>
+                  void action.run(async () => {
+                    await logout?.();
+                  }),
+              },
+            ],
+          },
+        ]}
       />
-      <DropdownContent align="end">
-        <MenuItem
-          index={0}
-          label="插件中心"
-          onSelect={() => open("#/plugins")}
-        />
-        <MenuItem
-          index={1}
-          label="系统设置"
-          onSelect={() => open("#/settings")}
-        />
-        <MenuItem
-          index={2}
-          label={`主题 · ${{ system: "跟随系统", light: "浅色", dark: "深色" }[theme]}`}
-          onSelect={() =>
-            setTheme(
-              theme === "system"
-                ? "light"
-                : theme === "light"
-                  ? "dark"
-                  : "system",
-            )
-          }
-        />
-      </DropdownContent>
-    </DropdownMenu>
+      {action.error && (
+        <span role="alert" className="sr-only">
+          {action.error}
+        </span>
+      )}
+    </div>
   );
 }
 
 export function WorkspaceTitlebar({
   workspace,
   extensions,
+  destinations,
   activate,
   pin,
   close,
   open,
-  refresh,
-  loading,
-  status,
+  commandOpen,
+  onCommandOpenChange,
+  sidebarVisible = true,
+  sidebarCollapsed = false,
+  canToggleSidebar = true,
+  onToggleSidebar,
+  canGoBack = false,
+  canGoForward = false,
+  onStepHistory,
+  iamEnabled = false,
+  currentSectionLabel,
 }: {
   workspace: WorkspaceTabs;
-  extensions: readonly {
-    id: string;
-    href: string;
-    label: string;
-    icon: IconName;
-  }[];
+  extensions: readonly Destination[];
+  destinations: readonly Destination[];
   activate: (key: string) => void;
   pin: (key: string) => void;
   close: (keys: string[], goHome?: boolean) => void;
   open: (href: string) => void;
-  refresh: () => void;
-  loading: boolean;
-  status: string;
+  commandOpen?: boolean;
+  onCommandOpenChange?: (open: boolean) => void;
+  sidebarVisible?: boolean;
+  sidebarCollapsed?: boolean;
+  canToggleSidebar?: boolean;
+  onToggleSidebar?: () => void;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  onStepHistory?: (delta: -1 | 1) => void;
+  iamEnabled?: boolean;
+  currentSectionLabel?: string;
 }) {
   const Home = useIcon("home");
+  const SidebarIcon = useIcon("doc-sidebar");
+  const BackIcon = useIcon("chevron-left");
+  const ForwardIcon = useIcon("chevron-right");
   const Pin = useIcon("pin");
   const Close = useIcon("x");
   const More = useIcon("ellipsis");
   const Search = useIcon("search");
-  const Refresh = useIcon("rotate-ccw");
-  const [command, setCommand] = useState(false);
+  const [internalCommand, setInternalCommand] = useState(false);
+  const command = commandOpen ?? internalCommand;
+  const setCommand = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === "function" ? next(command) : next;
+      setInternalCommand(resolved);
+      onCommandOpenChange?.(resolved);
+    },
+    [command, onCommandOpenChange],
+  );
   const activeElement = useRef<HTMLElement>(null);
   const { activeTabKey } = workspace;
   const tabs = workspace.tabs.map((tab) => ({
@@ -191,12 +165,14 @@ export function WorkspaceTitlebar({
       extensions.find((entry) => entry.href === tab.routeHash)?.label ??
       tab.title,
   }));
+
   useEffect(() => {
     activeElement.current?.scrollIntoView({
       block: "nearest",
       inline: "nearest",
     });
   }, [activeTabKey]);
+
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (
@@ -211,6 +187,9 @@ export function WorkspaceTitlebar({
       if (key === "k") {
         event.preventDefault();
         setCommand((visible) => !visible);
+      } else if (key === "b" && canToggleSidebar && onToggleSidebar) {
+        event.preventDefault();
+        onToggleSidebar();
       } else if (key === "1") {
         event.preventDefault();
         activate("home");
@@ -229,25 +208,100 @@ export function WorkspaceTitlebar({
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [activate, activeTabKey, close]);
+  }, [
+    activate,
+    activeTabKey,
+    canToggleSidebar,
+    close,
+    onToggleSidebar,
+    setCommand,
+  ]);
 
   return (
-    <AppShellHeader aria-label="窗口工具栏" className="shrink-0">
-      <TopNav navigationAlign="left" className="h-11 min-h-0 gap-1 px-0 pr-2">
-        <TopNavBrand className="h-full gap-0 px-0">
-          <div data-tauri-drag-region className="h-full w-21 shrink-0" />
-          <NavItem value="home" active={activeTabKey === "home"}>
-            <NavItemTrigger
-              className="h-8 gap-1.5"
-              render={<button type="button" />}
-              onClick={() => activate("home")}
-              aria-label="Home"
-            >
-              <Home size={16} /> Home <Kbd className="max-sm:hidden">⌘1</Kbd>
-            </NavItemTrigger>
-          </NavItem>
+    <AppShellHeader
+      aria-label="窗口工具栏"
+      className="shrink-0 bg-surface-base"
+    >
+      <TopNav navigationAlign="left" className="h-10 min-h-0 gap-0 px-2.5">
+        <TopNavBrand
+          className={
+            sidebarVisible
+              ? "h-full w-48 shrink-0 justify-between pr-2 pl-0 lg:w-55"
+              : "h-full shrink-0 gap-1 pr-2 pl-0"
+          }
+        >
+          <div data-tauri-drag-region className="h-full w-18 shrink-0" />
+          <div className="flex items-center gap-0.5">
+            {canToggleSidebar && onToggleSidebar && (
+              <Button
+                variant="ghost"
+                size="xs"
+                iconOnly
+                aria-label={sidebarCollapsed ? "展开导航栏" : "收起导航栏"}
+                title="收起 / 展开导航栏 (⌘B)"
+                onClick={onToggleSidebar}
+              >
+                <SidebarIcon aria-hidden="true" size={15} />
+              </Button>
+            )}
+            {onStepHistory && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  aria-label="后退"
+                  title="后退"
+                  disabled={!canGoBack}
+                  onClick={() => onStepHistory(-1)}
+                >
+                  <BackIcon aria-hidden="true" size={15} />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  aria-label="前进"
+                  title="前进"
+                  disabled={!canGoForward}
+                  onClick={() => onStepHistory(1)}
+                >
+                  <ForwardIcon aria-hidden="true" size={15} />
+                </Button>
+              </>
+            )}
+          </div>
         </TopNavBrand>
-        <TopNavNavigation className="gap-1">
+
+        <TopNavNavigation className="gap-1.5">
+          {tabs.length === 0 ? (
+            <div className="flex shrink-0 items-center gap-1.5 text-label">
+              <span className="font-medium text-fg-muted">Local Agent</span>
+              <span className="text-border">/</span>
+              <span className="text-fg-subtle">
+                {currentSectionLabel ?? "总览"}
+              </span>
+            </div>
+          ) : (
+            <NavItem
+              value="home"
+              active={activeTabKey === "home"}
+              className="w-max shrink-0"
+            >
+              <NavItemTrigger
+                className="h-7 gap-1.5 px-2"
+                render={<button type="button" />}
+                onClick={() => activate("home")}
+                aria-label="Home"
+              >
+                <NavItemLeading>
+                  <Home size={14} />
+                </NavItemLeading>
+                <NavItemLabel>Home</NavItemLabel>
+                <Kbd className="max-lg:hidden">⌘1</Kbd>
+              </NavItemTrigger>
+            </NavItem>
+          )}
           <nav
             aria-label="工作区标签"
             className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
@@ -263,17 +317,14 @@ export function WorkspaceTitlebar({
                 className="w-max max-w-56 shrink-0"
               >
                 <NavItemTrigger
-                  className="h-8"
+                  className="h-7"
                   render={<button type="button" />}
                   title={tab.title}
                   onClick={() => activate(tab.tabKey)}
                   onDoubleClick={() => pin(tab.tabKey)}
                 >
                   {tab.dirty && (
-                    <span
-                      aria-label="有未发布变更"
-                      className="text-status-warning"
-                    >
+                    <span aria-label="有未发布变更" className="text-fg-warning">
                       ●
                     </span>
                   )}
@@ -287,16 +338,18 @@ export function WorkspaceTitlebar({
                   <NavItemAction
                     title="固定标签"
                     aria-label={`固定标签 ${tab.title}`}
-                    leadingIcon={Pin}
                     onClick={() => pin(tab.tabKey)}
-                  />
+                  >
+                    <Pin aria-hidden="true" />
+                  </NavItemAction>
                 )}
                 <NavItemAction
                   title="关闭标签"
                   aria-label={`关闭标签 ${tab.title}`}
-                  leadingIcon={Close}
                   onClick={() => close([tab.tabKey])}
-                />
+                >
+                  <Close aria-hidden="true" />
+                </NavItemAction>
               </NavItem>
             ))}
           </nav>
@@ -306,10 +359,12 @@ export function WorkspaceTitlebar({
                 render={
                   <Button
                     variant="ghost"
-                    size="sm"
+                    size="xs"
+                    iconOnly
                     aria-label="标签操作"
-                    leadingIcon={More}
-                  />
+                  >
+                    <More aria-hidden="true" />
+                  </Button>
                 }
               />
               <DropdownContent>
@@ -353,76 +408,82 @@ export function WorkspaceTitlebar({
             className="h-full min-w-16 flex-1"
           />
         </TopNavNavigation>
+
         <TopNavActions className="px-0">
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={Search}
-            aria-label="搜索与切换标签"
-            onClick={() => setCommand(true)}
-          >
-            <Kbd className="max-sm:hidden">⌘K</Kbd>
-          </Button>
-          <Badge variant="dot" status="neutral" role="status">
-            {status}
-          </Badge>
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={Refresh}
-            aria-label="刷新"
-            loading={loading}
-            onClick={refresh}
-          />
-          <SystemMenu open={open} />
+          {!sidebarVisible && (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                leadingIcon={Search}
+                aria-label="搜索与切换标签"
+                onClick={() => setCommand(true)}
+              >
+                <Kbd className="max-sm:hidden">⌘K</Kbd>
+              </Button>
+              {iamEnabled && (
+                <div className="max-w-40">
+                  <IamAccountDock
+                    open={open}
+                    menuSide="bottom"
+                    menuAlign="end"
+                  />
+                </div>
+              )}
+            </>
+          )}
         </TopNavActions>
       </TopNav>
+
       <Dialog open={command} onOpenChange={setCommand}>
         <DialogContent className="p-0">
-          <DialogTitle className="sr-only">搜索与切换标签</DialogTitle>
-          <Command label="搜索与切换标签">
-            <CommandInput
-              autoFocus
-              placeholder={
-                extensions.length ? "搜索标签与插件入口…" : "搜索已打开的标签…"
-              }
-            />
+          <DialogTitle className="sr-only">搜索或跳转</DialogTitle>
+          <Command label="搜索或跳转">
+            <CommandInput autoFocus placeholder="搜索页面、标签或插件入口…" />
             <CommandList>
-              <CommandEmpty>没有匹配的标签</CommandEmpty>
-              <CommandItem
-                onSelect={() => {
-                  activate("home");
-                  setCommand(false);
-                }}
-              >
-                Home
-              </CommandItem>
-              {tabs.map((tab) => (
+              <CommandEmpty>没有匹配的页面或标签</CommandEmpty>
+              <CommandGroup heading="工作区">
                 <CommandTab
-                  key={tab.tabKey}
-                  title={tab.title}
-                  page={tab.ownerPage}
+                  id="home"
+                  title="Home"
+                  icon="home"
                   onSelect={() => {
-                    activate(tab.tabKey);
+                    activate("home");
                     setCommand(false);
                   }}
                 />
-              ))}
-              {extensions
-                .filter(
-                  (entry) => !tabs.some((tab) => tab.routeHash === entry.href),
-                )
-                .map((entry) => (
+                {tabs.map((tab) => (
                   <CommandTab
-                    key={entry.id}
-                    title={entry.label}
-                    icon={entry.icon}
+                    key={tab.tabKey}
+                    id={tab.tabKey}
+                    title={tab.title}
+                    page={tab.ownerPage}
                     onSelect={() => {
-                      open(entry.href);
+                      activate(tab.tabKey);
                       setCommand(false);
                     }}
                   />
                 ))}
+              </CommandGroup>
+              <CommandGroup heading="跳转到">
+                {[...destinations, ...extensions]
+                  .filter(
+                    (entry) =>
+                      !tabs.some((tab) => tab.routeHash === entry.href),
+                  )
+                  .map((entry) => (
+                    <CommandTab
+                      key={entry.id}
+                      id={entry.href}
+                      title={entry.label}
+                      icon={entry.icon}
+                      onSelect={() => {
+                        open(entry.href);
+                        setCommand(false);
+                      }}
+                    />
+                  ))}
+              </CommandGroup>
             </CommandList>
           </Command>
         </DialogContent>
@@ -432,11 +493,13 @@ export function WorkspaceTitlebar({
 }
 
 function CommandTab({
+  id,
   title,
   page,
   icon,
   onSelect,
 }: {
+  id: string;
   title: string;
   page?: WorkspaceTabs["homePage"];
   icon?: IconName;
@@ -445,7 +508,7 @@ function CommandTab({
   const item = page ? pageRegistry.resolve(page) : undefined;
   const Icon = useIcon(icon ?? item?.icon ?? "file-text");
   return (
-    <CommandItem onSelect={onSelect}>
+    <CommandItem value={id} keywords={[title]} onSelect={onSelect}>
       <NavItemLeading>
         <Icon size={16} />
       </NavItemLeading>

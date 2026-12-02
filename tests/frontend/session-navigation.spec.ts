@@ -21,11 +21,12 @@ const detail = (page: Page, index: number) =>
 const route = (index: number) => `#/sessions/claude%3Asession-${index}`;
 const scope = (page: Page) =>
   page.getByRole("navigation", { name: "会话分页", exact: true });
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 860 });
+});
 async function openList(page: Page, url = fixture) {
   await page.goto(url);
-  const time = page.getByRole("tab", { name: "按时间排序", exact: true });
-  await expect(time).toBeVisible();
-  if ((await time.getAttribute("aria-selected")) !== "true") await time.click();
+  await expect(list(page)).toBeVisible();
 }
 
 test("an exact request link opens the anchored call in the timeline and keeps its return route", async ({
@@ -66,7 +67,7 @@ test("gateway sessions share the title list and open requests without native con
   await expect(page.getByLabel("会话来源范围")).toHaveCount(0);
   await observed.click();
   await expect(
-    page.getByLabel("会话模型请求").getByText("fixture-gateway-model"),
+    page.getByLabel("会话调用记录").getByText("fixture-gateway-model"),
   ).toBeVisible();
   expect(await page.evaluate(() => window.sessionNav.conversations)).toEqual(
     [],
@@ -155,7 +156,9 @@ test("grouping preserves this page's identities, expanded projects and independe
   await expect(item(page, 40)).toBeVisible();
   await expect(links(page)).toHaveCount(40);
   const flat = await links(page).allTextContents();
+  await page.getByRole("button", { name: "列表选项", exact: true }).click();
   await page.getByRole("tab", { name: "按项目分组", exact: true }).click();
+  await page.keyboard.press("Escape");
   const groups = list(page).getByRole("button", { name: / · 本页 \d+ 个/ });
   await expect(groups).toHaveCount(4);
   for (const group of await groups.all()) await group.click();
@@ -447,7 +450,7 @@ test("navigation controls fit desktop and narrow lists in light and dark layouts
     }
   }
 });
-test("session tabs keep model requests separate from authorized conversation reads", async ({
+test("legacy session call link opens the unified log before reading the conversation", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 720, height: 560 });
@@ -455,24 +458,21 @@ test("session tabs keep model requests separate from authorized conversation rea
     "/tests/frontend/session-navigation.html#/sessions/claude%3Asession-0?view=requests",
   );
   const tabs = page.getByRole("tablist", { name: "会话详情" });
-  await expect(tabs.getByRole("tab", { name: "模型请求" })).toHaveAttribute(
+  await expect(tabs.getByRole("tab", { name: "调用记录" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
   await expect(
-    page.getByRole("region", { name: "会话模型请求" }),
+    page.getByRole("region", { name: "会话调用记录" }),
   ).toBeVisible();
   expect(await page.evaluate(() => window.sessionNav.conversations)).toEqual(
     [],
   );
-  const conversation = tabs.getByRole("tab", { name: "对话", exact: true });
+  const conversation = tabs.getByRole("tab", { name: /^对话与执行流/ });
   await conversation.click();
-  const timeline = page.getByRole("button", {
-    name: "调用时间线",
-    exact: true,
-  });
+  const timeline = tabs.getByRole("tab", { name: /^执行时间线/ });
   await expect(timeline).toBeVisible();
   await timeline.click();
-  await expect(timeline).toHaveAttribute("aria-pressed", "true");
-  await expect(conversation).toHaveAttribute("aria-selected", "true");
+  await expect(timeline).toHaveAttribute("aria-selected", "true");
+  await expect(conversation).toHaveAttribute("aria-selected", "false");
 });

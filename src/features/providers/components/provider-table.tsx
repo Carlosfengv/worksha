@@ -30,6 +30,14 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo } from "react";
 import { verificationName } from "../display";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
+import { EntityMark } from "@/shared/ui/entity-mark";
 
 type ProviderRow = {
   onEdit: (provider: Provider) => void;
@@ -53,30 +61,41 @@ const providerColumns: ColumnDef<ProviderRow>[] = [
     ),
     cell: ({ row }) => {
       const { p } = row.original;
+      const catalogName =
+        providerVendor(p) !== "custom" &&
+        p.name !== providerCatalog[providerVendor(p)]?.name
+          ? providerCatalog[providerVendor(p)]?.name
+          : null;
       return (
-        <>
-          <Button variant="link" size="sm" asChild>
-            <a
-              href={row.original.href}
-              data-workspace-resource
-              data-workspace-title={p.name}
+        <InfoItem className="px-0 py-0.5">
+          <InfoItemLeading className="size-8 rounded-lg border border-border-subtle bg-surface-raised">
+            <EntityMark
+              kind="vendor"
+              name={p.vendor === "custom" ? p.name : p.vendor || p.name}
+              size={16}
+            />
+          </InfoItemLeading>
+          <InfoItemContent>
+            <InfoItemTitle>
+              <Button variant="link" size="sm" asChild className="h-auto px-0">
+                <a
+                  href={row.original.href}
+                  data-workspace-resource
+                  data-workspace-title={p.name}
+                >
+                  {p.name}
+                </a>
+              </Button>
+            </InfoItemTitle>
+            <InfoItemDescription
+              className="max-w-64 truncate font-mono"
+              title={p.endpoint}
             >
-              {p.name}
-            </a>
-          </Button>
-          <p
-            className="mt-1 max-w-64 truncate text-label text-fg-subtle"
-            title={p.endpoint}
-          >
-            {p.endpoint}
-          </p>
-          {providerVendor(p) !== "custom" &&
-            p.name !== providerCatalog[providerVendor(p)]?.name && (
-              <p className="mt-1 text-label text-fg-subtle">
-                {providerCatalog[providerVendor(p)]?.name}
-              </p>
-            )}
-        </>
+              {p.endpoint}
+              {catalogName ? ` · ${catalogName}` : ""}
+            </InfoItemDescription>
+          </InfoItemContent>
+        </InfoItem>
       );
     },
   },

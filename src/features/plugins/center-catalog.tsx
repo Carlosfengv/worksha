@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -20,7 +20,19 @@ import {
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import {
+  DataTable,
+  DataTablePagination,
+  useDataTable,
+} from "@/components/ui/data-table";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
 import type { PluginStatus } from "./types";
@@ -56,43 +68,56 @@ type Row = {
 const columns: ColumnDef<Row>[] = [
   {
     id: "name",
-    header: "插件",
-    cell: ({ row }) => (
-      <div className="max-w-64 whitespace-normal break-words">
-        <p className="font-medium">{row.original.name}</p>
-        <p className="text-label text-fg-muted">
-          {row.original.scenes
-            .map((scene) => pluginScenarios[scene].title)
-            .join(" · ")}{" "}
-          · {row.original.version}
-        </p>
-      </div>
+    size: 480,
+    header: () => (
+      <span className="block ps-3.5 text-label text-fg-muted">插件</span>
     ),
-  },
-  {
-    id: "origin",
-    header: "来源",
-    cell: ({ row }) => (
-      <Badge>
-        {row.original.origin === "system" ? "系统自带" : "用户上传"}
-      </Badge>
-    ),
-  },
-  {
-    id: "capability",
-    header: "功能",
-    cell: ({ row }) => (
-      <p className="max-w-64 whitespace-normal break-words text-label text-fg-muted">
-        {row.original.capability}
-      </p>
-    ),
+    cell: ({ row: { original: plugin } }) => {
+      const origin = plugin.origin === "system" ? "系统自带" : "用户上传";
+      const scenes = plugin.scenes.map((scene) => pluginScenarios[scene].title);
+      return (
+        <InfoItem className="w-[clamp(9rem,calc(100cqw-19rem),48rem)] gap-2 py-0 ps-3.5 pe-0">
+          <InfoItemLeading className="size-6 rounded-md bg-surface-raised">
+            <EntityMark
+              kind={plugin.origin === "system" ? "mcp" : "skill"}
+              name={plugin.name}
+              size={14}
+            />
+          </InfoItemLeading>
+          <InfoItemContent className="gap-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <InfoItemTitle className="min-w-0 truncate" title={plugin.name}>
+                {plugin.name}
+              </InfoItemTitle>
+              <Badge size="sm" className="shrink-0">
+                {origin}
+              </Badge>
+              <span
+                className="min-w-0 max-w-24 truncate font-mono text-label text-fg-subtle"
+                title={plugin.version}
+              >
+                {plugin.version}
+              </span>
+            </div>
+            <InfoItemDescription
+              className="truncate"
+              title={[plugin.capability, ...scenes].join(" · ")}
+            >
+              {plugin.capability}
+            </InfoItemDescription>
+          </InfoItemContent>
+        </InfoItem>
+      );
+    },
   },
   {
     id: "state",
-    header: "当前状态",
+    size: 120,
+    header: () => <span className="text-label text-fg-muted">当前状态</span>,
     cell: ({ row }) => (
-      <div className="space-y-1">
+      <div className="max-w-28 space-y-0.5">
         <Badge
+          size="sm"
           status={
             row.original.active
               ? "success"
@@ -104,7 +129,10 @@ const columns: ColumnDef<Row>[] = [
           {row.original.state}
         </Badge>
         {row.original.setup && (
-          <p className="max-w-48 whitespace-normal text-label text-fg-muted">
+          <p
+            className="truncate text-label text-fg-muted"
+            title={row.original.setup}
+          >
             {row.original.setup}
           </p>
         )}
@@ -113,10 +141,15 @@ const columns: ColumnDef<Row>[] = [
   },
   {
     id: "enabled",
-    header: () => <span className="block px-3 text-right">操作</span>,
+    size: 136,
+    header: () => (
+      <span className="block pe-3.5 text-right text-label text-fg-muted">
+        操作
+      </span>
+    ),
     cell: ({ row }) => (
       <div
-        className="flex items-center justify-end gap-3"
+        className="flex items-center justify-end gap-2 pe-3.5"
         onClick={(event) => event.stopPropagation()}
       >
         {row.original.install ? (
@@ -158,6 +191,9 @@ export function PluginCenterCatalog({
   features,
   systemRows,
   initialScene,
+  category,
+  origin,
+  onOriginChange,
   plugins,
   sources,
   policies,
@@ -173,6 +209,9 @@ export function PluginCenterCatalog({
   features: SystemFeature[];
   systemRows: BuiltinPluginRow[];
   initialScene?: string;
+  category: string;
+  origin: string;
+  onOriginChange: (origin: string) => void;
   plugins: PluginStatus[];
   sources: SourceStatus[];
   policies: PolicyStatus[];
@@ -181,7 +220,7 @@ export function PluginCenterCatalog({
   sourceUnavailable: boolean;
   policyUnavailable: boolean;
   busy: boolean;
-  onSelect: (value: CenterSelection) => void;
+  onSelect: (value: CenterSelection | null) => void;
   onUserToggle: (value: CenterUserState) => void;
   selected: CenterSelection | null;
 }) {
@@ -189,7 +228,7 @@ export function PluginCenterCatalog({
     initialScene && isPluginScenario(initialScene) ? initialScene : "all",
   );
   const [search, setSearch] = useState("");
-  const [origin, setOrigin] = useState("all");
+  const [previousCategory, setPreviousCategory] = useState(category);
   const rows = useMemo<Row[]>(
     () =>
       [
@@ -331,11 +370,27 @@ export function PluginCenterCatalog({
     (row) =>
       (scene === "all" || row.scenes.includes(scene)) &&
       (origin === "all" || row.origin === origin) &&
+      (category === "all" ||
+        category === row.identity.kind ||
+        (category === "extensions" &&
+          ["plugin", "source"].includes(row.identity.kind))) &&
       `${row.name} ${row.capability}`
         .toLocaleLowerCase()
         .includes(search.trim().toLocaleLowerCase()),
   );
+  const selectedKey = selected ? `${selected.kind}:${selected.id}` : null;
+  const selectedExcluded =
+    selectedKey !== null &&
+    !filtered.some(({ key }) => key === selectedKey) &&
+    (!loading || rows.some(({ key }) => key === selectedKey));
+  useLayoutEffect(() => {
+    if (selectedExcluded) onSelect(null);
+  }, [onSelect, selectedExcluded]);
   const pagination = useTablePagination(filtered.length, 10);
+  if (category !== previousCategory) {
+    setPreviousCategory(category);
+    pagination.onChange((page) => ({ ...page, pageIndex: 0 }));
+  }
   const { table } = useDataTable({
     data: filtered,
     columns,
@@ -348,114 +403,140 @@ export function PluginCenterCatalog({
     onPaginationChange: pagination.onChange,
   });
   return (
-    <section className="space-y-3" aria-label="插件列表">
-      <div className="flex flex-wrap gap-2" role="group" aria-label="功能场景">
-        <Button
-          size="sm"
-          variant={scene === "all" ? "secondary" : "ghost"}
-          aria-pressed={scene === "all"}
-          onClick={() => {
-            setScene("all");
-            pagination.onChange({ ...pagination.value, pageIndex: 0 });
-          }}
+    <section className="@container min-w-0" aria-label="插件列表">
+      <div className="space-y-1.5 border-b border-border bg-surface-base px-3.5 py-1.5">
+        <div
+          className="flex flex-wrap items-center gap-1"
+          role="group"
+          aria-label="功能场景"
         >
-          全部功能
-        </Button>
-        {(Object.keys(pluginScenarios) as PluginScenario[])
-          .filter(
-            (key) =>
-              key !== "other" ||
-              rows.some((row) => row.scenes.includes("other")),
-          )
-          .map((key) => (
-            <Button
-              key={key}
-              size="sm"
-              variant={scene === key ? "secondary" : "ghost"}
-              aria-pressed={scene === key}
-              onClick={() => {
-                setScene(key);
-                pagination.onChange({ ...pagination.value, pageIndex: 0 });
-              }}
-            >
-              {pluginScenarios[key].title}
-            </Button>
-          ))}
-      </div>
-      {(scene === "all" || scene === "tasks") && (
-        <Alert>
-          <AlertTitle>任务普通插件待接入</AlertTitle>
-          <AlertDescription>现有任务记录和配置保留。</AlertDescription>
-        </Alert>
-      )}
-      {scene !== "all" && (
-        <div className="flex flex-wrap items-center gap-3">
-          <p className="text-label text-fg-muted">
-            {pluginScenarios[scene].description}
-          </p>
-          {pluginScenarios[scene].href &&
-            rows.some(
-              (row) =>
-                row.origin === "system" &&
-                row.active &&
-                row.href === pluginScenarios[scene].href,
-            ) && (
-              <Button variant="link" asChild>
-                <a href={pluginScenarios[scene].href}>
-                  {pluginScenarios[scene].action}
-                </a>
-              </Button>
-            )}
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-3">
-        <Input
-          aria-label="搜索插件"
-          placeholder="搜索名称或功能"
-          value={search}
-          onChange={(event) => {
-            setSearch(event.target.value);
-            pagination.onChange({ ...pagination.value, pageIndex: 0 });
-          }}
-          className="w-64"
-        />
-        <Select
-          value={origin}
-          onValueChange={(value) => {
-            if (value) {
-              setOrigin(value);
+          <Button
+            size="xs"
+            variant={scene === "all" ? "secondary" : "ghost"}
+            aria-pressed={scene === "all"}
+            onClick={() => {
+              setScene("all");
               pagination.onChange({ ...pagination.value, pageIndex: 0 });
-            }
-          }}
-        >
-          <SelectTrigger aria-label="插件来源" />
-          <SelectContent>
-            <SelectItem value="all">全部来源</SelectItem>
-            <SelectItem value="system">系统自带</SelectItem>
-            <SelectItem value="upload">用户上传</SelectItem>
-          </SelectContent>
-        </Select>
-        <p className="text-label text-fg-muted">
-          已列出 {rows.length} 项 · 当前 {filtered.length} 项
-        </p>
+            }}
+          >
+            全部功能
+          </Button>
+          {(Object.keys(pluginScenarios) as PluginScenario[])
+            .filter(
+              (key) =>
+                key !== "other" ||
+                rows.some((row) => row.scenes.includes("other")),
+            )
+            .map((key) => (
+              <Button
+                key={key}
+                size="xs"
+                variant={scene === key ? "secondary" : "ghost"}
+                aria-pressed={scene === key}
+                onClick={() => {
+                  setScene(key);
+                  pagination.onChange({ ...pagination.value, pageIndex: 0 });
+                }}
+              >
+                {pluginScenarios[key].title}
+              </Button>
+            ))}
+        </div>
+        {scene === "tasks" && (
+          <Alert>
+            <AlertTitle>任务普通插件待接入</AlertTitle>
+            <AlertDescription>现有任务记录和配置保留。</AlertDescription>
+          </Alert>
+        )}
+        {scene !== "all" && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-label text-fg-muted">
+              {pluginScenarios[scene].description}
+            </p>
+            {pluginScenarios[scene].href &&
+              rows.some(
+                (row) =>
+                  row.origin === "system" &&
+                  row.active &&
+                  row.href === pluginScenarios[scene].href,
+              ) && (
+                <Button variant="link" asChild>
+                  <a href={pluginScenarios[scene].href}>
+                    {pluginScenarios[scene].action}
+                  </a>
+                </Button>
+              )}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Input
+            size="sm"
+            aria-label="搜索插件"
+            placeholder="搜索名称或功能"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              pagination.onChange({ ...pagination.value, pageIndex: 0 });
+            }}
+            className="min-w-36 flex-1"
+          />
+          <Select
+            size="sm"
+            value={origin}
+            onValueChange={(value) => {
+              if (value) {
+                onOriginChange(value);
+                pagination.onChange({ ...pagination.value, pageIndex: 0 });
+              }
+            }}
+          >
+            <SelectTrigger
+              aria-label="插件来源"
+              contentSized
+              className="min-w-24"
+            />
+            <SelectContent>
+              <SelectItem value="all">全部来源</SelectItem>
+              <SelectItem value="system">系统自带</SelectItem>
+              <SelectItem value="upload">用户上传</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-label text-fg-muted">
+            {rows.length === filtered.length
+              ? `${rows.length} 项`
+              : `${filtered.length} / ${rows.length} 项`}
+          </p>
+          {scene === "all" && ["all", "system"].includes(category) && (
+            <span className="text-label text-fg-subtle">
+              任务普通插件待接入
+            </span>
+          )}
+        </div>
       </div>
-      <DataTable
-        table={table}
-        aria-label="插件中心列表"
-        isLoading={loading && rows.length === 0}
-        emptyMessage={
-          uploadsUnavailable || sourceUnavailable || policyUnavailable
-            ? "插件目录尚未完整读取，请核查上方提示"
-            : "没有匹配的插件"
-        }
-        onRowActivate={(row) => onSelect(row.original.identity)}
-        activeRowId={selected ? `${selected.kind}:${selected.id}` : null}
-        showPagination={filtered.length > 10}
-        paginationProps={{
-          labels: dataTablePagination,
-          pageSizeOptions: [10, 20, 50],
-        }}
-      />
+      <div className="overflow-hidden">
+        <DataTable
+          className="relative -mx-3 -my-px w-auto"
+          table={table}
+          aria-label="插件中心列表"
+          isLoading={loading && rows.length === 0}
+          emptyMessage={
+            uploadsUnavailable || sourceUnavailable || policyUnavailable
+              ? "插件目录尚未完整读取，请核查上方提示"
+              : "没有匹配的插件"
+          }
+          onRowActivate={(row) => onSelect(row.original.identity)}
+          activeRowId={selectedKey}
+          showPagination={false}
+        />
+      </div>
+      {filtered.length > 10 && (
+        <DataTablePagination
+          table={table}
+          labels={dataTablePagination}
+          pageSizeOptions={[10, 20, 50]}
+          className="border-t border-border px-3.5 py-1.5"
+        />
+      )}
     </section>
   );
 }

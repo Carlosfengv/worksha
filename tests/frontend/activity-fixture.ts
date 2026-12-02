@@ -40,6 +40,7 @@ declare global {
       | "recent-history-reordered"
       | "recent-history-window"
       | "recent-history-expired"
+      | "recent-history-topology"
       | "table-metrics"
       | "table-metrics-updated"
       | "table-metrics-stale"
@@ -124,7 +125,8 @@ window.activityCase =
   requestedActivity === "recent-history" ||
   requestedActivity === "recent-history-attention" ||
   requestedActivity === "recent-history-window" ||
-  requestedActivity === "recent-history-expired"
+  requestedActivity === "recent-history-expired" ||
+  requestedActivity === "recent-history-topology"
     ? requestedActivity
     : "parallel";
 window.activityContextState = "ready";
@@ -547,6 +549,20 @@ export function activityOverview(query: OverviewQuery): Overview {
         a.eventAt = old;
         a.phase = "waiting_input";
       });
+    }
+    if (window.activityCase === "recent-history-topology") {
+      const old = new Date(now - 4 * 60 * 60 * 1000).toISOString();
+      const cutoff = now - 3 * 60 * 60 * 1000;
+      running.request.startedAt = old;
+      previous.request.providerId = null;
+      previous.request.provider = "近期上游";
+      previous.request.startedAt = old;
+      previous.request.endedAt = new Date(cutoff + 30000).toISOString();
+      failed.request.providerId = null;
+      failed.request.provider = "过期上游";
+      failed.request.startedAt = old;
+      failed.request.endedAt = new Date(cutoff - 1000).toISOString();
+      natives.length = 0;
     }
   }
   if (window.activityCase.startsWith("native-desktop-")) {

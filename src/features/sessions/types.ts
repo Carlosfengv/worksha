@@ -42,6 +42,10 @@ export interface NativeSession {
   projectId: string | null;
   projectRoot: string | null;
   gitRemote: string | null;
+  gitBranch?: string | null;
+  primaryModel?: string | null;
+  activityStatus?: "running" | "ended" | null;
+  gatewayObserved?: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   status: "imported" | "observed";
@@ -78,11 +82,14 @@ export interface NativePage<T> {
   items: T[];
   total: number;
   nextCursor: string | null;
+  firstCursor?: string;
   summary: SessionTotals | null;
   asOf: string;
   coverage: "native_history" | "gateway_history" | "partial" | "not_connected";
   missingCounts: number;
 }
+
+export type SessionSort = "updated" | "tokens" | "calls" | "duration";
 
 export interface SessionQuery {
   agent?: string;
@@ -91,7 +98,22 @@ export interface SessionQuery {
   status?: string;
   cursor?: string;
   includeGateway?: boolean;
+  project?: string;
+  model?: string;
+  sort?: SessionSort;
 }
+
+export type CallQuery = {
+  agent?: string;
+  kind?: CallKind;
+  project?: string;
+  days?: number;
+  cursor?: string;
+  sessionId?: string;
+  query?: string;
+  status?: "ok" | "error";
+  excludeModels?: boolean;
+};
 
 export type CallKind = "model" | "tool" | "mcp" | "skill" | "diagnostic";
 
@@ -112,6 +134,8 @@ export interface NativeCall {
   id: string;
   sessionId: string;
   sessionTitle: string;
+  projectId?: string | null;
+  projectName?: string | null;
   agentId: AgentId;
   turnId: string;
   kind: CallKind;

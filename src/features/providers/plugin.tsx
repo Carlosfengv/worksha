@@ -20,16 +20,19 @@ export function createProvidersPlugin(
     pages: [
       {
         id: "providers",
-        label: "模型与额度",
-        icon: "globe",
+        label: "可用模型",
+        icon: "doc-surfaces",
         footer: false,
         ownsBody: false,
         refreshInHeader: false,
         resetScrollOnObject: true,
         describeResourceTab: (id, data) =>
-          data?.providers.find((provider) => provider.id === id)?.name,
+          id === "_new"
+            ? "添加供应商"
+            : data?.providers.find((provider) => provider.id === id)?.name,
         render: ({ data, refresh, route, routeSearch, featureAvailable }) => (
           <ProvidersPage
+            key={route.objectId === "_new" ? routeSearch : undefined}
             data={data}
             refresh={refresh}
             selectedId={route.objectId}

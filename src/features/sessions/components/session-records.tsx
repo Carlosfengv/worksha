@@ -1,66 +1,284 @@
 import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
+import { Badge } from "@/components/ui/badge";
 import { DataTable, useDataTable } from "@/components/ui/data-table";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+  InfoItemTrailing,
+} from "@/components/ui/info-item";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
+import { EntityMark } from "@/shared/ui/entity-mark";
+import { cn } from "@/lib/utils";
 import {
   date,
   number,
   projectLabel,
+  sessionActivityLabel,
   sessionAgentLabel,
-  sessionStorage,
+  sessionDuration,
+  sessionRouteLabel,
 } from "../display";
 import type { NativeSession } from "../types";
+
+const titleSources: Record<NativeSession["titleSource"], string> = {
+  native_title: "原生标题",
+  first_user_message: "首条用户消息",
+  fallback: "标题待识别",
+};
+
+function projectName(session: NativeSession) {
+  return session.projectHidden ? "项目已隐藏" : projectLabel(session);
+}
+
+function SessionStatus({ session }: { session: NativeSession }) {
+  return (
+    <Badge
+      size="sm"
+      status={session.activityStatus === "running" ? "success" : "neutral"}
+      variant={session.activityStatus === "running" ? "dot" : "solid"}
+    >
+      {sessionActivityLabel(session)}
+    </Badge>
+  );
+}
 
 export function SessionRecords({
   items,
   href,
+  onSelect,
+  selectedId,
+  compact = false,
+  agentProfile = false,
+  flush = false,
 }: {
   items: NativeSession[];
   href: (session: NativeSession) => string;
+  onSelect?: (session: NativeSession) => void;
+  selectedId?: string;
+  compact?: boolean;
+  agentProfile?: boolean;
+  flush?: boolean;
 }) {
   const { agentNames } = useAgentDirectory();
   const columns = useMemo<ColumnDef<NativeSession>[]>(
     () => [
       {
         id: "title",
-        header: "会话",
-        cell: ({ row: { original: session } }) => (
-          <a
-            className="block max-w-96 truncate font-medium hover:underline"
-            title={session.title}
-            href={href(session)}
-            data-workspace-resource
-            data-workspace-title={session.title}
+        header: () => (
+          <span
+            className={cn("block text-label text-fg-muted", flush && "ps-3.5")}
           >
-            {session.title}
-          </a>
-        ),
-      },
-      {
-        id: "agent",
-        header: "Agent / 项目",
-        cell: ({ row: { original: session } }) => (
-          <span className="block max-w-56 truncate text-label">
-            {sessionAgentLabel(session, agentNames)} ·{" "}
-            {session.projectHidden ? "项目已隐藏" : projectLabel(session)}
+            会话标题
           </span>
         ),
+        size: compact ? undefined : 245,
+        cell: ({ row: { original: session } }) => {
+          const agent = sessionAgentLabel(session, agentNames);
+          const model = session.primaryModel ?? "模型未知";
+          const project = projectName(session);
+          const calls =
+            session.modelCalls +
+            session.mcpCalls +
+            session.skillCalls +
+            session.toolCalls;
+          const metadata = `${project} · ${agent} · ${model}`;
+          const titleDetails = `${titleSources[session.titleSource]} · 耗时 ${sessionDuration(session)}`;
+          return (
+            <InfoItem
+              className={cn(
+                compact ? "min-h-11 px-0 py-0" : "min-h-12 max-w-64 px-0 py-0",
+                flush &&
+                  (compact
+                    ? "max-w-[100cqw] px-3.5"
+                    : "max-w-[clamp(9rem,23cqw,16rem)] ps-3.5"),
+              )}
+            >
+              {compact && (
+                <InfoItemLeading className="size-6 rounded-md bg-surface-raised">
+                  <EntityMark kind="agent" name={agent} size={14} />
+                </InfoItemLeading>
+              )}
+              <InfoItemContent className="gap-0.5">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <InfoItemTitle className="min-w-0 flex-1">
+                    <a
+                      className="block truncate font-medium hover:underline"
+                      title={session.title}
+                      href={href(session)}
+                      data-workspace-resource
+                      data-workspace-title={session.title}
+                    >
+                      {session.title}
+                    </a>
+                  </InfoItemTitle>
+                  {compact && (
+                    <InfoItemTrailing>
+                      {session.activityStatus ? (
+                        <SessionStatus session={session} />
+                      ) : (
+                        <span className="shrink-0 font-mono text-label text-fg-subtle">
+                          {date(session.updatedAt)}
+                        </span>
+                      )}
+                    </InfoItemTrailing>
+                  )}
+                </div>
+                {compact ? (
+                  <div className="flex min-w-0 items-center gap-1.5 text-label whitespace-nowrap text-fg-muted">
+                    <Badge
+                      size="sm"
+                      className="shrink-0 overflow-hidden"
+                      title={project}
+                    >
+                      <span className="block max-w-[clamp(2.5rem,18cqw,5rem)] truncate">
+                        {project}
+                      </span>
+                    </Badge>
+                    <span className="min-w-0 truncate" title={metadata}>
+                      {agent} · {model}
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      {session.status === "observed"
+                        ? "消息未知"
+                        : `${number(session.messageCount)} 消息`}{" "}
+                      · {number(calls)} 调用 ·{" "}
+                      {number(session.usage.totalTokens)} Token
+                    </span>
+                  </div>
+                ) : !agentProfile ? (
+                  <InfoItemDescription
+                    className="truncate"
+                    title={titleDetails}
+                  >
+                    {titleDetails}
+                  </InfoItemDescription>
+                ) : null}
+              </InfoItemContent>
+            </InfoItem>
+          );
+        },
       },
       {
-        id: "time",
-        header: "最近更新",
-        cell: ({ row }) => date(row.original.updatedAt),
+        id: "project",
+        size: 92,
+        header: () => (
+          <span className="text-label text-fg-muted">
+            {agentProfile ? "项目" : "所属项目"}
+          </span>
+        ),
+        cell: ({ row: { original: session } }) => {
+          const project = projectName(session);
+          return (
+            <Badge size="sm" className="overflow-hidden" title={project}>
+              <span className="block max-w-20 truncate">{project}</span>
+            </Badge>
+          );
+        },
+      },
+      {
+        id: "model",
+        size: 220,
+        header: () => (
+          <span className="text-label text-fg-muted">
+            {agentProfile ? "主用模型" : "Agent · 主用模型"}
+          </span>
+        ),
+        cell: ({ row: { original: session } }) => {
+          const agent = sessionAgentLabel(session, agentNames);
+          const model = session.primaryModel ?? "模型未知";
+          return (
+            <div className="max-w-48 space-y-0.5">
+              {!agentProfile && (
+                <p className="flex items-center gap-1.5" title={agent}>
+                  <EntityMark kind="agent" name={agent} size={14} />
+                  <span className="truncate">{agent}</span>
+                </p>
+              )}
+              <p
+                className="flex items-center gap-1.5 font-mono text-label text-fg-muted"
+                title={model}
+              >
+                <EntityMark
+                  kind="model"
+                  name={session.primaryModel ?? ""}
+                  size={13}
+                />
+                <span className="truncate">{model}</span>
+              </p>
+            </div>
+          );
+        },
+      },
+      {
+        id: "records",
+        size: 258,
+        header: () => (
+          <span className="text-label text-fg-muted">消息与调用记录</span>
+        ),
+        cell: ({ row: { original: session } }) => {
+          const records =
+            session.status === "observed"
+              ? `消息未知 · ${number(session.modelCalls)} 模型`
+              : `${number(session.messageCount)} 消息 · ${number(session.modelCalls)} 模型 · ${number(session.mcpCalls)} MCP · ${number(session.skillCalls)} Skill · ${number(session.toolCalls)} 工具`;
+          return (
+            <span
+              className="block max-w-[clamp(9rem,25cqw,16rem)] truncate text-label text-fg-muted tabular-nums"
+              title={records}
+            >
+              {records}
+            </span>
+          );
+        },
       },
       {
         id: "usage",
-        header: "用量与占用",
-        cell: ({ row: { original: session } }) =>
-          session.status === "observed"
-            ? `${number(session.modelCalls)} 条模型请求`
-            : `${number(session.usage.totalTokens)} Token · ${sessionStorage(session)}`,
+        size: 112,
+        header: () => (
+          <span className="block text-right text-label text-fg-muted">
+            {agentProfile ? "Token" : "Token / 归属"}
+          </span>
+        ),
+        cell: ({ row: { original: session } }) => (
+          <div className="ml-auto max-w-28 text-right font-mono text-label text-fg-muted tabular-nums">
+            <p
+              className="truncate text-fg-default"
+              title={`${number(session.usage.totalTokens)} tok`}
+            >
+              {number(session.usage.totalTokens)} tok
+            </p>
+            {!agentProfile && (
+              <p className="truncate" title={sessionRouteLabel(session)}>
+                {sessionRouteLabel(session)}
+              </p>
+            )}
+          </div>
+        ),
+      },
+      {
+        id: "status",
+        size: 88,
+        header: () => (
+          <span
+            className={cn(
+              "block text-label text-fg-muted",
+              flush && "pe-3.5 text-right",
+            )}
+          >
+            状态
+          </span>
+        ),
+        cell: ({ row: { original: session } }) => (
+          <div className={cn(flush && "flex justify-end pe-3.5")}>
+            <SessionStatus session={session} />
+          </div>
+        ),
       },
     ],
-    [agentNames, href],
+    [agentNames, agentProfile, compact, flush, href],
   );
   const { table } = useDataTable({
     data: items,
@@ -70,17 +288,37 @@ export function SessionRecords({
     enableRowSelection: false,
     enableSorting: false,
     enableHiding: false,
+    state: {
+      columnVisibility: {
+        project: !compact,
+        model: !compact,
+        records: !compact && !agentProfile,
+        usage: !compact,
+        status: !compact,
+      },
+    },
   });
-  return (
+  const tableNode = (
     <DataTable
       table={table}
+      className={flush ? "relative -mx-3 -my-px w-auto" : undefined}
       role="region"
       aria-label="会话记录"
+      data-workspace-row-preview={onSelect ? true : undefined}
       showPagination={false}
       onRowActivate={(row) => {
-        window.location.hash = href(row.original);
+        if (onSelect) onSelect(row.original);
+        else window.location.hash = href(row.original);
       }}
+      activeRowId={selectedId}
       emptyMessage="没有匹配会话"
     />
+  );
+  return flush ? (
+    <div className="@container overflow-hidden" data-session-table-viewport>
+      {tableNode}
+    </div>
+  ) : (
+    tableNode
   );
 }

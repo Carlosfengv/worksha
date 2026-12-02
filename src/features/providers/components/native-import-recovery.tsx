@@ -32,6 +32,8 @@ export function NativeImportRecovery({
     action: "resume" | "query" | "cancel",
   ) => void;
 }) {
+  if (!requests.length && !conflict && !message) return null;
+
   return (
     <div className="space-y-3">
       {conflict && (

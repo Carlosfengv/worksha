@@ -5,6 +5,7 @@ use axum::{
 };
 use local_agent_core::sessions::{CallQuery, SessionQuery};
 use serde::Deserialize;
+use std::collections::HashMap;
 pub(crate) mod work;
 
 // Data generations can advance while a coherent read is in progress. Consent
@@ -68,6 +69,7 @@ pub(crate) async fn query_sessions(
                     query,
                     gateway,
                     partial || state.observation.history_query_partial(),
+                    &session_activity(&state),
                 )
                 .map_err(native_error)?;
             let hidden = crate::projects::hidden(&state)?;
@@ -111,6 +113,68 @@ pub(crate) async fn query_sessions(
         })
     })
     .await
+}
+
+fn session_activity(state: &AppState) -> HashMap<String, &'static str> {
+    let now = chrono::Utc::now();
+    let age = |value: &str| {
+        chrono::DateTime::parse_from_rfc3339(value)
+            .ok()
+            .map(|time| now.signed_duration_since(time).num_milliseconds())
+    };
+    let mut latest = HashMap::new();
+    if state.observation.native_activity_collecting()
+        && let Ok(publication) = state.observation.published_native_activity()
+        && publication.error.is_none()
+        && publication
+            .checked_at
+            .as_deref()
+            .and_then(age)
+            .is_some_and(|ms| (0..=15_000).contains(&ms))
+    {
+        let authorized: std::collections::HashSet<_> = publication
+            .authorizations
+            .iter()
+            .filter(|source| source.ensure_current(&state.sessions).is_ok())
+            .map(|source| source.source_id())
+            .collect();
+        for row in publication.rows {
+            if !authorized.contains(row.agent_id.as_str()) {
+                continue;
+            }
+            let Some(ms) = age(&row.event_at).filter(|ms| *ms >= 0) else {
+                continue;
+            };
+            let status = match row.phase.as_str() {
+                "waiting_input" | "error" | "cancelled" => Some("ended"),
+                "processing" | "thinking" | "tool_requested" | "tool_returned" | "streaming"
+                    if !row.stale && ms <= 30_000 =>
+                {
+                    Some("running")
+                }
+                _ => None,
+            };
+            let current = latest.entry(row.session_id).or_insert((i64::MAX, None));
+            if ms < current.0 {
+                *current = (ms, status);
+            }
+        }
+    }
+    let mut activity: HashMap<_, _> = latest
+        .into_iter()
+        .filter_map(|(id, (_, status))| status.map(|status| (id, status)))
+        .collect();
+    if let Ok(gateway) = state.observation.published_gateway_activity() {
+        for row in gateway {
+            if !row.stale
+                && row.request.status == "in_progress"
+                && let Some(id) = row.request.session_id
+            {
+                activity.insert(id, "running");
+            }
+        }
+    }
+    activity
 }
 
 pub(crate) fn routes() -> crate::routes::Routes {
@@ -161,7 +225,26 @@ pub(crate) async fn query_calls(
     Query(query): Query<CallQuery>,
 ) -> ApiResult {
     crate::blocking::query(state.query_capacity.clone(), move || {
-        json_value(state.sessions.calls(query).map_err(native_error)?)
+        let authorization = authorizations(&state)?;
+        let hidden = crate::projects::hidden(&state)?;
+        let mut page = state.sessions.calls(query).map_err(native_error)?;
+        for item in &mut page.items {
+            if item
+                .project_id
+                .as_ref()
+                .is_some_and(|id| hidden.iter().any(|project| &project.id == id))
+            {
+                item.project_id = None;
+                item.project_name = Some("项目已隐藏".into());
+            }
+        }
+        if authorization != authorizations(&state)? || hidden != crate::projects::hidden(&state)? {
+            return Err(native_error(local_agent_core::sessions::NativeError {
+                code: "stale_snapshot",
+                message: "调用来源已更新，请重新读取".into(),
+            }));
+        }
+        json_value(page)
     })
     .await
 }

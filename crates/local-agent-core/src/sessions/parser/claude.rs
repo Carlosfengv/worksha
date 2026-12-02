@@ -18,6 +18,9 @@ impl Builder {
         {
             self.project = Some(safe_text(cwd, 2048).0);
         }
+        if let Some(branch) = str_at(v, "gitBranch").filter(|branch| !branch.is_empty()) {
+            self.branch = Some(safe_text(branch, 255).0);
+        }
         let kind = str_at(v, "type").unwrap_or("");
         if kind == "custom-title"
             && let Some(title) = str_at(v, "customTitle").or_else(|| str_at(v, "title"))

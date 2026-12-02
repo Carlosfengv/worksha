@@ -3,6 +3,7 @@ import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { useEffect, useState, type Ref } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DetailList,
@@ -27,12 +28,12 @@ import { observationApi } from "../api";
 import {
   durationLabel,
   requestAgentName,
-  requestStates,
+  requestDetailReturnHref,
   requestIssues,
+  requestStates,
 } from "../request-display";
 import type { RequestDetailResponse } from "../request-types";
 import { RequestRetryWaterfall } from "./request-retry-waterfall";
-import { requestsViewHref } from "../request-display";
 
 const fallbackReasons: Record<string, string> = {
   upstream_failure: "首选来源临时故障，已回退",
@@ -76,6 +77,14 @@ const decisionReasons: Record<string, string> = {
   "outcome-unknown": "已有请求结果待确认，未尝试",
   "upstream-outcome-unconfirmed": "已尝试发送，上游结果未确认",
   "budget-downgraded": "主池预算不足，已切换到备用服务",
+};
+
+const nativeResultLabels: Record<string, string> = {
+  recorded: "已记录响应",
+  unknown: "未知",
+  error: "失败",
+  failed: "失败",
+  cancelled: "已取消",
 };
 
 const budgetResource = createReadResourceFamily(localConnectionsApi.attempt, {
@@ -166,14 +175,21 @@ export function RequestDetail({
   const error = current ? state.error : null;
   const returnTo = `/requests/${encodeURIComponent(id)}${returnSearch ? `?${returnSearch}` : ""}`;
   const result = r && (requestStates[r.status] ?? requestStates.unknown);
+  const failed = r?.status === "failed";
+  const failure = failed ? r.native?.failure : undefined;
+  const failureAttempt = failed ? r.attempts.at(-1) : undefined;
+  const failureReason =
+    failure?.category ??
+    (failureAttempt?.issue
+      ? (requestIssues[failureAttempt.issue] ?? failureAttempt.issue)
+      : null);
+  const failureHttp = failed
+    ? (failure?.httpStatus ??
+      data?.routeTrace?.httpStatus ??
+      failureAttempt?.httpStatus)
+    : null;
   const summary: [string, string][] = r
     ? [
-        [
-          "结果",
-          r.native
-            ? `${result} · 原生标记 ${({ recorded: "已记录响应", unknown: "未知", error: "失败", failed: "失败", cancelled: "已取消" } as Record<string, string>)[r.native.reportedStatus] ?? "未知"}`
-            : `${result} · ${r.attempts.length} 次尝试`,
-        ],
         [r.native ? "上报模型" : "首次目标模型", r.model ?? "未报告"],
         ...(!r.native && r.attempts.length > 1
           ? ([
@@ -230,16 +246,63 @@ export function RequestDetail({
       ]
     : [];
   return (
-    <section className="space-y-4" aria-label="请求详情">
-      <h2 ref={titleRef} tabIndex={-1} className="text-title font-medium">
-        请求详情
-      </h2>
-      <a
-        href={requestsViewHref(returnSearch ?? "", false)}
-        className="sr-only focus:not-sr-only"
-      >
-        返回请求列表
-      </a>
+    <section className="max-w-6xl space-y-4" aria-label="请求详情">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-3">
+        <div className="min-w-0 space-y-2">
+          <h2 ref={titleRef} tabIndex={-1} className="text-title font-medium">
+            请求详情
+          </h2>
+          <a
+            href={requestDetailReturnHref(returnSearch)}
+            className="sr-only focus:not-sr-only"
+          >
+            返回请求列表
+          </a>
+          {r && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-fg-muted">
+              <Badge
+                size="sm"
+                status={
+                  failed
+                    ? "danger"
+                    : r.status === "success" || r.status === "recovered"
+                      ? "success"
+                      : "neutral"
+                }
+              >
+                {result}
+              </Badge>
+              {failureReason && <span>{failureReason}</span>}
+              {failureHttp != null && <span>HTTP {failureHttp}</span>}
+              <span>
+                {r.native
+                  ? `原生标记 ${nativeResultLabels[r.native.reportedStatus] ?? "未知"}`
+                  : `${r.attempts.length} 次尝试`}
+              </span>
+            </div>
+          )}
+        </div>
+        {r?.sessionId && !r.client && (
+          <Button variant="secondary" size="sm" asChild>
+            <a
+              data-workspace-pin
+              href={`#${sessionLink(r.sessionId, { anchor: r.native?.eventId, returnTo, view: r.native ? undefined : "requests" })}`}
+            >
+              打开关联会话
+            </a>
+          </Button>
+        )}
+        {r?.client && (
+          <Button variant="secondary" size="sm" asChild>
+            <a
+              data-workspace-pin
+              href={`#/lan-gateway/${encodeURIComponent(r.client.id)}`}
+            >
+              打开客户端密钥审计
+            </a>
+          </Button>
+        )}
+      </header>
       {error && (
         <p role="alert">
           {data ? "更新失败，保留上次快照：" : "请求详情暂不可读取："}
@@ -253,107 +316,30 @@ export function RequestDetail({
         <p>找不到此请求，可能已到期或未被记录。</p>
       ) : (
         <>
-          {!r.native && <RequestBudget key={id} id={id} />}
-          {!r.native && (
-            <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-              {!!data.routeTrace?.decisions.length && (
-                <section
-                  aria-label="候选路由决策"
-                  className="space-y-3 rounded-xl border border-border p-4"
-                >
-                  <h3 className="text-title font-medium">候选路由决策</h3>
-                  <p className="text-label text-fg-muted">
-                    {r.attempts.length
-                      ? `本轮发送 ${r.attempts.length} 次`
-                      : "本轮未向候选发送请求"}
-                    {data.routeTrace.httpStatus
-                      ? ` · 网关返回 HTTP ${data.routeTrace.httpStatus}`
-                      : ""}
-                  </p>
-                  <ol className="list-inside list-decimal space-y-2">
-                    {data.routeTrace.decisions.map((decision, index) => (
-                      <li key={index} className="break-all text-body">
-                        {decision.path
-                          .map(
-                            (step) =>
-                              `${step.service} / ${step.model} · 版本 ${step.versionId.slice(0, 8)}${step.modelId ? ` · 条目 ${step.modelId.slice(0, 8)}` : ""}`,
-                          )
-                          .join(" → ")}
-                        <p className="text-label text-fg-muted">
-                          {decision.accountPosition
-                            ? `账号池第 ${decision.accountPosition} 位 · `
-                            : ""}
-                          {decisionReasons[decision.reason] ?? "原因未知"}
-                        </p>
-                      </li>
-                    ))}
-                  </ol>
-                  {data.routeTrace.truncated && (
-                    <p className="text-label text-fg-muted">
-                      记录达到容量上限，部分候选决策未展示。
-                    </p>
-                  )}
-                </section>
-              )}
-              {!data.routeTrace?.decisions.length && (
-                <section
-                  className="space-y-2 rounded-xl border border-border p-3"
-                  aria-label="候选路由决策"
-                >
-                  <h3 className="text-body font-medium">候选路由决策</h3>
-                  <p className="text-label text-fg-muted">
-                    此请求没有记录候选跳过决策。
-                  </p>
-                </section>
-              )}
-              {!r.native && r.attempts.length > 0 && (
-                <RequestRetryWaterfall request={r} returnTo={returnTo} />
-              )}
-            </div>
-          )}
-          <div className="rounded-xl border border-border p-4">
-            <DetailList>
+          <section aria-label="请求摘要" className="min-w-0 space-y-3">
+            <dl className="grid min-w-0 gap-x-5 gap-y-3 rounded-lg border border-border-subtle bg-surface-floating p-3 sm:grid-cols-2 lg:grid-cols-4">
               {summary.map(([label, value]) => (
-                <DetailListItem key={label}>
-                  <DetailListLabel>{label}</DetailListLabel>
-                  <DetailListValue>
-                    <span className="break-all">{value}</span>
-                  </DetailListValue>
-                </DetailListItem>
+                <div key={label} className="min-w-0 space-y-1">
+                  <dt className="text-label text-fg-muted">{label}</dt>
+                  <dd className="wrap-anywhere text-body tabular-nums">
+                    {value}
+                  </dd>
+                </div>
               ))}
-            </DetailList>
+            </dl>
             {r.usageMissing > 0 && (
-              <p className="mt-3 text-label text-fg-muted">
+              <p className="text-label text-fg-muted">
                 {r.usageMissing} {r.native ? "条响应" : "次尝试"}
                 未完整报告用量，当前数字为已知小计。
               </p>
             )}
             {r.timingNote && (
-              <p className="mt-3 text-label text-fg-muted">{r.timingNote}</p>
+              <p className="text-label text-fg-muted">{r.timingNote}</p>
             )}
-            <div className="mt-4 flex flex-wrap gap-2">
-              {r.sessionId && !r.client && (
-                <Button variant="tertiary" asChild>
-                  <a
-                    data-workspace-pin
-                    href={`#${sessionLink(r.sessionId, { anchor: r.native?.eventId, returnTo, view: r.native ? undefined : "requests" })}`}
-                  >
-                    打开关联会话
-                  </a>
-                </Button>
-              )}
-              {r.client && (
-                <Button variant="tertiary" asChild>
-                  <a
-                    data-workspace-pin
-                    href={`#/lan-gateway/${encodeURIComponent(r.client.id)}`}
-                  >
-                    打开客户端密钥审计
-                  </a>
-                </Button>
-              )}
+            <div className="flex flex-wrap gap-2">
               <Button
                 variant="tertiary"
+                size="sm"
                 onClick={() => {
                   window.location.hash =
                     r.agentProductId && recordAgentKey(r) !== "opencode-unknown"
@@ -366,6 +352,7 @@ export function RequestDetail({
               {r.attempts[0]?.providerId && (
                 <Button
                   variant="tertiary"
+                  size="sm"
                   onClick={() => {
                     window.location.hash = `/providers/${encodeURIComponent(r.attempts[0].providerId!)}`;
                   }}
@@ -376,6 +363,7 @@ export function RequestDetail({
               {r.projectId && (
                 <Button
                   variant="tertiary"
+                  size="sm"
                   onClick={() => {
                     window.location.hash = `/projects/${encodeURIComponent(r.projectId!)}`;
                   }}
@@ -384,7 +372,7 @@ export function RequestDetail({
                 </Button>
               )}
             </div>
-            <Accordion type="multiple" className="mt-3 w-full min-w-0">
+            <Accordion type="multiple" className="w-full min-w-0">
               <AccordionItem value="metadata">
                 <AccordionTrigger>请求标识与采集字段</AccordionTrigger>
                 <AccordionContent>
@@ -401,7 +389,66 @@ export function RequestDetail({
                 </AccordionContent>
               </AccordionItem>
             </Accordion>
-          </div>
+          </section>
+          {!r.native && (
+            <>
+              {(!!data.routeTrace?.decisions.length ||
+                r.attempts.length > 0) && (
+                <div
+                  className={`grid min-w-0 items-start gap-3 ${data.routeTrace?.decisions.length && r.attempts.length > 0 ? "lg:grid-cols-2" : ""}`}
+                >
+                  {!!data.routeTrace?.decisions.length && (
+                    <section
+                      aria-label="候选路由决策"
+                      className="min-w-0 space-y-3 rounded-xl border border-border p-4"
+                    >
+                      <h3 className="text-title font-medium">候选路由决策</h3>
+                      <p className="text-label text-fg-muted">
+                        {r.attempts.length
+                          ? `本轮发送 ${r.attempts.length} 次`
+                          : "本轮未向候选发送请求"}
+                        {data.routeTrace.httpStatus
+                          ? ` · 网关返回 HTTP ${data.routeTrace.httpStatus}`
+                          : ""}
+                      </p>
+                      <ol className="list-inside list-decimal space-y-2">
+                        {data.routeTrace.decisions.map((decision, index) => (
+                          <li key={index} className="wrap-anywhere text-body">
+                            {decision.path
+                              .map(
+                                (step) =>
+                                  `${step.service} / ${step.model} · 版本 ${step.versionId.slice(0, 8)}${step.modelId ? ` · 条目 ${step.modelId.slice(0, 8)}` : ""}`,
+                              )
+                              .join(" → ")}
+                            <p className="text-label text-fg-muted">
+                              {decision.accountPosition
+                                ? `账号池第 ${decision.accountPosition} 位 · `
+                                : ""}
+                              {decisionReasons[decision.reason] ?? "原因未知"}
+                            </p>
+                          </li>
+                        ))}
+                      </ol>
+                      {data.routeTrace.truncated && (
+                        <p className="text-label text-fg-muted">
+                          记录达到容量上限，部分候选决策未展示。
+                        </p>
+                      )}
+                    </section>
+                  )}
+                  {r.attempts.length > 0 && (
+                    <RequestRetryWaterfall request={r} returnTo={returnTo} />
+                  )}
+                </div>
+              )}
+              {!data.routeTrace?.decisions.length && (
+                <p className="text-label text-fg-muted">
+                  此请求没有记录候选跳过决策。
+                </p>
+              )}
+              <RequestBudget key={id} id={id} />
+            </>
+          )}
           {r.native && (
             <section
               className="space-y-3 rounded-xl border border-border p-4"

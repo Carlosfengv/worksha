@@ -56,9 +56,9 @@ export function SessionContextPanel({
 }) {
   const { agentNames } = useAgentDirectory();
   return (
-    <section className="space-y-5" aria-label="会话上下文">
-      <h3 className="text-title font-medium">上下文占用</h3>
-      <dl className="grid gap-3 sm:grid-cols-3">
+    <section className="@container min-w-0 space-y-5" aria-label="会话上下文">
+      <h3 className="text-title font-medium">会话上下文窗口 (ContextMap)</h3>
+      <dl className="grid gap-3 @xs:grid-cols-3">
         {[
           [
             "最近请求输入",
@@ -84,10 +84,10 @@ export function SessionContextPanel({
         ].map(([label, value, quality]) => (
           <div
             key={label}
-            className="space-y-2 rounded-xl border border-border p-3"
+            className="min-w-0 space-y-2 rounded-xl border border-border p-3"
           >
             <dt className="text-label text-fg-muted">{label}</dt>
-            <dd className="text-title">{value}</dd>
+            <dd className="wrap-anywhere text-title">{value}</dd>
             <Badge status="neutral">{quality}</Badge>
           </div>
         ))}

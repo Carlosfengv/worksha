@@ -12,6 +12,16 @@ export const nativeRunningPhases = [
 ];
 const known = (n: number | null | undefined): n is number =>
   n != null && Number.isFinite(n) && n >= 0;
+
+export function gatewayEventTime({ request }: GatewayActivity) {
+  if (request.endedAt) return request.endedAt;
+  const lastText = known(request.lastTextMs) ? request.lastTextMs : 0;
+  const timestamp = Date.parse(request.startedAt) + lastText;
+  return Number.isFinite(timestamp) && Math.abs(timestamp) <= 8.64e15
+    ? new Date(timestamp).toISOString()
+    : request.startedAt;
+}
+
 function mean(values: number[]) {
   // Divide before adding to avoid overflowing a sum of finite samples.
   return values.length

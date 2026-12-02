@@ -44,9 +44,10 @@ test("one message keeps the same row through thinking, tools, returns, seven req
   );
   await expect(row).toContainText("会话：消息归并会话");
   await expect(row).toContainText("均速 36.0 Token/s");
-  await expect(
-    page.getByRole("tab", { name: /最近 3 小时.*1/ }),
-  ).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: /近期活动.*1/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 });
 test("the next message replaces the same Session row without reusing the previous metrics or losing focus", async ({
   page,

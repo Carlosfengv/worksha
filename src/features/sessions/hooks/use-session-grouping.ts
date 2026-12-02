@@ -2,7 +2,7 @@ import { useState } from "react";
 
 export function useSessionGrouping() {
   const [grouped, setGrouped] = useState(
-    () => localStorage.getItem("local-agent.session-grouping") !== "time",
+    () => localStorage.getItem("local-agent.session-grouping") === "project",
   );
   return {
     grouped,

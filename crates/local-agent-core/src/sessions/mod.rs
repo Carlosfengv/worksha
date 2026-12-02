@@ -138,6 +138,12 @@ pub struct SessionQuery {
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_gateway: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -147,6 +153,14 @@ pub struct CallQuery {
     pub project: Option<String>,
     pub days: Option<u16>,
     pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_models: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +174,10 @@ pub struct CallSummary {
     pub id: String,
     pub session_id: String,
     pub session_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     pub agent_id: String,
     pub turn_id: String,
     pub kind: String,
@@ -184,6 +202,8 @@ pub struct Page<T: Serialize, Q: Serialize> {
     pub items: Vec<T>,
     pub total: usize,
     pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_cursor: Option<String>,
     pub as_of: String,
     pub coverage: &'static str,
     pub applied_filter: Q,
@@ -590,7 +610,7 @@ impl NativeSessions {
 
     pub fn query(&self, query: SessionQuery) -> NativeResult<Page<SessionSummary, SessionQuery>> {
         let state = self.lock()?;
-        self.query_locked(query, &state, None)
+        self.query_locked(query, &state, None, &HashMap::new())
     }
     /// The page and fee evidence share the same immutable file batches, even if
     /// the scanner publishes a new generation before the response is serialized.
@@ -602,7 +622,7 @@ impl NativeSessions {
         crate::projects::ProjectCatalog,
     )> {
         let state = self.lock()?;
-        let page = self.query_locked(query, &state, None)?;
+        let page = self.query_locked(query, &state, None, &HashMap::new())?;
         Ok((page, self.project_catalog_locked(&state)))
     }
     pub fn query_with_gateway(
@@ -610,15 +630,17 @@ impl NativeSessions {
         query: SessionQuery,
         gateway: Vec<SessionSummary>,
         partial: bool,
+        activity: &HashMap<String, &'static str>,
     ) -> NativeResult<Page<SessionSummary, SessionQuery>> {
         let state = self.lock()?;
-        self.query_locked(query, &state, Some((gateway, partial)))
+        self.query_locked(query, &state, Some((gateway, partial)), activity)
     }
     fn query_locked(
         &self,
         query: SessionQuery,
         state: &Catalog,
         gateway: Option<(Vec<SessionSummary>, bool)>,
+        activity: &HashMap<String, &'static str>,
     ) -> NativeResult<Page<SessionSummary, SessionQuery>> {
         self.validate_agent(query.agent.as_deref())?;
         if query
@@ -626,11 +648,51 @@ impl NativeSessions {
             .as_ref()
             .is_some_and(|q| q.chars().count() > 300)
             || query.days.is_some_and(|d| ![1, 7, 30].contains(&d))
-            || query.status.as_deref().is_some_and(|s| s != "imported")
+            || query
+                .status
+                .as_deref()
+                .is_some_and(|s| !matches!(s, "imported" | "running" | "ended"))
+            || query
+                .project
+                .as_ref()
+                .is_some_and(|p| p.chars().count() > 200)
+            || query
+                .model
+                .as_ref()
+                .is_some_and(|m| m.chars().count() > 160)
+            || query
+                .sort
+                .as_deref()
+                .is_some_and(|s| !matches!(s, "updated" | "tokens" | "calls" | "duration"))
         {
             return Err(NativeError::new("invalid_input", "会话筛选条件无效"));
         }
         let needle = query.query.as_deref().unwrap_or("").trim().to_lowercase();
+        let project_filter = query
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let model_needle = query.model.as_deref().unwrap_or("").trim().to_lowercase();
+        let matches_status = |id: &str| match query.status.as_deref() {
+            Some(status @ ("running" | "ended")) => activity.get(id).copied() == Some(status),
+            _ => true,
+        };
+        let matches_project = |session: &SessionSummary| {
+            project_filter.is_none_or(|project| {
+                let identity = || crate::projects::session_identity(session);
+                if project == "unassigned" {
+                    session.project_id.is_none() && identity().is_none()
+                } else {
+                    session.project_id.as_deref() == Some(project)
+                        || session.project_name.as_deref() == Some(project)
+                        || identity().is_some_and(|p| p.id == project || p.name == project)
+                }
+            })
+        };
+        let matches_model = |model: Option<&str>| {
+            model.is_some_and(|model| model.to_lowercase().contains(&model_needle))
+        };
         let start = query.days.map(|d| {
             if d == 1 {
                 Utc::now()
@@ -654,13 +716,20 @@ impl NativeSessions {
             .iter()
             .filter(|f| {
                 session_matches(query.agent.as_deref(), &f.summary)
+                    && matches_status(&f.summary.id)
+                    && matches_project(&f.summary)
+                    && (model_needle.is_empty()
+                        || f.calls
+                            .iter()
+                            .any(|c| c.kind == "model" && matches_model(c.model.as_deref())))
                     && (needle.is_empty()
                         || format!(
-                            "{} {} {} {}",
+                            "{} {} {} {} {}",
                             f.summary.title,
                             f.summary.project_path.as_deref().unwrap_or(""),
                             f.summary.git_remote.as_deref().unwrap_or(""),
-                            f.summary.native_id
+                            f.summary.native_id,
+                            f.summary.git_branch.as_deref().unwrap_or("")
                         )
                         .to_lowercase()
                         .contains(&needle))
@@ -762,6 +831,9 @@ impl NativeSessions {
                     .filter(|file| file.summary.title_source != "fallback")
                     .map_or(observed.title.as_str(), |file| file.summary.title.as_str());
                 if session_matches(query.agent.as_deref(), &observed)
+                    && matches_status(&observed.id)
+                    && matches_project(native.map_or(&observed, |file| &file.summary))
+                    && (model_needle.is_empty() || matches_model(observed.primary_model.as_deref()))
                     && (needle.is_empty()
                         || title.to_lowercase().contains(&needle)
                         || observed.native_id.to_lowercase().contains(&needle))
@@ -790,10 +862,51 @@ impl NativeSessions {
                 coverage
             };
         }
-        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
-        if include_gateway {
+        for session in &mut items {
+            session.activity_status = activity.get(&session.id).copied();
+        }
+        match query.sort.as_deref() {
+            Some("tokens") => items.sort_by(|a, b| {
+                b.usage
+                    .total_tokens
+                    .unwrap_or(0)
+                    .cmp(&a.usage.total_tokens.unwrap_or(0))
+                    .then(b.updated_at.cmp(&a.updated_at))
+                    .then(a.id.cmp(&b.id))
+            }),
+            Some("calls") => items.sort_by(|a, b| {
+                (b.model_calls + b.tool_calls + b.mcp_calls + b.skill_calls)
+                    .cmp(&(a.model_calls + a.tool_calls + a.mcp_calls + a.skill_calls))
+                    .then(b.updated_at.cmp(&a.updated_at))
+                    .then(a.id.cmp(&b.id))
+            }),
+            Some("duration") => items.sort_by_cached_key(|session| {
+                use std::cmp::Reverse;
+                let timestamp = |value: &Option<String>| {
+                    value
+                        .as_deref()
+                        .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+                };
+                let duration = timestamp(&session.created_at)
+                    .zip(timestamp(&session.updated_at))
+                    .map(|(start, end)| end.signed_duration_since(start).num_milliseconds())
+                    .filter(|duration| *duration >= 0);
+                (
+                    Reverse(duration),
+                    Reverse(session.updated_at.clone()),
+                    session.id.clone(),
+                )
+            }),
+            _ => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id))),
+        }
+        if include_gateway
+            || query.project.is_some()
+            || query.model.is_some()
+            || query.sort.is_some()
+        {
             use std::hash::{Hash, Hasher};
             let mut hash = std::hash::DefaultHasher::new();
+            (&query.project, &query.model, &query.sort, &query.status).hash(&mut hash);
             for s in &items {
                 (&s.id, &s.updated_at, &s.title).hash(&mut hash);
             }
@@ -809,6 +922,7 @@ impl NativeSessions {
             items: page,
             total,
             next_cursor: (offset + 40 < total).then(|| format!("{}:{}", revision, offset + 40)),
+            first_cursor: None,
             as_of: state.as_of.clone(),
             coverage,
             applied_filter: query,
@@ -833,28 +947,71 @@ impl NativeSessions {
             .kind
             .as_deref()
             .is_some_and(|s| !["model", "tool", "mcp", "skill", "diagnostic"].contains(&s))
+            || query
+                .session_id
+                .as_ref()
+                .is_some_and(|s| s.chars().count() > 200)
+            || query
+                .query
+                .as_ref()
+                .is_some_and(|q| q.chars().count() > 300)
+            || query
+                .status
+                .as_deref()
+                .is_some_and(|s| !matches!(s, "ok" | "error"))
         {
-            return Err(NativeError::new("invalid_input", "调用类型无效"));
+            return Err(NativeError::new("invalid_input", "调用筛选条件无效"));
         }
+        let call_needle = query.query.as_deref().unwrap_or("").trim().to_lowercase();
         let state = self.lock()?;
         let mut items: Vec<_> = unique_files(&state)
             .into_iter()
             .filter(|f| {
-                query.project.as_ref().is_none_or(|id| {
-                    crate::projects::session_identity(&f.summary).is_some_and(|p| &p.id == id)
-                }) && crate::projects::in_range(f.summary.created_at.as_deref(), query.days)
+                query
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|sid| f.summary.id == sid)
+                    && query.project.as_ref().is_none_or(|id| {
+                        crate::projects::session_identity(&f.summary).is_some_and(|p| &p.id == id)
+                    })
+                    && crate::projects::in_range(f.summary.created_at.as_deref(), query.days)
             })
-            .flat_map(|f| f.calls.iter())
-            .filter(|c| {
+            .flat_map(|f| f.calls.iter().map(|call| (&f.summary, call)))
+            .filter(|(_, c)| {
                 self.directory().matches(
                     query.agent.as_deref(),
                     &c.agent_id,
                     c.agent_product_id.as_deref(),
                 )
             })
-            .filter(|c| query.kind.as_ref().is_none_or(|k| k == &c.kind))
+            .filter(|(_, c)| query.kind.as_ref().is_none_or(|k| k == &c.kind))
+            .filter(|(_, c)| {
+                query.exclude_models != Some(true)
+                    || matches!(c.kind.as_str(), "tool" | "mcp" | "skill")
+            })
+            .filter(|(_, c)| {
+                query.status.as_deref().is_none_or(|st| {
+                    let is_err = c.failure.is_some()
+                        || matches!(c.status.as_str(), "error" | "failed" | "missing_result");
+                    if st == "error" { is_err } else { !is_err }
+                })
+            })
+            .filter(|(_, c)| {
+                call_needle.is_empty()
+                    || format!(
+                        "{} {} {} {} {} {}",
+                        c.name,
+                        c.session_title,
+                        c.model.as_deref().unwrap_or(""),
+                        c.provider.as_deref().unwrap_or(""),
+                        c.server.as_deref().unwrap_or(""),
+                        c.tool_name.as_deref().unwrap_or("")
+                    )
+                    .to_lowercase()
+                    .contains(&call_needle)
+            })
             .collect();
-        items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then(a.id.cmp(&b.id)));
+        items.sort_by(|(_, a), (_, b)| b.timestamp.cmp(&a.timestamp).then(a.id.cmp(&b.id)));
         let total = items.len();
         let revision = crate::projects::hash(
             &serde_json::json!([
@@ -862,14 +1019,18 @@ impl NativeSessions {
                 query.agent,
                 query.kind,
                 query.project,
-                query.days
+                query.days,
+                query.session_id,
+                query.query,
+                query.status,
+                query.exclude_models
             ])
             .to_string(),
         );
         let offset = cursor(query.cursor.as_deref(), &revision)?;
         let missing_counts = items
             .iter()
-            .filter(|call| {
+            .filter(|(_, call)| {
                 call.status == "missing_result"
                     || (call.kind == "model"
                         && call.usage.as_ref().is_none_or(|u| u.total_tokens.is_none()))
@@ -877,9 +1038,20 @@ impl NativeSessions {
             .count();
         Ok(Page {
             selected_session_ids: vec![],
-            items: items.into_iter().skip(offset).take(40).cloned().collect(),
+            items: items
+                .into_iter()
+                .skip(offset)
+                .take(40)
+                .map(|(session, call)| {
+                    let mut call = call.clone();
+                    call.project_id.clone_from(&session.project_id);
+                    call.project_name.clone_from(&session.project_name);
+                    call
+                })
+                .collect(),
             total,
             next_cursor: (offset + 40 < total).then(|| format!("{revision}:{}", offset + 40)),
+            first_cursor: Some(format!("{revision}:0")),
             as_of: state.as_of.clone(),
             coverage: coverage(&state),
             applied_filter: query,
@@ -972,6 +1144,10 @@ pub(crate) fn session_matches(filter: Option<&str>, session: &SessionSummary) ->
 }
 
 fn merge_gateway_summary(native: &mut SessionSummary, observed: SessionSummary) {
+    native.gateway_observed = true;
+    if native.primary_model.is_none() {
+        native.primary_model = observed.primary_model;
+    }
     if observed.updated_at > native.updated_at {
         native.updated_at = observed.updated_at;
     }

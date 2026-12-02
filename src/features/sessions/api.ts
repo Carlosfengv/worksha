@@ -1,5 +1,5 @@
 import type {
-  CallKind,
+  CallQuery,
   Conversation,
   NativeCall,
   NativePage,
@@ -12,13 +12,7 @@ export const sessionsApi = {
   sessions(query: SessionQuery): Promise<NativePage<NativeSession>> {
     return command("query_sessions", { query });
   },
-  calls(query: {
-    agent?: string;
-    kind?: CallKind;
-    project?: string;
-    days?: number;
-    cursor?: string;
-  }): Promise<NativePage<NativeCall>> {
+  calls(query: CallQuery): Promise<NativePage<NativeCall>> {
     return command("query_calls", { query });
   },
   conversation(

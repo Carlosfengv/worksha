@@ -1,6 +1,7 @@
 import type { Snapshot } from "@/app/types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useIcon } from "@/lib/icon-context";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
 import { Tabs, TabsList, TabItem, TabPanel } from "@/components/ui/tabs";
 import {
@@ -23,6 +24,10 @@ import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation"
 import { agentDetailHref } from "@/features/agents/components/agent-detail-layout";
 import { useServiceWrite } from "@/features/model-services/hooks/use-service-write";
 import { modelServicesApi } from "@/features/model-services/api";
+import {
+  modelServiceSetupReturn,
+  resumeModelServiceSetup,
+} from "@/features/model-services/navigation";
 import { defaultCapabilities } from "@/features/model-services/types";
 import { ServiceWriteFeedback } from "@/features/model-services/components/service-write-feedback";
 import { GatewayCostComparison } from "./components/gateway-cost-comparison";
@@ -37,6 +42,7 @@ import { ProviderOperationRecovery } from "./components/provider-operation-recov
 import { ProviderTable } from "./components/provider-table";
 import { ProviderOverview } from "./components/provider-overview";
 import { ProviderModelInventory } from "./components/provider-model-inventory";
+import { AvailableModelsCatalog } from "./components/available-models-catalog";
 import { PluginEntries } from "@/features/plugins/entries";
 import { message, protocolName } from "./display";
 import {
@@ -50,6 +56,24 @@ import {
   providerHistoryHref,
   type UsageFilters,
 } from "./components/provider-usage-filters";
+
+function newProviderDraft(): Provider {
+  return {
+    id: `custom-${crypto.randomUUID()}`,
+    name: "",
+    vendor: "custom",
+    endpoint: "",
+    protocol: "responses",
+    model: "",
+    models: [],
+    credentialRef: null,
+    credentialLabel: null,
+    category: "custom",
+    configured: false,
+    revision: 0,
+  };
+}
+
 export function ProvidersPage({
   data,
   refresh,
@@ -65,9 +89,12 @@ export function ProvidersPage({
   routeSearch?: string;
   canCreateDefaultService?: boolean;
 }) {
+  const Plus = useIcon("plus");
   const status = useSharedRead(providerStatusResource, !!data);
   const fallbackListTab =
-    selectedTab === "quotas" || selectedTab === "models"
+    selectedTab === "quotas" ||
+    selectedTab === "models" ||
+    selectedTab === "sources"
       ? selectedTab
       : "connections";
   const [listSelection, setListSelection] = useState({
@@ -89,10 +116,16 @@ export function ProvidersPage({
   });
   const usage = useSharedQuery(
     providerUsageResource,
-    usageFilters,
-    !!data && !selectedId && listTab === "connections",
+    listTab === "models" || listTab === "sources"
+      ? { source: "gateway" }
+      : usageFilters,
+    !!data && !selectedId && listTab !== "quotas",
   );
-  const [draft, setDraft] = useState<Provider | null>(null);
+  const setupReturn =
+    selectedId === "_new" ? modelServiceSetupReturn(routeSearch) : null;
+  const [draft, setDraft] = useState<Provider | null>(() =>
+    setupReturn ? newProviderDraft() : null,
+  );
   const [verify, setVerify] = useState<Provider | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -246,7 +279,7 @@ export function ProvidersPage({
     return (
       <div className="min-w-0 space-y-4">
         <PageHeader className="px-0">
-          <h2 className="text-title font-medium">模型与额度</h2>
+          <h2 className="text-title font-medium">可用模型</h2>
         </PageHeader>
         <ConnectionEmpty title="尚未连接服务商配置" icon="globe" />
       </div>
@@ -256,7 +289,7 @@ export function ProvidersPage({
   const configured = data.providers.filter((p) => p.configured);
   const adding =
     !!draft &&
-    !selectedId &&
+    (!selectedId || !!setupReturn) &&
     !draft.configured &&
     draft.revision === 0 &&
     draft.id.startsWith("custom-");
@@ -266,15 +299,26 @@ export function ProvidersPage({
     setNotice(null);
     setBindingHref(null);
   };
+  const addProvider = () => edit(newProviderDraft());
+  const showAddInEmpty = listTab === "models" && configured.length === 0;
   const requestVerification = (p: Provider) => {
     setVerify(p);
     setError(null);
   };
+  const closeEditor = () => {
+    setDraft(null);
+    if (setupReturn) {
+      workspace.open(setupReturn);
+      workspace.close(false);
+    }
+  };
   return (
-    <div className="min-w-0 space-y-4">
-      {!selectedId && (
-        <PageHeader className="px-0">
-          <h2 className="text-title font-medium">模型与额度</h2>
+    <div className="min-w-0 space-y-3">
+      {(!selectedId || setupReturn) && (
+        <PageHeader className="items-center px-0">
+          <h2 className="text-title font-medium">
+            {setupReturn ? "模型服务" : "可用模型"}
+          </h2>
           <PageActions>
             {!adding && <NativeProviderImport onImported={updated} />}
             {adding ? (
@@ -284,33 +328,19 @@ export function ProvidersPage({
                 form={providerWizardFormId}
                 variant="secondary"
               >
-                返回列表
+                {setupReturn ? "返回模型服务" : "返回列表"}
               </Button>
-            ) : (
+            ) : !showAddInEmpty ? (
               <Button
                 key="add"
                 type="button"
-                onClick={(event) => {
-                  event.preventDefault();
-                  edit({
-                    id: `custom-${crypto.randomUUID()}`,
-                    name: "",
-                    vendor: "custom",
-                    endpoint: "",
-                    protocol: "responses",
-                    model: "",
-                    models: [],
-                    credentialRef: null,
-                    credentialLabel: null,
-                    category: "custom",
-                    configured: false,
-                    revision: 0,
-                  });
-                }}
+                size="sm"
+                leadingIcon={Plus}
+                onClick={addProvider}
               >
                 添加供应商
               </Button>
-            )}
+            ) : null}
           </PageActions>
         </PageHeader>
       )}
@@ -326,7 +356,7 @@ export function ProvidersPage({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {selectedId ? (
+      {selectedId && !setupReturn ? (
         selectedId === "_unknown" ? (
           <>
             <PageHeader className="px-0">
@@ -379,9 +409,14 @@ export function ProvidersPage({
             color="default"
           >
             <TabsList aria-label="Provider 页面">
-              <TabItem value="connections" label="供应商连接" />
-              <TabItem value="models" label="全部模型" />
-              <TabItem value="quotas" label="额度与账单" />
+              <TabItem value="models" label="按模型聚合" />
+              <TabItem value="sources" label="按供应商与订阅" />
+              {listTab === "connections" && (
+                <TabItem value="connections" label="供应商连接" />
+              )}
+              {listTab === "quotas" && (
+                <TabItem value="quotas" label="额度与账单" />
+              )}
             </TabsList>
             <TabPanel value="quotas" className="space-y-3 pt-3">
               <AccountQuota />
@@ -391,12 +426,56 @@ export function ProvidersPage({
                 dshConnectionHref={`#/agents/${encodeURIComponent(bundledDshAgent.id)}?tab=connection`}
               />
             </TabPanel>
-            <TabPanel value="models" keepMounted className="pt-3">
-              <ProviderModelInventory
-                storeId={data.providerWriteProtocol?.storeId}
+            <TabPanel value="models" keepMounted className="space-y-4 pt-3">
+              <AvailableModelsCatalog
                 providers={data.providers}
-                active={listTab === "models"}
+                usage={
+                  usage.error || usage.data?.sourceState === "disabled"
+                    ? null
+                    : usage.data
+                }
+                onProbe={requestVerification}
+                emptyAction={
+                  showAddInEmpty
+                    ? {
+                        label: "添加供应商",
+                        description: "添加供应商连接后，选择要使用的模型。",
+                        onClick: addProvider,
+                      }
+                    : {
+                        label: "管理供应商",
+                        description: "选择已有连接并启用所需模型。",
+                        onClick: () => setListTab("connections"),
+                      }
+                }
               />
+              {configured.length > 0 && (
+                <ProviderModelInventory
+                  storeId={data.providerWriteProtocol?.storeId}
+                  providers={data.providers}
+                  active={listTab === "models"}
+                />
+              )}
+            </TabPanel>
+            <TabPanel value="sources" className="space-y-2 pt-3">
+              <AvailableModelsCatalog
+                providers={data.providers}
+                usage={usage.error ? null : usage.data}
+                bySource
+                onProbe={requestVerification}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="tertiary"
+                  size="sm"
+                  onClick={() => setListTab("connections")}
+                >
+                  管理供应商连接
+                </Button>
+                <Button variant="tertiary" size="sm" asChild>
+                  <a href="#/providers?tab=quotas">额度与账单</a>
+                </Button>
+              </div>
             </TabPanel>
             <TabPanel value="connections" className="pt-3">
               <section
@@ -463,12 +542,6 @@ export function ProvidersPage({
           <a href={bindingHref}>前往绑定本机 Agent</a>
         </Button>
       )}
-      <ProviderOperationRecovery
-        storeId={data.providerWriteProtocol?.storeId}
-        compact
-        hasPending={!!data.providerWriteProtocol?.pendingOperationIds.length}
-        onUpdated={updated}
-      />
       {status.error && (
         <Alert status="warning">
           <AlertTitle>暂时无法读取验证状态</AlertTitle>
@@ -485,15 +558,21 @@ export function ProvidersPage({
           key={draft.id}
           provider={draft}
           storeId={data.providerWriteProtocol?.storeId}
-          onClose={() => setDraft(null)}
+          onClose={closeEditor}
           guidedCreation={adding}
-          canCreateDefaultService={canCreateDefaultService}
+          canCreateDefaultService={canCreateDefaultService && !setupReturn}
+          continueLabel={setupReturn ? "保存并继续配置模型服务" : undefined}
           onSaved={async (saved, makeService) => {
             await updated();
             if (!active.current) return;
             setDraft(null);
             setNotice("已保存模型来源。");
-            if (makeService && canCreateDefaultService) {
+            if (setupReturn) {
+              workspace.open(resumeModelServiceSetup(setupReturn), {
+                pin: true,
+              });
+              workspace.close(false);
+            } else if (makeService && canCreateDefaultService) {
               try {
                 await createDefault(saved);
               } catch (reason) {
@@ -508,6 +587,12 @@ export function ProvidersPage({
           }}
         />
       )}
+      <ProviderOperationRecovery
+        storeId={data.providerWriteProtocol?.storeId}
+        compact
+        hasPending={!!data.providerWriteProtocol?.pendingOperationIds.length}
+        onUpdated={updated}
+      />
       <Dialog
         open={!!verify}
         onOpenChange={(open) => {

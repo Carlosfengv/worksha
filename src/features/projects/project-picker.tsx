@@ -23,6 +23,7 @@ export function ProjectPicker({
   loadRoutingProjects,
   hint = "项目来自已授权会话，包含临时目录。也可以直接选择本机已有文件夹，无需新建项目。发送前会通过系统选择器确认目录。",
   clearLabel = "改选其他文件夹",
+  filterLabel,
 }: {
   value: string | null;
   onChange: (id: string | null) => void;
@@ -32,6 +33,7 @@ export function ProjectPicker({
   ) => Promise<RoutingProjectPage>;
   hint?: string;
   clearLabel?: string;
+  filterLabel?: string;
 }) {
   const [limit, setLimit] = useState(40);
   const [search, setSearch] = useState("");
@@ -82,17 +84,21 @@ export function ProjectPicker({
   const options = new Map((data?.items ?? []).map((p) => [p.id, p]));
   if (data?.selected) options.set(data.selected.id, data.selected);
   const label = (id: string) => {
+    if (id === "all") return "全部项目";
     const project = options.get(id);
     return project
-      ? `${project.name} · ${project.path}${project.projectKind !== "workspace" ? " · 临时目录" : ""}`
+      ? filterLabel
+        ? project.name
+        : `${project.name} · ${project.path}${project.projectKind !== "workspace" ? " · 临时目录" : ""}`
       : resource.error || data
         ? "所选项目暂不可用"
         : "正在读取所选项目";
   };
   return (
-    <div className="space-y-2">
+    <div className={filterLabel ? "min-w-32 max-w-48" : "space-y-2"}>
       <Combobox<string>
-        items={[...options.keys()]}
+        size={filterLabel ? "sm" : "md"}
+        items={filterLabel ? ["all", ...options.keys()] : [...options.keys()]}
         value={value}
         itemToStringLabel={label}
         filter={null}
@@ -106,12 +112,15 @@ export function ProjectPicker({
             setLimit(40);
           }
         }}
-        onValueChange={onChange}
+        onValueChange={(id) => {
+          onChange(id === "all" ? null : id);
+          if (filterLabel) setSearch("");
+        }}
       >
         <ComboboxInput
-          aria-label="已有项目"
-          placeholder="搜索已有项目名称或路径"
-          triggerAriaLabel="展开已有项目"
+          aria-label={filterLabel ?? "已有项目"}
+          placeholder={filterLabel ? "全部项目" : "搜索已有项目名称或路径"}
+          triggerAriaLabel={filterLabel ? "展开项目筛选" : "展开已有项目"}
         />
         <ComboboxContent>
           <ComboboxEmpty>
@@ -128,43 +137,50 @@ export function ProjectPicker({
               </ComboboxItem>
             )}
           </ComboboxList>
+          {filterLabel && resource.error && (
+            <p role="status" className="px-2 py-1 text-label text-fg-muted">
+              项目目录暂不可用
+            </p>
+          )}
         </ComboboxContent>
       </Combobox>
-      {resource.error && (
+      {!filterLabel && resource.error && (
         <p role="alert" className="text-label text-fg-muted">
           {resource.error}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
-        {data?.nextCursor && (
+      {!filterLabel && (
+        <div className="flex flex-wrap gap-2">
+          {data?.nextCursor && (
+            <Button
+              variant="tertiary"
+              disabled={disabled}
+              loading={resource.loading}
+              onClick={() => setLimit((n) => n + 40)}
+            >
+              加载更多项目
+            </Button>
+          )}
           <Button
             variant="tertiary"
             disabled={disabled}
             loading={resource.loading}
-            onClick={() => setLimit((n) => n + 40)}
+            onClick={() => void resource.reload()}
           >
-            加载更多项目
+            重新读取项目
           </Button>
-        )}
-        <Button
-          variant="tertiary"
-          disabled={disabled}
-          loading={resource.loading}
-          onClick={() => void resource.reload()}
-        >
-          重新读取项目
-        </Button>
-        {value && (
-          <Button
-            variant="tertiary"
-            disabled={disabled}
-            onClick={() => onChange(null)}
-          >
-            {clearLabel}
-          </Button>
-        )}
-      </div>
-      <p className="text-label text-fg-muted">{hint}</p>
+          {value && (
+            <Button
+              variant="tertiary"
+              disabled={disabled}
+              onClick={() => onChange(null)}
+            >
+              {clearLabel}
+            </Button>
+          )}
+        </div>
+      )}
+      {!filterLabel && <p className="text-label text-fg-muted">{hint}</p>}
     </div>
   );
 }

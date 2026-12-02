@@ -137,7 +137,7 @@ export function RouteRulesEditor({
       </p>
       {!!rules.length && <DataTable table={table} showPagination={false} />}
       {selected && (
-        <div className="space-y-3 rounded-lg border p-3">
+        <div className="space-y-3.5 rounded-xl border border-border-subtle bg-surface-base p-3.5">
           <RuleFields
             key={selected.id}
             rule={selected}

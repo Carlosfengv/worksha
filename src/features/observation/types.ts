@@ -28,6 +28,8 @@ export interface ObservationBinding {
   activeRequests: number;
 }
 
+export type OverviewLinkScope = "all" | "gateway" | "native";
+
 export interface ModelObservation {
   revision?: number;
   lastRateSample?: RateSample | null;

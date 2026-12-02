@@ -49,6 +49,7 @@ export function publishedActivityRows(
         reported: true as const,
         id: `source:${item.sourceId}:${item.id}`,
         sessionId: item.sessionId ?? null,
+        agentKey: agent?.id,
         agentName: agent?.name ?? "客户端来源未知",
         title: item.title,
         model: item.model ?? null,

@@ -1,11 +1,23 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { Snapshot } from "@/app/types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DataTable, useDataTable } from "@/components/ui/data-table";
-import { PageActions, PageHeader } from "@/components/ui/page-layout";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
+import {
+  PageActions,
+  PageColumns,
+  PageHeader,
+  PagePrimary,
+} from "@/components/ui/page-layout";
 import { useIcon } from "@/lib/icon-context";
 import { connectionView } from "@/features/agents/connection-display";
 import { activationLabel } from "@/features/providers/components/provider-activation-status";
@@ -24,12 +36,30 @@ import type { Status as SourcePackage } from "../../../../contracts/plugins/sour
 import { sourceStatus } from "../source-status";
 import { PluginAgentConnection } from "./plugin-agent-connection";
 import { agentDetailHref } from "./agent-detail-layout";
+import { EntityMark } from "@/shared/ui/entity-mark";
 
-const agentLogos: Record<string, string> = {
-  claude: "/agent-logos/claude.png",
-  codex: "/agent-logos/codex.png",
-  opencode: "/agent-logos/opencode.png",
+const testedAgentBaselines: Record<string, string> = {
+  claude: "2.1.34",
+  opencode: "2.0.8",
+  codex: "0.166.0",
 };
+
+function compareSemver(installed: string, baseline: string): number | null {
+  const parse = (v: string) => {
+    const match = v.match(/(\d+)\.(\d+)\.(\d+)/);
+    return match
+      ? [Number(match[1]), Number(match[2]), Number(match[3])]
+      : null;
+  };
+  const a = parse(installed);
+  const b = parse(baseline);
+  if (!a || !b) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
 type AgentRow = {
   agent: AgentDiscovery;
   sourcePackage?: SourcePackage;
@@ -54,7 +84,6 @@ const columns: ColumnDef<AgentRow>[] = [
     size: 384,
     cell: function AgentCell({ row: { original: item } }) {
       const { agent, data, status } = item;
-      const AgentIcon = useIcon("brain");
       const source = data.sessionSources.find(
         (s) => s.agentId === agent.family,
       );
@@ -71,49 +100,47 @@ const columns: ColumnDef<AgentRow>[] = [
         agent.id === "opencode-desktop"
           ? undefined
           : status?.runtimes.find((r) => r.agentId === agent.configId)?.version;
+      const baseline = testedAgentBaselines[agent.family];
+      const versionBehind =
+        version && baseline
+          ? (compareSemver(version, baseline) ?? 0) < 0
+          : false;
       return (
-        <div className="flex min-w-64 items-center gap-3 py-2 whitespace-normal">
-          {agentLogos[agent.family] ? (
-            <img
-              src={agentLogos[agent.family]}
-              alt=""
-              width={32}
-              height={32}
-              draggable={false}
-              className="size-8 shrink-0 object-contain"
-            />
-          ) : (
-            <span
-              aria-hidden
-              className="grid size-8 shrink-0 place-items-center text-fg-muted"
-            >
-              <AgentIcon size={20} />
-            </span>
-          )}
-          <div className="min-w-0 space-y-1">
+        <InfoItem className="min-w-48 items-start px-0 py-1 whitespace-normal">
+          <InfoItemLeading className="mt-0.5 size-8 rounded-lg border border-border-subtle bg-surface-raised">
+            <EntityMark kind="agent" name={agent.name} size={20} />
+          </InfoItemLeading>
+          <InfoItemContent>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <Button
-                asChild
-                variant="link"
-                size="sm"
-                className="max-w-56 justify-start px-0"
-              >
+              <InfoItemTitle>
                 <a
                   href={agentDetailHref(agent.id)}
                   data-workspace-resource
                   data-workspace-title={agent.name}
                   aria-label={`详情 ${agent.name}`}
                   title={agent.name}
+                  className="block max-w-56 truncate rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-focus-ring"
                 >
-                  <span className="truncate">{agent.name}</span>
+                  {agent.name}
                 </a>
-              </Button>
+              </InfoItemTitle>
               {version && (
-                <span className="text-label text-fg-subtle">{version}</span>
+                <span className="font-mono text-label text-fg-subtle">
+                  {version}
+                </span>
+              )}
+              {versionBehind && baseline && (
+                <Badge
+                  size="sm"
+                  variant="solid"
+                  status="warning"
+                  title={`已验证兼容基线 v${baseline}`}
+                >
+                  基线 v{baseline}
+                </Badge>
               )}
             </div>
-            <p
-              className="text-label text-fg-muted"
+            <InfoItemDescription
               title={
                 !agent.sourceId
                   ? [connection.description, source?.error]
@@ -131,7 +158,7 @@ const columns: ColumnDef<AgentRow>[] = [
                   {!connection.showNative && ` · ${sourceLabel(source)}`}
                 </>
               )}
-            </p>
+            </InfoItemDescription>
             {activation && (
               <Badge size="sm" status="warning">
                 {activation}
@@ -148,15 +175,15 @@ const columns: ColumnDef<AgentRow>[] = [
                   compact
                 />
               )}
-          </div>
-        </div>
+          </InfoItemContent>
+        </InfoItem>
       );
     },
   },
   {
     id: "provider",
     size: 264,
-    header: () => <span className="block text-right">模型连接</span>,
+    header: () => <span className="block text-right">当前模型分发通路</span>,
     cell: ({ row: { original: item } }) =>
       item.agent.sourceId &&
       !item.agent.found &&
@@ -219,9 +246,13 @@ function AgentTable({
   reloadServices,
   refresh,
   onSelect,
+  onInspectAgent,
+  activeId,
 }: Omit<AgentRow, "agent" | "sourcePackage"> & {
   agents: AgentDiscovery[];
   sourcePackages?: SourcePackage[];
+  onInspectAgent?: (agent: AgentDiscovery) => void;
+  activeId?: string;
 }) {
   const rows = useMemo(
     () =>
@@ -269,8 +300,14 @@ function AgentTable({
       role="region"
       showPagination={false}
       aria-label="Agent 列表"
+      activeRowId={activeId}
+      data-workspace-row-preview={onInspectAgent ? true : undefined}
       emptyMessage="尚未发现 Agent"
       onRowActivate={(row) => {
+        if (onInspectAgent) {
+          onInspectAgent(row.original.agent);
+          return;
+        }
         window.location.hash = agentDetailHref(row.original.agent.id);
       }}
     />
@@ -281,11 +318,22 @@ export function AgentList({
   data,
   agents = data.agents,
   refresh,
+  onInspectAgent,
+  activeId,
+  inspector,
+  headerExtraActions,
+  beforeColumns,
 }: {
   data: Snapshot;
   agents?: AgentDiscovery[];
   refresh?: () => Promise<void>;
+  onInspectAgent?: (agent: AgentDiscovery) => void;
+  activeId?: string;
+  inspector?: ReactNode;
+  headerExtraActions?: ReactNode;
+  beforeColumns?: ReactNode;
 }) {
+  const Refresh = useIcon("rotate-ccw");
   const status = useSharedRead(providerStatusResource);
   const services = useSharedRead(modelServicesResource);
   const sources = useSharedRead(
@@ -335,6 +383,8 @@ export function AgentList({
       servicesUnavailable={!!services.error}
       reloadServices={reloadServices}
       refresh={refresh}
+      onInspectAgent={onInspectAgent}
+      activeId={activeId}
       onSelect={(agent, config, providerId) => {
         setActive(agent);
         openSwitch(config, providerId);
@@ -342,12 +392,20 @@ export function AgentList({
     />
   );
   return (
-    <div className="min-w-0 space-y-4">
-      <PageHeader className="px-0">
-        <h2 className="text-title font-medium">本机 Agents</h2>
+    <div className="min-w-0 space-y-3">
+      <PageHeader className="items-center px-0">
+        <div className="flex items-center gap-2">
+          <h2 className="text-title font-medium">本机 Agents</h2>
+          <span className="hidden text-label text-fg-subtle lg:inline">
+            客户端版本提示、模型服务或官方订阅直连，以及各客户端专属用量、项目与会话
+          </span>
+        </div>
         <PageActions>
+          {headerExtraActions}
           <Button
             variant="tertiary"
+            size="sm"
+            leadingIcon={Refresh}
             loading={refreshing}
             disabled={refreshing}
             onClick={() => void refreshList()}
@@ -356,7 +414,7 @@ export function AgentList({
           </Button>
         </PageActions>
       </PageHeader>
-      <p className="text-label text-fg-muted">{agents.length} 个 Agent</p>
+      {beforeColumns}
       {(refreshError || status.error) && (
         <Alert status="warning" role="alert">
           <AlertTitle>
@@ -367,19 +425,28 @@ export function AgentList({
           </AlertDescription>
         </Alert>
       )}
-      {status.data ? (
-        <ProviderConfigControl
-          status={status.data}
-          providers={data.providers}
-          reload={status.invalidate}
-          checking={status.loading || !!status.error}
-          onlyAgent={active?.configId}
-          agentProductId={active?.id ?? ""}
-          renderPicker={renderTable}
-        />
-      ) : (
-        renderTable(() => {})
-      )}
+      <PageColumns
+        asideWidth={inspector ? "26rem" : 0}
+        columnsAt="xl"
+        className={inspector ? "gap-3" : "gap-0"}
+      >
+        <PagePrimary className="w-full">
+          {status.data ? (
+            <ProviderConfigControl
+              status={status.data}
+              providers={data.providers}
+              reload={status.invalidate}
+              checking={status.loading || !!status.error}
+              onlyAgent={active?.configId}
+              agentProductId={active?.id ?? ""}
+              renderPicker={renderTable}
+            />
+          ) : (
+            renderTable(() => {})
+          )}
+        </PagePrimary>
+        {inspector}
+      </PageColumns>
     </div>
   );
 }

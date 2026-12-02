@@ -6,7 +6,8 @@ test("Session fees group and filter full scope, paginate attempts, and open fee 
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&fees=1#/sessions/claude%3Aa",
   );
-  await page.getByRole("tab", { name: "费用", exact: true }).click();
+  await page.getByRole("tab", { name: /^上下文与文件/ }).click();
+  await page.getByRole("button", { name: "费用", exact: true }).click();
   const detail = page.getByLabel("费用明细", { exact: true });
   await expect(
     detail.getByRole("heading", { name: "逐次调用 · 3" }),
@@ -76,7 +77,8 @@ test("Session fee read errors remain unavailable instead of zero", async ({
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&fees=1&feeError=1#/sessions/claude%3Aa",
   );
-  await page.getByRole("tab", { name: "费用", exact: true }).click();
+  await page.getByRole("tab", { name: /^上下文与文件/ }).click();
+  await page.getByRole("button", { name: "费用", exact: true }).click();
   const detail = page.getByLabel("费用明细", { exact: true });
   await expect(detail.getByRole("alert")).toContainText("费用来源不可用");
   await expect(detail).toContainText("费用记录暂不可用");

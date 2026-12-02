@@ -42,7 +42,6 @@ import {
   installBuiltin,
 } from "./builtin-plan";
 import { builtinPluginResource } from "./queries";
-import { systemPluginPresentation } from "./scenarios";
 import { businessDisableEffects } from "./system-features";
 
 export type BuiltinPluginRow = {
@@ -179,15 +178,21 @@ function sameBase(request: CompositionChange, catalog: CompositionCatalog) {
 export function BuiltinPluginManager({
   refreshSnapshot,
   renderCatalog,
+  describePlugin = (plugin) => plugin.displayName,
   externalBusy = false,
 }: {
   refreshSnapshot?: () => Promise<void>;
   renderCatalog?: (rows: BuiltinPluginRow[], loading: boolean) => ReactNode;
+  describePlugin?: (plugin: PluginInfo) => string;
   externalBusy?: boolean;
 }) {
   const resource = useSharedRead(builtinPluginResource);
   const iam = useIam();
-  const [review, setReview] = useState<CompositionChange | null>(null);
+  const [confirmation, setConfirmation] = useState<{
+    request: CompositionChange;
+    title: string;
+  } | null>(null);
+  const review = confirmation?.request;
   const [pending, setPending] = useState(builtinPending);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -223,12 +228,13 @@ export function BuiltinPluginManager({
     !pending.available ||
     !!pending.requests.find((request) => request.storeId === catalog?.storeId);
   const editingDisabled = blocked || unavailable || !!review;
-  const preview = (composition: Composition) => {
+  const preview = (composition: Composition, title: string) => {
     if (!catalog || editingDisabled) return;
     setError(null);
     setNotice(null);
-    setReview(
-      builtinChange({
+    setConfirmation({
+      title,
+      request: builtinChange({
         operationId: crypto.randomUUID(),
         storeId: catalog.storeId,
         expectedRevision: catalog.revision,
@@ -236,7 +242,7 @@ export function BuiltinPluginManager({
         composition,
         ...(catalog.impact ? { expectedImpact: catalog.impact } : {}),
       }),
-    );
+    });
   };
   const rows: BuiltinPluginRow[] = (catalog?.host.plugins ?? []).map(
     (plugin) => ({
@@ -255,6 +261,7 @@ export function BuiltinPluginManager({
               ),
               plugin.id,
             ),
+            `确认卸载「${describePlugin(plugin)}」`,
           );
       },
       install: () => {
@@ -272,6 +279,7 @@ export function BuiltinPluginManager({
               ),
               plugin.id,
             ),
+            `确认安装并启用「${describePlugin(plugin)}」`,
           );
       },
       disabled:
@@ -293,6 +301,7 @@ export function BuiltinPluginManager({
           );
           preview(
             toggleBuiltin(catalog.host.plugins, editable, plugin.id, enabled),
+            `确认${enabled ? "启用" : "停用"}「${describePlugin(plugin)}」`,
           );
         } catch (reason) {
           setError(reason instanceof Error ? reason.message : String(reason));
@@ -313,7 +322,7 @@ export function BuiltinPluginManager({
   });
   const finish = async (request: CompositionChange) => {
     forgetBuiltin(request);
-    setReview(null);
+    setConfirmation(null);
     setNotice("插件变更已保存，当前状态见下表。来源读取授权仍单独管理。");
     await resource.invalidate();
     await refreshSnapshot?.();
@@ -336,7 +345,7 @@ export function BuiltinPluginManager({
       await builtinPluginsApi.change(request);
       await finish(request);
     } catch (reason) {
-      setReview(null);
+      setConfirmation(null);
       if (
         remembered &&
         !retry &&
@@ -401,6 +410,11 @@ export function BuiltinPluginManager({
               !!catalog.composition.removedPluginIds?.includes(plugin.id),
         )
       : [];
+  const removing = affected.some(
+    (plugin) =>
+      review?.composition.removedPluginIds?.includes(plugin.id) &&
+      !catalog?.composition.removedPluginIds?.includes(plugin.id),
+  );
   return (
     <section
       aria-label={renderCatalog ? "插件运行管理" : "官方只读插件"}
@@ -415,19 +429,26 @@ export function BuiltinPluginManager({
         </div>
       )}
       {(resource.error || error) && (
-        <Alert>
+        <Alert className={renderCatalog ? "mx-3.5 my-2" : undefined}>
           <AlertTitle>功能状态待核查</AlertTitle>
           <AlertDescription>{error ?? resource.error}</AlertDescription>
         </Alert>
       )}
       {notice && (
-        <p role="status" className="text-body text-fg-muted">
+        <p
+          role="status"
+          className={
+            renderCatalog
+              ? "mx-3.5 my-2 text-body text-fg-muted"
+              : "text-body text-fg-muted"
+          }
+        >
           {notice}
         </p>
       )}
       {catalog &&
         (catalog.problem || catalog.effectiveProfile === "recovery") && (
-          <Alert>
+          <Alert className={renderCatalog ? "mx-3.5 my-2" : undefined}>
             <AlertTitle>应用功能需要恢复</AlertTitle>
             <AlertDescription>
               恢复后可重新访问已有功能；不会重新发送任务或恢复已撤销的数据授权。如果资源回收失败，需要正常重启应用。
@@ -436,10 +457,10 @@ export function BuiltinPluginManager({
               variant="secondary"
               disabled={editingDisabled}
               onClick={() =>
-                preview({
-                  ...catalog.composition,
-                  profile: "desktop",
-                })
+                preview(
+                  { ...catalog.composition, profile: "desktop" },
+                  "确认恢复应用功能",
+                )
               }
             >
               恢复应用功能
@@ -450,7 +471,7 @@ export function BuiltinPluginManager({
         !catalog.problem &&
         catalog.effectiveProfile !== "recovery" &&
         restorableCollectors.some((plugin) => !plugin.runtimeActive) && (
-          <Alert>
+          <Alert className={renderCatalog ? "mx-3.5 my-2" : undefined}>
             <AlertTitle>部分数据尚未自动更新</AlertTitle>
             <AlertDescription>
               可恢复会话、活动和本地服务的数据更新。将先核对所需组件；不会自动读取未授权来源。
@@ -473,7 +494,7 @@ export function BuiltinPluginManager({
                       plugin.id,
                       true,
                     );
-                  preview(target);
+                  preview(target, "确认恢复自动更新");
                 } catch (reason) {
                   setError(
                     reason instanceof Error ? reason.message : String(reason),
@@ -494,9 +515,11 @@ export function BuiltinPluginManager({
           重新读取功能状态
         </Button>
       )}
-      <p className="text-label text-fg-muted">
-        开关显示最近读取的实际运行状态，点击后核对影响范围，确认成功才会切换。插件启用、来源授权和模型连接分别管理；停用本机来源会撤销读取授权，重新启用后需再次确认。
-      </p>
+      {!renderCatalog && (
+        <p className="text-label text-fg-muted">
+          开关显示最近读取的实际运行状态，点击后核对影响范围，确认成功才会切换。插件启用、来源授权和模型连接分别管理；停用本机来源会撤销读取授权，重新启用后需再次确认。
+        </p>
+      )}
       {renderCatalog ? (
         renderCatalog(rows, !catalog && resource.loading)
       ) : (
@@ -512,7 +535,7 @@ export function BuiltinPluginManager({
         />
       )}
       {(!pending.available || pending.invalid > 0) && (
-        <Alert>
+        <Alert className={renderCatalog ? "mx-3.5 my-2" : undefined}>
           <AlertTitle>恢复记录不可用</AlertTitle>
           <AlertDescription>
             已暂停新的插件变更，原记录未删除。请恢复本机存储或核查已有记录。
@@ -522,7 +545,11 @@ export function BuiltinPluginManager({
       {pending.requests.map((request) => (
         <section
           key={request.operationId}
-          className="space-y-2 rounded-xl border border-border p-4"
+          className={
+            renderCatalog
+              ? "mx-3.5 space-y-2 rounded-xl border border-border p-4"
+              : "space-y-2 rounded-xl border border-border p-4"
+          }
           aria-label="待核查的插件操作"
         >
           <p className="text-body font-medium">插件变更结果待核查</p>
@@ -555,7 +582,7 @@ export function BuiltinPluginManager({
       <Dialog
         open={!!review}
         onOpenChange={(open) => {
-          if (!open && !busy) setReview(null);
+          if (!open && !busy) setConfirmation(null);
         }}
       >
         <DialogContent
@@ -563,25 +590,16 @@ export function BuiltinPluginManager({
           className="flex max-h-[calc(100dvh-2rem)] flex-col"
         >
           <DialogHeader className="shrink-0">
-            <DialogTitle>确认插件变更</DialogTitle>
-            <DialogDescription>
-              将调整以下功能。应用中仍有任务运行时，需要先处理任务再修改；不会自动停止
-              Agent。
-            </DialogDescription>
+            <DialogTitle>{confirmation?.title}</DialogTitle>
+            <DialogDescription>将更新以下功能及依赖的状态。</DialogDescription>
           </DialogHeader>
           {review && (
             <div className="min-h-0 space-y-3 overflow-y-auto text-body">
               <ul className="list-disc space-y-1 pl-5">
                 {affected.map((plugin) => (
                   <li key={plugin.id}>
-                    {renderCatalog
-                      ? systemPluginPresentation(plugin).title
-                      : plugin.displayName}{" "}
-                    ·{" "}
-                    {compositionSelection(
-                      catalog?.host.plugins ?? [],
-                      review.composition,
-                    ).has(plugin.id)
+                    {describePlugin(plugin)} ·{" "}
+                    {reviewSelection.has(plugin.id)
                       ? catalog?.composition.removedPluginIds?.includes(
                           plugin.id,
                         )
@@ -598,7 +616,7 @@ export function BuiltinPluginManager({
                   p.id.startsWith("builtin.") && !reviewSelection.has(p.id),
               ) && (
                 <div className="space-y-2">
-                  <p className="font-medium">停用后不可使用的功能与服务</p>
+                  <p className="font-medium">受影响的功能与服务</p>
                   <ul className="list-disc space-y-1 pl-5">
                     {affected
                       .filter(
@@ -608,7 +626,7 @@ export function BuiltinPluginManager({
                       )
                       .map((p) => (
                         <li key={p.id}>
-                          {p.displayName}：
+                          {describePlugin(p)} ·{" "}
                           {businessDisableEffects[p.id] ?? "相关功能将不可用。"}
                         </li>
                       ))}
@@ -632,10 +650,12 @@ export function BuiltinPluginManager({
                   仍有运行中或等待审批的任务，请先返回任务页处理，当前不能提交插件变更。
                 </p>
               )}
-              <p className="text-label text-fg-muted">
-                卸载后该功能将不可用，保留历史数据与配置；系统自带插件可重新安装。不会改动原始文件或终止外部
-                Agent。若仍有请求或流式响应，操作将拒绝，等待结束后再核对。
-              </p>
+              {removing && (
+                <p className="text-label text-fg-muted">
+                  卸载后该功能将不可用，保留历史数据与配置。系统自带插件可重新安装，原始文件保留，外部
+                  Agent 继续运行。
+                </p>
+              )}
               {affected.some(
                 (plugin) =>
                   !reviewSelection.has(plugin.id) &&
@@ -657,7 +677,7 @@ export function BuiltinPluginManager({
             <Button
               variant="ghost"
               disabled={busy}
-              onClick={() => setReview(null)}
+              onClick={() => setConfirmation(null)}
             >
               取消
             </Button>

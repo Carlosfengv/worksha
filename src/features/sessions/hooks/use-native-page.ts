@@ -1,6 +1,12 @@
 import type { NativePage } from "@/features/sessions/types";
 import { appendUniqueById } from "../session-collections";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import {
   backendReadEpoch,
   subscribeBackendRecovery,
@@ -49,7 +55,7 @@ export function useNativePage<T extends { id: string }>(
     (
       cursor?: string,
       background = false,
-      direction: "first" | "next" | "previous" = "first",
+      direction: "first" | "next" | "previous" | "resume" = "first",
     ): Promise<void> => {
       if (
         !mounted.current ||
@@ -100,6 +106,7 @@ export function useNativePage<T extends { id: string }>(
                 trail = [...old.previous, old.cursor].slice(-100);
               else if (direction === "previous")
                 trail = old.previous.slice(0, -1);
+              else if (direction === "resume") trail = old.previous;
             }
             return {
               key,
@@ -160,12 +167,25 @@ export function useNativePage<T extends { id: string }>(
     },
     [key, loader, mode],
   );
+  const resume = useEffectEvent(() => {
+    // Hiding a workspace tab pauses reads while retaining its page and cursor.
+    if (
+      mode === "page" &&
+      state.key === key &&
+      state.epoch === backendReadEpoch() &&
+      state.cursor &&
+      state.data &&
+      !state.scopeInvalid
+    ) {
+      void load(state.cursor, false, "resume");
+    } else void load();
+  });
   useEffect(() => {
     mounted.current = true;
     paged.current = false;
     invalidating.current = 0;
     active.current = { key, loader };
-    void load();
+    resume();
     const poll = () => {
       if (!paged.current && document.visibilityState === "visible")
         void load(undefined, true);

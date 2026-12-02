@@ -335,7 +335,7 @@ test("最小窗口核对全部插件时列表内部滚动，确认与取消始�
     dialog.getByRole("button", { name: "取消", exact: true }),
   ).toBeInViewport({ ratio: 1 });
   await expect(
-    dialog.getByRole("heading", { name: "确认插件变更", exact: true }),
+    dialog.getByRole("heading", { name: "确认恢复应用功能", exact: true }),
   ).toBeInViewport({ ratio: 1 });
   await confirm.focus();
   await expect(confirm).toBeFocused();

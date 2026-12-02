@@ -5,8 +5,21 @@ import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { compactNumber } from "@/shared/lib/format";
 import { providerCosts } from "@/features/providers/usage-display";
 import { Badge } from "@/components/ui/badge";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
+import { EntityMark } from "@/shared/ui/entity-mark";
+import {
+  DataTable,
+  DataTablePagination,
+  useDataTable,
+} from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
+import { useIcon } from "@/lib/icon-context";
 import { TabItem, TabPanel, Tabs, TabsList } from "@/components/ui/tabs";
 import type { MetricCardState } from "@/components/ui/metric-card";
 import {
@@ -25,7 +38,7 @@ import type { UnifiedActivityPage } from "../../../../contracts/domain/facts/typ
 import { activityGroup, nativeSamplingLabel } from "../activity-group";
 import { phaseNames, seconds, speed, timingNote } from "../display";
 import { requestStates } from "../request-display";
-import type { Overview } from "../types";
+import type { Overview, OverviewLinkScope } from "../types";
 import { activityRows } from "./agent-activity";
 import { ActivityTime } from "./activity-time";
 import { summarizeActivity } from "../activity-summary";
@@ -40,6 +53,7 @@ import {
 
 type MeasuredActivityRow = ReturnType<typeof activityRows>[number] & {
   reported: false;
+  agentKey: string;
   agentName: string;
 };
 type ActivityRow = PublishedActivityRow | MeasuredActivityRow;
@@ -99,83 +113,109 @@ function withinActivityWindow(time: string, now: number) {
 const columns: ColumnDef<ActivityRow>[] = [
   {
     id: "task",
-    header: "当前会话任务",
-    cell: ({ row: { original: a } }) => (
-      <div className="min-w-24 max-w-96 space-y-1 whitespace-normal">
-        <a
-          href={`#${a.href}`}
-          data-workspace-resource
-          data-workspace-title={a.title}
-          title={a.title}
-          className="line-clamp-2 font-medium wrap-anywhere hover:underline"
-        >
-          {a.title}
-        </a>
-        <div className="flex flex-wrap items-center gap-1">
-          <Badge size="sm" status="neutral" title={a.agentName}>
-            {a.model ?? "模型未知"}
-          </Badge>
-          <Badge size="sm" status={a.active ? "info" : "neutral"}>
-            {a.reported
-              ? a.phaseLabel
-              : a.expired
-                ? "状态待更新"
-                : a.phase === "waiting_input"
-                  ? "已结束 · 等待输入"
-                  : (phaseNames[a.phase] ?? requestStates[a.phase] ?? a.phase)}
-          </Badge>
-        </div>
-        {!a.reported && a.userInput?.text.trim() && a.sessionTitle && (
-          <p
-            className="line-clamp-1 text-label text-fg-muted"
-            title={a.sessionTitle}
-          >
-            会话：{a.sessionTitle}
-          </p>
-        )}
-        {!a.reported && !a.userInput?.text.trim() && a.sessionId && (
-          <p className="text-label text-fg-muted">最近输入：来源未提供</p>
-        )}
-        {!a.reported && a.messageUncertain && a.sessionId && (
-          <p className="text-label text-fg-muted">消息归属待确认</p>
-        )}
-        {!a.reported && (a.step || a.toolNames.length > 0) && (
-          <p
-            className="line-clamp-2 text-label text-fg-muted"
-            title={a.step ?? a.toolNames.join("、")}
-          >
-            {a.step
-              ? `${a.expired ? "最近步骤：" : ""}${a.step}`
-              : `${a.expired ? "最近工具" : "工具"}：${a.toolNames.join("、")}`}
-          </p>
-        )}
-        <p className="flex flex-wrap items-baseline gap-x-1.5 text-label text-fg-muted">
-          <span>
-            {a.agentName} · {a.source}
-          </span>
-          <span
-            data-activity-elapsed
-            title={
-              !a.taskElapsed
-                ? "来源未提供本轮耗时"
-                : a.messageAt || a.requestAt
-                  ? `本轮开始 · ${date(a.messageAt ?? a.requestAt)}`
-                  : undefined
-            }
-          >
-            {a.taskElapsed ?? "—"}
-          </span>
-          <ActivityTime value={a.time} kind="activity" />
-        </p>
-      </div>
+    header: () => (
+      <span className="block ps-3.5 text-label text-fg-muted">
+        当前会话任务
+      </span>
     ),
+    size: 420,
+    cell: ({ row: { original: a } }) => {
+      const phase = a.reported
+        ? a.phaseLabel
+        : a.expired
+          ? "状态待更新"
+          : a.phase === "waiting_input"
+            ? "已结束 · 等待输入"
+            : (phaseNames[a.phase] ?? requestStates[a.phase] ?? a.phase);
+      const input = !a.reported && a.userInput?.text.trim();
+      const context = a.reported
+        ? ""
+        : [
+            input &&
+              a.sessionTitle &&
+              a.sessionTitle !== a.title &&
+              `会话：${a.sessionTitle}`,
+            !input && a.sessionId && "最近输入：来源未提供",
+            a.messageUncertain && a.sessionId && "消息归属待确认",
+            a.step
+              ? `${a.expired ? "最近步骤：" : ""}${a.step}`
+              : a.toolNames.length > 0 &&
+                `${a.expired ? "最近工具" : "工具"}：${a.toolNames.join("、")}`,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+      const agent = `${a.agentName} · ${a.source}`;
+      const model = a.model ?? "模型未知";
+      return (
+        <InfoItem className="w-[clamp(11rem,38cqw,25rem)] gap-2 py-0 ps-3.5 pe-0">
+          <InfoItemLeading className="size-6 rounded-md bg-surface-raised">
+            <EntityMark kind="agent" name={a.agentName} size={14} />
+          </InfoItemLeading>
+          <InfoItemContent className="gap-0.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <InfoItemTitle className="min-w-0">
+                <a
+                  href={`#${a.href}`}
+                  data-workspace-resource
+                  data-workspace-title={a.title}
+                  title={a.title}
+                  className="block truncate font-medium hover:underline"
+                >
+                  {a.title}
+                </a>
+              </InfoItemTitle>
+              <Badge
+                size="sm"
+                status={a.active ? "info" : "neutral"}
+                className="shrink-0 overflow-hidden"
+                title={phase}
+              >
+                <span className="block max-w-24 truncate">{phase}</span>
+              </Badge>
+            </div>
+            <InfoItemDescription className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+              <span
+                className="flex min-w-0 items-center gap-1.5 overflow-hidden"
+                title={[agent, model, context].filter(Boolean).join(" · ")}
+              >
+                <span className="max-w-[48%] shrink-0 truncate">{agent}</span>
+                <span className="flex min-w-0 items-center gap-1">
+                  {a.model && (
+                    <EntityMark kind="model" name={a.model} size={11} />
+                  )}
+                  <span className="truncate">{model}</span>
+                </span>
+                {context && <span className="min-w-0 truncate">{context}</span>}
+              </span>
+              <span
+                className="shrink-0 tabular-nums"
+                data-activity-elapsed
+                title={
+                  !a.taskElapsed
+                    ? "来源未提供本轮耗时"
+                    : a.messageAt || a.requestAt
+                      ? `本轮开始 · ${date(a.messageAt ?? a.requestAt)}`
+                      : undefined
+                }
+              >
+                {a.taskElapsed ?? "—"}
+              </span>
+              <ActivityTime value={a.time} kind="activity" />
+            </InfoItemDescription>
+          </InfoItemContent>
+        </InfoItem>
+      );
+    },
   },
   {
     id: "ttft",
-    header: "首字延迟 (TTFT)",
+    header: () => (
+      <span className="text-label text-fg-muted">首字延迟 (TTFT)</span>
+    ),
+    size: 170,
     cell: measurementCell("ttft", (a) => (
       <div
-        className="max-w-40 space-y-1 whitespace-normal text-label tabular-nums"
+        className="max-w-40 text-label tabular-nums"
         title={[
           a.ttftSource === "agent"
             ? "Agent 上报的本轮首出耗时，与网关请求 TTFT 分开记录。"
@@ -193,7 +233,7 @@ const columns: ColumnDef<ActivityRow>[] = [
           .filter(Boolean)
           .join(" · ")}
       >
-        <p className="font-mono text-body font-medium">
+        <p className="truncate font-mono text-body font-medium text-fg-default">
           {a.ttft !== null
             ? `${seconds(a.ttft)} 秒`
             : a.nativeRealtime
@@ -210,7 +250,7 @@ const columns: ColumnDef<ActivityRow>[] = [
                     ? "TTFT 未记录"
                     : "来源未提供"}
         </p>
-        <p className="text-fg-muted">
+        <p className="truncate text-fg-muted">
           {a.ttftSource === "agent"
             ? "Agent 上报 · 本轮"
             : a.messageTtftRequest
@@ -242,10 +282,13 @@ const columns: ColumnDef<ActivityRow>[] = [
   },
   {
     id: "tokenRate",
-    header: "Token/s",
+    header: () => (
+      <span className="text-label text-fg-muted">Tokens (每秒)</span>
+    ),
+    size: 180,
     cell: measurementCell("tokenRate", (a) => (
       <div
-        className="max-w-48 space-y-1 whitespace-normal text-label tabular-nums"
+        className="max-w-40 text-label tabular-nums"
         title={
           [
             a.metricRequest
@@ -257,7 +300,7 @@ const columns: ColumnDef<ActivityRow>[] = [
             .join(" · ") || undefined
         }
       >
-        <p className="font-medium text-fg-default">
+        <p className="truncate font-medium text-fg-default">
           {a.speed !== null
             ? `${a.speedKind === "live" ? (a.rateWindowMs === 5000 ? "近5秒" : "实时") : a.speedKind === "average" ? "均速" : "吞吐"} ${speed(a.speed)} Token/s`
             : a.recentSample
@@ -295,7 +338,7 @@ const columns: ColumnDef<ActivityRow>[] = [
                               : "速率未记录"
                       : "来源未提供"}
         </p>
-        <p className="text-fg-muted">
+        <p className="truncate text-fg-muted">
           {a.speed !== null ? (
             a.speedKind === "live" ? (
               a.rateWindowMs === 5000 ? (
@@ -343,11 +386,16 @@ const columns: ColumnDef<ActivityRow>[] = [
   },
   {
     id: "spend",
-    header: "本轮 Token 花费",
+    header: () => (
+      <span className="block pe-3.5 text-label text-fg-muted">
+        本轮已花费 Tokens
+      </span>
+    ),
+    size: 230,
     cell: ({ row: { original: activity } }) => {
       if (activity.reported)
         return (
-          <span className="text-label">
+          <span className="block pe-3.5 text-label">
             {activity.timing?.outputTokens != null
               ? `已报输出 ${BigInt(activity.timing.outputTokens).toLocaleString("zh-CN")} tok`
               : "来源未提供"}
@@ -365,18 +413,18 @@ const columns: ColumnDef<ActivityRow>[] = [
       ];
       return (
         <div
-          className="min-w-44 space-y-1 text-label"
+          className="max-w-56 pe-3.5 text-label"
           title={`思考 ${compactNumber(stats.reasoningTokens)} tok · ${stats.requestCount} 步网关请求`}
         >
-          <div className="flex justify-between gap-3">
-            <span className="tabular-nums">
+          <div className="flex items-center justify-between gap-2">
+            <span className="shrink-0 font-medium text-fg-default tabular-nums">
               {stats.streamingEstimated ? "≈ " : ""}
               {compactNumber(stats.totalTokens)} tok
             </span>
-            <span className="text-fg-muted">
+            <span className="truncate text-right text-fg-muted">
               {stats.requestCount
                 ? providerCosts(stats.cost, true)
-                : "直连无计费"}
+                : "费用未报告"}
               {stats.streamingEstimated
                 ? " · 估算中"
                 : stats.partial
@@ -385,14 +433,16 @@ const columns: ColumnDef<ActivityRow>[] = [
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <SegmentedBar
-              mode="distribution"
-              segments={segments}
-              total={stats.totalTokens}
-              valueText="本轮 Token 构成"
-              className="h-1.5 w-12 shrink-0"
-            />
-            <span className="text-fg-muted">
+            {segments.some(({ value }) => value != null) && (
+              <SegmentedBar
+                mode="distribution"
+                segments={segments}
+                total={stats.totalTokens}
+                valueText="本轮 Token 构成"
+                className="h-1.5 w-12 shrink-0"
+              />
+            )}
+            <span className="truncate text-fg-muted">
               入 {compactNumber(uncached)} · 缓{" "}
               {compactNumber(stats.cachedInputTokens)} · 出{" "}
               {compactNumber(stats.outputTokens)}
@@ -408,6 +458,7 @@ export function useCurrentActivities({
   data,
   overview,
   filter,
+  scope = "all",
   error,
   publishedPage,
   sourceAgents,
@@ -417,6 +468,7 @@ export function useCurrentActivities({
   data: Snapshot | null;
   overview: Overview | null;
   filter: string;
+  scope?: OverviewLinkScope;
   error: string | null;
   publishedPage: UnifiedActivityPage | null;
   sourceAgents: AgentDiscovery[];
@@ -448,16 +500,17 @@ export function useCurrentActivities({
     (data?.builtinComposition?.nativeActivityActive === false ||
       data?.builtinComposition?.profile === "recovery" ||
       !!data?.builtinComposition?.problem);
+  const nativeSources = data?.sessionSources.filter(
+    (source) =>
+      filter === "all" ||
+      (filter === "unknown"
+        ? isSharedSource(source.agentId)
+        : source.agentId === family),
+  );
   const nativeSourceEnabled =
     !reportedOnly &&
-    !!data?.sessionSources.some(
-      (source) =>
-        source.enabled &&
-        source.runtimeActive !== false &&
-        (filter === "all" ||
-          (filter === "unknown"
-            ? isSharedSource(source.agentId)
-            : source.agentId === family)),
+    !!nativeSources?.some(
+      (source) => source.enabled && source.runtimeActive !== false,
     );
   const sourceHref =
     reportedOnly ||
@@ -474,10 +527,39 @@ export function useCurrentActivities({
         state.coverage !== "unavailable",
     ) ?? false;
   const observationEnabled =
-    (nativeSourceEnabled && !nativeObservationPaused) || reportedSourceEnabled;
+    scope !== "gateway" &&
+    ((nativeSourceEnabled && !nativeObservationPaused) ||
+      (scope === "all" && reportedSourceEnabled));
+  const coverageIncomplete =
+    (scope !== "native" && Boolean(overview?.collector.persistenceError)) ||
+    (scope !== "gateway" &&
+      !reportedOnly &&
+      (!nativeSourceEnabled ||
+        nativeObservationPaused ||
+        Boolean(overview?.collector.error) ||
+        !!nativeSources?.some(
+          (source) =>
+            !source.enabled ||
+            source.runtimeActive === false ||
+            source.status !== "ready" ||
+            Boolean(source.error),
+        ))) ||
+    (scope === "all" &&
+      (Boolean(sourceError) ||
+        (sourceAgents.length > 0 && !reportedSourceEnabled) ||
+        !!publishedPage?.sourceStates.some(
+          ({ kind, state }) =>
+            kind === "source-event" &&
+            (state.coverage !== "complete" || state.freshness !== "current"),
+        )));
+  const gateway = scope !== "native" ? overview?.gatewayActivities : undefined;
+  const native = scope !== "gateway" ? overview?.nativeActivities : undefined;
   const reportedRows = useMemo(
-    () => publishedActivityRows(publishedPage, sourceAgents, now),
-    [publishedPage, sourceAgents, now],
+    () =>
+      scope === "all"
+        ? publishedActivityRows(publishedPage, sourceAgents, now)
+        : [],
+    [scope, publishedPage, sourceAgents, now],
   );
   const snapshotExpired =
     Boolean(error) ||
@@ -501,8 +583,8 @@ export function useCurrentActivities({
     const groups = products.map((id) =>
       activityGroup(
         id,
-        overview?.gatewayActivities ?? [],
-        overview?.nativeActivities ?? [],
+        gateway ?? [],
+        native ?? [],
         snapshotExpired,
         now,
         agents,
@@ -521,6 +603,7 @@ export function useCurrentActivities({
       return {
         ...a,
         reported: false as const,
+        agentKey: id,
         agentName: agentNames[id] ?? id,
       };
     });
@@ -541,7 +624,8 @@ export function useCurrentActivities({
       );
   }, [
     agents,
-    overview,
+    gateway,
+    native,
     snapshotExpired,
     filter,
     agentProducts,
@@ -553,8 +637,8 @@ export function useCurrentActivities({
   const summary = useMemo(
     () =>
       summarizeActivity(
-        overview?.gatewayActivities ?? [],
-        overview?.nativeActivities ?? [],
+        gateway ?? [],
+        native ?? [],
         filter,
         agents ?? [],
         now,
@@ -562,7 +646,7 @@ export function useCurrentActivities({
           row.active && row.sessionId ? [row.sessionId] : [],
         ),
       ),
-    [overview, filter, agents, now, reportedRows],
+    [gateway, native, filter, agents, now, reportedRows],
   );
   const overviewState = !overview
     ? error
@@ -583,7 +667,9 @@ export function useCurrentActivities({
         ? "stale"
         : "ready";
   const state: MetricCardState =
-    reportedOnly && summary.sources === 0 ? sourceState : overviewState;
+    scope === "all" && reportedOnly && summary.sources === 0
+      ? sourceState
+      : overviewState;
   const activeReported = reportedRows.filter((row) => row.active);
   const reportedTtfts = activeReported.flatMap((row) =>
     row.timing?.firstTokenMs == null ? [] : [row.timing.firstTokenMs],
@@ -611,15 +697,23 @@ export function useCurrentActivities({
       sourceHref,
       state,
     },
+    coverageIncomplete,
   };
 }
 
 export function CurrentActivities({
   activity,
+  scope,
+  onOpenSessions,
+  onHoverAgent,
 }: {
   activity: ReturnType<typeof useCurrentActivities>;
+  scope: OverviewLinkScope;
+  onOpenSessions: () => void;
+  onHoverAgent?: (agentKey: string | null) => void;
 }) {
-  const { rows, sourceName, overviewExpired } = activity;
+  const Arrow = useIcon("arrow-right");
+  const { rows, overviewExpired } = activity;
   const {
     state,
     nativeSourceEnabled: observationEnabled,
@@ -628,21 +722,36 @@ export function CurrentActivities({
     sourceHref,
   } = activity.performance;
   const activeRows = rows.filter((row) => row.active);
-  const completedRows = rows.filter((row) => !row.active);
-  const running = activeRows.length > 0;
-  const [choice, setChoice] = useState<{ running: boolean; mode: string }>();
-  const mode =
-    choice?.mode === "all" || choice?.running === running
-      ? choice.mode
-      : running
-        ? "running"
-        : "recent";
-  const visibleRows =
-    mode === "all" ? rows : mode === "running" ? activeRows : completedRows;
+  const [choice, setChoice] = useState<"running" | "recent">();
+  const mode = choice ?? (activeRows.length > 0 ? "running" : "recent");
+  const visibleRows = mode === "running" ? activeRows : rows;
   const pagination = useTablePagination(visibleRows.length, 5);
+  const interactiveColumns = useMemo<ColumnDef<ActivityRow>[]>(
+    () =>
+      onHoverAgent
+        ? columns.map((col, idx) =>
+            idx === 0
+              ? {
+                  ...col,
+                  cell: (ctx) => (
+                    <div
+                      onMouseEnter={() =>
+                        onHoverAgent(ctx.row.original.agentKey || null)
+                      }
+                      onMouseLeave={() => onHoverAgent(null)}
+                    >
+                      {typeof col.cell === "function" ? col.cell(ctx) : null}
+                    </div>
+                  ),
+                }
+              : col,
+          )
+        : columns,
+    [onHoverAgent],
+  );
   const { table } = useDataTable({
     data: visibleRows,
-    columns,
+    columns: interactiveColumns,
     getRowId: (row) => row.sessionId ?? row.id,
     enableSorting: false,
     enableRowSelection: false,
@@ -652,90 +761,122 @@ export function CurrentActivities({
     },
     onPaginationChange: pagination.onChange,
   });
+  const sourceName = activity.sourceName;
   return (
     <Tabs
       value={mode}
       onValueChange={(value) => {
-        setChoice({ running, mode: value });
+        setChoice(value === "running" ? "running" : "recent");
         pagination.onChange((page) => ({ ...page, pageIndex: 0 }));
       }}
       color="default"
       variant="segment"
-      className="@container min-w-0 space-y-3"
+      className="@container min-w-0 overflow-hidden rounded-xl border border-border bg-surface-floating"
+      id="overview-activity-table"
+      aria-label="当前活动列表"
+      role="region"
     >
-      <TabsList aria-label="活动范围">
-        <TabItem value="running" label="执行中" badge={activeRows.length} />
-        <TabItem value="recent" label="最近完成" badge={completedRows.length} />
-        <TabItem value="all" label="最近 3 小时" badge={rows.length} />
-      </TabsList>
-      <TabPanel value={mode} className="min-w-0 space-y-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-raised px-3.5 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 className="text-body font-medium">活动</h2>
+          <TabsList
+            aria-label="活动范围"
+            className="m-0 max-w-full rounded-lg bg-surface-base p-0.5"
+          >
+            <TabItem value="running" label="进行中" badge={activeRows.length} />
+            <TabItem value="recent" label="近期活动" badge={rows.length} />
+          </TabsList>
+          {mode === "recent" && (
+            <span className="text-label text-fg-subtle">最近 3 小时</span>
+          )}
+        </div>
+        <Button
+          variant="ghost"
+          size="xs"
+          trailingIcon={Arrow}
+          onClick={onOpenSessions}
+        >
+          全部会话流
+        </Button>
+      </div>
+      <TabPanel value={mode} className="min-w-0">
         {overviewExpired && !reportedOnly && rows.length > 0 && (
-          <p className="text-label text-fg-muted" role="status">
+          <p className="px-3.5 py-2 text-label text-fg-muted" role="status">
             实时活动快照已过期，保留最近记录；进行中状态待确认。
           </p>
         )}
-        <DataTable
-          id="overview-activity-table"
-          table={table}
-          aria-label="当前活动列表"
-          role="region"
-          className="[&_td]:align-top"
-          isLoading={visibleRows.length === 0 && state === "loading"}
-          loadingMessage="正在读取实时活动…"
-          showPagination={visibleRows.length > 5}
-          paginationProps={{
-            labels: dataTablePagination,
-            pageSizeOptions: [5, 10, 20],
-          }}
-          emptyState={
-            mode === "running" && rows.length > 0 && state !== "loading" ? (
-              <Empty reason="no-results" scope="inline" density="compact">
-                <EmptyHeader>
-                  <EmptyTitle>当前没有确认在执行的任务</EmptyTitle>
-                  <EmptyDescription>
-                    可在「最近完成」查看已记录的任务。
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : state === "error" || state === "stale" ? (
-              <div
-                className="space-y-2 p-6 text-center text-body"
-                role="status"
-              >
-                <p className="font-medium">
-                  {state === "stale"
-                    ? "实时活动快照已过期"
-                    : "暂时无法读取实时活动"}
-                </p>
-                <p className="text-label text-fg-muted">
-                  {state === "stale"
-                    ? "保留的记录不能确认仍在运行，等待观测服务更新。"
-                    : "观测服务读取失败，恢复后会自动更新。"}
-                </p>
-              </div>
-            ) : (
-              <Empty reason="no-results" scope="inline" density="compact">
-                <EmptyHeader>
-                  <EmptyTitle>
-                    {observationEnabled
-                      ? "暂无活动记录"
-                      : nativeObservationPaused
+        <div className="overflow-hidden">
+          <DataTable
+            className="relative -mx-3 -my-px w-auto"
+            table={table}
+            isLoading={visibleRows.length === 0 && state === "loading"}
+            loadingMessage="正在读取实时活动…"
+            showPagination={false}
+            emptyState={
+              mode === "running" && rows.length > 0 && state === "ready" ? (
+                <Empty reason="no-results" scope="inline" density="compact">
+                  <EmptyHeader>
+                    <EmptyTitle>当前没有确认在执行的任务</EmptyTitle>
+                    <EmptyDescription>
+                      可在「近期活动」查看已记录的任务。
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : state === "error" || state === "stale" ? (
+                <div
+                  className="space-y-2 p-6 text-center text-body"
+                  role="status"
+                >
+                  <p className="font-medium">
+                    {state === "stale"
+                      ? "实时活动快照已过期"
+                      : "暂时无法读取实时活动"}
+                  </p>
+                  <p className="text-label text-fg-muted">
+                    {state === "stale"
+                      ? "保留的记录不能确认仍在运行，等待观测服务更新。"
+                      : "观测服务读取失败，恢复后会自动更新。"}
+                  </p>
+                </div>
+              ) : scope === "gateway" ? (
+                <div className="space-y-1 p-4 text-center text-body">
+                  <p className="font-medium">暂无网关活动</p>
+                  <p className="text-label text-fg-muted">
+                    经本机网关的请求会出现在这里。
+                  </p>
+                </div>
+              ) : scope === "native" ? (
+                <div className="space-y-1 p-4 text-center text-body">
+                  <p className="font-medium">暂无已确认的官方订阅直连活动</p>
+                  <p className="text-label text-fg-muted">
+                    连接归属以已读取的客户端配置和请求观测为准。
+                  </p>
+                </div>
+              ) : observationEnabled ? (
+                <div className="space-y-1 p-4 text-center text-body">
+                  <p className="font-medium">暂无活动记录</p>
+                  <p className="text-label text-fg-muted">
+                    仅显示最近 3 小时的活动，按最后活动时间排序。
+                  </p>
+                </div>
+              ) : (
+                <Empty reason="no-results" scope="inline" density="compact">
+                  <EmptyHeader>
+                    <EmptyTitle>
+                      {nativeObservationPaused
                         ? "原生活动采集已暂停"
                         : reportedOnly
                           ? `尚未收到${sourceName ?? "所选来源"}的活动`
                           : "尚未连接原生观测来源"}
-                  </EmptyTitle>
-                  <EmptyDescription>
-                    {observationEnabled
-                      ? "仅显示最近 3 小时的活动，按最后活动时间排序。"
-                      : reportedOnly
+                    </EmptyTitle>
+                    <EmptyDescription>
+                      {reportedOnly
                         ? "在该 Agent 的连接与观测中授权读取来源文件，以显示上报任务。"
                         : nativeObservationPaused
                           ? "可在官方组合中恢复活动采集；本机来源的读取授权仍需单独确认。"
                           : "当前范围未开启原生会话读取，请在 Agent 的“连接与观测”中确认读取范围。网关请求经过本应用时会自动显示。"}
-                  </EmptyDescription>
-                </EmptyHeader>
-                {!observationEnabled && (
+                    </EmptyDescription>
+                  </EmptyHeader>
                   <EmptyActions>
                     <Button
                       size="sm"
@@ -749,11 +890,19 @@ export function CurrentActivities({
                         : "连接观测来源"}
                     </Button>
                   </EmptyActions>
-                )}
-              </Empty>
-            )
-          }
-        />
+                </Empty>
+              )
+            }
+          />
+        </div>
+        {visibleRows.length > 5 && (
+          <DataTablePagination
+            table={table}
+            labels={dataTablePagination}
+            pageSizeOptions={[5, 10, 20]}
+            className="border-t border-border px-3.5 py-1.5"
+          />
+        )}
       </TabPanel>
     </Tabs>
   );

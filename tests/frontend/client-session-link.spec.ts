@@ -40,7 +40,7 @@ test("OpenCode native tool remains active between completed model requests with 
     .click();
   await expect(page).toHaveURL(/opencode%3Ases_verified\?view=context$/);
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
 });
 
@@ -84,7 +84,7 @@ test("explicit Claude CLI and ambiguous SDK keep separate activities and context
       new RegExp(`${encodeURIComponent(id)}\\?view=context$`),
     );
     await expect(
-      page.getByRole("tab", { name: "上下文", exact: true }),
+      page.getByRole("tab", { name: /^上下文与文件/ }),
     ).toHaveAttribute("aria-selected", "true");
     await page.goBack();
     await openAgentHistory(page);
@@ -120,7 +120,7 @@ test("OpenCode explicit Session link provides context and conversation without d
     .click();
   await expect(page).toHaveURL(/opencode%3Ases_verified$/);
   await expect(
-    page.getByRole("tab", { name: "对话", exact: true }),
+    page.getByRole("tab", { name: /^对话与执行流/ }),
   ).toHaveAttribute("aria-selected", "true");
   await page.goBack();
   await openAgentHistory(page);
@@ -132,7 +132,7 @@ test("OpenCode explicit Session link provides context and conversation without d
     .click();
   await expect(page).toHaveURL(/opencode%3Ases_verified\?view=context$/);
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "会话上下文" })).toContainText(
     "100 Token",

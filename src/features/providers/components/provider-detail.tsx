@@ -442,7 +442,7 @@ export function ProviderDetail({
             }
             onClick={() => onVerify(provider)}
           >
-            验证默认模型
+            验证连接
           </Button>
         </PageActions>
       </PageHeader>

@@ -8,7 +8,21 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DataTable, useDataTable } from "@/components/ui/data-table";
-import { PageActions, PageHeader } from "@/components/ui/page-layout";
+import {
+  InfoItem,
+  InfoItemContent,
+  InfoItemDescription,
+  InfoItemLeading,
+  InfoItemTitle,
+} from "@/components/ui/info-item";
+import { EntityMark } from "@/shared/ui/entity-mark";
+import {
+  PageActions,
+  PageBody,
+  PageContentHeader,
+  PageTitle,
+} from "@/components/ui/page-layout";
+import { useIcon } from "@/lib/icon-context";
 import { TabItem, TabPanel, Tabs, TabsList } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -19,11 +33,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Provider } from "@/features/providers/types";
+import { availableProviderModelIds } from "@/features/providers/catalog";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { modelServicesResource } from "./queries";
 import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation";
 import { useIam } from "@/features/iam/context";
 import { IamResourceDetail } from "@/features/iam/resource-detail";
+import { GatewayMembers } from "@/features/iam/gateway-members";
+import { ServiceCandidates } from "./components/service-candidates";
+import { ConnectionEmpty } from "@/shared/ui/connection-empty";
+import { modelServiceHref, providerSetupHref } from "./navigation";
 import {
   ServiceEditor,
   type ServiceEditorDraftState,
@@ -74,59 +93,81 @@ const columns: ColumnDef<Row>[] = [
   {
     id: "service",
     header: "模型服务",
+    size: 206,
     cell: ({ row }) => {
       const { service } = row.original;
       const providers = new Set(
         service.models.filter((m) => !m.child).map((m) => m.provider.id),
       ).size;
       const children = service.models.filter((m) => m.child).length;
+      const leadModel =
+        service.models.find((m) => m.id === service.defaultModelId)?.name ??
+        service.models[0]?.name ??
+        service.name;
       return (
-        <div className="space-y-1">
-          <a
-            href={serviceHref(service.id)}
-            data-workspace-resource
-            data-workspace-title={service.name}
-            className="block max-w-56 truncate font-medium hover:underline"
-            title={service.name}
-          >
-            {service.name}
-          </a>
-          <p className="text-label text-fg-muted">
-            {[
-              `版本 ${service.revision}`,
-              providers ? `${providers} 个 Provider` : "",
-              children ? `${children} 个子服务` : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-        </div>
+        <InfoItem className="px-0 py-0">
+          <InfoItemLeading className="size-6 rounded-md bg-surface-raised">
+            <EntityMark kind="model" name={leadModel} size={16} />
+          </InfoItemLeading>
+          <InfoItemContent>
+            <InfoItemTitle>
+              <a
+                href={modelServiceHref(service.id)}
+                data-workspace-resource
+                data-workspace-title={service.name}
+                className="block max-w-56 truncate font-medium hover:underline"
+                title={service.name}
+              >
+                {service.name}
+              </a>
+            </InfoItemTitle>
+            <InfoItemDescription>
+              {[
+                `版本 ${service.revision}`,
+                providers ? `${providers} 个 Provider` : "",
+                children ? `${children} 个子服务` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </InfoItemDescription>
+          </InfoItemContent>
+        </InfoItem>
       );
     },
   },
   {
     id: "models",
     header: "可选模型",
-    cell: ({ row }) => (
-      <span className="block max-w-64 whitespace-normal break-words text-label">
-        默认 · {row.original.service.models.map((m) => m.name).join(" · ")}
-      </span>
-    ),
+    size: 220,
+    cell: ({ row }) => {
+      const names = row.original.service.models.map((m) => m.name).join(" · ");
+      return (
+        <span className="block max-w-52 truncate text-label" title={names}>
+          默认 · {names}
+        </span>
+      );
+    },
   },
   {
     id: "default",
     header: "默认目标",
-    cell: ({ row }) => (
-      <span className="text-body">
-        {row.original.service.models.find(
+    size: 140,
+    cell: ({ row }) => {
+      const model =
+        row.original.service.models.find(
           (m) => m.id === row.original.service.defaultModelId,
-        )?.name ?? "未知"}
-      </span>
-    ),
+        )?.name ?? "未知";
+      return (
+        <span className="block max-w-32 truncate text-body" title={model}>
+          {model}
+        </span>
+      );
+    },
   },
   {
     id: "capabilities",
     header: "默认入口能力",
+    size: 154,
     cell: ({ row }) => {
       const c = commonCapabilities(row.original.service);
       return (
@@ -142,24 +183,30 @@ const columns: ColumnDef<Row>[] = [
   {
     id: "policy",
     header: "路由策略",
-    cell: ({ row }) => (
-      <div className="space-y-1 text-label">
-        <Badge
-          status={row.original.routingStatus.length ? "warning" : "neutral"}
-        >
-          {row.original.service.routingPolicy?.enabled
-            ? "优先级与回退"
-            : "仅首选目标"}
-        </Badge>
-        <p className="text-fg-muted">
-          {row.original.routingStatus.join(" · ") || "来源无冷却记录"}
-        </p>
-      </div>
-    ),
+    size: 168,
+    cell: ({ row }) => {
+      const status = row.original.routingStatus.join(" · ") || "来源无冷却记录";
+      return (
+        <div className="max-w-40 space-y-0.5 text-label">
+          <Badge
+            size="sm"
+            status={row.original.routingStatus.length ? "warning" : "neutral"}
+          >
+            {row.original.service.routingPolicy?.enabled
+              ? "优先级与回退"
+              : "仅首选目标"}
+          </Badge>
+          <p className="truncate text-fg-muted" title={status}>
+            {status}
+          </p>
+        </div>
+      );
+    },
   },
   {
     id: "connections",
     header: "Agent 目录",
+    size: 130,
     cell: ({ row }) => (
       <Badge status={row.original.configurationUnknown ? "warning" : "neutral"}>
         {row.original.connections} 个目录引用
@@ -169,24 +216,41 @@ const columns: ColumnDef<Row>[] = [
   },
 ];
 
-const serviceHref = (id: string) =>
-  `#/model-services/${encodeURIComponent(id)}`;
-
 export function ModelServicesPage({
   providers,
   selectedId,
   cloneFrom,
+  canOpenGateway,
+  canUseIam,
+  canConfigureProviders = true,
+  providersLoaded = true,
 }: {
   providers: Provider[];
   selectedId?: string;
   cloneFrom?: string;
+  canOpenGateway?: boolean;
+  canUseIam?: boolean;
+  canConfigureProviders?: boolean;
+  providersLoaded?: boolean;
 }) {
+  const Plus = useIcon("plus");
+  const Refresh = useIcon("rotate-ccw");
+  const Arrow = useIcon("arrow-right");
   const catalog = useSharedRead(modelServicesResource);
-  const member = useIam().status?.account?.role === "member";
+  const iam = useIam();
+  const member = iam.status?.account?.role === "member";
+  const showIamTab = canUseIam ?? Boolean(iam.status?.enabled);
   const workspace = useWorkspaceNavigation();
   const draftState = useRef<ServiceEditorDraftState | null>(null);
   const [view, setView] = useState("services");
   const services = catalog.data?.services;
+  const hasCandidates =
+    Boolean(services?.length) ||
+    providers.some(
+      (provider) =>
+        provider.configured && availableProviderModelIds(provider).length > 0,
+    );
+  const needsProvider = providersLoaded && !!catalog.data && !hasCandidates;
   const selected = services?.find((service) => service.id === selectedId);
   const draftId = selectedId?.startsWith("draft-")
     ? selectedId.slice(6)
@@ -272,145 +336,233 @@ export function ModelServicesPage({
         正在读取模型服务…
       </p>
     ) : catalog.data && (!catalog.error || rows.length > 0) ? (
-      <div className="min-w-0 space-y-3">
-        {rows.length > 0 && (
-          <p className="text-label text-fg-muted">{rows.length} 个模型服务</p>
+      <div
+        className="min-w-0 space-y-3"
+        role="region"
+        aria-label="模型服务列表"
+      >
+        {rows.map(({ service }) => (
+          <ServiceCandidates
+            key={service.id}
+            service={service}
+            health={catalog.error ? undefined : catalog.data?.routingHealth}
+          />
+        ))}
+        {rows.length > 0 ? (
+          <details className="space-y-2">
+            <summary className="cursor-pointer text-label text-fg-muted">
+              服务配置摘要
+            </summary>
+            <DataTable
+              table={table}
+              aria-label="服务配置摘要"
+              role="region"
+              showPagination={false}
+            />
+          </details>
+        ) : (
+          <ConnectionEmpty
+            compact
+            icon="list-checks"
+            title="尚未创建模型服务"
+            description={
+              needsProvider
+                ? "添加一个供应商并启用模型后，即可创建服务。"
+                : undefined
+            }
+          />
         )}
-        <DataTable
-          table={table}
-          aria-label="模型服务列表"
-          role="region"
-          showPagination={false}
-          emptyMessage="尚未创建模型服务。先配置 Provider，再创建服务并选择默认模型。"
-        />
       </div>
     ) : null;
   const openDraft = (from?: string) =>
     workspace.open(
-      `${serviceHref(`draft-${crypto.randomUUID()}`)}${from ? `?from=${encodeURIComponent(from)}` : ""}`,
+      `${modelServiceHref(`draft-${crypto.randomUUID()}`)}${from ? `?from=${encodeURIComponent(from)}` : ""}`,
       { pin: true, title: "新建模型服务" },
     );
 
   return (
-    <div className="min-w-0 space-y-4">
+    <Tabs
+      value={
+        (view === "routing" && !policyStore) || (view === "iam" && !showIamTab)
+          ? "services"
+          : view
+      }
+      onValueChange={setView}
+      variant="segment"
+      color="default"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+    >
       {!selectedId && (
-        <PageHeader className="px-0">
-          <h2 className="text-title font-medium">模型服务与路由</h2>
+        <PageContentHeader className="justify-start gap-x-3 px-3.5 py-1.5">
+          <PageTitle>模型服务与网关</PageTitle>
+          <div className="order-last min-w-0 basis-full lg:order-none lg:basis-auto">
+            <TabsList
+              aria-label="模型服务工作区"
+              className="m-0 max-w-full rounded-lg bg-surface-raised p-0.5"
+            >
+              <TabItem value="services" label="高可用模型服务" />
+              {showIamTab && <TabItem value="iam" label="IAM 跨机网关分发" />}
+              {policyStore && <TabItem value="routing" label="外部路由策略" />}
+            </TabsList>
+          </div>
           <PageActions>
+            {canOpenGateway && (
+              <Button variant="ghost" size="sm" trailingIcon={Arrow} asChild>
+                <a href="#/lan-gateway">常驻网关</a>
+              </Button>
+            )}
             <Button
               variant="tertiary"
+              size="sm"
+              iconOnly
+              aria-label="重新读取"
+              title="重新读取"
               loading={catalog.loading}
               onClick={catalog.reload}
             >
-              重新读取
+              <Refresh aria-hidden="true" />
             </Button>
-            <Button
-              onClick={() => openDraft()}
-              disabled={!!catalog.error || !catalog.data}
-            >
-              + 创建模型服务
-            </Button>
-          </PageActions>
-        </PageHeader>
-      )}
-      <ModelServiceOperationRecovery />
-      {catalog.error && (
-        <Alert status="danger" role="alert">
-          <AlertTitle>模型服务读取失败</AlertTitle>
-          <AlertDescription>
-            {catalog.error}
-            {catalog.data && " 正显示上次读取的服务，刷新后可修改。"}
-          </AlertDescription>
-        </Alert>
-      )}
-      {!selectedId &&
-        (policyStore && catalog.data ? (
-          <Tabs
-            value={view}
-            onValueChange={setView}
-            variant="underline"
-            color="default"
-          >
-            <TabsList aria-label="模型服务工作区">
-              <TabItem value="services" label="服务列表" />
-              <TabItem value="routing" label="外部路由策略" />
-            </TabsList>
-            <TabPanel value="services" className="pt-3">
-              {list}
-            </TabPanel>
-            <TabPanel value="routing" keepMounted className="pt-3">
-              <ExternalRoutingPolicy
-                key={policyStore}
-                storeId={policyStore}
-                services={catalog.data.services}
-              />
-            </TabPanel>
-          </Tabs>
-        ) : (
-          list
-        ))}
-      {selectedId &&
-        (member ? (
-          <IamResourceDetail id={selectedId} onClose={workspace.dismiss} />
-        ) : (selected || initialDraft) && services && catalog.data ? (
-          <>
-            {selected && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Badge>rev#{selected.revision}</Badge>
-                <span className="text-label text-fg-muted">
-                  {routingStatus(selected, catalog.data?.routingHealth).join(
-                    " · ",
-                  )}
-                </span>
-                <div className="flex gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => openDraft(selected.id)}
-                  >
-                    克隆为新服务
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="tertiary"
-                    onClick={() => {
-                      resetDeletion();
-                      removingStore.current = policyStore;
-                      setRemoving(selected);
-                    }}
-                  >
-                    删除服务
-                  </Button>
-                </div>
-              </div>
-            )}
-            <ServiceEditor
-              key={selectedId}
-              tabId={selectedId}
-              draftState={draftState}
-              service={selected ?? null}
-              initialDraft={initialDraft}
-              providers={providers}
-              services={services}
-              originStoreId={policyStore}
-              onClose={workspace.dismiss}
-              onDirtyChange={workspace.setDirty}
-              onSaved={(receipt) => {
-                if (draftId) {
-                  workspace.open(serviceHref(receipt.serviceId), {
-                    pin: true,
-                    title: receipt.service?.name,
-                  });
-                  workspace.close(false);
+            {needsProvider ? (
+              <Button
+                size="sm"
+                leadingIcon={Plus}
+                disabled={!!catalog.error}
+                onClick={() =>
+                  workspace.open(
+                    canConfigureProviders
+                      ? providerSetupHref()
+                      : "#/plugins?scene=connections",
+                    {
+                      pin: true,
+                      title: canConfigureProviders ? "添加供应商" : undefined,
+                    },
+                  )
                 }
-              }}
-            />
+              >
+                {canConfigureProviders
+                  ? "添加供应商"
+                  : "在插件中心启用可用模型"}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                leadingIcon={Plus}
+                onClick={() => openDraft()}
+                disabled={!!catalog.error || !catalog.data || !hasCandidates}
+              >
+                新建模型服务
+              </Button>
+            )}
+          </PageActions>
+        </PageContentHeader>
+      )}
+      <PageBody className="relative max-w-none space-y-3.5 p-3.5">
+        <ModelServiceOperationRecovery />
+        {catalog.error && (
+          <Alert status="danger" role="alert">
+            <AlertTitle>模型服务读取失败</AlertTitle>
+            <AlertDescription>
+              {catalog.error}
+              {catalog.data && " 正显示上次读取的服务，刷新后可修改。"}
+            </AlertDescription>
+          </Alert>
+        )}
+        {!selectedId && (
+          <>
+            <TabPanel value="services" className="space-y-3">
+              {list}
+              <p className="text-label text-fg-muted">
+                最低延迟 (TTFT 优先) 待接入
+              </p>
+            </TabPanel>
+            {showIamTab && (
+              <TabPanel value="iam">
+                <GatewayMembers />
+              </TabPanel>
+            )}
+            <TabPanel value="routing" keepMounted>
+              {policyStore && catalog.data && (
+                <ExternalRoutingPolicy
+                  key={policyStore}
+                  storeId={policyStore}
+                  services={catalog.data.services}
+                />
+              )}
+            </TabPanel>
           </>
-        ) : (
-          <p role="status">
-            {catalog.loading ? "正在读取模型服务…" : "找不到此模型服务"}
-          </p>
-        ))}
+        )}
+        {selectedId &&
+          (member ? (
+            <IamResourceDetail id={selectedId} onClose={workspace.dismiss} />
+          ) : (selected || initialDraft) && services && catalog.data ? (
+            <>
+              {selected && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Badge>rev#{selected.revision}</Badge>
+                  <span className="text-label text-fg-muted">
+                    {routingStatus(selected, catalog.data?.routingHealth).join(
+                      " · ",
+                    )}
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => openDraft(selected.id)}
+                    >
+                      克隆为新服务
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="tertiary"
+                      onClick={() => {
+                        resetDeletion();
+                        removingStore.current = policyStore;
+                        setRemoving(selected);
+                      }}
+                    >
+                      删除服务
+                    </Button>
+                  </div>
+                </div>
+              )}
+              <ServiceEditor
+                key={selectedId}
+                tabId={selectedId}
+                draftState={draftState}
+                service={selected ?? null}
+                initialDraft={initialDraft}
+                providers={providers}
+                services={services}
+                onConfigureProvider={
+                  canConfigureProviders
+                    ? () =>
+                        workspace.open(providerSetupHref(selectedId), {
+                          pin: true,
+                          title: "添加供应商",
+                        })
+                    : undefined
+                }
+                originStoreId={policyStore}
+                onClose={() => workspace.dismiss(!!draftId && !cloneFrom)}
+                onDirtyChange={workspace.setDirty}
+                onSaved={(receipt) => {
+                  if (draftId) {
+                    workspace.open(modelServiceHref(receipt.serviceId), {
+                      pin: true,
+                      title: receipt.service?.name,
+                    });
+                    workspace.close(false);
+                  }
+                }}
+              />
+            </>
+          ) : (
+            <p role="status">
+              {catalog.loading ? "正在读取模型服务…" : "找不到此模型服务"}
+            </p>
+          ))}
+      </PageBody>
       <Dialog
         open={!!removing}
         onOpenChange={(open) => {
@@ -443,7 +595,10 @@ export function ModelServicesPage({
                   ))}
                   {parents.map((parent) => (
                     <li key={parent.id}>
-                      <a className="underline" href={serviceHref(parent.id)}>
+                      <a
+                        className="underline"
+                        href={modelServiceHref(parent.id)}
+                      >
                         {parent.name} · 父服务
                       </a>
                     </li>
@@ -471,6 +626,6 @@ export function ModelServicesPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </Tabs>
   );
 }

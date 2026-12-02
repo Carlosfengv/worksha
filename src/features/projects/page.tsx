@@ -1,8 +1,7 @@
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { CostDetails } from "@/features/costs/details";
-import { costText } from "@/shared/lib/money";
-import { compactNumber } from "@/shared/lib/format";
+import { ProjectRecords } from "./components/project-records";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,6 +12,8 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Input } from "@/components/ui/input";
+import { PageActions, PageHeader } from "@/components/ui/page-layout";
+import { useIcon } from "@/lib/icon-context";
 import {
   Combobox,
   ComboboxInput,
@@ -40,7 +41,7 @@ import { CurrentActivity } from "./components/current-activity";
 import { ProjectDirectoryAccess } from "./components/directory-access";
 import { DiskGit } from "./components/disk-git";
 import { Ports } from "./components/ports";
-import { AgentTotalsView, Fact, Totals } from "./components/project-facts";
+import { AgentTotalsView, Totals } from "./components/project-facts";
 import { ProjectSessions } from "./components/project-sessions";
 import { projectLink } from "./links";
 import { HideProject, HiddenProjects } from "./components/project-visibility";
@@ -69,7 +70,8 @@ export function ProjectsPage({
   initialScope,
   refresh,
 }: ProjectsPageProps) {
-  const { agentNames, agentProducts } = useAgentDirectory();
+  const Arrow = useIcon("arrow-right");
+  const { agentProducts } = useAgentDirectory();
   const agent = initialAgent ?? "all";
   const scope = initialScope ?? "workspace";
   const [days, setDays] = useState("all");
@@ -177,7 +179,17 @@ export function ProjectsPage({
   )
     options.set(current.project.id, current.project);
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
+      {!selectedId && (
+        <PageHeader className="items-center px-0">
+          <h2 className="text-title font-medium">项目监控</h2>
+          <PageActions>
+            <Button variant="tertiary" size="sm" trailingIcon={Arrow} asChild>
+              <a href="#/plugins?scene=projects">插件中心</a>
+            </Button>
+          </PageActions>
+        </PageHeader>
+      )}
       {!selectedId && <PublishedSources mode="projects" />}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
@@ -539,82 +551,11 @@ export function ProjectsPage({
             </>
           )}
           {list.data?.items.length ? (
-            <div className="grid gap-4 lg:grid-cols-2">
-              {list.data.items.map((project) => (
-                <article
-                  key={project.id}
-                  className="space-y-4 rounded-xl border border-border p-5"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h2 className="text-title font-medium">{project.name}</h2>
-                      <p className="mt-1 break-all text-label text-fg-muted">
-                        {project.path}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap gap-2">
-                      <HideProject
-                        project={project}
-                        onChanged={visibilityChanged}
-                      />
-                      <Button
-                        variant="tertiary"
-                        size="sm"
-                        onClick={() => open(project.id, "overview")}
-                      >
-                        查看项目
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {project.agents.map((agent) => (
-                      <Badge key={agent.agentId} status="neutral">
-                        {agentNames[agent.agentId] ?? agent.agentId}
-                      </Badge>
-                    ))}
-                    <Badge status="neutral">
-                      {project.locationState !== "available"
-                        ? "目录不可用 · Git 未知"
-                        : project.gitRoot
-                          ? "Git / worktree"
-                          : "非 Git 目录"}
-                    </Badge>
-                  </div>
-                  <dl className="grid grid-cols-3 gap-4">
-                    <Fact
-                      label="会话"
-                      value={String(project.totals.sessionCount)}
-                    />
-                    <Fact
-                      label="Token · 已知"
-                      value={compactNumber(project.totals.usage.totalTokens)}
-                      exact={number(project.totals.usage.totalTokens)}
-                    />
-                    <Fact
-                      label="监听端口"
-                      value={
-                        project.listenerCount === null
-                          ? `未知 · 已知 ${project.knownListenerCount}`
-                          : String(project.listenerCount)
-                      }
-                    />
-                  </dl>
-                  <Fact
-                    label="关联费用"
-                    value={costText(project.totals.associatedCosts?.cost)}
-                  />
-                  <p className="text-label text-fg-subtle">
-                    {project.totals.associatedCosts?.unlinkedNativeResponses
-                      ? "费用原生覆盖未确认 · "
-                      : ""}
-                    {project.totals.usageMissingCalls > 0
-                      ? `${project.totals.usageMissingCalls} 个响应用量不完整 · `
-                      : ""}
-                    最近活动 {date(project.lastActivity)}
-                  </p>
-                </article>
-              ))}
-            </div>
+            <ProjectRecords
+              items={list.data.items}
+              open={(id) => open(id, "overview")}
+              onChanged={visibilityChanged}
+            />
           ) : (
             <ConnectionEmpty
               compact

@@ -39,7 +39,7 @@ test("系统 IAM 按需开启，Owner 分配模型服务后成员可查看创建
   await page
     .getByRole("menuitem", { name: "系统与账号设置", exact: true })
     .click();
-  await page.getByRole("link", { name: "账号管理", exact: true }).click();
+  await page.getByRole("link", { name: "账号管理与 IAM", exact: true }).click();
   await page.getByRole("button", { name: "新建账号" }).click();
   const create = page.getByRole("dialog");
   await create.getByLabel("登录名", { exact: true }).fill("member");

@@ -3,7 +3,7 @@ import { createContext, useContext } from "react";
 export type WorkspaceNavigation = {
   open: (href: string, options?: { pin?: boolean; title?: string }) => void;
   close: (goHome?: boolean) => void;
-  dismiss: () => void;
+  dismiss: (returnToCollection?: boolean) => void;
   setDirty: (dirty: boolean) => void;
   setTitle: (title: string) => void;
 };

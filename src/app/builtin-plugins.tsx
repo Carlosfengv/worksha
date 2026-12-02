@@ -93,7 +93,7 @@ export const builtinPlugins: readonly UiPlugin[] = [
         label: "插件中心",
         icon: "square-library",
         footer: false,
-        ownsBody: false,
+        ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
         render: ({ data, route, routeSearch, refresh }) => (

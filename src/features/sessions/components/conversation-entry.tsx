@@ -7,6 +7,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { ChatMessage } from "@/components/ui/chat-message";
 import {
+  DetailList,
+  DetailListItem,
+  DetailListLabel,
+  DetailListValue,
+} from "@/components/ui/detail-list";
+import {
   ThinkingSteps,
   ThinkingStepsContent,
   ThinkingStepsHeader,
@@ -28,6 +34,7 @@ import type {
 } from "@/features/sessions/types";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import type { Usage } from "@/shared/types/usage";
+import { EntityMark } from "@/shared/ui/entity-mark";
 import { ModelFailureDetail, failureLabels } from "./model-failure-detail";
 
 export function TextBlock({ text, label }: { text: string; label?: string }) {
@@ -36,7 +43,7 @@ export function TextBlock({ text, label }: { text: string; label?: string }) {
       {label && (
         <h4 className="text-label font-medium text-fg-muted">{label}</h4>
       )}
-      <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-border p-3 font-mono text-label">
+      <pre className="max-w-full overflow-x-auto rounded-lg border border-border bg-surface-base p-2.5 font-mono text-label wrap-anywhere whitespace-pre-wrap text-fg-muted">
         {text}
       </pre>
     </div>
@@ -45,7 +52,7 @@ export function TextBlock({ text, label }: { text: string; label?: string }) {
 
 export function UsageDetail({ usage }: { usage: Usage }) {
   return (
-    <dl className="grid grid-cols-2 gap-2 text-label sm:grid-cols-3">
+    <DetailList>
       {[
         ["输入总量", usage.inputTokens],
         ["输出总量", usage.outputTokens],
@@ -54,12 +61,14 @@ export function UsageDetail({ usage }: { usage: Usage }) {
         ["推理（输出子集）", usage.reasoningOutputTokens],
         ["总 Token", usage.totalTokens],
       ].map(([label, value]) => (
-        <div key={String(label)}>
-          <dt className="text-fg-muted">{label}</dt>
-          <dd className="mt-1 font-medium">{number(value as number | null)}</dd>
-        </div>
+        <DetailListItem key={String(label)}>
+          <DetailListLabel>{label}</DetailListLabel>
+          <DetailListValue className="font-mono tabular-nums">
+            {number(value as number | null)}
+          </DetailListValue>
+        </DetailListItem>
       ))}
-    </dl>
+    </DetailList>
   );
 }
 
@@ -83,6 +92,15 @@ export function ConversationEntry({
   const { agentNames } = useAgentDirectory();
   const isCall = isConversationCall(event);
   const isContext = event.kind === "event" && Boolean(event.text);
+  const agentLabel = event.agentProductId
+    ? agentNames[event.agentProductId]
+    : undefined;
+  const hasWarn = Boolean(event.failure || event.status === "error");
+  const callModel =
+    event.failure || event.kind === "model"
+      ? (event.model ?? "模型未知")
+      : null;
+
   if (isContext && event.name === "公开推理记录" && event.text) {
     return (
       <ThinkingSteps
@@ -98,29 +116,65 @@ export function ConversationEntry({
       </ThinkingSteps>
     );
   }
+
   const summary = (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label">
-      <span className="font-medium">{event.name}</span>
-      <span className="text-fg-subtle">
-        {event.agentProductId
-          ? agentNames[event.agentProductId]
-          : "客户端来源未知"}
-      </span>
-      <span className="text-fg-subtle">{date(event.timestamp)}</span>
       {isCall && (
-        <Badge size="sm">
+        <Badge
+          size="sm"
+          status={
+            hasWarn ? "warning" : event.kind === "model" ? "info" : "neutral"
+          }
+        >
           {event.kind in kindNames
             ? kindNames[event.kind as keyof typeof kindNames]
             : "记录"}
         </Badge>
       )}
+      {event.kind === "message" && event.role === "assistant" && (
+        <EntityMark kind="agent" name={agentLabel ?? agentId} size={14} />
+      )}
+      {isCall && (
+        <EntityMark
+          kind={
+            event.kind === "mcp"
+              ? "mcp"
+              : event.kind === "model"
+                ? "model"
+                : event.kind === "skill"
+                  ? "skill"
+                  : "tool"
+          }
+          name={event.model ?? event.server ?? event.name}
+          size={14}
+        />
+      )}
+      <span
+        className="max-w-full truncate font-medium text-fg-default"
+        title={event.name}
+      >
+        {event.name}
+      </span>
+      {event.kind === "message" &&
+        event.role === "assistant" &&
+        event.model && (
+          <span
+            className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-fg-muted"
+            title={event.model}
+          >
+            <EntityMark kind="model" name={event.model} size={12} />
+            <span className="truncate">{event.model}</span>
+          </span>
+        )}
+      <span className="text-fg-subtle">{agentLabel ?? "客户端来源未知"}</span>
+      <span className="font-mono text-fg-subtle">{date(event.timestamp)}</span>
       {timeline && event.kind !== "diagnostic" && (
-        <span className="text-fg-muted">
+        <span className="font-mono text-fg-muted tabular-nums">
           {event.durationMs == null ? "耗时未知" : mcpElapsed(event.durationMs)}
         </span>
       )}
       {isCall && (
-        <span className="text-fg-muted">
+        <span className={hasWarn ? "text-fg-warning" : "text-fg-muted"}>
           {event.status === "error" &&
           (event.kind === "mcp" || event.toolSource?.status === "unknown")
             ? "原生错误（细分未知）"
@@ -134,12 +188,13 @@ export function ConversationEntry({
         <span className="text-fg-muted">来源未知</span>
       )}
       {event.failure && (
-        <span className="text-fg-muted">
+        <span className="text-fg-warning">
           {failureLabels[event.failure.category] ?? failureLabels.unknown}
         </span>
       )}
     </div>
   );
+
   if (event.kind === "message" && event.role && event.text) {
     return (
       <ChatMessage
@@ -155,15 +210,18 @@ export function ConversationEntry({
       </ChatMessage>
     );
   }
+
   return (
     <article
       id={event.id}
       aria-label={event.name}
-      className="min-w-0 space-y-2 rounded-xl border border-border p-3"
+      className={`@container min-w-0 space-y-2 rounded-xl border bg-card p-3 shadow-xs ${
+        hasWarn ? "border-warning-border" : "border-border"
+      }`}
     >
       {summary}
       {event.text && !isContext && (
-        <p className="max-w-prose whitespace-pre-wrap break-words text-body leading-relaxed">
+        <p className="max-w-prose text-body leading-relaxed break-words whitespace-pre-wrap">
           {event.text}
         </p>
       )}
@@ -175,16 +233,26 @@ export function ConversationEntry({
         >
           <AccordionItem value={event.id}>
             <AccordionTrigger>
-              {event.failure
-                ? `${event.model ?? "模型未知"} · 异常原因与详情`
-                : isContext
-                  ? "查看会话上下文"
-                  : event.kind === "model"
-                    ? `${event.model ?? "模型未知"} · ${number(event.usage?.totalTokens)} Token · 调用详情`
-                    : "参数与结果详情"}
+              {callModel ? (
+                <span
+                  className="flex w-[calc(100cqw-3.5rem)] min-w-0 items-center gap-1.5 whitespace-nowrap"
+                  title={callModel}
+                >
+                  <span className="min-w-0 truncate">{callModel}</span>
+                  <span className="shrink-0">
+                    {event.failure
+                      ? "· 异常原因与详情"
+                      : `· ${number(event.usage?.totalTokens)} Token · 调用详情`}
+                  </span>
+                </span>
+              ) : isContext ? (
+                "查看会话上下文"
+              ) : (
+                "参数与结果详情"
+              )}
             </AccordionTrigger>
             <AccordionContent>
-              <div className="min-w-0 space-y-3 p-3">
+              <div className="min-w-0 space-y-3 p-2.5">
                 <p className="break-all text-label text-fg-muted">
                   {event.failure?.source === "opencode_log"
                     ? `日志聚合 ID：${event.nativeId} · 原生消息 ID 未关联`

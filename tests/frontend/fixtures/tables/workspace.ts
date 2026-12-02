@@ -136,6 +136,7 @@ export function installWorkspaceFixture() {
     settingsWriteProtocol: { version: 1, storeId, receiptLimit: 128 },
   });
   const row = requestRecord(requests[0]);
+  const longLog = new URLSearchParams(location.search).has("longLog");
   const requestRows = Array.from({ length: 30 }, (_, index) => ({
     ...row,
     id: `req-${index + 1}`,
@@ -147,6 +148,16 @@ export function installWorkspaceFixture() {
       index === 1
         ? { id: fixtureClient, name: "已撤销 Mac", peer: "10.0.0.2" }
         : null,
+    ...(index === 0 && longLog
+      ? {
+          model: "claude-sonnet-4-6-fixture-long-model",
+          provider: "较长的验收供应商名称 用于验证标题溢出和行间边界",
+          projectName:
+            "较长的验收项目名称 project-with-very-long-workspace-name",
+          durationMs: 2340,
+          ttftMs: 185,
+        }
+      : {}),
   }));
   window.workspaceReads = {};
   observationApi.requestDetail = async (id) => {

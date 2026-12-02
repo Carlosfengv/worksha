@@ -11,6 +11,7 @@ export interface SessionsPageProps {
   navigate: (page: Page) => void;
   selectedId?: string;
   initialAgent?: string;
+  initialProject?: string;
   anchor?: string;
   returnAgent?: string;
   returnTab?: string;
@@ -27,7 +28,7 @@ export function createSessionsPlugin(
     pages: [
       {
         id: "sessions",
-        label: "会话列表",
+        label: "会话与任务流",
         icon: "message-circle",
         footer: false,
         ownsBody: true,
@@ -43,6 +44,7 @@ export function createSessionsPlugin(
             navigate={navigate}
             selectedId={route.objectId}
             initialAgent={route.agent}
+            initialProject={route.project}
             anchor={route.anchor}
             returnAgent={route.from}
             returnTab={route.tab}

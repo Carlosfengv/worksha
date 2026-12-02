@@ -629,7 +629,10 @@ if (params.has("agent")) {
   );
 } else {
   const snapshot = appApi.snapshot;
-  appApi.snapshot = async () => ({ ...(await snapshot()), providers: sources });
+  appApi.snapshot = async () => ({
+    ...(await snapshot()),
+    providers: params.has("no-sources") ? [] : sources,
+  });
   if (!window.location.hash)
     window.history.replaceState(null, "", "#/model-services");
   root.render(

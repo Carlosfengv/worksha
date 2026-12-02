@@ -11,7 +11,7 @@ export function createProjectsPlugin(
     pages: [
       {
         id: "projects",
-        label: "项目",
+        label: "项目监控",
         icon: "folder",
         systemFeature: {
           purpose: "按工作目录查看已授权 Agent 的会话、活动和用量",

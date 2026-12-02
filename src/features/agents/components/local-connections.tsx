@@ -1,5 +1,13 @@
 import { useState } from "react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DetailList,
+  DetailListItem,
+  DetailListLabel,
+  DetailListValue,
+} from "@/components/ui/detail-list";
 import {
   Dialog,
   DialogContent,
@@ -8,13 +16,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputCopy } from "@/components/ui/input-copy";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select";
+import { useIcon } from "@/lib/icon-context";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { createReadResource } from "@/shared/lib/read-resource";
 import { modelServicesResource } from "@/features/model-services/queries";
@@ -28,7 +39,8 @@ const bindingsResource = createReadResource(localConnectionsApi.budgets, {
   interval: false,
 });
 
-function Connections() {
+function Connections({ onClose }: { onClose?: () => void }) {
+  const Close = useIcon("x");
   const connections = useSharedRead(connectionsResource);
   const bindings = useSharedRead(bindingsResource);
   const services = useSharedRead(modelServicesResource).data?.services ?? [];
@@ -80,35 +92,81 @@ function Connections() {
   };
   const choose = (kind: "rotate" | "revoke", entry: LocalBinding) =>
     setConfirm({ kind, entry });
+
   return (
-    <div className="space-y-4">
+    <section
+      aria-label="本机连接与绑定预算管理"
+      className="space-y-4 rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
+    >
+      <div className="flex items-start justify-between gap-3 border-b border-border-subtle pb-3">
+        <div>
+          <h3 className="text-body font-semibold text-fg-default">
+            本机通用连接与绑定预算
+          </h3>
+          <p className="mt-0.5 text-label text-fg-muted">
+            为任意支持 OpenAI Chat Completions
+            的本机脚本或工具签发独立连接文件（Base URL +
+            Key），并配置会话/日/月预算上限。
+          </p>
+        </div>
+        {onClose && (
+          <Button
+            variant="ghost"
+            size="xs"
+            iconOnly
+            aria-label="关闭本机连接面板"
+            onClick={onClose}
+          >
+            <Close aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+
       {(connections.error || bindings.error || error) && (
-        <p role="alert">{error || connections.error || bindings.error}</p>
+        <Alert status="danger" role="alert">
+          <AlertTitle>本机连接操作提示</AlertTitle>
+          <AlertDescription>
+            {error || connections.error || bindings.error}
+          </AlertDescription>
+        </Alert>
       )}
-      {status && <p role="status">{status}</p>}
-      <section aria-label="添加本机连接" className="space-y-3">
-        <h3 className="text-heading-sm font-medium">添加本机连接</h3>
-        <p className="text-label text-fg-muted">
-          Chat Completions · 连接文件包含 Base URL 和 Key。
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            aria-label="本机连接名称"
-            placeholder="连接名称"
-            value={name}
-            maxLength={80}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <Select value={serviceId ?? ""} onValueChange={setService}>
-            <SelectTrigger aria-label="本机连接模型服务" />
-            <SelectContent>
-              {services.map((service) => (
-                <SelectItem key={service.id} value={service.id}>
-                  {service.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      {status && (
+        <Alert role="status">
+          <AlertDescription>{status}</AlertDescription>
+        </Alert>
+      )}
+
+      <section
+        aria-label="添加本机连接"
+        className="rounded-lg border border-border-subtle bg-surface-base p-3.5"
+      >
+        <FieldGroup className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <Field>
+            <FieldLabel>本机连接名称</FieldLabel>
+            <Input
+              aria-label="本机连接名称"
+              placeholder="例如：本地评估脚本"
+              value={name}
+              maxLength={80}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel>本机连接模型服务</FieldLabel>
+            <Select value={serviceId ?? ""} onValueChange={setService}>
+              <SelectTrigger
+                aria-label="本机连接模型服务"
+                placeholder="选择已发布模型服务"
+              />
+              <SelectContent>
+                {services.map((service) => (
+                  <SelectItem key={service.id} value={service.id}>
+                    {service.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
           <Button
             disabled={busy || !storeId || !service || !name.trim()}
             onClick={() => {
@@ -124,97 +182,133 @@ function Connections() {
           >
             保存连接文件并激活
           </Button>
-        </div>
+        </FieldGroup>
+        <p className="mt-2 text-label text-fg-muted">
+          Chat Completions 协议 ·
+          连接文件仅写入你选择的本机路径，后台只保存密钥摘要。
+        </p>
       </section>
+
       {!!connections.data?.pending.length && (
-        <section aria-label="待激活连接" className="space-y-2">
-          <h3 className="text-heading-sm">待激活连接</h3>
-          {connections.data.pending.map((receipt) => (
-            <div
-              key={receipt.operationId}
-              className="flex flex-wrap items-center gap-2"
-            >
-              <span>
-                {receipt.bindingId} · Key v{receipt.keyVersion}
-              </span>
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  void write({
-                    kind: "resume",
-                    query: {
-                      storeId: storeId!,
-                      operationId: receipt.operationId,
-                    },
-                  })
-                }
+        <Alert status="warning" aria-label="待激活连接">
+          <AlertTitle>待激活连接</AlertTitle>
+          <AlertDescription className="space-y-2">
+            {connections.data.pending.map((receipt) => (
+              <div
+                key={receipt.operationId}
+                className="flex flex-wrap items-center gap-2"
               >
-                核对原文件并激活
-              </Button>
-              <Button
-                disabled={busy}
-                variant="tertiary"
-                onClick={() =>
-                  void write({
-                    kind: "cancel",
-                    query: {
-                      storeId: storeId!,
-                      operationId: receipt.operationId,
-                    },
-                  })
-                }
-              >
-                取消待激活操作
-              </Button>
-            </div>
-          ))}
-        </section>
+                <span className="font-mono text-label">
+                  {receipt.bindingId} · Key v{receipt.keyVersion}
+                </span>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void write({
+                      kind: "resume",
+                      query: {
+                        storeId: storeId!,
+                        operationId: receipt.operationId,
+                      },
+                    })
+                  }
+                >
+                  核对原文件并激活
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  variant="tertiary"
+                  onClick={() =>
+                    void write({
+                      kind: "cancel",
+                      query: {
+                        storeId: storeId!,
+                        operationId: receipt.operationId,
+                      },
+                    })
+                  }
+                >
+                  取消待激活操作
+                </Button>
+              </div>
+            ))}
+          </AlertDescription>
+        </Alert>
       )}
+
       {!!bindings.data?.items.length && (
-        <Select value={bindingId ?? ""} onValueChange={setBinding}>
-          <SelectTrigger aria-label="选择本机绑定详情" />
-          <SelectContent>
-            {bindings.data.items.map((item) => {
-              const name = connections.data?.items.find(
-                (entry) => entry.bindingId === item.bindingId,
-              )?.name;
-              return (
-                <SelectItem key={item.bindingId} value={item.bindingId}>
-                  {name ??
-                    `${item.agentId} · ${item.model} · ${item.bindingId.slice(0, 8)}`}
-                </SelectItem>
-              );
-            })}
-          </SelectContent>
-        </Select>
+        <Field className="max-w-md">
+          <FieldLabel>选择本机绑定详情</FieldLabel>
+          <Select value={bindingId ?? ""} onValueChange={setBinding}>
+            <SelectTrigger
+              aria-label="选择本机绑定详情"
+              placeholder="选择已创建的连接绑定"
+            />
+            <SelectContent>
+              {bindings.data.items.map((item) => {
+                const entryName = connections.data?.items.find(
+                  (entry) => entry.bindingId === item.bindingId,
+                )?.name;
+                return (
+                  <SelectItem key={item.bindingId} value={item.bindingId}>
+                    {entryName ??
+                      `${item.agentId} · ${item.model} · ${item.bindingId.slice(0, 8)}`}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+        </Field>
       )}
+
       {entry && (
-        <section aria-label="本机连接详情" className="space-y-2">
-          <h3 className="text-heading-sm">{entry.name}</h3>
-          <p className="break-all text-label">
-            {entry.baseUrl} · Key v{entry.keyVersion} ·{" "}
-            {entry.revoked ? "已撤销" : "已激活"}
-          </p>
-          {!entry.revoked && (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                disabled={busy}
-                variant="tertiary"
-                onClick={() => choose("rotate", entry)}
-              >
-                轮换 Key
-              </Button>
-              <Button
-                disabled={busy}
-                variant="destructive"
-                onClick={() => choose("revoke", entry)}
-              >
-                撤销绑定
-              </Button>
+        <section
+          aria-label="本机连接详情"
+          className="space-y-3 rounded-lg border border-border-subtle bg-surface-base p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h4 className="text-body font-semibold text-fg-default">
+                {entry.name}
+              </h4>
+              <Badge size="sm" status={entry.revoked ? "neutral" : "success"}>
+                Key v{entry.keyVersion} · {entry.revoked ? "已撤销" : "已激活"}
+              </Badge>
             </div>
-          )}
+            {!entry.revoked && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  variant="tertiary"
+                  onClick={() => choose("rotate", entry)}
+                >
+                  轮换 Key
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  variant="destructive"
+                  onClick={() => choose("revoke", entry)}
+                >
+                  撤销绑定
+                </Button>
+              </div>
+            )}
+          </div>
+          <DetailList>
+            <DetailListItem>
+              <DetailListLabel>本机入口地址</DetailListLabel>
+              <DetailListValue className="min-w-0">
+                <InputCopy value={entry.baseUrl} label="本机连接 Base URL" />
+              </DetailListValue>
+            </DetailListItem>
+          </DetailList>
         </section>
       )}
+
       {bindingId && (
         <BindingBudget
           key={bindingId}
@@ -230,6 +324,7 @@ function Connections() {
           }
         />
       )}
+
       <Dialog
         open={confirm !== null}
         onOpenChange={(open) => {
@@ -256,6 +351,7 @@ function Connections() {
               取消
             </Button>
             <Button
+              variant={confirm?.kind === "revoke" ? "destructive" : "primary"}
               disabled={busy}
               onClick={() => {
                 if (confirm)
@@ -272,22 +368,29 @@ function Connections() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </section>
   );
+}
+
+export function LocalConnectionsPanel({ onClose }: { onClose?: () => void }) {
+  return <Connections onClose={onClose} />;
 }
 
 export function LocalConnections() {
   const [open, setOpen] = useState(false);
+  const Plus = useIcon("plus");
   return (
     <section aria-label="本机连接" className="space-y-3">
       <Button
         variant="tertiary"
+        size="sm"
+        leadingIcon={open ? undefined : Plus}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        {open ? "收起本机连接与预算" : "添加本机连接 / 管理预算"}
+        {open ? "收起本机连接与预算" : "添加本机通用连接"}
       </Button>
-      {open && <Connections />}
+      {open && <Connections onClose={() => setOpen(false)} />}
     </section>
   );
 }

@@ -322,7 +322,7 @@ export function McpPage({
         className="min-w-0 space-y-4"
         aria-label={selectedId ? "MCP 聚合详情" : "MCP 工作区"}
       >
-        <PageHeader className="px-0">
+        <PageHeader className="items-center px-0">
           <h2
             ref={title}
             tabIndex={-1}
@@ -336,13 +336,14 @@ export function McpPage({
           </h2>
           <PageActions>
             {!externalAgent && selectedId && (
-              <Button variant="tertiary" onClick={backToList}>
+              <Button variant="tertiary" size="sm" onClick={backToList}>
                 返回 MCP 列表
               </Button>
             )}
             {!externalAgent && (
               <Button
                 variant="tertiary"
+                size="sm"
                 loading={loading}
                 disabled={loading}
                 onClick={refreshData}

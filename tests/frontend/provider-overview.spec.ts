@@ -291,7 +291,20 @@ test("directory and usage errors preserve prior values and unknown forecasts; ov
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
-  await page.getByRole("tab", { name: "供应商连接", exact: true }).click();
+  await page.getByRole("tab", { name: "按供应商与订阅", exact: true }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "按供应商与订阅" })
+      .getByRole("columnheader"),
+  ).toHaveText([
+    "供应商 / 订阅账户",
+    "可用模型",
+    "配额 / 余额状态",
+    "首字延迟",
+  ]);
+  await page
+    .getByRole("button", { name: "管理供应商连接", exact: true })
+    .click();
   await expect(page.getByText("已添加 · 2", { exact: true })).toBeVisible();
 });
 
@@ -369,18 +382,18 @@ test("add provider stays in the page header across views in a small window", asy
   await page.goto("/tests/frontend/provider-overview.html");
   const add = page.getByRole("button", { name: "添加供应商", exact: true });
   await expect(add).toBeInViewport();
-  await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
   await expect(add).toBeInViewport();
   await add.focus();
   await page.keyboard.press("Enter");
   const wizard = page.getByRole("region", { name: "添加模型供应商" });
   await expect(wizard).toBeVisible();
   await expect(
-    page.getByRole("tab", { name: "全部模型", exact: true }),
+    page.getByRole("tab", { name: "按模型聚合", exact: true }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "返回列表", exact: true }).click();
   await expect(wizard).toHaveCount(0);
   await expect(
-    page.getByRole("tab", { name: "全部模型", exact: true }),
+    page.getByRole("tab", { name: "按模型聚合", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
 });

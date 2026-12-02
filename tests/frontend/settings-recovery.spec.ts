@@ -12,7 +12,9 @@ const original: SettingsUpdate = {
   value: { captureContent: true, retentionDays: 7 },
 };
 const toggle = (page: Page) =>
-  page.getByRole("switch", { name: "额外保存消息与工具内容" });
+  page.getByRole("switch", {
+    name: "记录网关请求与响应内容摘要 (captureContent)",
+  });
 const records = (page: Page) =>
   page.evaluate(() => window.settingsRecovery.read());
 async function seed(page: Page, request = original) {
@@ -180,7 +182,7 @@ test("an old recovered receipt never masks newer settings or another database", 
   await expect(page.getByText("偏好已保存", { exact: true })).toBeVisible();
   await expect(toggle(page)).not.toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("90 天");
   expect((await records(page)).requests).toEqual([]);
 });
@@ -500,7 +502,7 @@ test("a foreign recovered receipt preserves a current-store confirmation and exp
   await expect(page.getByText("偏好已保存", { exact: true })).toBeVisible();
   await expect(toggle(page)).toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("90 天");
   await expect(page.locator("body")).toContainText("恢复记录未能移除");
   expect((await records(page)).requests).toEqual([original]);
@@ -516,7 +518,7 @@ test("an older recovered receipt cannot replace a higher confirmed revision when
   await finish(page);
   await expect(toggle(page)).toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("7 天");
   const older: SettingsUpdate = {
     ...original,
@@ -532,7 +534,7 @@ test("an older recovered receipt cannot replace a higher confirmed revision when
   await expect(page.getByText("偏好已保存", { exact: true })).toBeVisible();
   await expect(toggle(page)).toBeChecked();
   await expect(
-    page.getByRole("combobox", { name: "记录保留期" }),
+    page.getByRole("combobox", { name: "观测历史留存周期 (retentionDays)" }),
   ).toContainText("7 天");
   expect((await records(page)).requests).toEqual([]);
 });

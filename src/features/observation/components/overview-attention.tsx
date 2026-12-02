@@ -1,15 +1,10 @@
 import { Badge } from "@/components/ui/badge";
-import {
-  InlineNotice,
-  InlineNoticeContent,
-} from "@/components/ui/inline-notice";
 import { date } from "@/features/sessions/display";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { recordAgentKey, type AgentDiscovery } from "@/shared/types/agent";
 import type { UnifiedActivityPage } from "../../../../contracts/domain/facts/types";
 import { activityWindowSeconds } from "../session-activities";
 import type { ModelObservation, Overview } from "../types";
-import { LoopGuardAttention } from "./loop-guard-attention";
 
 interface AttentionItem {
   id: string;
@@ -178,47 +173,58 @@ export function OverviewAttention({
 
   return (
     <>
-      <LoopGuardAttention />
       {items.length > 0 && (
         <aside
           aria-labelledby="overview-attention-title"
-          className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2"
+          className="min-w-0 rounded-lg border border-border-subtle px-3 py-2"
         >
-          <h3
+          <h2
             id="overview-attention-title"
-            className="shrink-0 py-1 text-body font-medium"
+            className="mb-1 text-body font-medium"
           >
             需要关注
-          </h3>
-          <ul className="min-w-0 flex-1 basis-60 space-y-2">
+          </h2>
+          <ul className="divide-y divide-border-subtle">
             {items.map(({ id, title, detail, status, href }) => (
-              <li key={id} className="min-w-0">
-                <InlineNotice className="w-full gap-x-2 px-2 text-label">
-                  <Badge variant="plain" size="sm" status={status}>
-                    {status === "danger" ? "失败" : "注意"}
-                  </Badge>
-                  <InlineNoticeContent className="flex flex-wrap items-baseline gap-x-2 gap-y-1 wrap-anywhere">
-                    <span className="line-clamp-1 min-w-0 font-medium">
-                      {href ? (
-                        <a
-                          href={`#${href}`}
-                          className="rounded-sm underline decoration-border underline-offset-2 hover:decoration-current focus-visible:ring-1 focus-visible:ring-focus-ring"
-                          title={title}
-                        >
-                          {title}
-                        </a>
-                      ) : (
-                        title
-                      )}
-                    </span>
-                    <span className="min-w-0 text-fg-muted">{detail}</span>
-                  </InlineNoticeContent>
-                </InlineNotice>
+              <li
+                key={id}
+                className="flex min-w-0 items-start gap-2 py-1.5 text-label"
+              >
+                <Badge
+                  className="shrink-0"
+                  variant="plain"
+                  size="sm"
+                  status={status}
+                >
+                  {status === "danger" ? "失败" : "注意"}
+                </Badge>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 wrap-anywhere">
+                  <span className="line-clamp-1 min-w-0 font-medium">
+                    {href ? (
+                      <a
+                        href={`#${href}`}
+                        className="rounded-sm underline decoration-border underline-offset-2 hover:decoration-current focus-visible:ring-1 focus-visible:ring-focus-ring"
+                        title={title}
+                      >
+                        {title}
+                      </a>
+                    ) : (
+                      title
+                    )}
+                  </span>
+                  <span className="min-w-0 text-fg-muted">{detail}</span>
+                </div>
               </li>
             ))}
             {failures.length > 3 && (
-              <li className="text-label text-fg-muted">
-                另有 {failures.length - 3} 条失败请求，可在请求页查看。
+              <li className="pt-1.5 text-label text-fg-muted">
+                另有 {failures.length - 3} 条失败请求 ·{" "}
+                <a
+                  href="#/requests?source=gateway&result=failed&range=all"
+                  className="underline underline-offset-2"
+                >
+                  查看全部失败请求
+                </a>
               </li>
             )}
           </ul>

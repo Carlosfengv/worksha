@@ -341,6 +341,8 @@ test("a completed background read publishes a fresh wrapper when the loader reus
 test("visibility bursts stagger concurrent polling resources and coalesce duplicate events", async ({
   page,
 }) => {
+  // Pause before the fixture registers timers, leaving room for clock IPC to arrive.
+  await page.clock.pauseAt(Date.now() + 60_000);
   await open(page);
   await count(page, 1);
   await page.getByRole("button", { name: "source-b", exact: true }).click();
@@ -350,8 +352,6 @@ test("visibility bursts stagger concurrent polling resources and coalesce duplic
   await resolve(page, 1, "b-init");
   await resolve(page, 2, "c-init");
 
-  // Freeze fake clock so wall-clock jitter during assertions cannot fire staggered timers early.
-  await page.clock.pauseAt(Date.now());
   // Dispatch two visibilitychange events back-to-back while visible.
   // Slot 0 fires immediately; slots 1 and 2 stagger at +40ms and +80ms.
   await page.evaluate(() => {

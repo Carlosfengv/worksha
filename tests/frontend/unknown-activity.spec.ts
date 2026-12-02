@@ -28,7 +28,7 @@ test("unknown Codex progress remains visible with separate context and correct S
     .click();
   await expect(page).toHaveURL(/codex%3Aunknown-a\?view=context$/);
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "会话上下文" })).toContainText(
     "10.0%",
@@ -170,7 +170,7 @@ for (const mode of ["exec", "tui"] as const) {
       await activity.click();
       await expect(page).toHaveURL(new RegExp(`codex%3A${id}$`));
       await expect(
-        page.getByRole("tab", { name: "对话", exact: true }),
+        page.getByRole("tab", { name: /^对话与执行流/ }),
       ).toHaveAttribute("aria-selected", "true");
       await page.goBack();
       await openAgentHistory(page);
@@ -179,7 +179,7 @@ for (const mode of ["exec", "tui"] as const) {
         .click();
       await expect(page).toHaveURL(new RegExp(`codex%3A${id}\\?view=context$`));
       await expect(
-        page.getByRole("tab", { name: "上下文", exact: true }),
+        page.getByRole("tab", { name: /^上下文与文件/ }),
       ).toHaveAttribute("aria-selected", "true");
       await expect(
         page.getByRole("region", { name: "会话上下文" }),

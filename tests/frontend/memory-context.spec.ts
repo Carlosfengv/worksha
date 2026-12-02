@@ -62,9 +62,9 @@ test("Session context distinguishes observed zero, calculated percentage, compre
   await page.goto(
     "/tests/frontend/tables.html?mode=activity#/sessions/codex%3Aa",
   );
-  await page.getByRole("tab", { name: "上下文", exact: true }).click();
+  await page.getByRole("tab", { name: /^上下文与文件/ }).click();
   const context = page
-    .getByRole("tabpanel", { name: "上下文", exact: true })
+    .getByRole("tabpanel", { name: /^上下文与文件/ })
     .getByRole("region", { name: "会话上下文", exact: true });
   await expect(context).toContainText("0 Token");
   await expect(context).toContainText("0.0%");
@@ -82,7 +82,7 @@ test("Session context distinguishes observed zero, calculated percentage, compre
   await expect(context).toContainText("内容已截断");
   await page.getByRole("button", { name: "刷新对话", exact: true }).click();
   await expect(
-    page.getByRole("tab", { name: "上下文", exact: true }),
+    page.getByRole("tab", { name: /^上下文与文件/ }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(context).toContainText("0.0%");
   await page.evaluate(() => {

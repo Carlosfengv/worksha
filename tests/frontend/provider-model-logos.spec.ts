@@ -5,7 +5,7 @@ test("model names show the matching bundled family mark on the left and preserve
   page,
 }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html?mode=logos");
-  await page.getByRole("tab", { name: "全部模型", exact: true }).click();
+  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
   await page
     .getByRole("button", { name: "读取全部模型目录", exact: true })
     .click();
@@ -14,14 +14,14 @@ test("model names show the matching bundled family mark on the left and preserve
     exact: true,
   });
   const names = [
-    ["deepseek-v4-pro[1M]", "deepseek"],
-    ["anthropic/claude-sonnet-4", "claude"],
-    ["openai/gpt-4.1", "openai"],
-    ["google/gemini-2.5-pro", "gemini"],
-    ["qwen/qwen3-32b", "qwen"],
-    ["mistral/mistral-large", "mistral"],
-    ["xai/grok-4", "grok"],
-    ["meta-llama/llama-4", "meta"],
+    ["deepseek-v4-pro[1M]", "deepseek/default"],
+    ["anthropic/claude-sonnet-4", "claude/default"],
+    ["openai/gpt-4.1", "openai/light"],
+    ["google/gemini-2.5-pro", "gemini/default"],
+    ["qwen/qwen3-32b", "qwen/light"],
+    ["mistral/mistral-large", "mistral/color"],
+    ["xai/grok-4", "grok/light"],
+    ["meta-llama/llama-4", "meta/default"],
   ];
   for (const [id, brand] of names) {
     const cell = table
@@ -31,7 +31,7 @@ test("model names show the matching bundled family mark on the left and preserve
     const mark = cell.locator('span[aria-hidden="true"][style*="mask"]');
     await expect(mark).toBeVisible();
     const expectedSvg = readFileSync(
-      `node_modules/@lobehub/icons-static-svg/icons/${brand}.svg`,
+      `node_modules/@thesvg/static/dist/svg/${brand}.svg`,
       "utf8",
     );
     const result = await mark.evaluate(async (element, expectedSvg) => {
@@ -86,4 +86,46 @@ test("model names show the matching bundled family mark on the left and preserve
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+});
+
+test("topology uses independent theSVG marks for the client and the upstream vendor", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
+  const topology = page.getByRole("region", { name: "实时分发拓扑" });
+  const client = topology.getByRole("button", { name: /Claude Code CLI/ });
+  const vendor = topology.getByRole("link", { name: /MyDeepSeek/ }).last();
+  for (const [scope, slug] of [
+    [client, "claude-code/color"],
+    [vendor, "deepseek/default"],
+  ] as const) {
+    const logo = scope.locator("img");
+    await expect(logo).toBeVisible();
+    const svg = readFileSync(
+      `node_modules/@thesvg/static/dist/svg/${slug}.svg`,
+      "utf8",
+    );
+    const matches = await logo.evaluate(
+      async (image: HTMLImageElement, svg) => {
+        await image.decode();
+        const source = new URL(image.currentSrc);
+        const parser = new DOMParser();
+        const geometry = (xml: string) => {
+          const doc = parser.parseFromString(xml, "image/svg+xml");
+          return JSON.stringify([
+            doc.documentElement.getAttribute("viewBox"),
+            ...[...doc.querySelectorAll("path")].map((path) =>
+              path.getAttribute("d"),
+            ),
+          ]);
+        };
+        return (
+          (source.origin === location.origin || source.protocol === "data:") &&
+          geometry(await (await fetch(source)).text()) === geometry(svg)
+        );
+      },
+      svg,
+    );
+    expect(matches).toBe(true);
+  }
 });

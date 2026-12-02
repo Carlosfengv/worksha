@@ -11,5 +11,5 @@ export async function openAgentHistory(page: Page) {
 }
 
 export async function openRecentActivities(page: Page) {
-  await page.getByRole("tab", { name: /^最近 3 小时/ }).click();
+  await page.getByRole("tab", { name: /^近期活动/ }).click();
 }

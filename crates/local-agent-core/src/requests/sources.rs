@@ -274,6 +274,8 @@ mod tests {
             id: id.into(),
             session_id: "session".into(),
             session_title: "原生记录".into(),
+            project_id: None,
+            project_name: None,
             agent_id: "codex".into(),
             turn_id: "turn".into(),
             kind: "model".into(),

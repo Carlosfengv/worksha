@@ -1,16 +1,40 @@
 import { test, expect } from "@playwright/test";
 import type {} from "./plugin-center-harness";
-test("一个列表按安装来源展示，搜索和来源筛选不暴露内部分类", async ({
-  page,
-}) => {
+test("一个列表支持按插件类别、安装来源和名称筛选", async ({ page }) => {
   await page.goto("/tests/frontend/plugin-center.html");
   const table = page
     .getByLabel("插件中心列表", { exact: true })
     .getByRole("table");
   await expect(table.getByRole("row")).toHaveCount(6);
-  await expect(page.getByRole("tablist")).toHaveCount(0);
   await expect(table).toContainText("系统自带");
   await expect(table).toContainText("用户上传");
+  const detail = page.getByRole("complementary", { name: "插件详情" });
+  await expect(detail).toHaveCount(0);
+  const policy = table.getByRole("row").filter({ hasText: "反向候选排序" });
+  await policy.press("Enter");
+  await expect(detail).toContainText("反向候选排序");
+  const search = page.getByRole("textbox", { name: "搜索插件", exact: true });
+  await search.fill("反向");
+  await expect(policy).toHaveAttribute("aria-selected", "true");
+  await expect(detail).toBeVisible();
+  await search.clear();
+  const categories = page.getByRole("tablist", { name: "插件类别" });
+  await expect(categories.getByRole("tab", { name: "全部" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await categories.getByRole("tab", { name: "系统模块" }).click();
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(detail).toHaveCount(0);
+  await expect(table).not.toContainText("用户上传");
+  await categories.getByRole("tab", { name: "路由策略" }).click();
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(policy).not.toHaveAttribute("aria-selected", "true");
+  await expect(table).toContainText("反向候选排序");
+  await categories.getByRole("tab", { name: "数据源与槽位" }).click();
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table).toContainText("完整只读历史");
+  await categories.getByRole("tab", { name: "全部" }).click();
   await page.getByRole("combobox", { name: "插件来源", exact: true }).click();
   await page.getByRole("option", { name: "用户上传", exact: true }).click();
   await expect(table.getByRole("row")).toHaveCount(4);
@@ -275,7 +299,10 @@ test("可用业务插件展示真实入口，待接入功能没有安装和启�
   await expect(page.getByText("任务普通插件待接入")).toBeVisible();
   await expect(page.locator('a[href="#/tasks"]')).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "启用 任务" })).toHaveCount(0);
-  const projects = page.getByRole("switch", { name: "启用 项目", exact: true });
+  const projects = page.getByRole("switch", {
+    name: "启用 项目监控",
+    exact: true,
+  });
   await expect(projects).not.toBeChecked();
   await projects.click();
   await page.getByRole("button", { name: "确认变更", exact: true }).click();
@@ -310,10 +337,14 @@ test("恢复模式可从插件中心取消原操作，恢复功能保留 Provide
 
 test("从恢复模式单独启用项目时一同恢复其目录支撑", async ({ page }) => {
   await page.goto("/tests/frontend/plugin-center.html?mode=recovery");
-  const projects = page.getByRole("switch", { name: "启用 项目", exact: true });
+  const projects = page.getByRole("switch", {
+    name: "启用 项目监控",
+    exact: true,
+  });
   await projects.click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "确认启用「项目监控」" });
   await expect(dialog).toContainText("项目列表 · 启用");
+  await expect(dialog).not.toContainText("卸载后该功能将不可用");
   await dialog.getByRole("button", { name: "确认变更", exact: true }).click();
   await expect(projects).toBeChecked();
   await expect(
@@ -333,7 +364,7 @@ test("按功能场景筛选业务插件与上传扩展，同一数据插件可�
     .getByRole("table");
   await expect(table).toContainText("完整只读历史");
   await expect(
-    table.getByRole("switch", { name: "启用 项目", exact: true }),
+    table.getByRole("switch", { name: "启用 项目监控", exact: true }),
   ).not.toBeChecked();
   await page
     .getByRole("group", { name: "功能场景", exact: true })
@@ -404,7 +435,7 @@ test("系统插件可卸载和重新安装，卸载后没有可用入口或假�
     .getByRole("article", { name: "功能详情", exact: true })
     .getByRole("button", { name: "卸载", exact: true })
     .click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "确认卸载「模型服务」" });
   await expect(dialog).toContainText("保留历史数据与配置");
   await dialog.getByRole("button", { name: "确认变更", exact: true }).click();
   await expect(row).toContainText("已卸载");
