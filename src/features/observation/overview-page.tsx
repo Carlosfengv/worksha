@@ -40,6 +40,8 @@ import { recordAgentKey } from "@/shared/types/agent";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
 import { AvailableModelsStrip } from "@/features/providers/components/available-models-strip";
+import { modelServicesResource } from "@/features/model-services/queries";
+import { useIam } from "@/features/iam/context";
 import { providerCosts } from "@/features/providers/usage-display";
 import { connectionView } from "@/features/agents/connection-display";
 import { useIcon } from "@/lib/icon-context";
@@ -76,10 +78,12 @@ export function OverviewPage({
   data,
   navigate,
   refresh,
+  canManageModelServices = false,
 }: {
   data: Snapshot | null;
   navigate: (page: Page) => void;
   refresh?: () => Promise<void>;
+  canManageModelServices?: boolean;
 }) {
   const { familyNames } = useAgentDirectory();
   const Arrow = useIcon("arrow-right");
@@ -92,6 +96,20 @@ export function OverviewPage({
   const [source, setSource] = useState<OverviewQuery["source"]>("unified");
   const [hoveredAgent, setHoveredAgent] = useState<string | null>(null);
   const [drawerAgentId, setDrawerAgentId] = useState<string | null>(null);
+  const iam = useIam();
+  const canConfigure =
+    canManageModelServices && iam.status?.account?.role !== "member";
+  const hasGatewayConfiguration = data?.agentConnections?.items.some(
+    ({ mode, endpoint }) => mode === "gateway" && endpoint,
+  );
+  const serviceCatalog = useSharedRead(
+    modelServicesResource,
+    canConfigure &&
+      isDesktopRuntime() &&
+      ((Boolean(hasGatewayConfiguration) && linkScope !== "native") ||
+        drawerAgentId !== null),
+  );
+  const catalog = serviceCatalog.error ? null : serviceCatalog.data;
 
   const warnings = useSharedRead(budgetWarnings, isDesktopRuntime());
   const today = useSharedRead(
@@ -345,6 +363,16 @@ export function OverviewPage({
 
                 <OverviewTopology
                   data={data}
+                  catalog={catalog}
+                  catalogNotice={
+                    linkScope !== "native" && serviceCatalog.error
+                      ? "已配置的模型服务读取失败"
+                      : linkScope !== "native" &&
+                          serviceCatalog.loading &&
+                          !catalog
+                        ? "正在读取已配置的模型服务…"
+                        : undefined
+                  }
                   rows={activity.rows}
                   scope={linkScope}
                   agentFilter={agent}
@@ -612,6 +640,8 @@ export function OverviewPage({
           <OverviewAgentDrawer
             agent={drawerAgent}
             data={data}
+            canConfigure={canConfigure}
+            catalog={catalog}
             now={activity.now}
             refresh={refresh}
             onClose={() => setDrawerAgentId(null)}

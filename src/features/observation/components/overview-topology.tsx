@@ -10,6 +10,7 @@ import {
   InfoItemTrailing,
 } from "@/components/ui/info-item";
 import { useIcon } from "@/lib/icon-context";
+import type { ModelServiceCatalog } from "@/features/model-services/types";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -29,6 +30,8 @@ type FocusTarget =
 
 export function OverviewTopology({
   data,
+  catalog,
+  catalogNotice,
   rows,
   scope,
   agentFilter,
@@ -43,6 +46,8 @@ export function OverviewTopology({
   onOpenProviders,
 }: {
   data: Snapshot;
+  catalog: ModelServiceCatalog | null;
+  catalogNotice?: string;
   rows: readonly ActivityRow[];
   scope: OverviewLinkScope;
   agentFilter: string;
@@ -64,6 +69,7 @@ export function OverviewTopology({
     () =>
       buildOverviewTopology({
         data,
+        catalog,
         rows,
         agentFilter,
         now,
@@ -71,7 +77,16 @@ export function OverviewTopology({
         scope,
         overviewExpired,
       }),
-    [data, rows, agentFilter, now, gatewayActivities, scope, overviewExpired],
+    [
+      data,
+      catalog,
+      rows,
+      agentFilter,
+      now,
+      gatewayActivities,
+      scope,
+      overviewExpired,
+    ],
   );
   const showGateway = model.gatewayAgents.length > 0;
   const showDirect = model.directAgents.length > 0;
@@ -189,7 +204,8 @@ export function OverviewTopology({
     };
   }, [model]);
 
-  if (!showGateway && !showDirect && !showUnresolved) return null;
+  if (!showGateway && !showDirect && !showUnresolved && !catalogNotice)
+    return null;
 
   const agentCard = (agent: TopologyAgentNode) => {
     const dimmed = activeFocus ? !activeFocus.has(agent.key) : false;
@@ -228,10 +244,14 @@ export function OverviewTopology({
             {agent.detail}
           </InfoItemDescription>
         </InfoItemContent>
-        {agent.active && (
+        {(agent.active || agent.configured) && (
           <InfoItemTrailing>
-            <Badge variant="dot" status="success" size="sm">
-              进行中
+            <Badge
+              variant="dot"
+              status={agent.active ? "success" : "neutral"}
+              size="sm"
+            >
+              {agent.active ? "进行中" : "已配置"}
             </Badge>
           </InfoItemTrailing>
         )}
@@ -249,7 +269,11 @@ export function OverviewTopology({
           <h2 id="overview-topology-title" className="text-body font-medium">
             实时分发拓扑
           </h2>
-          <span className="text-label text-fg-muted">进行中与近 3 小时</span>
+          <span className="text-label text-fg-muted">
+            {model.gatewayAgents.some(({ configured }) => configured)
+              ? "进行中、近 3 小时与已配置链路"
+              : "进行中与近 3 小时"}
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-1">
           <Button
@@ -282,6 +306,11 @@ export function OverviewTopology({
         ref={canvas}
         className="overview-topology-canvas relative space-y-3 p-3.5"
       >
+        {catalogNotice && (
+          <p role="status" className="text-label text-fg-muted">
+            {catalogNotice}
+          </p>
+        )}
         <svg
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 hidden size-full @3xl:block"
@@ -306,7 +335,9 @@ export function OverviewTopology({
                   matches && activeFocus ? 1.85 : edge.active ? 1.65 : 1.25
                 }
                 strokeOpacity={!matches ? 0.1 : edge.active ? 0.9 : 0.45}
-                strokeDasharray={edge.direct ? "4 4" : undefined}
+                strokeDasharray={
+                  edge.direct || edge.configured ? "4 4" : undefined
+                }
               />
             );
           })}
@@ -349,17 +380,35 @@ export function OverviewTopology({
                 命中上游与官方订阅
               </h3>
               {model.gatewaySupplies.length ? (
-                model.gatewaySupplies.map(({ key, ...supply }) => (
-                  <TopologyTarget
-                    key={key}
-                    nodeKey={key}
-                    kind="vendor"
-                    dimmed={activeFocus ? !activeFocus.has(key) : false}
-                    onHover={(hovered) =>
-                      setHoverTarget(hovered ? { kind: "supply", key } : null)
-                    }
-                    {...supply}
-                  />
+                model.gatewaySupplies.map(({ key, backups, ...supply }) => (
+                  <div key={key}>
+                    <TopologyTarget
+                      nodeKey={key}
+                      kind="vendor"
+                      dimmed={activeFocus ? !activeFocus.has(key) : false}
+                      onHover={(hovered) =>
+                        setHoverTarget(hovered ? { kind: "supply", key } : null)
+                      }
+                      {...supply}
+                    />
+                    {!!backups?.length && (
+                      <details className="rounded-b-lg border-x border-b border-border-subtle px-2.5 py-1.5 text-label">
+                        <summary className="cursor-pointer text-fg-muted">
+                          {backups.length} 个备选
+                        </summary>
+                        <ul className="mt-1.5 space-y-1.5">
+                          {backups.map(({ id, name, detail }) => (
+                            <li key={id} className="wrap-anywhere">
+                              <span className="font-medium text-fg-default">
+                                {name}
+                              </span>{" "}
+                              <span className="text-fg-muted">{detail}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
                 ))
               ) : (
                 <p className="py-2 text-label text-fg-subtle">上游待确认</p>

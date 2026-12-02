@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { Field, FieldGroup, FieldLabel, Fieldset } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -15,6 +16,7 @@ import type { ModelService } from "@/features/model-services/types";
 import {
   localConnectionsApi,
   type BudgetAmounts,
+  type BudgetOverview,
   type BudgetPolicy,
   type BudgetWindow,
 } from "../api";
@@ -23,6 +25,74 @@ import { BudgetReviewControls } from "./budget-review";
 const resource = createReadResourceFamily(localConnectionsApi.budget);
 const names = { session: "会话", daily: "每日", monthly: "每月" };
 const kinds: BudgetWindow[] = ["session", "daily", "monthly"];
+const usd = new Intl.NumberFormat("zh-CN", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 6,
+});
+
+function BudgetUsage({ windows }: { windows: BudgetOverview["windows"] }) {
+  const latest = new Map<string, BudgetOverview["windows"][number]>();
+  for (const window of windows) {
+    const key = `${window.tier}-${window.kind}`;
+    if (!latest.has(key)) latest.set(key, window);
+  }
+  if (!latest.size)
+    return <p className="text-label text-fg-muted">暂无预算水位记录</p>;
+  return (
+    <dl className="space-y-2 text-label" aria-label="预算水位">
+      {[...latest].map(([key, window]) => (
+        <div key={key} className="space-y-0.5">
+          <dt className="font-medium" title={window.key}>
+            {window.tier === "primary" ? "主池" : "备用池"} ·{" "}
+            {window.kind === "session" ? "最近会话" : names[window.kind]}
+          </dt>
+          {(["tokens", "usdMicros"] as const).map((metric) => {
+            const limit = window.limit[metric];
+            if (limit === null) return null;
+            const { committed, reserved, uncertain } = window.ledger[metric];
+            const format = (amount: number) =>
+              metric === "tokens"
+                ? `${amount.toLocaleString("zh-CN")} Token`
+                : usd.format(amount / 1_000_000);
+            const label = `已结算 ${format(committed)} / ${format(limit)}${reserved > 0 ? ` · 预留 ${format(reserved)}` : ""}${uncertain > 0 ? ` · 冻结 ${format(uncertain)}` : ""}`;
+            return (
+              <dd key={metric} className="space-y-1 text-fg-muted tabular-nums">
+                <p>{label}</p>
+                <SegmentedBar
+                  mode="capacity"
+                  className="h-1.5"
+                  total={limit}
+                  valueText={label}
+                  segments={[
+                    {
+                      id: "committed",
+                      label: "已结算",
+                      value: committed,
+                      color: "var(--brand)",
+                    },
+                    {
+                      id: "reserved",
+                      label: "预留",
+                      value: reserved,
+                      color: "var(--chart-2)",
+                    },
+                    {
+                      id: "uncertain",
+                      label: "冻结",
+                      value: uncertain,
+                      color: "var(--warning-strong)",
+                    },
+                  ]}
+                />
+              </dd>
+            );
+          })}
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 function BudgetEditor({
   bindingId,
@@ -105,10 +175,10 @@ function BudgetEditor({
   return (
     <section
       aria-label="预算设置"
-      className="space-y-4 rounded-lg border border-border-subtle bg-surface-base p-3.5"
+      className="@container space-y-4 rounded-lg border border-border-subtle bg-surface-base p-3.5"
     >
       <Fieldset disabled={busy} className="space-y-4">
-        <FieldGroup className="grid gap-3 md:grid-cols-3">
+        <FieldGroup className="grid gap-3 @xl:grid-cols-3">
           <Field>
             <FieldLabel htmlFor={`budget-tz-${bindingId}`}>计费时区</FieldLabel>
             <Input
@@ -286,6 +356,8 @@ export function BindingBudget({
           </Button>
         </div>
       </div>
+
+      {policy && <BudgetUsage windows={windows} />}
 
       {windows
         .filter((window) => window.warned)

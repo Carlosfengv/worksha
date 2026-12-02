@@ -1,6 +1,17 @@
 import type { Snapshot } from "@/app/types";
 import { connectionView } from "@/features/agents/connection-display";
-import { createAgentNames, recordAgentKey } from "@/shared/types/agent";
+import { modelServiceHref } from "@/features/model-services/navigation";
+import {
+  commonCapabilities,
+  type ModelService,
+  type ModelServiceCatalog,
+  type ServiceModel,
+} from "@/features/model-services/types";
+import {
+  createAgentNames,
+  recordAgentKey,
+  type AgentDiscovery,
+} from "@/shared/types/agent";
 import { gatewayEventTime } from "./activity-group";
 import type { useCurrentActivities } from "./components/current-activities";
 import { activityWindowSeconds } from "./session-activities";
@@ -15,6 +26,7 @@ export interface TopologyAgentNode {
   detail: string;
   active: boolean;
   selectable: boolean;
+  configured?: boolean;
 }
 
 interface TopologyServiceNode {
@@ -29,6 +41,7 @@ interface TopologySupplyNode {
   href: string;
   name: string;
   detail: string;
+  backups?: { id: string; name: string; detail: string }[];
 }
 
 export interface TopologyLink {
@@ -36,9 +49,97 @@ export interface TopologyLink {
   to: string;
   active: boolean;
   direct?: boolean;
+  configured?: boolean;
 }
 
 type ObservedAgent = TopologyAgentNode & { timestamp: number };
+
+export function overviewServiceAttachment(
+  catalog: ModelServiceCatalog | null,
+  agent: AgentDiscovery,
+  connections: Snapshot["agentConnections"],
+  now: number,
+) {
+  if (!catalog || !agent.found || agent.readonly || agent.sourceId) return;
+  const connection = connectionView({
+    agentId: agent.configId,
+    connections,
+    now,
+  });
+  if (!connection.gatewayConfigured || !connection.config?.endpoint) return;
+  const endpoint = connection.config.endpoint;
+  const attachment = catalog.attachments.find(
+    (item) =>
+      item.agentId === agent.configId &&
+      item.attached &&
+      !item.configurationUnknown &&
+      item.localEndpoint === endpoint,
+  );
+  const service = catalog.services.find(
+    ({ id }) => id === attachment?.serviceId,
+  );
+  if (attachment && service) return { attachment, service };
+}
+
+function configuredCandidates(
+  catalog: ModelServiceCatalog,
+  service: ModelService,
+  installed: ModelService,
+  now: number,
+) {
+  const policy = service.routingPolicy;
+  const health = catalog.routingHealth?.filter(
+    ({ serviceId }) => serviceId === service.id,
+  );
+  const labels = {
+    ready: "无冷却记录",
+    cooling: "冷却中",
+    unknown: "健康待核查",
+    waitingForProbe: "恢复待探测",
+    probing: "恢复探测中",
+  };
+  const describe = (model: ServiceModel) => {
+    const status = health?.find(({ modelId }) => modelId === model.id)?.status;
+    const state =
+      status?.state === "cooling" &&
+      status.untilMs !== null &&
+      status.untilMs <= now
+        ? "unknown"
+        : (status?.state ?? "unknown");
+    return {
+      id: model.id,
+      name: model.child ? model.name : model.provider.name,
+      detail: `${model.child ? "嵌套模型服务" : model.provider.model || model.name} · ${labels[state]}`,
+    };
+  };
+  // The default entry checks current targets against the capabilities of the
+  // directory installed in the client, which may be an older service revision.
+  const required = commonCapabilities(installed);
+  const candidates = service.models.filter(
+    ({ id, capabilities }) =>
+      !(policy?.enabled && policy.disabledModels.includes(id)) &&
+      capabilities.contextWindow >= required.contextWindow &&
+      capabilities.maxOutputTokens >= required.maxOutputTokens &&
+      (!required.tools || capabilities.tools) &&
+      required.inputModalities.every((modality) =>
+        capabilities.inputModalities.includes(modality),
+      ),
+  );
+  const preferred = candidates.find(({ id }) => id === service.defaultModelId);
+  const backups =
+    preferred &&
+    policy?.enabled &&
+    policy.maxAttempts > 1 &&
+    (policy.fallbackOnFailure ||
+      policy.fallbackOnRateLimit ||
+      policy.fallbackOnAccessDenied) &&
+    (!policy.accountPools?.length || policy.fallbackAcrossModels)
+      ? candidates
+          .filter(({ id }) => id !== service.defaultModelId)
+          .map(describe)
+      : [];
+  return { preferred: preferred && describe(preferred), backups };
+}
 
 function rememberAgent(
   agents: Map<string, ObservedAgent>,
@@ -57,6 +158,7 @@ function rememberAgent(
 
 export function buildOverviewTopology({
   data,
+  catalog,
   rows,
   gatewayActivities = [],
   agentFilter,
@@ -65,6 +167,7 @@ export function buildOverviewTopology({
   overviewExpired,
 }: {
   data: Snapshot;
+  catalog: ModelServiceCatalog | null;
   rows: readonly ActivityRow[];
   gatewayActivities?: readonly GatewayActivity[];
   agentFilter: string;
@@ -199,6 +302,64 @@ export function buildOverviewTopology({
           ...node,
           key: `agent:unresolved:${node.id}`,
         });
+      }
+    }
+  }
+
+  if (catalog && scope !== "native" && agentFilter !== "unknown") {
+    for (const agent of data.agents) {
+      if (agentFilter !== "all" && agentFilter !== agent.id) continue;
+      const observed = gatewayAgents.get(agent.id);
+      if (observed?.active) continue;
+      const configured = overviewServiceAttachment(
+        catalog,
+        agent,
+        data.agentConnections,
+        now,
+      );
+      if (!configured) continue;
+      const { attachment, service } = configured;
+      const from = `agent:gateway:${agent.id}`;
+      const serviceKey = `service:configured:${service.versionId}:${attachment.installed.versionId}`;
+      gatewayAgents.set(agent.id, {
+        ...(observed ?? {
+          id: agent.id,
+          key: from,
+          name: agent.name,
+          detail: "默认网关通路",
+          timestamp: 0,
+          active: false,
+          selectable: true,
+        }),
+        configured: true,
+      });
+      addLink({ from, to: serviceKey, active: false, configured: true });
+      if (services.has(serviceKey)) continue;
+      const { preferred, backups } = configuredCandidates(
+        catalog,
+        service,
+        attachment.installed,
+        now,
+      );
+      services.set(serviceKey, {
+        key: serviceKey,
+        id: service.id,
+        name: service.name,
+        detail:
+          !preferred || attachment.directorySyncRequired
+            ? "已配置 · 目录待同步"
+            : "已配置 · 默认通路",
+      });
+      if (preferred) {
+        const key = `upstream:${serviceKey}`;
+        gatewaySupplies.set(key, {
+          key,
+          href: modelServiceHref(service.id),
+          name: preferred.name,
+          detail: `默认首选 · ${preferred.detail}`,
+          backups,
+        });
+        addLink({ from: serviceKey, to: key, active: false, configured: true });
       }
     }
   }

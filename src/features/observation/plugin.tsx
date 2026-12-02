@@ -6,6 +6,7 @@ export interface OverviewPageProps {
   data: Snapshot | null;
   navigate: (page: Page) => void;
   refresh?: () => Promise<void>;
+  canManageModelServices?: boolean;
 }
 
 export interface RequestsPageProps {
@@ -29,8 +30,13 @@ export function createOverviewPlugin(
         ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
-        render: ({ data, navigate, refresh }) => (
-          <OverviewPage data={data} navigate={navigate} refresh={refresh} />
+        render: ({ data, navigate, refresh, featureAvailable }) => (
+          <OverviewPage
+            data={data}
+            navigate={navigate}
+            refresh={refresh}
+            canManageModelServices={featureAvailable("model-services")}
+          />
         ),
       },
     ],

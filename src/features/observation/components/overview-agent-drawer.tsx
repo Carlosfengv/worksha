@@ -8,21 +8,29 @@ import {
   DetailListValue,
 } from "@/components/ui/detail-list";
 import { connectionView } from "@/features/agents/connection-display";
+import { BindingBudget } from "@/features/agents/components/binding-budget";
 import { ModelServiceSettings } from "@/features/model-services/components/agent-service-control";
+import { modelServiceHref } from "@/features/model-services/navigation";
+import type { ModelServiceCatalog } from "@/features/model-services/types";
 import { useIcon } from "@/lib/icon-context";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import type { AgentDiscovery } from "@/shared/types/agent";
 import { useEffect } from "react";
+import { overviewServiceAttachment } from "../topology-model";
 
 export function OverviewAgentDrawer({
   agent,
   data,
+  canConfigure,
+  catalog,
   now,
   refresh,
   onClose,
 }: {
   agent: AgentDiscovery;
   data: Snapshot;
+  canConfigure: boolean;
+  catalog: ModelServiceCatalog | null;
   now: number;
   refresh?: () => Promise<void>;
   onClose: () => void;
@@ -32,7 +40,7 @@ export function OverviewAgentDrawer({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -45,6 +53,17 @@ export function OverviewAgentDrawer({
     source: data.sessionSources.find(({ agentId }) => agentId === agent.family),
     now,
   });
+  const editable = canConfigure && !agent.readonly && !agent.sourceId;
+  const configured = overviewServiceAttachment(
+    catalog,
+    agent,
+    data.agentConnections,
+    now,
+  );
+  const attachment = configured?.attachment;
+  const service = configured?.service;
+  const policy = service?.routingPolicy;
+  const rules = policy?.rules ?? [];
 
   return (
     <aside
@@ -93,27 +112,96 @@ export function OverviewAgentDrawer({
               </Badge>
             </DetailListValue>
           </DetailListItem>
-          <DetailListItem>
-            <DetailListLabel>配置路径与说明</DetailListLabel>
-            <DetailListValue className="wrap-anywhere text-label">
-              {agent.location ??
-                connection.config?.endpoint ??
-                connection.title}
-            </DetailListValue>
-          </DetailListItem>
+          {(attachment || agent.location) && (
+            <DetailListItem>
+              <DetailListLabel>
+                {attachment ? "本机网关地址" : "客户端位置"}
+              </DetailListLabel>
+              <DetailListValue className="wrap-anywhere text-label">
+                {attachment?.localEndpoint ?? agent.location}
+              </DetailListValue>
+            </DetailListItem>
+          )}
         </DetailList>
 
-        {!agent.readonly && !agent.sourceId ? (
-          <ModelServiceSettings
-            agentId={agent.configId}
-            agentProductId={agent.id}
-            name={agent.name}
-            providers={data.providers}
-            refresh={refresh}
-          />
+        {editable ? (
+          <>
+            {attachment && service && (
+              <>
+                <section
+                  aria-label="条件路由"
+                  className="space-y-2 border-t border-border-subtle pt-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-body font-medium">条件路由</h3>
+                    <Button
+                      asChild
+                      size="xs"
+                      variant="tertiary"
+                      trailingIcon={Arrow}
+                    >
+                      <a
+                        href={modelServiceHref(service.id)}
+                        data-workspace-resource
+                        data-workspace-title={service.name}
+                      >
+                        编辑服务策略
+                      </a>
+                    </Button>
+                  </div>
+                  <p className="text-label text-fg-muted">
+                    {service.name} · 版本 {service.revision} ·{" "}
+                    {rules.length === 0
+                      ? "未配置条件规则"
+                      : policy?.enabled
+                        ? `${rules.length} 条规则`
+                        : "策略已停用"}
+                  </p>
+                  {!!rules.length && (
+                    <ul className="space-y-1 text-label">
+                      {rules.slice(0, 3).map((rule) => (
+                        <li key={rule.id} className="wrap-anywhere">
+                          {rule.name} ·{" "}
+                          {service.models.find(({ id }) => id === rule.modelId)
+                            ?.name ?? "目标待确认"}
+                        </li>
+                      ))}
+                      {rules.length > 3 && (
+                        <li className="text-fg-muted">
+                          另有 {rules.length - 3} 条规则
+                        </li>
+                      )}
+                    </ul>
+                  )}
+                </section>
+                <div className="border-t border-border-subtle pt-3">
+                  <BindingBudget
+                    key={attachment.bindingId}
+                    bindingId={attachment.bindingId}
+                    services={catalog?.services ?? []}
+                    revoked={false}
+                  />
+                </div>
+              </>
+            )}
+            {!attachment && connection.gatewayConfigured && catalog && (
+              <p role="status" className="text-label text-fg-muted">
+                未确认当前模型服务绑定，条件路由与预算暂不可读取。
+              </p>
+            )}
+            <ModelServiceSettings
+              agentId={agent.configId}
+              agentProductId={agent.id}
+              name={agent.name}
+              providers={data.providers}
+              refresh={refresh}
+            />
+          </>
         ) : (
           <p className="text-label text-fg-muted">
-            此来源为只读观测客户端，可在客户端档案中查看已上报会话与授权范围。
+            {agent.readonly || agent.sourceId
+              ? "此来源为只读观测客户端，可在客户端档案中查看已上报会话与授权范围。"
+              : "当前无法管理模型服务。"}
           </p>
         )}
       </div>

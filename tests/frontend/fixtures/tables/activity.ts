@@ -3,7 +3,13 @@ import { appApi } from "@/app/api";
 import { bundledDshAgent } from "@/features/agents/bundled-source";
 import { domainApi } from "@/features/domain/api";
 import { sessionsApi } from "@/features/sessions/api";
-import { agentsApi } from "@/features/agents/api";
+import { agentsApi, localConnectionsApi } from "@/features/agents/api";
+import { modelServicesApi } from "@/features/model-services/api";
+import {
+  defaultCapabilities,
+  defaultRoutingPolicy,
+  type ModelService,
+} from "@/features/model-services/types";
 import { DesktopError } from "@/shared/lib/desktop-command";
 import {
   activityOverview,
@@ -15,6 +21,7 @@ import { requestRecord, requestDashboard } from "../../request-fixture";
 import { memoryFixture, contextFixture } from "../../memory-context-fixture";
 import { visualizationAnalysis } from "../../visualization-fixture";
 import type { TableFixtureContext } from "./context";
+import { fixtureProvider } from "./data";
 declare global {
   interface Window {
     dshActivity?: "running" | "idle" | "expired" | "revoked";
@@ -26,6 +33,8 @@ export function installTableActivity({
   sourceState,
   params,
 }: TableFixtureContext) {
+  if (params.has("configuredTopology"))
+    installConfiguredTopology(params.get("configuredTopology") === "unknown");
   const reportedAgent =
     params.get("reportedSource") === "other"
       ? {
@@ -217,6 +226,130 @@ export function installTableActivity({
             )?.context
           : {}),
       },
+    };
+  };
+}
+
+function installConfiguredTopology(unknown: boolean) {
+  Object.defineProperty(globalThis, "isTauri", {
+    value: true,
+    configurable: true,
+  });
+  const endpoint = "http://127.0.0.1:10080/gateway/configured";
+  const bindingId = "fixture-claude-binding";
+  const snapshot = appApi.snapshot;
+  appApi.snapshot = async () => {
+    const data = await snapshot();
+    if (!data.agentConnections) return data;
+    return {
+      ...data,
+      agents: data.agents.map((agent) =>
+        agent.id === "claude-code-cli" ? { ...agent, found: true } : agent,
+      ),
+      agentConnections: {
+        ...data.agentConnections,
+        items: data.agentConnections.items.map((connection) =>
+          connection.agentId === "claude"
+            ? { ...connection, endpoint }
+            : connection,
+        ),
+      },
+    };
+  };
+  const service: ModelService = {
+    id: "00000000-0000-4000-8000-0000000000a1",
+    versionId: "version-2",
+    revision: 2,
+    name: "日常模型服务",
+    defaultModelId: "primary",
+    publishedAt: "2026-11-28T00:00:00Z",
+    models: [
+      {
+        id: "primary",
+        name: "默认模型",
+        provider: { ...fixtureProvider(0), name: "默认上游" },
+        capabilities: defaultCapabilities(),
+      },
+      {
+        id: "backup",
+        name: "备用模型",
+        provider: { ...fixtureProvider(1), name: "备用上游" },
+        capabilities: defaultCapabilities(),
+      },
+    ],
+    routingPolicy: {
+      ...defaultRoutingPolicy(),
+      enabled: true,
+      rules: [
+        { id: "tool-rule", name: "工具请求", modelId: "backup", tools: true },
+      ],
+    },
+  };
+  modelServicesApi.catalog = async () => ({
+    services: [service],
+    attachments: [
+      {
+        bindingId,
+        serviceId: service.id,
+        installed: {
+          ...service,
+          versionId: "version-1",
+          revision: 1,
+          routingPolicy: defaultRoutingPolicy(),
+        },
+        agentId: "claude",
+        localEndpoint: endpoint,
+        attached: true,
+        referenced: true,
+        configurationUnknown: unknown,
+        directorySyncRequired: false,
+      },
+    ],
+    routingHealth: [
+      {
+        serviceId: service.id,
+        modelId: "primary",
+        status: { state: "ready", untilMs: null },
+      },
+      {
+        serviceId: service.id,
+        modelId: "backup",
+        status: { state: "cooling", untilMs: Date.now() + 60000 },
+      },
+    ],
+  });
+  const limit = { tokens: 10000, usdMicros: null };
+  localConnectionsApi.budget = async (id) => {
+    if (id !== bindingId) throw Error("测试读取的绑定不匹配");
+    return {
+      storeId: "fixture-store",
+      policy: {
+        revision: 1,
+        timezone: "UTC",
+        fallbackServiceId: null,
+        warnPercent: 80,
+        windows: [
+          {
+            kind: "daily",
+            primary: limit,
+            fallback: { tokens: null, usdMicros: null },
+          },
+        ],
+      },
+      attempts: [],
+      windows: [
+        {
+          kind: "daily",
+          key: "2026-11-29",
+          tier: "primary",
+          limit,
+          ledger: {
+            tokens: { committed: 1200, reserved: 50, uncertain: 25 },
+            usdMicros: { committed: 0, reserved: 0, uncertain: 0 },
+          },
+          warned: false,
+        },
+      ],
     };
   };
 }
