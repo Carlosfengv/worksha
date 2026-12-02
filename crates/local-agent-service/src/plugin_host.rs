@@ -146,13 +146,13 @@ impl ReadonlyRuntime {
                 lease.epoch,
                 resources,
             )?;
-            state
-                .observation
-                .telemetry
-                .restore(crate::observation::telemetry::Scope {
+            state.observation.telemetry.restore(
+                state,
+                crate::observation::telemetry::Scope {
                     intake: self.intake.clone(),
                     lease,
-                });
+                },
+            );
         }
         let sessions = &state.sessions;
         for source in sessions.directory().sources() {

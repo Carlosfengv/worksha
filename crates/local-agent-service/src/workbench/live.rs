@@ -26,6 +26,64 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_TEXT: usize = 16 * 1024;
 const BOARD_HISTORY: usize = 32;
 
+/// A read-only client for the existing authenticated, loopback OpenCode server.
+pub(crate) struct OpenCodeEventStream {
+    server: Server,
+    events: opencode::Events,
+}
+
+impl OpenCodeEventStream {
+    pub(crate) async fn connect(
+        home: &Path,
+        management_host: &str,
+        types: &[&str],
+    ) -> Result<Self, &'static str> {
+        const UNAVAILABLE: &str = "OpenCode 本机事件流暂不可用";
+        let (server, _) = v2::discover(home, management_host)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        server.confirm_record().map_err(|_| UNAVAILABLE)?;
+        let filters = types
+            .iter()
+            .map(|kind| ("types", *kind))
+            .collect::<Vec<_>>();
+        let response = time::timeout(
+            REQUEST_TIMEOUT,
+            server
+                .request(reqwest::Method::GET, "/api/event")
+                .query(&filters)
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .send(),
+        )
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE)?;
+        if !response.status().is_success()
+            || response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_none_or(|value| {
+                    value.split(';').next().map(str::trim) != Some("text/event-stream")
+                })
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(Self {
+            server,
+            events: opencode::Events::from_response(response),
+        })
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.server.confirm_record().is_ok()
+    }
+
+    pub(crate) async fn next(&mut self) -> Result<Value, &'static str> {
+        self.events.next().await
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Live(AsyncMutex<Option<Connection>>);
 

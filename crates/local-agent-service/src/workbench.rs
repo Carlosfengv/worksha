@@ -28,6 +28,7 @@ use std::{
 use tokio::sync::{Notify, mpsc, watch};
 
 pub(crate) use claude::supervise as supervise_claude;
+pub(crate) use live::OpenCodeEventStream;
 pub(crate) use opencode::supervise;
 
 const MAX_TASKS: i64 = 200;

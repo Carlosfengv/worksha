@@ -211,12 +211,21 @@ export type NativeTelemetrySample = {
   sessionId: string;
   kind:
     | "http_attempt"
+    | "api_response"
+    | "api_error"
     | "websocket_request"
     | "websocket_failed"
     | "stream_completed"
     | "stream_failed"
     | "tool_decision"
-    | "tool_result";
+    | "tool_result"
+    | "execution_started"
+    | "execution_succeeded"
+    | "execution_failed"
+    | "execution_interrupted"
+    | "step_started"
+    | "first_token"
+    | "tool_started";
   eventMs: number | null;
   receivedMs: number;
   clientVersion: string | null;

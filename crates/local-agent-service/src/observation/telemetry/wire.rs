@@ -1,7 +1,7 @@
-//! Translate an allowlist of Codex log records. Raw messages and attributes are
+//! Translate each producer's allowed log records. Raw messages and attributes are
 //! discarded before opening the diagnostics database.
 use local_agent_core::{
-    observation::telemetry::{Event, EventKind},
+    observation::telemetry::{Event, EventKind, TelemetryAgent},
     providers::files,
 };
 use opentelemetry_proto::tonic::{
@@ -24,7 +24,7 @@ pub struct Batch {
     pub rejected: u32,
 }
 
-pub fn parse(input: &[u8]) -> Result<Batch, &'static str> {
+pub fn parse(agent: TelemetryAgent, input: &[u8]) -> Result<Batch, &'static str> {
     let request = ExportLogsServiceRequest::decode(input).map_err(|_| "invalid_protobuf")?;
     let digest: [u8; 32] = Sha256::digest(input).into();
     let mut batch = Batch {
@@ -45,7 +45,11 @@ pub fn parse(input: &[u8]) -> Result<Batch, &'static str> {
                 if position as usize > RECORD_LIMIT {
                     return Err("record_limit");
                 }
-                match normalize(record, attrs, &digest, position) {
+                let event = match agent {
+                    TelemetryAgent::Codex => normalize_codex(record, attrs, &digest, position),
+                    TelemetryAgent::Claude => normalize_claude(record, attrs, &digest, position),
+                };
+                match event {
                     Ok(Some(event)) => batch.events.push(event),
                     Err(()) => batch.rejected += 1,
                     Ok(None) => {}
@@ -56,11 +60,15 @@ pub fn parse(input: &[u8]) -> Result<Batch, &'static str> {
     Ok(batch)
 }
 
-pub fn encode_success(rejected: u32) -> Vec<u8> {
+pub fn encode_success(agent: TelemetryAgent, rejected: u32) -> Vec<u8> {
     ExportLogsServiceResponse {
         partial_success: (rejected != 0).then_some(ExportLogsPartialSuccess {
             rejected_log_records: i64::from(rejected),
-            error_message: "invalid_codex_records".into(),
+            error_message: match agent {
+                TelemetryAgent::Codex => "invalid_codex_records",
+                TelemetryAgent::Claude => "invalid_claude_records",
+            }
+            .into(),
         }),
     }
     .encode_to_vec()
@@ -74,7 +82,7 @@ pub struct ProtocolError {
     pub message: String,
 }
 
-fn normalize(
+fn normalize_codex(
     record: LogRecord,
     resource: &[KeyValue],
     batch: &[u8; 32],
@@ -123,25 +131,9 @@ fn normalize(
     if session.is_nil() {
         return Err(());
     }
-    let id = string(attrs, "log.record.uid")
-        .filter(|uid| identifier(uid, 128))
-        .map_or_else(
-            || {
-                let mut bytes = [0; 36];
-                bytes[..32].copy_from_slice(batch);
-                bytes[32..].copy_from_slice(&position.to_be_bytes());
-                files::hash(&bytes)
-            },
-            |uid| files::hash(format!("codex:{session}:{uid}").as_bytes()),
-        );
-    let client_version = string(attrs, "app.version")
-        .or_else(|| string(resource, "service.version"))
-        .filter(|version| version.len() <= 64 && semver::Version::parse(version).is_ok())
-        .map(str::to_owned);
+    let id = record_id("codex", &session, attrs, batch, position);
     let status_code = if matches!(kind, EventKind::HttpAttempt) {
-        number(attrs, "http.response.status_code")
-            .and_then(|value| u16::try_from(value).ok())
-            .filter(|code| (100..=599).contains(code))
+        status_code(attrs, "http.response.status_code")
     } else {
         None
     };
@@ -164,7 +156,7 @@ fn normalize(
         kind,
         event_ms: (record.time_unix_nano != 0)
             .then_some((record.time_unix_nano / 1_000_000) as i64),
-        client_version,
+        client_version: client_version(attrs, resource),
         status_code,
         attempt: matches!(kind, EventKind::HttpAttempt)
             .then(|| number(attrs, "attempt").and_then(|value| u32::try_from(value).ok()))
@@ -182,6 +174,107 @@ fn normalize(
             .filter(|name| identifier(name, 80))
             .map(str::to_owned),
     }))
+}
+
+fn normalize_claude(
+    record: LogRecord,
+    resource: &[KeyValue],
+    batch: &[u8; 32],
+    position: u32,
+) -> Result<Option<Event>, ()> {
+    let attrs = &record.attributes;
+    let kind = [
+        string(attrs, "event.name"),
+        Some(record.event_name.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(
+        |name| match name.strip_prefix("claude_code.").unwrap_or(name) {
+            "api_request" => Some(EventKind::ApiResponse),
+            "api_error" => Some(EventKind::ApiError),
+            "tool_result" => Some(EventKind::ToolResult),
+            "tool_decision" => Some(EventKind::ToolDecision),
+            _ => None,
+        },
+    );
+    let Some(kind) = kind else { return Ok(None) };
+    let Some(session) = string(attrs, "session.id") else {
+        return Ok(None);
+    };
+    let session = uuid::Uuid::parse_str(session).map_err(|_| ())?;
+    if session.is_nil() {
+        return Err(());
+    }
+    let success = match kind {
+        EventKind::ApiResponse => Some(true),
+        EventKind::ApiError => Some(false),
+        EventKind::ToolResult => boolean(attrs, "success"),
+        EventKind::ToolDecision => match string(attrs, "decision") {
+            Some("accept") => Some(true),
+            Some("reject") => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
+    let count = |key| number(attrs, key).and_then(|value| u32::try_from(value).ok());
+    let api_event = matches!(kind, EventKind::ApiResponse | EventKind::ApiError);
+    let finished = matches!(kind, EventKind::ApiResponse);
+    Ok(Some(Event {
+        id: record_id("claude", &session, attrs, batch, position),
+        session_id: session.to_string(),
+        kind,
+        event_ms: (record.time_unix_nano != 0)
+            .then_some((record.time_unix_nano / 1_000_000) as i64),
+        client_version: client_version(attrs, resource),
+        status_code: api_event
+            .then(|| status_code(attrs, "status_code"))
+            .flatten(),
+        attempt: api_event.then(|| count("attempt")).flatten(),
+        duration_ms: number(attrs, "duration_ms").filter(|ms| *ms <= DURATION_LIMIT_MS),
+        ttft_ms: None,
+        success,
+        input_tokens: finished.then(|| count("input_tokens")).flatten(),
+        output_tokens: finished.then(|| count("output_tokens")).flatten(),
+        tool: matches!(kind, EventKind::ToolDecision | EventKind::ToolResult)
+            .then(|| string(attrs, "tool_name"))
+            .flatten()
+            .filter(|name| identifier(name, 80))
+            .map(str::to_owned),
+    }))
+}
+
+fn status_code(attrs: &[KeyValue], key: &str) -> Option<u16> {
+    number(attrs, key)
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|code| (100..=599).contains(code))
+}
+
+fn client_version(attrs: &[KeyValue], resource: &[KeyValue]) -> Option<String> {
+    string(attrs, "app.version")
+        .or_else(|| string(resource, "service.version"))
+        .filter(|version| version.len() <= 64 && semver::Version::parse(version).is_ok())
+        .map(str::to_owned)
+}
+
+fn record_id(
+    agent: &str,
+    session: &uuid::Uuid,
+    attrs: &[KeyValue],
+    batch: &[u8; 32],
+    position: u32,
+) -> String {
+    string(attrs, "log.record.uid")
+        .filter(|uid| identifier(uid, 128))
+        .map_or_else(
+            || {
+                let mut bytes = [0; 36];
+                bytes[..32].copy_from_slice(batch);
+                bytes[32..].copy_from_slice(&position.to_be_bytes());
+                files::hash(&bytes)
+            },
+            |uid| files::hash(format!("{agent}:{session}:{uid}").as_bytes()),
+        )
 }
 
 fn supported_name(name: &str) -> bool {

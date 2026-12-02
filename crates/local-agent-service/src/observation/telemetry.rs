@@ -1,10 +1,10 @@
-//! Optional Codex session telemetry. The listener shares the requests plugin's
-//! admission scope and uses an independent, bounded SQLite writer.
+//! Optional OTLP session telemetry. Each producer has its own credential,
+//! listener and bounded writer under the requests plugin's admission scope.
 use crate::{ApiResult, AppState, plugin_host::intake::Intake, routes::Routes};
 use axum::{
     Json, Router,
     body::to_bytes,
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -12,7 +12,9 @@ use axum::{
 use axum_server::tls_rustls::RustlsConfig;
 use chrono::Utc;
 use local_agent_core::{
-    observation::telemetry::{ChangeError, Grant, Store, Summary},
+    observation::telemetry::{
+        ChangeError, Grant, Store, Summary, TelemetryAgent, valid_session_id,
+    },
     plugin::PluginLease,
 };
 use prost::Message;
@@ -26,6 +28,7 @@ use std::{
 };
 use tokio::{sync::Semaphore, task::JoinHandle};
 
+mod opencode;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -43,8 +46,60 @@ pub(crate) struct Scope {
     pub lease: PluginLease,
 }
 
-pub(crate) struct Telemetry {
-    root: PathBuf,
+pub(crate) struct Receivers {
+    codex: Arc<Telemetry>,
+    claude: Arc<Telemetry>,
+    opencode: Arc<opencode::OpenCodeEvents>,
+}
+
+impl Receivers {
+    pub(crate) fn new(root: &FilePath) -> Self {
+        Self {
+            codex: Arc::new(Telemetry::new(root, TelemetryAgent::Codex)),
+            claude: Arc::new(Telemetry::new(root, TelemetryAgent::Claude)),
+            opencode: Arc::new(opencode::OpenCodeEvents::new(root)),
+        }
+    }
+
+    fn get(&self, agent: TelemetryAgent) -> &Telemetry {
+        match agent {
+            TelemetryAgent::Codex => &self.codex,
+            TelemetryAgent::Claude => &self.claude,
+        }
+    }
+
+    pub(crate) fn restore(&self, state: &AppState, scope: Scope) {
+        self.codex.restore(scope.clone());
+        self.claude.restore(scope.clone());
+        self.opencode
+            .restore(state.sessions.clone(), state.host.clone(), scope);
+    }
+
+    pub(crate) fn stop(&self) {
+        self.codex.stop();
+        self.claude.stop();
+        self.opencode.stop();
+    }
+
+    pub(crate) fn forget_opencode(&self) {
+        self.opencode.forget();
+    }
+
+    pub(crate) async fn drain(&self, budget: Duration) {
+        self.opencode.stop();
+        tokio::join!(self.codex.drain(budget), self.claude.drain(budget));
+    }
+}
+
+impl Drop for Receivers {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Telemetry {
+    directory: PathBuf,
+    agent: TelemetryAgent,
     state: Mutex<Listeners>,
 }
 
@@ -79,9 +134,10 @@ struct Config {
 }
 
 impl Telemetry {
-    pub(crate) fn new(root: &FilePath) -> Self {
+    fn new(root: &FilePath, agent: TelemetryAgent) -> Self {
         Self {
-            root: root.to_owned(),
+            directory: agent.directory(root),
+            agent,
             state: Mutex::new(Listeners::default()),
         }
     }
@@ -118,16 +174,16 @@ impl Telemetry {
         if scope.lease.ensure_active().is_err() || state.listening() {
             return Ok(());
         }
-        let Some(store) = Store::existing(&self.root)? else {
+        let Some(store) = Store::existing(&self.directory)? else {
             return Ok(());
         };
         let grant = store.grant()?;
         if !grant.enabled() {
             return Ok(());
         }
-        let (tls, _) = tls::config(&self.root, false)?;
+        let (tls, _) = tls::config(&self.directory, false)?;
         let socket = bind(grant.port.ok_or(UNAVAILABLE)?)?;
-        state.start(&self.root, socket, tls, grant, scope)
+        state.start(self, socket, tls, grant, scope)
     }
 
     pub(crate) fn stop(&self) {
@@ -161,7 +217,7 @@ impl Telemetry {
     fn status(&self) -> Result<Status, &'static str> {
         let state = self.state.lock().map_err(|_| UNAVAILABLE)?;
         let now = Utc::now().timestamp_millis();
-        let (grant, summary) = match Store::existing(&self.root)? {
+        let (grant, summary) = match Store::existing(&self.directory)? {
             Some(store) => {
                 let grant = store.grant()?;
                 let summary = store.summary(&grant, now)?;
@@ -188,12 +244,12 @@ impl Telemetry {
 
     fn prepare(&self, revision: i64) -> Result<Config, ChangeError> {
         let _state = self.state.lock().map_err(|_| ChangeError::Unavailable)?;
-        let store = Store::prepare(&self.root).map_err(unavailable)?;
+        let store = Store::prepare(&self.directory).map_err(unavailable)?;
         let grant = store.grant().map_err(unavailable)?;
         if grant.revision != revision || grant.enabled() {
             return Err(ChangeError::Changed);
         }
-        let (.., ca_path) = tls::config(&self.root, true).map_err(unavailable)?;
+        let (.., ca_path) = tls::config(&self.directory, true).map_err(unavailable)?;
         let socket = bind(grant.port.unwrap_or(0))
             .or_else(|_| bind(0))
             .map_err(unavailable)?;
@@ -216,24 +272,24 @@ impl Telemetry {
             return Err(ChangeError::Changed);
         }
         let mut state = self.state.lock().map_err(unavailable)?;
-        let mut store = Store::existing(&self.root)
+        let mut store = Store::existing(&self.directory)
             .map_err(unavailable)?
             .ok_or(ChangeError::Changed)?;
         let grant = store.grant().map_err(unavailable)?;
         if grant.revision != revision || grant.enabled() {
             return Err(ChangeError::Changed);
         }
-        let (tls, _) = tls::config(&self.root, false).map_err(unavailable)?;
+        let (tls, _) = tls::config(&self.directory, false).map_err(unavailable)?;
         let socket = bind(port).map_err(unavailable)?;
         let grant = store.change(revision, Some((port, digest)))?;
         state
-            .start(&self.root, socket, tls, grant, scope)
+            .start(self, socket, tls, grant, scope)
             .map_err(unavailable)
     }
 
     fn revoke(&self, revision: i64) -> Result<(), ChangeError> {
         let mut state = self.state.lock().map_err(unavailable)?;
-        let mut store = Store::existing(&self.root)
+        let mut store = Store::existing(&self.directory)
             .map_err(unavailable)?
             .ok_or(ChangeError::Changed)?;
         store.change(revision, None)?;
@@ -259,7 +315,7 @@ impl Listeners {
 
     fn start(
         &mut self,
-        root: &FilePath,
+        telemetry: &Telemetry,
         socket: TcpListener,
         tls: RustlsConfig,
         grant: Grant,
@@ -271,7 +327,8 @@ impl Listeners {
         let app = Router::new()
             .route("/v1/logs", post(ingest))
             .with_state(Collector {
-                root: root.to_owned(),
+                directory: telemetry.directory.clone(),
+                agent: telemetry.agent,
                 host: format!("127.0.0.1:{port}"),
                 grant,
                 scope,
@@ -307,7 +364,8 @@ fn endpoint(port: u16) -> String {
 
 #[derive(Clone)]
 struct Collector {
-    root: PathBuf,
+    directory: PathBuf,
+    agent: TelemetryAgent,
     host: String,
     grant: Grant,
     scope: Scope,
@@ -383,11 +441,11 @@ async fn ingest(State(collector): State<Collector>, request: Request) -> Respons
         } else {
             body.as_ref()
         };
-        let batch = match wire::parse(input) {
+        let batch = match wire::parse(collector.agent, input) {
             Ok(batch) => batch,
             Err(message) => return protocol_error(StatusCode::BAD_REQUEST, 3, message),
         };
-        let result = Store::existing(&collector.root)
+        let result = Store::existing(&collector.directory)
             .map_err(unavailable)
             .and_then(|store| store.ok_or(ChangeError::Changed))
             .and_then(|mut store| {
@@ -402,7 +460,7 @@ async fn ingest(State(collector): State<Collector>, request: Request) -> Respons
         match result {
             Ok(rejected) => (
                 [(header::CONTENT_TYPE, PROTOBUF)],
-                wire::encode_success(rejected),
+                wire::encode_success(collector.agent, rejected),
             )
                 .into_response(),
             Err(ChangeError::Changed) => {
@@ -469,27 +527,43 @@ pub(crate) fn routes() -> Routes {
                 .permanent("/api/native-telemetry/status", get(status))
                 .permanent("/api/native-telemetry/revoke", post(revoke)),
         )
+        .merge(opencode::routes())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentSelection {
+    #[serde(default)]
+    agent_id: TelemetryAgent,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Prepare {
+    #[serde(default)]
+    agent_id: TelemetryAgent,
     expected_revision: i64,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Enable {
+    #[serde(default)]
+    agent_id: TelemetryAgent,
     expected_revision: i64,
     port: u16,
     digest: [u8; 32],
 }
 
-async fn status(State(state): State<AppState>) -> ApiResult {
+async fn status(
+    State(state): State<AppState>,
+    Query(selection): Query<AgentSelection>,
+) -> ApiResult {
     crate::blocking::query(state.query_capacity.clone(), move || {
         let mut status = state
             .observation
             .telemetry
+            .get(selection.agent_id)
             .status()
             .map_err(|_| api_failure(ChangeError::Unavailable))?;
         if state.readonly.telemetry_scope().is_err() {
@@ -507,6 +581,7 @@ async fn prepare(State(state): State<AppState>, Json(input): Json<Prepare>) -> A
             state
                 .observation
                 .telemetry
+                .get(input.agent_id)
                 .prepare(input.expected_revision)
                 .map_err(api_failure)?,
         )
@@ -516,7 +591,7 @@ async fn prepare(State(state): State<AppState>, Json(input): Json<Prepare>) -> A
 
 async fn enable(State(state): State<AppState>, Json(input): Json<Enable>) -> ApiResult {
     crate::blocking::management(move || {
-        let telemetry = &state.observation.telemetry;
+        let telemetry = state.observation.telemetry.get(input.agent_id);
         let scope = state
             .readonly
             .telemetry_scope()
@@ -535,7 +610,7 @@ async fn enable(State(state): State<AppState>, Json(input): Json<Enable>) -> Api
 
 async fn revoke(State(state): State<AppState>, Json(input): Json<Prepare>) -> ApiResult {
     crate::blocking::management(move || {
-        let telemetry = &state.observation.telemetry;
+        let telemetry = state.observation.telemetry.get(input.agent_id);
         telemetry
             .revoke(input.expected_revision)
             .map_err(api_failure)?;
@@ -548,11 +623,11 @@ async fn revoke(State(state): State<AppState>, Json(input): Json<Prepare>) -> Ap
     .await
 }
 
-fn session_grant(state: &AppState) -> Result<u64, Failure> {
+fn session_grant(state: &AppState, agent: &str) -> Result<u64, Failure> {
     crate::sessions::authorizations(state)?
         .into_iter()
-        .find_map(|(id, enabled, revision)| (id == "codex" && enabled).then_some(revision))
-        .filter(|_| state.sessions.source_active("codex"))
+        .find_map(|(id, enabled, revision)| (id == agent && enabled).then_some(revision))
+        .filter(|_| state.sessions.source_active(agent))
         .ok_or_else(|| {
             (
                 StatusCode::FORBIDDEN,
@@ -564,28 +639,40 @@ fn session_grant(state: &AppState) -> Result<u64, Failure> {
 }
 
 async fn samples(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let identifier = id
-        .strip_prefix("codex:")
-        .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        .filter(|uuid| format!("codex:{uuid}") == id)
-        .ok_or_else(|| crate::error("Codex 会话标识无效".into()))?;
+    let (agent, producer, suffix) = match id.split_once(':') {
+        Some(("codex", suffix)) => ("codex", Some(TelemetryAgent::Codex), suffix),
+        Some(("claude", suffix)) => ("claude", Some(TelemetryAgent::Claude), suffix),
+        Some(("opencode", suffix)) => ("opencode", None, suffix),
+        _ => return Err(crate::error("遥测会话标识无效".into())),
+    };
+    if !valid_session_id(agent, suffix) {
+        return Err(crate::error("遥测会话标识无效".into()));
+    }
+    let identifier = suffix.to_owned();
     crate::blocking::query(state.query_capacity.clone(), move || {
-        let authorization = session_grant(&state)?;
+        let authorization = session_grant(&state, agent)?;
         if !state
             .sessions
-            .contains_codex_session(&id)
+            .contains_session(agent, &id)
             .map_err(crate::native_error)?
         {
             return Err((
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
-                    "code":"not_found","message":"尚未索引此 Codex 会话"
+                    "code":"not_found","message":"尚未索引此本机会话"
                 })),
             ));
         }
-        let root = &state.observation.telemetry.root;
+        let Some(producer) = producer else {
+            let response = state.observation.telemetry.opencode.samples(&identifier)?;
+            if session_grant(&state, agent)? != authorization {
+                return Err(api_failure(ChangeError::Changed));
+            }
+            return crate::json_value(response);
+        };
+        let directory = &state.observation.telemetry.get(producer).directory;
         let Some(store) =
-            Store::existing(root).map_err(|_| api_failure(ChangeError::Unavailable))?
+            Store::existing(directory).map_err(|_| api_failure(ChangeError::Unavailable))?
         else {
             return crate::json_value(serde_json::json!({"enabled":false,"samples":[]}));
         };
@@ -593,13 +680,9 @@ async fn samples(State(state): State<AppState>, Path(id): Path<String>) -> ApiRe
             .grant()
             .map_err(|_| api_failure(ChangeError::Unavailable))?;
         let records = store
-            .samples(
-                &grant,
-                &identifier.to_string(),
-                Utc::now().timestamp_millis(),
-            )
+            .samples(&grant, &identifier, Utc::now().timestamp_millis())
             .map_err(|_| api_failure(ChangeError::Unavailable))?;
-        if session_grant(&state)? != authorization
+        if session_grant(&state, agent)? != authorization
             || store
                 .grant()
                 .map_err(|_| api_failure(ChangeError::Unavailable))?

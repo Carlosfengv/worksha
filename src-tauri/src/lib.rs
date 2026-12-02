@@ -175,6 +175,8 @@ pub fn run() {
             commands::native_telemetry::enable_native_telemetry,
             commands::native_telemetry::revoke_native_telemetry,
             commands::native_telemetry::query_native_telemetry,
+            commands::native_telemetry::get_opencode_event_status,
+            commands::native_telemetry::set_opencode_events,
             commands::sessions::query_agent_memory,
             commands::sessions::set_session_source,
             commands::sessions::refresh_sessions,

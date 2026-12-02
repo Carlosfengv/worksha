@@ -747,10 +747,14 @@ export function ConversationReader({
                           partial={data.coverage === "partial"}
                         />
                         <Accordion className="w-full">
-                          {id.startsWith("codex:") && (
+                          {/^(codex|claude|opencode):/.test(id) && (
                             <AccordionItem value="native-telemetry">
                               <AccordionTrigger>
-                                Codex 会话遥测
+                                {id.startsWith("opencode:")
+                                  ? "OpenCode 本机会话事件"
+                                  : id.startsWith("codex:")
+                                    ? "Codex 会话遥测"
+                                    : "Claude Code 会话遥测"}
                               </AccordionTrigger>
                               <AccordionContent>
                                 <NativeTelemetrySamples id={id} />

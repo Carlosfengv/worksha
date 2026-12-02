@@ -418,9 +418,12 @@ export function AgentDetail({
                     </AccordionItem>
                   </Accordion>
                 )}
-              {value === "connection" && agent.family === "codex" && (
-                <NativeTelemetry />
-              )}
+              {value === "connection" &&
+                (agent.family === "codex" ||
+                  agent.family === "claude" ||
+                  agent.family === "opencode") && (
+                  <NativeTelemetry key={agent.family} agent={agent.family} />
+                )}
               {value === "connection" && agent.family === "claude" && (
                 <AgentMemory
                   key={agent.id}

@@ -11,10 +11,11 @@ import { command } from "@/shared/lib/desktop-command";
 import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 export const sessionsApi = {
   nativeTelemetry(sessionId: string) {
-    return command<{ enabled: boolean; samples: NativeTelemetrySample[] }>(
-      "query_native_telemetry",
-      { sessionId },
-    );
+    return command<{
+      enabled: boolean;
+      samples: NativeTelemetrySample[];
+      live?: boolean;
+    }>("query_native_telemetry", { sessionId });
   },
   sessions(query: SessionQuery): Promise<NativePage<NativeSession>> {
     return command("query_sessions", { query });

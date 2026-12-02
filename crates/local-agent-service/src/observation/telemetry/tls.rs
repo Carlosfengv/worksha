@@ -1,5 +1,5 @@
 use axum_server::tls_rustls::RustlsConfig;
-use local_agent_core::{observation::telemetry, providers::files};
+use local_agent_core::providers::files;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose,
@@ -24,8 +24,7 @@ struct Material {
     ca: String,
 }
 
-pub fn config(root: &Path, create: bool) -> Result<(RustlsConfig, PathBuf), &'static str> {
-    let directory = telemetry::directory(root);
+pub fn config(directory: &Path, create: bool) -> Result<(RustlsConfig, PathBuf), &'static str> {
     let path = directory.join("tls.json");
     let ca_path = directory.join("otlp-ca.pem");
     let bytes = files::read(&path).map_err(|_| ERROR)?.bytes;

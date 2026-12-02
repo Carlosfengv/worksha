@@ -11,6 +11,8 @@ const TOKEN: &str = concat!(
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 );
 const SESSION: &str = "2a2ddb1a-6063-4abc-937f-297c53424065";
+const CODEX: TelemetryAgent = TelemetryAgent::Codex;
+const CLAUDE: TelemetryAgent = TelemetryAgent::Claude;
 
 fn attr(key: &str, value: &str) -> KeyValue {
     KeyValue {
@@ -91,7 +93,7 @@ fn batch() -> Vec<u8> {
 
 #[test]
 fn replays_only_session_diagnostics_from_published_codex_fields() {
-    let batch = wire::parse(&batch()).unwrap();
+    let batch = wire::parse(CODEX, &batch()).unwrap();
     assert_eq!(batch.events.len(), 3);
     assert_eq!(batch.rejected, 1);
     let records = serde_json::to_value(&batch.events).unwrap();
@@ -111,9 +113,9 @@ async fn tls_replay_restart_and_revoke_are_scoped_to_the_grant() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().canonicalize().unwrap();
     let host = crate::plugin_host::ReadonlyRuntime::builtin().unwrap();
-    let telemetry = Telemetry::new(&path);
+    let telemetry = Telemetry::new(&path, CODEX);
     assert_eq!(telemetry.status().unwrap().state, "disabled");
-    assert!(!local_agent_core::observation::telemetry::directory(&path).exists());
+    assert!(!CODEX.directory(&path).exists());
     let config = telemetry.prepare(0).unwrap();
     telemetry
         .enable(
@@ -178,7 +180,7 @@ async fn tls_replay_restart_and_revoke_are_scoped_to_the_grant() {
     assert_eq!(status.summary.records, 3);
     assert_eq!(status.state, "receiving");
 
-    let store = Store::existing(&path).unwrap().unwrap();
+    let store = Store::existing(&CODEX.directory(&path)).unwrap().unwrap();
     let grant = store.grant().unwrap();
     assert_eq!(
         store
@@ -196,7 +198,7 @@ async fn tls_replay_restart_and_revoke_are_scoped_to_the_grant() {
 
     telemetry.drain(Duration::from_secs(3)).await;
     drop(telemetry);
-    let restored = Arc::new(Telemetry::new(&path));
+    let restored = Arc::new(Telemetry::new(&path, CODEX));
     restored.restore(host.telemetry_scope().unwrap());
     let status = restored.status().unwrap();
     assert_eq!(status.endpoint, Some(address.clone()));
@@ -216,8 +218,8 @@ async fn tls_replay_restart_and_revoke_are_scoped_to_the_grant() {
         StatusCode::OK
     );
     restored.revoke(1).unwrap();
-    let mut old_store = Store::existing(&path).unwrap().unwrap();
-    let old = wire::parse(&body).unwrap();
+    let mut old_store = Store::existing(&CODEX.directory(&path)).unwrap().unwrap();
+    let old = wire::parse(CODEX, &body).unwrap();
     assert_eq!(
         old_store.ingest(
             &grant,
@@ -231,8 +233,169 @@ async fn tls_replay_restart_and_revoke_are_scoped_to_the_grant() {
     assert_eq!(restored.status().unwrap().state, "disabled");
     assert_eq!(restored.status().unwrap().summary.records, 0);
     restored.drain(Duration::from_secs(3)).await;
-    let restarted = Arc::new(Telemetry::new(&path));
+    let restarted = Arc::new(Telemetry::new(&path, CODEX));
     restarted.restore(host.telemetry_scope().unwrap());
     assert_eq!(restarted.status().unwrap().revision, 2);
     assert_eq!(restarted.status().unwrap().state, "disabled");
+}
+
+#[tokio::test]
+async fn claude_logs_keep_an_independent_grant_and_exclude_content() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap();
+    let runtime = crate::plugin_host::ReadonlyRuntime::builtin().unwrap();
+    let receivers = Receivers::new(&path);
+    let codex = receivers.get(CODEX);
+    let claude = receivers.get(CLAUDE);
+    let codex_config = codex.prepare(0).unwrap();
+    codex
+        .enable(
+            0,
+            codex_config.port,
+            token_digest(TOKEN),
+            runtime.telemetry_scope().unwrap(),
+        )
+        .unwrap();
+    let claude_token = format!("worksha-otlp-{}", "b".repeat(64));
+    let claude_config = claude.prepare(0).unwrap();
+    claude
+        .enable(
+            0,
+            claude_config.port,
+            token_digest(&claude_token),
+            runtime.telemetry_scope().unwrap(),
+        )
+        .unwrap();
+    assert_ne!(claude_config.port, codex_config.port);
+    let event = |name, attrs: Vec<KeyValue>| LogRecord {
+        event_name: name,
+        attributes: [
+            vec![attr("session.id", SESSION), attr("app.version", "2.1.310")],
+            attrs,
+        ]
+        .concat(),
+        ..Default::default()
+    };
+    let logs = ExportLogsServiceRequest {
+        resource_logs: vec![ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: vec![
+                    event(
+                        "".into(),
+                        vec![
+                            attr("event.name", "api_request"),
+                            attr("duration_ms", "51"),
+                            attr("input_tokens", "10"),
+                            attr("output_tokens", "5"),
+                        ],
+                    ),
+                    event(
+                        "claude_code.api_error".into(),
+                        vec![
+                            attr("status_code", "429"),
+                            attr("attempt", "2"),
+                            attr("error", "PRIVATE_CLAUDE_CONTENT"),
+                        ],
+                    ),
+                    event(
+                        "claude_code.tool_result".into(),
+                        vec![
+                            attr("tool_name", "Read"),
+                            attr("tool_input", "PRIVATE_CLAUDE_CONTENT"),
+                            attr("success", "true"),
+                        ],
+                    ),
+                    event(
+                        "claude_code.user_prompt".into(),
+                        vec![attr("prompt", "PRIVATE_CLAUDE_CONTENT")],
+                    ),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    }
+    .encode_to_vec();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(&std::fs::read(&claude_config.ca_path).unwrap())
+                .unwrap(),
+        )
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(&std::fs::read(&codex_config.ca_path).unwrap()).unwrap(),
+        )
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let send = |config: &Config, token: &str, logs: Vec<u8>| {
+        client
+            .post(endpoint(config.port))
+            .header(header::CONTENT_TYPE, PROTOBUF)
+            .header(TOKEN_HEADER, token)
+            .body(logs)
+            .send()
+    };
+    assert_eq!(
+        send(&claude_config, TOKEN, logs.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&codex_config, TOKEN, logs.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(codex.status().unwrap().summary.records, 0);
+    assert_eq!(
+        send(&claude_config, &claude_token, logs)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let store = Store::existing(&CLAUDE.directory(&path)).unwrap().unwrap();
+    let records = store
+        .samples(
+            &store.grant().unwrap(),
+            SESSION,
+            Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+    let values = serde_json::to_value(records).unwrap();
+    assert_eq!(values.as_array().unwrap().len(), 3);
+    assert!(
+        values
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["inputTokens"] == 10 && item["durationMs"] == 51)
+    );
+    assert!(
+        values
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["statusCode"] == 429 && item["attempt"] == 2)
+    );
+    assert!(
+        values
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["tool"] == "Read" && item["success"] == true)
+    );
+    assert!(!values.to_string().contains("PRIVATE_CLAUDE_CONTENT"));
+    claude.revoke(1).unwrap();
+    assert_eq!(
+        send(&codex_config, TOKEN, batch()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(codex.status().unwrap().summary.records, 3);
+    assert_eq!(claude.status().unwrap().state, "disabled");
+    receivers.drain(Duration::from_secs(3)).await;
 }

@@ -1,8 +1,10 @@
 {
-  "get_native_telemetry": [],
-  "enable_native_telemetry": ["expectedRevision"],
-  "revoke_native_telemetry": ["expectedRevision"],
+  "get_native_telemetry": ["agentId"],
+  "enable_native_telemetry": ["agentId", "expectedRevision"],
+  "revoke_native_telemetry": ["agentId", "expectedRevision"],
   "query_native_telemetry": ["sessionId"],
+  "get_opencode_event_status": [],
+  "set_opencode_events": ["enabled", "revision"],
   "inspect_plugin_upload": [],
   "inspect_bundled_dsh_package": [],
   "open_bundled_dsh_bridges": [],

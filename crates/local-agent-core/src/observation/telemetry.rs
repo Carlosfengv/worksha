@@ -16,6 +16,44 @@ const TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_ROWS: i64 = 50_000;
 const EVENT_LIMIT: i64 = 30;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetryAgent {
+    #[default]
+    Codex,
+    Claude,
+}
+
+impl TelemetryAgent {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+
+    pub fn directory(self, root: &Path) -> PathBuf {
+        root.join(match self {
+            Self::Codex => "native-telemetry",
+            Self::Claude => "claude-telemetry",
+        })
+    }
+}
+
+pub fn valid_session_id(agent: &str, id: &str) -> bool {
+    match agent {
+        "codex" | "claude" => uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id),
+        "opencode" => {
+            id.starts_with("ses")
+                && (4..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct Grant {
     pub revision: i64,
@@ -45,19 +83,28 @@ fn valid_token(token: &str) -> bool {
         .is_some_and(|secret| secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     HttpAttempt,
+    ApiResponse,
+    ApiError,
     WebsocketRequest,
     WebsocketFailed,
     StreamCompleted,
     StreamFailed,
     ToolDecision,
     ToolResult,
+    ExecutionStarted,
+    ExecutionSucceeded,
+    ExecutionFailed,
+    ExecutionInterrupted,
+    StepStarted,
+    FirstToken,
+    ToolStarted,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Event {
     pub id: String,
@@ -75,7 +122,7 @@ pub struct Event {
     pub tool: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
     #[serde(flatten)]
@@ -91,17 +138,13 @@ pub struct Summary {
 
 pub struct Store(Connection);
 
-pub fn directory(root: &Path) -> PathBuf {
-    root.join("native-telemetry")
-}
-
 fn unavailable<T>(_: T) -> &'static str {
     AVAILABILITY
 }
 
 impl Store {
-    pub fn existing(root: &Path) -> Result<Option<Self>, &'static str> {
-        let path = directory(root).join(DATABASE);
+    pub fn existing(directory: &Path) -> Result<Option<Self>, &'static str> {
+        let path = directory.join(DATABASE);
         match fs::symlink_metadata(&path) {
             Ok(_) => Self::open_existing(&path).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -109,21 +152,20 @@ impl Store {
         }
     }
 
-    pub fn prepare(root: &Path) -> Result<Self, &'static str> {
-        let base = directory(root);
-        files::checked_path(&base).map_err(unavailable)?;
+    pub fn prepare(directory: &Path) -> Result<Self, &'static str> {
+        files::checked_path(directory).map_err(unavailable)?;
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        match builder.create(&base) {
+        match builder.create(directory) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err(AVAILABILITY),
         }
-        let path = base.join(DATABASE);
+        let path = directory.join(DATABASE);
         if !path.exists() {
             files::atomic_write_new_private(&path, b"").map_err(unavailable)?;
         }
