@@ -33,6 +33,7 @@ import { defaultCapabilities } from "@/features/model-services/types";
 import { ServiceWriteFeedback } from "@/features/model-services/components/service-write-feedback";
 import { GatewayCostComparison } from "./components/gateway-cost-comparison";
 import { AccountQuota } from "@/features/accounts/components/account-quota";
+import { IamClientConnection } from "@/features/iam/client-connection";
 
 import { ProviderDetail } from "./components/provider-detail";
 import {
@@ -95,7 +96,8 @@ export function ProvidersPage({
   const fallbackListTab =
     selectedTab === "quotas" ||
     selectedTab === "models" ||
-    selectedTab === "sources"
+    selectedTab === "sources" ||
+    selectedTab === "iam-client"
       ? selectedTab
       : "connections";
   const [listSelection, setListSelection] = useState({
@@ -120,7 +122,7 @@ export function ProvidersPage({
     listTab === "models" || listTab === "sources"
       ? { source: "gateway" }
       : usageFilters,
-    !!data && !selectedId && listTab !== "quotas",
+    !!data && !selectedId && listTab !== "quotas" && listTab !== "iam-client",
   );
   const setupReturn =
     selectedId === "_new" ? modelServiceSetupReturn(routeSearch) : null;
@@ -320,29 +322,31 @@ export function ProvidersPage({
           <h2 className="text-title font-medium">
             {setupReturn ? "模型服务" : "可用模型"}
           </h2>
-          <PageActions>
-            {!adding && <NativeProviderImport onImported={updated} />}
-            {adding ? (
-              <Button
-                key="return"
-                type="reset"
-                form={providerWizardFormId}
-                variant="secondary"
-              >
-                {setupReturn ? "返回模型服务" : "返回列表"}
-              </Button>
-            ) : !showAddInEmpty ? (
-              <Button
-                key="add"
-                type="button"
-                size="sm"
-                leadingIcon={Plus}
-                onClick={addProvider}
-              >
-                添加供应商
-              </Button>
-            ) : null}
-          </PageActions>
+          {(adding || listTab !== "iam-client") && (
+            <PageActions>
+              {!adding && <NativeProviderImport onImported={updated} />}
+              {adding ? (
+                <Button
+                  key="return"
+                  type="reset"
+                  form={providerWizardFormId}
+                  variant="secondary"
+                >
+                  {setupReturn ? "返回模型服务" : "返回列表"}
+                </Button>
+              ) : !showAddInEmpty ? (
+                <Button
+                  key="add"
+                  type="button"
+                  size="sm"
+                  leadingIcon={Plus}
+                  onClick={addProvider}
+                >
+                  添加供应商
+                </Button>
+              ) : null}
+            </PageActions>
+          )}
         </PageHeader>
       )}
       {notice && (
@@ -412,6 +416,7 @@ export function ProvidersPage({
             <TabsList aria-label="Provider 页面">
               <TabItem value="models" label="按模型聚合" />
               <TabItem value="sources" label="按供应商与订阅" />
+              <TabItem value="iam-client" label="IAM 网关账号" />
               {listTab === "connections" && (
                 <TabItem value="connections" label="供应商连接" />
               )}
@@ -419,6 +424,9 @@ export function ProvidersPage({
                 <TabItem value="quotas" label="额度与账单" />
               )}
             </TabsList>
+            <TabPanel value="iam-client" className="pt-3">
+              <IamClientConnection />
+            </TabPanel>
             <TabPanel value="quotas" className="space-y-3 pt-3">
               <AccountQuota />
               {listTab === "quotas" && <ProbeUsage />}

@@ -27,6 +27,7 @@ use std::{
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock, Semaphore};
 use zeroize::Zeroizing;
 
+pub(crate) mod client;
 pub(crate) mod member_gateway;
 
 const SESSION_HEADER: &str = "x-local-agent-session";
@@ -70,6 +71,7 @@ struct Challenge {
 }
 
 pub(crate) struct Iam {
+    client: client::Client,
     enabled: AtomicBool,
     gate: Arc<RwLock<()>>,
     sessions: Mutex<HashMap<[u8; 32], Session>>,
@@ -80,6 +82,7 @@ pub(crate) struct Iam {
 impl Default for Iam {
     fn default() -> Self {
         Self {
+            client: client::Client::default(),
             enabled: AtomicBool::new(false),
             gate: Arc::new(RwLock::new(())),
             sessions: Mutex::new(HashMap::new()),
@@ -779,6 +782,7 @@ async fn write_action(state: AppState, digest: Option<[u8; 32]>, input: Action) 
                     .lock()
                     .map_err(|_| unavailable())?
                     .remove(&digest);
+                state.iam.client.disconnect(Some(digest)).await;
             }
             Ok(Json(json!({"loggedOut":true})))
         }

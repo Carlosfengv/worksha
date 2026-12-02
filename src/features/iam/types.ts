@@ -1,3 +1,5 @@
+import type { ModelCapabilities } from "@/features/model-services/types";
+
 export const IAM_PLUGIN_ID = "builtin.iam";
 
 export type Role = "owner" | "member";
@@ -34,6 +36,26 @@ export interface MemberDailyQuota {
   uncertain: number;
   remaining: number;
   resetsAt: string;
+}
+export interface RemoteModelService extends Resource {
+  model: string;
+  capabilities: ModelCapabilities;
+  dailyQuota: MemberDailyQuota;
+}
+export type ClientConnection =
+  | { state: "disconnected" }
+  | { state: "expired"; endpoint: string; username: string }
+  | { state: "unavailable"; endpoint: string; displayName: string }
+  | {
+      state: "connected";
+      endpoint: string;
+      displayName: string;
+      services: RemoteModelService[];
+    };
+export interface ClientLogin {
+  endpoint: string;
+  username: string;
+  password: string;
 }
 export interface MemberQuota {
   serviceId: string;

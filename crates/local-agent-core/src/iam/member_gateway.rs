@@ -57,7 +57,7 @@ pub struct Quota {
     pub daily: Option<Daily>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Daily {
     pub limit: u64,
@@ -68,7 +68,7 @@ pub struct Daily {
     pub resets_at: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishedService {
     pub id: String,

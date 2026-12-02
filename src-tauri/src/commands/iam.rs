@@ -16,6 +16,17 @@ pub(crate) async fn perform_iam(
     input: Value,
 ) -> Result<Value, String> {
     let kind = input["kind"].as_str().ok_or("账号管理操作无效")?;
+    match kind {
+        "clientView" => {
+            return backend.request(Method::GET, "/api/iam-client", None).await;
+        }
+        "clientLogin" | "clientDisconnect" => {
+            return backend
+                .request(Method::POST, "/api/iam-client", Some(input))
+                .await;
+        }
+        _ => {}
+    }
     let _transition = matches!(kind, "login" | "logout" | "initialize" | "recover")
         .then(|| backend.iam_transition())
         .transpose()?;

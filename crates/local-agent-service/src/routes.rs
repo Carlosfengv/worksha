@@ -61,6 +61,12 @@ pub(crate) fn management(state: AppState) -> Router {
         )
         .merge_host(crate::plugin_host::external::api::routes())
         .merge_host(crate::plugin_host::external::advanced::api::routes())
+        .route(
+            "/api/iam-client",
+            get(crate::iam::client::view)
+                .post(crate::iam::client::action)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/api/gateway-lan", get(crate::lan::status))
         .route(
             "/api/gateway-lan/operations",

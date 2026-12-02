@@ -4,6 +4,8 @@ import type {
   AccountEdit,
   AccountInput,
   ChangePassword,
+  ClientConnection,
+  ClientLogin,
   IamStatus,
   MemberQuota,
   MemberQuotas,
@@ -33,6 +35,8 @@ type Action =
   | { kind: "grant"; accountId: string; serviceId: string; allow: boolean }
   | { kind: "memberQuotas"; accountId: string }
   | { kind: "setMemberQuota"; input: SetMemberQuota }
+  | { kind: "clientView" | "clientDisconnect" }
+  | ({ kind: "clientLogin" } & ClientLogin)
   | { kind: "resource"; serviceId: string };
 
 const perform = <T>(input: Action) => command<T>("perform_iam", { input });
@@ -64,6 +68,10 @@ export const iamApi = {
     perform<MemberQuotas>({ kind: "memberQuotas", accountId }),
   setMemberQuota: (input: SetMemberQuota) =>
     perform<MemberQuota>({ kind: "setMemberQuota", input }),
+  clientView: () => perform<ClientConnection>({ kind: "clientView" }),
+  clientLogin: (input: ClientLogin) =>
+    perform<null>({ kind: "clientLogin", ...input }),
+  clientDisconnect: () => perform<null>({ kind: "clientDisconnect" }),
   resources: () => perform<Resource[]>({ kind: "resources" }),
   resource: (serviceId: string) =>
     perform<ResourceDetail>({ kind: "resource", serviceId }),

@@ -1,6 +1,69 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./provider-model-inventory-harness";
 
+test("IAM Client 登录、读取额度、处理远端失效和断开", async ({ page }) => {
+  await page.goto("/tests/frontend/provider-model-inventory.html");
+  await page.setViewportSize({ width: 720, height: 840 });
+  await page.getByRole("tab", { name: "IAM 网关账号" }).click();
+  const form = page.getByRole("form", { name: "登录 IAM 网关" });
+  const host = form.getByLabel("Host 地址");
+  const username = form.getByLabel("成员登录名");
+  const password = form.getByLabel("成员密码");
+  const login = form.getByRole("button", { name: "登录网关" });
+  await host.fill("https://gateway.fixture.test");
+  await username.fill("fixture-member");
+  await password.fill("wrong-fixture-password");
+  await login.click();
+  await expect(page.getByRole("alert")).toContainText("远端账号或密码不正确");
+  await expect(password).toHaveValue("");
+  await password.fill("fixture-password");
+  await password.press("Enter");
+
+  const catalog = page
+    .getByRole("region", { name: "IAM 网关账号" })
+    .getByRole("table");
+  await expect(
+    catalog.getByRole("row", { name: /远端文档助手/ }),
+  ).toContainText("已用 12 / 500 Token · 可用 488");
+  await expect(catalog.locator("time")).toHaveAttribute(
+    "datetime",
+    "2026-12-03T00:00:00+00:00",
+  );
+  await expect(form).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const refresh = page.getByRole("button", { name: "刷新目录" });
+  await page.evaluate(() => {
+    window.providerModelsFixture.iamClient = {
+      state: "unavailable",
+      endpoint: "https://gateway.fixture.test",
+      displayName: "验收成员",
+    };
+  });
+  await refresh.click();
+  await expect(
+    page.getByText("暂时无法读取远端目录，请检查连接后刷新。"),
+  ).toBeVisible();
+  await expect(catalog).toHaveCount(0);
+  await page.evaluate(() => {
+    window.providerModelsFixture.iamClient = {
+      state: "expired",
+      endpoint: "https://gateway.fixture.test",
+      username: "fixture-member",
+    };
+  });
+  await refresh.click();
+  await expect(page.getByText("远端会话已失效，请重新登录。")).toBeVisible();
+  await expect(host).toHaveValue("https://gateway.fixture.test");
+  await expect(username).toHaveValue("fixture-member");
+  await expect(password).toHaveValue("");
+  await password.fill("fixture-password");
+  await login.click();
+  await expect(catalog).toBeVisible();
+  await page.getByRole("button", { name: "断开连接" }).click();
+  await expect(form).toBeVisible();
+  await expect(catalog).toHaveCount(0);
+});
+
 for (const change of ["database", "recovery"] as const) {
   test(`${change}: identical provider metadata cannot reuse the old catalog`, async ({
     page,

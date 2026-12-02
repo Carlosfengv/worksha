@@ -44,8 +44,8 @@ const received = [];
 const servers = [];
 let release;
 let child;
+let clientChild;
 let runtime;
-let stderr = "";
 
 async function fixture(label, latency) {
   const server = createServer(async (request, reply) => {
@@ -126,25 +126,29 @@ async function awaitValue(read, accept, label) {
   assert.fail(label);
 }
 
+async function ready(process, dataDir) {
+  let stderr = "";
+  process.stderr.on("data", (bytes) => {
+    stderr += bytes;
+  });
+  const stdout = createInterface({ input: process.stdout });
+  await Promise.race([
+    once(stdout, "line", { signal: AbortSignal.timeout(15000) }),
+    once(process, "exit").then(() => {
+      throw Error(`Service exited: ${stderr}`);
+    }),
+  ]);
+  return JSON.parse(
+    readFileSync(path.join(dataDir, "runtime/service.json"), "utf8"),
+  );
+}
+
 async function start() {
-  stderr = "";
   child = spawn(binary, ["gateway", "serve", "--data-dir", data], {
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stderr.on("data", (bytes) => {
-    stderr += bytes;
-  });
-  const stdout = createInterface({ input: child.stdout });
-  await Promise.race([
-    once(stdout, "line", { signal: AbortSignal.timeout(15000) }),
-    once(child, "exit").then(() => {
-      throw Error(`Service exited: ${stderr}`);
-    }),
-  ]);
-  runtime = JSON.parse(
-    readFileSync(path.join(data, "runtime/service.json"), "utf8"),
-  );
+  runtime = await ready(child, data);
 }
 
 async function local(
@@ -154,14 +158,17 @@ async function local(
     method = body === undefined ? "GET" : "POST",
     session,
     status = 200,
+    target = runtime,
+    extraHeaders = {},
   } = {},
 ) {
   const headers = {
-    authorization: `Bearer ${runtime.token}`,
+    authorization: `Bearer ${target.token}`,
     "content-type": "application/json",
+    ...extraHeaders,
   };
   if (session) headers["x-local-agent-session"] = session;
-  const response = await fetch(`http://127.0.0.1:${runtime.port}${route}`, {
+  const response = await fetch(`http://127.0.0.1:${target.port}${route}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -176,10 +183,10 @@ async function local(
   return value;
 }
 
-async function stop() {
-  if (child?.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(18000) });
-  await local("/api/runtime/shutdown", { method: "POST" });
+async function stop(process = child, target = runtime) {
+  if (process.exitCode !== null || process.signalCode !== null) return;
+  const exited = once(process, "exit", { signal: AbortSignal.timeout(18000) });
+  await local("/api/runtime/shutdown", { method: "POST", target });
   const [code] = await exited;
   assert.equal(code, 0);
 }
@@ -564,15 +571,152 @@ try {
   assert.equal(next.status, 200);
   assert.match(await next.text(), /message_stop/);
   assert.equal((await quota(second)).daily.used, 24);
-  await stop();
   console.log(
     "Verified loopback admission, member-only credential audiences, redacted model catalog and streamed alias, M2 TTFT routing, isolated daily quotas, concurrent reservation, grant revocation, password reset, request attribution, restart, and model service republication.",
   );
+
+  const clientData = path.join(root, "client-data");
+  const clientSource = path.join(root, "client-source");
+  mkdirSync(clientSource, { mode: 0o700 });
+  clientChild = spawn(binary, ["--data-dir", clientData], {
+    env: {
+      ...env,
+      LOCAL_AGENT_SOURCE_HOME: clientSource,
+      LOCAL_AGENT_SERVICE_TOKEN: randomUUID(),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const clientRuntime = await ready(clientChild, clientData);
+  const clientApi = (options = {}) =>
+    local("/api/iam-client", { target: clientRuntime, ...options });
+  const connect = (
+    address = endpoint,
+    options = {},
+    password = secondInput.password,
+  ) =>
+    clientApi({
+      body: {
+        kind: "clientLogin",
+        endpoint: address,
+        username: secondInput.username,
+        password,
+      },
+      ...options,
+    });
+  assert.deepEqual(await clientApi(), { state: "disconnected" });
+  await clientApi({
+    extraHeaders: { origin: "https://fixture.invalid" },
+    status: 401,
+  });
+  const cleartext = await connect("http://192.168.1.9:43210", { status: 400 });
+  assert.equal(cleartext.code, "iam_client_address");
+  const wrong = await connect(
+    endpoint,
+    { status: 401 },
+    "wrong-fixture-password",
+  );
+  assert.equal(wrong.code, "iam_client_credentials");
+
+  let redirected = 0;
+  const sink = createServer((request, response) => {
+    redirected += 1;
+    request.resume();
+    response.end();
+  });
+  servers.push(sink);
+  sink.listen(0, "127.0.0.1");
+  await once(sink, "listening");
+  const redirect = createServer((request, response) => {
+    request.resume();
+    response.writeHead(307, {
+      location: `http://127.0.0.1:${sink.address().port}`,
+    });
+    response.end();
+  });
+  servers.push(redirect);
+  redirect.listen(0, "127.0.0.1");
+  await once(redirect, "listening");
+  await connect(`http://127.0.0.1:${redirect.address().port}`, { status: 502 });
+  assert.equal(redirected, 0);
+  assert.deepEqual(await clientApi(), { state: "disconnected" });
+
+  assert.equal(await connect(), null);
+  const client = await clientApi();
+  assert.equal(client.state, "connected");
+  assert.equal(client.displayName, secondInput.displayName);
+  assert.equal(client.services.length, 1);
+  assert.equal(client.services[0].model, serviceModel);
+  assert.equal(client.services[0].dailyQuota.used, 24);
+  assert.equal(
+    new Date(client.services[0].dailyQuota.resetsAt).getUTCHours(),
+    0,
+  );
+  for (const hidden of [
+    "iam_session_",
+    "iam_model_",
+    wireModel,
+    secondInput.password,
+  ])
+    assert(!JSON.stringify(client).includes(hidden));
+
+  await grant(second, false);
+  assert.deepEqual((await clientApi()).services, []);
+  await grant(second, true);
+  assert.equal((await clientApi()).services[0].dailyQuota.used, 24);
+  await stop();
+  assert.equal((await clientApi()).state, "unavailable");
+  await start();
+  assert.deepEqual(await clientApi(), {
+    state: "expired",
+    endpoint: endpoint + "/",
+    username: secondInput.username,
+  });
+  await connect();
+  assert.equal((await clientApi()).services[0].dailyQuota.used, 24);
+  const clientDatabase = readFileSync(
+    path.join(clientData, "local-agent.sqlite3"),
+  );
+  for (const secret of ["iam_session_", "iam_model_", secondInput.password])
+    assert(!clientDatabase.includes(secret));
+  await clientApi({ body: { kind: "clientDisconnect" } });
+  assert.deepEqual(await clientApi(), { state: "disconnected" });
+
+  const clientIam = (kind, input = {}, session) =>
+    local("/api/iam", {
+      target: clientRuntime,
+      session,
+      body: { kind, ...input },
+    });
+  const setup = await clientIam("prepare", { recovery: false });
+  await clientIam("initialize", {
+    operationId: setup.operationId,
+    ...ownerInput,
+  });
+  await clientApi({ status: 401 });
+  const clientLogin = (input) =>
+    clientIam("login", { username: input.username, password: input.password });
+  let { session } = await clientLogin(ownerInput);
+  await clientIam("create", { ...firstInput, role: "member" }, session);
+  const localMember = (await clientLogin(firstInput)).session;
+  await connect(endpoint, { session: localMember, status: 403 });
+  await connect(endpoint, { session });
+  assert.equal((await clientApi({ session })).state, "connected");
+  await clientIam("logout", {}, session);
+  await clientApi({ session, status: 401 });
+  ({ session } = await clientLogin(ownerInput));
+  assert.deepEqual(await clientApi({ session }), { state: "disconnected" });
+  await stop(clientChild, clientRuntime);
+  await stop();
+  console.log(
+    "Verified separate Client sidecar, safe transport, login and catalog, quota readback, revoke, offline and expiry, local authorization, and credential isolation.",
+  );
 } finally {
-  if (child && child.exitCode === null && child.signalCode === null) {
-    const done = once(child, "exit");
-    child.kill("SIGTERM");
-    await done;
+  for (const process of [child, clientChild]) {
+    if (process && process.exitCode === null && process.signalCode === null) {
+      const done = once(process, "exit");
+      process.kill("SIGTERM");
+      await done;
+    }
   }
   if (release) release();
   for (const server of servers) {
