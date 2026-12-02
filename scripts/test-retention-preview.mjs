@@ -639,7 +639,13 @@ try {
     .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'retention_%'")
     .all();
   assert.deepEqual(tables, []);
+  await api("/api/session-sources", {
+    method: "PUT",
+    value: { agentId: "claude", enabled: false },
+  });
   await stop();
+  // Seed an excerpt left over on disk after the source was disabled.
+  fs.writeFileSync(nativeCache, nativeContent, { mode: 0o600 });
   await boot();
   const restarted = await api("/api/snapshot");
   assert.equal(restarted.settingsWriteProtocol.storeId, storeId);
@@ -653,9 +659,7 @@ try {
   assert.equal(toolSource(), toolBaseline);
   const restartedContent = await api(contentRoute(7, saved.revision));
   assert.equal(restartedContent.activityCaches.gateway.value.records, 4);
-  // NativeWatch drops excerpts for disabled/missing native sources on startup.
-  // This fixture has no authorized transcript: do not mistake that existing
-  // writer action for preview mutation or require stale text to resurrect.
+  // NativeWatch drops excerpts for disabled native sources on startup.
   assert.equal(restartedContent.activityCaches.native.value.records, 0);
   assert.equal(fs.readFileSync(gatewayCache, "utf8"), gatewayContent);
   const nativeAfterRestart = fs.readFileSync(nativeCache, "utf8");
