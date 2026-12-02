@@ -249,6 +249,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         crate::routing::initialize(&connection).map_err(|e| e.message)?;
         crate::model_services::initialize(&connection).map_err(|e| e.message)?;
+        crate::model_latency::initialize(&connection).map_err(|e| e.to_string())?;
         crate::routing::chat::initialize(&connection).map_err(|e| e.message)?;
         crate::routing::budget::initialize(&connection).map_err(|e| e.message)?;
         crate::routing::loop_guard::initialize(&connection).map_err(|e| e.message)?;

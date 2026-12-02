@@ -1133,6 +1133,10 @@ pub(crate) fn routes() -> crate::routes::Routes {
     )
     .route("/api/provider-status", get(providers::status))
     .route(
+        "/api/provider-model-latency",
+        axum::routing::post(crate::observation::model_latency::provider),
+    )
+    .route(
         "/api/provider-upstream-accounts/{id}",
         axum::routing::post(providers::upstream_accounts::action),
     )

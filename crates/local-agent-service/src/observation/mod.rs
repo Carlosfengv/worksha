@@ -9,6 +9,7 @@ mod hub;
 mod loop_batch;
 pub(crate) mod loop_guards;
 mod message;
+pub(crate) mod model_latency;
 mod native_publication;
 mod persistence;
 pub(crate) mod policy;

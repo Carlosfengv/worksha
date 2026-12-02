@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 pub mod content_epoch;
+pub mod latency;
 pub mod retention;
 mod source_file;
 pub mod sql;
@@ -342,6 +343,7 @@ impl ObservationStore {
             .map_err(|_| "观测数据库不可用")?;
         content_epoch::initialize(&db)
             .map_err(|_| "观测存储格式或内容版本不可确认，原记录已保留")?;
+        latency::initialize(&db).map_err(|_| "无法初始化测速账本")?;
         let epoch = content_epoch::read(&db).map_err(|_| "观测内容版本不可确认")?;
         source.check().map_err(|_| "观测数据库来源已变化")?;
         Ok(Self(db, epoch, source))

@@ -369,3 +369,64 @@ export type UpstreamAccountAction =
       expectedState: UpstreamAccount["state"];
       state: UpstreamAccount["state"];
     };
+
+export type ModelLatencyScope =
+  | { kind: "provider"; id: string; model: string }
+  | { kind: "service"; id: string };
+
+export interface LatencyPreference {
+  freshnessSeconds: number;
+  slowThresholdMs: number | null;
+}
+
+export interface LatencyProfile {
+  scope: ModelLatencyScope;
+  revision: number;
+  targetRevision: number;
+  intervalMinutes: number | null;
+  preference: LatencyPreference | null;
+  queued: boolean;
+  nextDueMs: number | null;
+}
+
+export interface ProbeTotals {
+  attempts: number;
+  reportedAttempts: number;
+  reportedTokens: number;
+}
+
+export interface ProbeMetrics extends ProbeTotals {
+  attemptMs: number | null;
+  probeTtftMs: number | null;
+  sampleMs: number | null;
+  result: string | null;
+  httpStatus: number | null;
+  blockedUntilMs: number | null;
+}
+
+export interface ModelLatencyView {
+  targetRevision: number;
+  routingEnabled: boolean;
+  profile: LatencyProfile | null;
+  candidates: {
+    providerId: string;
+    name: string;
+    model: string;
+    accountId: string | null;
+    accountLabel: string | null;
+    metrics: ProbeMetrics;
+  }[];
+}
+
+export type ModelLatencyAction =
+  | { kind: "measure"; scope: ModelLatencyScope; targetRevision: number }
+  | {
+      kind: "configure";
+      scope: ModelLatencyScope;
+      settings: {
+        targetRevision: number;
+        expectedRevision: number;
+        intervalMinutes: number | null;
+        preference: LatencyPreference | null;
+      };
+    };

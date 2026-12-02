@@ -1,3 +1,10 @@
+import type {
+  LatencyProfile,
+  ModelLatencyAction,
+  ModelLatencyScope,
+  ModelLatencyView,
+  ProbeTotals,
+} from "./types";
 import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 import { routingQuotaLabels } from "@/features/accounts/display";
 import type {
@@ -141,6 +148,27 @@ async function credentialNamespacePreflight(
     });
   return protocol;
 }
+
+function modelLatency<T>(
+  input:
+    | ModelLatencyAction
+    | { kind: "view"; scope: ModelLatencyScope }
+    | { kind: "usage" },
+) {
+  return command<T>("model_latency", { input });
+}
+
+export const modelLatencyApi = {
+  view(scope: ModelLatencyScope): Promise<ModelLatencyView> {
+    return modelLatency({ kind: "view", scope });
+  },
+  apply(input: ModelLatencyAction): Promise<LatencyProfile> {
+    return modelLatency(input);
+  },
+  usage(): Promise<ProbeTotals> {
+    return modelLatency({ kind: "usage" });
+  },
+};
 
 export const providersApi = {
   async upstreamAccount(

@@ -473,7 +473,7 @@ pub(in crate::observation) fn single_retry_after(headers: &HeaderMap) -> Option<
     values.next().is_none().then_some(value)
 }
 
-pub(super) fn retry_after_seconds(
+pub(in crate::observation) fn retry_after_seconds(
     value: &HeaderValue,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<u64> {

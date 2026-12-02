@@ -1,3 +1,4 @@
+import { ProbeUsage } from "./components/model-latency";
 import type { Snapshot } from "@/app/types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -420,6 +421,7 @@ export function ProvidersPage({
             </TabsList>
             <TabPanel value="quotas" className="space-y-3 pt-3">
               <AccountQuota />
+              {listTab === "quotas" && <ProbeUsage />}
               <GatewayCostComparison />
               <ProviderOverview
                 providers={data.providers}
@@ -434,7 +436,6 @@ export function ProvidersPage({
                     ? null
                     : usage.data
                 }
-                onProbe={requestVerification}
                 emptyAction={
                   showAddInEmpty
                     ? {
@@ -462,7 +463,6 @@ export function ProvidersPage({
                 providers={data.providers}
                 usage={usage.error ? null : usage.data}
                 bySource
-                onProbe={requestVerification}
               />
               <div className="flex flex-wrap gap-2">
                 <Button

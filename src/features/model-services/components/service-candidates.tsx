@@ -1,3 +1,4 @@
+import { ModelLatencyButton } from "@/features/providers/components/model-latency";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -54,12 +55,16 @@ export function ServiceCandidates({
             rev#{service.revision}
           </Badge>
           <span className="shrink-0 text-label text-fg-muted">
-            {policy?.enabled ? "固定主备顺序" : "仅首选目标"}
+            {policy?.enabled ? "启用路由策略" : "仅首选目标"}
           </span>
         </div>
-        <span className="shrink-0 text-label text-fg-muted">
-          日预算水位 未提供
-        </span>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-label text-fg-muted">日预算水位 未提供</span>
+          <ModelLatencyButton
+            name={service.name}
+            scope={{ kind: "service", id: service.id }}
+          />
+        </div>
       </header>
       <Table
         size="sm"

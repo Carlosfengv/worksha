@@ -1,3 +1,4 @@
+import { ModelLatencyButton } from "./model-latency";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -58,13 +59,11 @@ export function AvailableModelsCatalog({
   providers,
   usage,
   bySource = false,
-  onProbe,
   emptyAction,
 }: {
   providers: readonly Provider[];
   usage?: ProviderUsage | null;
   bySource?: boolean;
-  onProbe: (provider: Provider) => void;
   emptyAction?: {
     label: string;
     description: string;
@@ -305,15 +304,18 @@ export function AvailableModelsCatalog({
                         >
                           {ttft(channel.ttftP95Ms)}
                         </span>
-                        {provider?.model === group.model && (
-                          <Button
-                            size="xs"
-                            variant="tertiary"
-                            className="ml-2"
-                            onClick={() => onProbe(provider)}
-                          >
-                            探针
-                          </Button>
+                        {provider && (
+                          <span className="ml-2">
+                            <ModelLatencyButton
+                              name={provider.name}
+                              scope={{
+                                kind: "provider",
+                                id: provider.id,
+                                model: group.model,
+                              }}
+                              label="探针"
+                            />
+                          </span>
                         )}
                       </TableCell>
                     </TableRow>

@@ -20,6 +20,41 @@ async function closeChangedEditor(page: Page) {
     await guard.getByRole("button", { name: "放弃未保存修改" }).click();
 }
 
+test("saves opt-in latency settings and shows independently metered probes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 720, height: 760 });
+  await page.goto("/tests/frontend/model-services.html?latency=1");
+  const trigger = page.getByRole("button", { name: "测速与选路", exact: true });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "编程服务 · 测速与选路" });
+  const schedule = dialog.getByRole("combobox", { name: "定期测速" });
+  const preference = dialog.getByRole("switch", { name: "新轮次按 TTFT 优先" });
+  await expect(schedule).toHaveText("关闭");
+  await expect(preference).not.toBeChecked();
+  await expect(dialog.getByText("暂无探针用量")).toBeVisible();
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    [],
+  );
+  await schedule.click();
+  await page.getByRole("option", { name: "每 5 分钟", exact: true }).click();
+  await preference.click();
+  await dialog.getByRole("button", { name: "保存测速设置" }).click();
+  await expect(dialog.getByText("已保存测速设置。")).toBeVisible();
+  await dialog.getByRole("button", { name: "立即测速" }).click();
+  await expect(dialog.getByText("123 ms")).toBeVisible();
+  await expect(dialog.getByText("已报告 10 Token")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(schedule).toHaveText("每 5 分钟");
+  await expect(preference).toBeChecked();
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    ["configure", "measure"],
+  );
+});
+
 test("publishes explicit access fallback and restores it in the editor", async ({
   page,
 }) => {

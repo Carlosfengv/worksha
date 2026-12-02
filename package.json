@@ -83,6 +83,7 @@
     "test:management-admission": "node scripts/test-management-admission.mjs",
     "test:read-admission": "node scripts/test-read-admission.mjs",
     "test:mcp-lifecycle": "node scripts/test-mcp-lifecycle.mjs",
+    "test:model-latency": "node scripts/test-model-latency.mjs",
     "test:model-service-operations": "node scripts/test-model-service-operations.mjs",
     "test:settings-scope": "node scripts/test-settings-scope.mjs",
     "test:retention-preview": "node scripts/test-retention-preview.mjs",

@@ -46,12 +46,11 @@ mod tests;
 pub(super) mod trace;
 pub(super) use admission::{
     AccessRejection, ConfirmedQuota, mark_upstream_rejection, preflight, quota_blocked, rejection,
-    reply_rejection, single_retry_after,
+    reply_rejection, retry_after_seconds, single_retry_after,
 };
 use admission::{
     AccountQuotaBlocked, Failure, QuotaFailure, StreamHealth, admission_reason, failure, held,
-    http_cooling, http_recovery_timeout, http_recovery_wait, monitor, rebuild, retry_after_seconds,
-    retry_seconds,
+    http_cooling, http_recovery_timeout, http_recovery_wait, monitor, rebuild, retry_seconds,
 };
 pub(super) use execute::SendAuthority;
 use execute::{Execution, PolicyChoice, RouteFrame, account_target, execute, group_slot};
@@ -759,6 +758,15 @@ pub(super) async fn dispatch(
     } else {
         None
     };
+    if selected.fresh
+        && matches!(selected.reason.as_str(), "new_session" | "new_user_turn")
+        && !turn.continuation
+        && turn.session.is_some()
+        && choice.is_none()
+        && plan.fallback.is_none()
+    {
+        super::model_latency::prioritize(&state, &mut candidates).await;
+    }
     execute(
         state,
         binding,

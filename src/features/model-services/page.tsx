@@ -1,3 +1,4 @@
+import { ModelLatencyButton } from "@/features/providers/components/model-latency";
 import { ExternalRoutingPolicy } from "./components/external-routing-policy";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useServiceWrite } from "./hooks/use-service-write";
@@ -471,9 +472,6 @@ export function ModelServicesPage({
           <>
             <TabPanel value="services" className="space-y-3">
               {list}
-              <p className="text-label text-fg-muted">
-                最低延迟 (TTFT 优先) 待接入
-              </p>
             </TabPanel>
             {showIamTab && (
               <TabPanel value="iam">
@@ -504,7 +502,11 @@ export function ModelServicesPage({
                       " · ",
                     )}
                   </span>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ModelLatencyButton
+                      name={selected.name}
+                      scope={{ kind: "service", id: selected.id }}
+                    />
                     <Button
                       size="sm"
                       variant="secondary"

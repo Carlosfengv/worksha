@@ -497,6 +497,10 @@ pub(crate) fn routes() -> crate::routes::Routes {
     Routes::owned("builtin.model-services", &["/api/model-service"])
         .route("/api/model-services", get(list).put(save))
         .route(
+            "/api/model-service-latency",
+            axum::routing::post(crate::observation::model_latency::service),
+        )
+        .route(
             "/api/model-services/{id}/delete",
             axum::routing::post(delete),
         )

@@ -152,6 +152,7 @@ pub fn run() {
             commands::providers::cancel_scoped_provider_credential_operation,
             commands::providers::get_provider_credential_operation,
             commands::providers::cancel_provider_credential_operation,
+            commands::providers::model_latency,
             commands::providers::verify_provider,
             commands::providers::probe_provider_draft,
             commands::providers::connect_provider,
