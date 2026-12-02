@@ -13,6 +13,7 @@ import type {
   ChangePassword,
   ClientConnection,
   ClientLogin,
+  IamBindingAgent,
   IamStatus,
   MemberQuota,
   MemberQuotas,
@@ -48,6 +49,7 @@ type Action =
       kind: "clientPrepareBinding";
       draft: {
         operation: LocalTokenSource["identity"];
+        agentId: IamBindingAgent;
         expectedRevision: string;
         bindingTargetId: string;
         model: string;
@@ -88,14 +90,19 @@ export const iamApi = {
   clientLogin: (input: ClientLogin) =>
     perform<null>({ kind: "clientLogin", ...input }),
   clientDisconnect: () => perform<null>({ kind: "clientDisconnect" }),
-  async prepareClaudeBinding(
-    input: { expectedRevision: string; bindingTargetId: string; model: string },
+  async prepareBinding(
+    input: {
+      agentId: IamBindingAgent;
+      expectedRevision: string;
+      bindingTargetId: string;
+      model: string;
+    },
     source: LocalTokenSource,
   ) {
     const origin = requireLocalTokenSource(source);
     const hint = stageLocalToken(origin, {
       purpose: "iam_client",
-      agentId: "claude",
+      agentId: input.agentId,
       expectedRevision: input.expectedRevision,
       providerId: input.bindingTargetId,
       providerRevision: 1,

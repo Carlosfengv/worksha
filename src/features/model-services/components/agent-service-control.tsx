@@ -403,18 +403,18 @@ export function AgentServiceControl({
               <a href="#/model-services">创建模型服务</a>
             </Button>
           )}
+          {["claude", "opencode"].includes(agentId) && (
+            <Button size="sm" variant="link" asChild>
+              <a href="#/providers?tab=iam-client">绑定 IAM 远端服务</a>
+            </Button>
+          )}
           {agentId === "claude" && (
-            <>
-              <Button size="sm" variant="link" asChild>
-                <a href="#/providers?tab=iam-client">绑定 IAM 远端服务</a>
-              </Button>
-              <p className="text-label text-fg-muted">
-                Claude Code
-                菜单显示各模型能力声明；实际上下文与输出预算使用组内共同保守上限。OpenCode
-                按模型注入独立上限。Claude
-                仍可能显示通用思考选项，请保持关闭；网关会拒绝未发布能力。首批仅发布文本与标准工具。
-              </p>
-            </>
+            <p className="text-label text-fg-muted">
+              Claude Code
+              菜单显示各模型能力声明；实际上下文与输出预算使用组内共同保守上限。OpenCode
+              按模型注入独立上限。Claude
+              仍可能显示通用思考选项，请保持关闭；网关会拒绝未发布能力。首批仅发布文本与标准工具。
+            </p>
           )}
         </>
       )}

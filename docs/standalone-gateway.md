@@ -57,7 +57,7 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 在单独的常驻数据目录中启用账号管理，创建 Member 并分配已发布的模型服务。在成员的「已关联资源」里设置日 Token 上限，模型服务才进入该成员的网关目录。计费日按 UTC 切换，账本按成员和模型服务持久保存。发送前按输入估算和请求输出上限预留额度，完成后按上游报告的用量结算。预留和待确认用量计入可用余额。
 
-在服务停止时，以 `gateway configure --listen 127.0.0.1:43210 --member-gateway true` 显式开启成员入口，然后启动常驻服务。配置只接受回环监听。跨设备使用需要部署 HTTPS 或经过验证的安全隧道，成员端接入另行完成。
+在服务停止时，以 `gateway configure --listen 127.0.0.1:43210 --member-gateway true` 显式开启成员入口，然后启动常驻服务。配置只接受回环监听。跨设备使用需要部署 HTTPS 或经过验证的安全隧道。
 
 成员入口提供三条接口。登录和目录的成功响应带 `Cache-Control: no-store`。
 
@@ -67,7 +67,7 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 模型服务重新发布后，目录和新请求使用新版本，已有额度与用量保留。撤回服务授权即时阻止新的上游发送，已发送的流可完成结算。重新授权沿用原日账本。停用账号或重置其密码后，两种凭据都失效。Host 请求详情按成员账号归属显示。
 
-### 成员端登录、目录与 Claude Code
+### 成员端登录与 Agent 绑定
 
 在成员设备的 Local Agent 中打开「可用模型」的「IAM 网关账号」，输入 Host 地址及成员账号密码。登录后可以查看授权服务的能力、UTC 日 Token 额度、剩余量和重置时间。打开目录时会读取 Host，支持手动刷新。Host 暂时无法连接时提示目录不可用，会话失效时提示重新登录。
 
@@ -75,9 +75,13 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 本机 sidecar 在内存中保留目录会话和推理凭据。断开连接、会话到期或任一侧重启后，重新登录原 Host 的同一成员账号即可继续使用已有绑定。启用本机 IAM 时，由当前 Owner 会话管理连接。
 
-在授权服务所在行点击「绑定 Claude Code」，生成配置预览。确认应用前先退出 Claude Code。应用时会重新检查远端授权和本机配置版本。应用后重新打开 Claude Code，保持 Local Agent 运行并登录该 Host。仅支持文本的服务需用 `--tools ""` 启动 Claude Code。Claude Code 通过本机回环入口访问所选服务，Client 能查看请求用量和首 Token 时间，Host 按远端成员身份结算额度。
+在授权服务所在行点击「绑定 Claude Code」或「绑定 OpenCode」，生成配置预览。确认应用前先退出相应客户端。OpenCode CLI 和桌面端共用用户级配置，需退出两端。应用时会重新检查远端授权和本机配置版本。
 
-通过「Agent」中 Claude Code 的「连接」进入配置备份与恢复，可预览并确认恢复原有配置。已经恢复的远端绑定会停止接收请求。OpenCode 的远端服务绑定待接入。
+应用后重新打开客户端，保持 Local Agent 运行并登录该 Host。仅支持文本的服务需用 `--tools ""` 启动 Claude Code。OpenCode 会把授权模型设为默认模型和小模型，并使用 Host 目录声明的上下文、输出上限和工具能力。两种客户端都通过本机回环入口访问所选服务，Client 记录用量和首 Token 时间，Host 按远端成员身份结算额度。
+
+通过「本机 Agents」中对应客户端的「连接」进入配置备份与恢复，可预览并确认恢复原有配置。已经恢复的远端绑定会停止接收请求。
+
+OpenCode 1.18.13 已验证双文件配置。OpenCode 2.3.0 已验证单文件配置。实测 2.3.0 在 `opencode.json` 的旧版 `enabled_providers` 与 `opencode.jsonc` 同时生效时，可能拒绝选择新绑定的模型。可在 OpenCode 中核对当前生效的供应商策略。 [OpenCode 配置迁移文档](https://opencode.ai/docs/migrate-v1/)
 
 ## 并发与记录
 
@@ -100,6 +104,8 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 `node scripts/test-lan-gateway.mjs --launchd` 使用全新临时目录、独立私有地址端口、临时来源目录及本机 HTTP 测试上游。覆盖真实 TCP 流式转发、协议回放、每客户端与总并发、双向本机/局域网隔离、撤销、取消、上游失败、搜索/导出、重启持久化和实际 launchd 安装/失败重启/停止/卸载。
 
-在 macOS 执行 `pnpm prepare:service` 后运行 `pnpm test:iam-claude-binding`，可用已安装的 Claude Code CLI 验证隔离 Client、Host 和模拟上游。测试覆盖配置预览与恢复、重启后重新登录、撤权、断开连接、两端用量及 Host 入账。`LOCAL_AGENT_TEST_CLAUDE_BINARY` 可指定 CLI 路径。
+在 macOS 执行 `pnpm prepare:service` 后运行 `pnpm test:iam-claude-binding` 或 `pnpm test:iam-opencode-binding`，可用已安装的 CLI 验证隔离 Client、Host 和模拟上游。测试覆盖配置预览与恢复、重启后重新登录、撤权、断开连接、两端用量及 Host 入账。`LOCAL_AGENT_TEST_CLAUDE_BINARY` 与 `LOCAL_AGENT_TEST_OPENCODE_BINARY` 可指定相应的 CLI 路径。
+
+使用 OpenCode 2.3.0 验证单文件配置时，运行 `pnpm test:iam-opencode-binding --single-config`。
 
 真实模型调用和第二台局域网设备的防火墙、跨机连通需分别验证，同机私有 IP 测试不能替代。

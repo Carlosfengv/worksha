@@ -11,9 +11,11 @@ import { createReadResource } from "@/shared/lib/read-resource";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
 import { field, useIamAction } from "./actions";
 import { iamApi } from "./api";
-import { IamClaudeBinding } from "./claude-binding";
+import { IamAgentBinding } from "./agent-binding";
 import { QuotaUsage } from "./member-quota";
-import type { ClientLogin, RemoteModelService } from "./types";
+import type { ClientLogin, IamBindingAgent, RemoteModelService } from "./types";
+
+type BindingChoice = { agentId: IamBindingAgent; service: RemoteModelService };
 
 const utc = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "UTC",
@@ -59,7 +61,7 @@ function CatalogTable({
   onBind,
 }: {
   services: RemoteModelService[];
-  onBind: (service: RemoteModelService) => void;
+  onBind: (choice: BindingChoice) => void;
 }) {
   const pagination = useTablePagination(services.length, 10);
   const tableColumns = useMemo<ColumnDef<RemoteModelService>[]>(
@@ -70,13 +72,26 @@ function CatalogTable({
         header: "接入",
         cell: ({ row }) =>
           row.original.bindingTargetId && (
-            <Button
-              size="sm"
-              variant="tertiary"
-              onClick={() => onBind(row.original)}
-            >
-              绑定 Claude Code
-            </Button>
+            <div className="flex flex-col items-start gap-1">
+              <Button
+                size="sm"
+                variant="tertiary"
+                onClick={() =>
+                  onBind({ agentId: "claude", service: row.original })
+                }
+              >
+                绑定 Claude Code
+              </Button>
+              <Button
+                size="sm"
+                variant="tertiary"
+                onClick={() =>
+                  onBind({ agentId: "opencode", service: row.original })
+                }
+              >
+                绑定 OpenCode
+              </Button>
+            </div>
           ),
       },
     ],
@@ -182,7 +197,7 @@ export function IamClientConnection() {
   );
   const snapshot = useSharedRead(resource);
   const action = useIamAction();
-  const [binding, setBinding] = useState<RemoteModelService | null>(null);
+  const [binding, setBinding] = useState<BindingChoice | null>(null);
   const view = snapshot.error ? null : snapshot.data;
   const readPending = snapshot.loading || action.busy;
   return (
@@ -272,7 +287,7 @@ export function IamClientConnection() {
         </>
       )}
       {binding && (
-        <IamClaudeBinding service={binding} close={() => setBinding(null)} />
+        <IamAgentBinding {...binding} close={() => setBinding(null)} />
       )}
     </section>
   );

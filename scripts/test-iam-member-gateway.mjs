@@ -8,7 +8,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
@@ -18,10 +17,17 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { cleanFixtureKeychain } from "./fixtures/service-keychain.mjs";
-import { verifyClaudeBinding } from "./fixtures/iam-client-claude.mjs";
+import {
+  seedBindingConfig,
+  verifyAgentBinding,
+} from "./fixtures/iam-client-binding.mjs";
 
-const claudeBinding = process.argv.includes("--claude-binding");
-if (claudeBinding) assert.equal(process.platform, "darwin");
+const bindingAgent = process.argv.includes("--opencode-binding")
+  ? "opencode"
+  : process.argv.includes("--claude-binding")
+    ? "claude"
+    : null;
+if (bindingAgent) assert.equal(process.platform, "darwin");
 const binary = path.resolve(
   process.env.LOCAL_AGENT_TEST_SERVICE_BINARY ??
     "target/debug/local-agent-service",
@@ -589,16 +595,15 @@ try {
     LOCAL_AGENT_SOURCE_HOME: clientSource,
     LOCAL_AGENT_SERVICE_TOKEN: randomUUID(),
   };
-  if (claudeBinding) {
+  if (bindingAgent) {
     keychainFixture = clientData;
     delete clientEnv.LOCAL_AGENT_TEST_MEMORY_VAULT;
-    mkdirSync(path.join(clientSource, ".claude"), { mode: 0o700 });
-    writeFileSync(
-      path.join(clientSource, ".claude", "settings.json"),
-      '{"permissions":{"allow":["Read"]},"env":{"FIXTURE_KEEP":"yes"}}\n',
-      { mode: 0o600 },
-    );
   }
+  const configFile =
+    bindingAgent &&
+    seedBindingConfig(clientSource, bindingAgent, {
+      singleConfig: process.argv.includes("--single-config"),
+    });
   let clientRuntime;
   async function startClient() {
     clientChild = spawn(binary, ["--data-dir", clientData], {
@@ -700,12 +705,14 @@ try {
   );
   for (const secret of ["iam_session_", "iam_model_", secondInput.password])
     assert(!clientDatabase.includes(secret));
-  if (claudeBinding) {
+  if (bindingAgent) {
     admin = (await localLogin(ownerInput)).session;
     await setQuota(second, 100000);
-    await verifyClaudeBinding({
+    await verifyAgentBinding({
+      agentId: bindingAgent,
       source: clientSource,
       data: clientData,
+      configFile,
       clientRequest,
       hostRequests: () => api("/api/requests"),
       service: (await clientApi()).services[0],

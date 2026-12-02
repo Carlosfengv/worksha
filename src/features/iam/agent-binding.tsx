@@ -27,17 +27,20 @@ import {
 import type { ProviderTransaction } from "@/features/providers/types";
 import { useIamAction } from "./actions";
 import { iamApi } from "./api";
-import type { RemoteModelService } from "./types";
+import type { IamBindingAgent, RemoteModelService } from "./types";
 
-const claudeConnection = "#/agents/claude-code-cli?tab=connection";
-
-export function IamClaudeBinding({
+export function IamAgentBinding({
+  agentId,
   service,
   close,
 }: {
+  agentId: IamBindingAgent;
   service: RemoteModelService;
   close: () => void;
 }) {
+  const isOpenCode = agentId === "opencode";
+  const name = isOpenCode ? "OpenCode" : "Claude Code";
+  const connectionHref = `#/agents/${isOpenCode ? "opencode-cli" : "claude-code-cli"}?tab=connection`;
   const status = useSharedRead(providerStatusResource);
   const action = useIamAction();
   const source = useRef<LocalTokenSource | null>(null);
@@ -48,11 +51,9 @@ export function IamClaudeBinding({
     },
     [],
   );
-  const config = status.data?.configs.find(
-    ({ agentId }) => agentId === "claude",
-  );
+  const config = status.data?.configs.find((item) => item.agentId === agentId);
   const pending = status.data?.transactions.find(
-    ({ agentId, state }) => agentId === "claude" && state === "pending",
+    (item) => item.agentId === agentId && item.state === "pending",
   );
   const transaction =
     preview ??
@@ -65,8 +66,9 @@ export function IamClaudeBinding({
     const origin = captureLocalTokenSource(status.data?.localTokenProtocol);
     source.current = origin;
     return iamApi
-      .prepareClaudeBinding(
+      .prepareBinding(
         {
+          agentId,
           expectedRevision: config.revision,
           bindingTargetId: service.bindingTargetId,
           model: service.model,
@@ -109,17 +111,19 @@ export function IamClaudeBinding({
       <DialogContent size="lg">
         <DialogHeader>
           <DialogTitle>
-            {applied ? "Claude Code 配置已写入" : "绑定 Claude Code"}
+            {applied ? `${name} 配置已写入` : `绑定 ${name}`}
           </DialogTitle>
           <DialogDescription>
-            {service.name}。配置预览会保存加密备份。请退出 Claude Code
-            后确认应用。
+            {service.name}。配置预览会保存加密备份。
+            {isOpenCode
+              ? "CLI 与桌面端共用这份配置，请退出两端后确认应用。"
+              : "请退出 Claude Code 后确认应用。"}
           </DialogDescription>
         </DialogHeader>
         <div className="min-w-0 space-y-3">
           <DetailList>
             <DetailListItem>
-              <DetailListLabel>Claude Code 配置</DetailListLabel>
+              <DetailListLabel>{name} 配置</DetailListLabel>
               <DetailListValue className="wrap-anywhere">
                 {transaction?.before.path ??
                   config?.path ??
@@ -135,7 +139,7 @@ export function IamClaudeBinding({
               </DetailListItem>
             )}
           </DetailList>
-          {!service.capabilities.tools && (
+          {!isOpenCode && !service.capabilities.tools && (
             <p className="text-label text-fg-muted">
               此服务仅支持文本。请使用 <code>--tools ""</code> 启动 Claude
               Code。
@@ -151,20 +155,20 @@ export function IamClaudeBinding({
           {pending && !transaction && (
             <Alert status="warning">
               <AlertDescription>
-                Claude Code 有待处理的配置事务。请在配置备份与恢复中继续。
+                {name} 有待处理的配置事务。请在配置备份与恢复中继续。
               </AlertDescription>
             </Alert>
           )}
           {applied && (
             <p className="text-label text-fg-muted">
-              重新打开 Claude Code 即可使用此连接。调用时请保持 Local Agent
+              重新打开 {name} 即可使用此连接。调用时请保持 Local Agent
               运行并登录该 Host。
             </p>
           )}
           {!transaction && (
             <LocalTokenRecovery
               protocol={status.data?.localTokenProtocol}
-              agentId="claude"
+              agentId={agentId}
               onPreview={(found) => {
                 if (found.provider?.id === service.bindingTargetId)
                   setPreview(found);
@@ -175,7 +179,7 @@ export function IamClaudeBinding({
         </div>
         <DialogFooter>
           <Button size="sm" variant="link" asChild>
-            <a href={claudeConnection} onClick={close}>
+            <a href={connectionHref} onClick={close}>
               配置备份与恢复
             </a>
           </Button>

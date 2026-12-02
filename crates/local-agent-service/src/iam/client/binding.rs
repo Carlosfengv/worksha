@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Prepare {
     operation: IdentityV3,
+    agent_id: Option<String>,
     expected_revision: String,
     binding_target_id: String,
     model: String,
@@ -161,6 +162,14 @@ pub(crate) async fn prepare(
     headers: HeaderMap,
     Json(input): Json<Prepare>,
 ) -> crate::ApiResult {
+    let agent_id = input.agent_id.unwrap_or_else(|| "claude".into());
+    if !["claude", "opencode"].contains(&agent_id.as_str()) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "iam_client_agent",
+            "成员服务支持 Claude Code 和 OpenCode",
+        ));
+    }
     let (provider, capabilities, approval) = verify(
         &state,
         local_scope(actor, &headers)?,
@@ -170,7 +179,7 @@ pub(crate) async fn prepare(
     .await?;
     let draft = BindingDraft {
         operation: Some(input.operation),
-        agent_id: "claude".into(),
+        agent_id,
         expected_revision: input.expected_revision,
         provider_id: Some(provider.id.clone()),
         expected_provider_revision: Some(provider.revision),
@@ -207,6 +216,7 @@ pub(crate) async fn prepare(
 pub(crate) struct SendTarget {
     generation: Uuid,
     binding_id: String,
+    agent_id: String,
 }
 
 impl SendTarget {
@@ -214,6 +224,7 @@ impl SendTarget {
         state: &AppState,
         provider: &mut Provider,
         binding_id: String,
+        agent_id: &str,
     ) -> Result<Self, Failure> {
         let active = state.iam.client.active.lock().await;
         let connection = active
@@ -224,6 +235,7 @@ impl SendTarget {
         Ok(Self {
             generation: connection.generation,
             binding_id,
+            agent_id: agent_id.into(),
         })
     }
 
@@ -243,13 +255,21 @@ impl SendTarget {
             .ok_or_else(disconnected)?;
         let tokens = connection.tokens.as_ref().ok_or_else(disconnected)?;
         let scope = connection.scope;
-        let expected_endpoint =
-            format!("http://{}/gateway/{}", state.gateway.host, self.binding_id);
+        let path_suffix = if self.agent_id == "opencode" {
+            "/v1"
+        } else {
+            ""
+        };
+        let expected_endpoint = format!(
+            "http://{}/gateway/{}{}",
+            state.gateway.host, self.binding_id, path_suffix
+        );
+        let agent_id = self.agent_id.clone();
         let copy = state.clone();
         crate::blocking::run(move || {
             let manager = copy.providers.lock().map_err(|_| busy())?;
             if !manager.inspect_configs().iter().any(|config| {
-                config.agent_id == "claude"
+                config.agent_id == agent_id
                     && config.error.is_none()
                     && config.endpoint.as_deref() == Some(expected_endpoint.as_str())
             }) {

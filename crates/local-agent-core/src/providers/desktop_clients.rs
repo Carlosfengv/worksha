@@ -180,6 +180,10 @@ pub fn render(
     Ok(bytes)
 }
 
+pub(super) fn opencode_group(provider_id: &str) -> String {
+    format!("local_agent_{}", &files::hash(provider_id.as_bytes())[..16])
+}
+
 fn render_opencode(d: &mut Value, p: &Provider) -> Result<(), ConfigError> {
     if !url::Url::parse(&p.endpoint).is_ok_and(|u| super::is_loopback_url(&u)) {
         return fail(
@@ -196,7 +200,7 @@ fn render_opencode(d: &mut Value, p: &Provider) -> Result<(), ConfigError> {
     if d.get("provider").is_none() {
         d["provider"] = json!({});
     }
-    let group = format!("local_agent_{}", &files::hash(p.id.as_bytes())[..16]);
+    let group = opencode_group(&p.id);
     d["provider"][&group] = json!({"npm":"@ai-sdk/anthropic","name":format!("{} · Local Agent",p.name),"options":{"baseURL":format!("{}/v1",p.endpoint.trim_end_matches('/'))},"models":{p.model.clone():{"name":p.model,"options":{"thinking":{"type":"disabled"}}}}});
     d["model"] = json!(format!("{group}/{}", p.model));
     d["small_model"] = d["model"].clone();
@@ -218,7 +222,7 @@ pub fn opencode_credential(
     models: &[String],
 ) -> Result<(), ConfigError> {
     opencode_config::update(rendered, |d| {
-        let group = format!("local_agent_{}", &files::hash(provider.id.as_bytes())[..16]);
+        let group = opencode_group(&provider.id);
         d["provider"][&group]["options"]["apiKey"] = json!(key);
         if !models.is_empty() {
             d["provider"][&group]["models"] = Value::Object(

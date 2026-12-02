@@ -37,6 +37,8 @@ export interface MemberDailyQuota {
   remaining: number;
   resetsAt: string;
 }
+export type IamBindingAgent = "claude" | "opencode";
+
 export interface RemoteModelService extends Resource {
   model: string;
   bindingTargetId?: string;

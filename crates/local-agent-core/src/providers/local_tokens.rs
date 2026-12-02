@@ -171,7 +171,8 @@ fn validate(request: &Request) -> Result<(), ConfigError> {
         || request.purpose == Purpose::DynamicBinding
             && !["claude", "opencode"].contains(&request.agent_id.as_str())
         || request.purpose == Purpose::IamClient
-            && (request.agent_id != "claude" || !iam_client_source(&request.provider))
+            && (!["claude", "opencode"].contains(&request.agent_id.as_str())
+                || !iam_client_source(&request.provider))
         || (request.purpose == Purpose::IamClient) != request.iam_client_capabilities.is_some()
         || request
             .iam_client_capabilities

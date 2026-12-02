@@ -704,8 +704,8 @@ impl ProviderManager {
         route: Routing,
         capabilities: &crate::model_services::Capabilities,
     ) -> Result<Transaction, ConfigError> {
-        if draft.agent_id != "claude" {
-            return fail("unsupported", "成员服务当前支持 Claude Code");
+        if !["claude", "opencode"].contains(&draft.agent_id.as_str()) {
+            return fail("unsupported", "成员服务支持 Claude Code 和 OpenCode");
         }
         self.prepare_catalog(
             draft,
@@ -915,7 +915,7 @@ impl ProviderManager {
         if let Some(capabilities) = iam_client {
             let provider = rendered
                 .ok_or_else(|| ConfigError::new("invalid_provider", "成员服务缺少本机入口"))?;
-            config::iam_client_model(&mut after, provider, capabilities)?;
+            config::iam_client_model(&draft.agent_id, &mut after, provider, capabilities)?;
         }
         if draft.agent_id == "opencode" {
             opencode_config::preserve_route_allowlist(&path, before.bytes.as_deref(), &mut after)?;

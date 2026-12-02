@@ -605,6 +605,7 @@ pub async fn capture(
             &state,
             &mut provider,
             id.clone(),
+            &route.agent,
         )
         .await
         {

@@ -164,11 +164,16 @@ pub(super) fn service_models(
     }
     let entries = catalog.catalog();
     if agent == "opencode" {
-        let group = format!("local_agent_{}", &files::hash(provider.id.as_bytes())[..16]);
+        let group = super::super::desktop_clients::opencode_group(&provider.id);
         return opencode_config::update(bytes, |d| {
             d["provider"][&group]["name"] =
                 json!(format!("Local Agent · {}", catalog.installed.name));
-            d["provider"][&group]["models"]=Value::Object(entries.iter().map(|(id,name,c)|(id.clone(),json!({"name":name,"limit":{"context":c.context_window,"output":c.max_output_tokens},"tool_call":c.tools,"reasoning":false,"attachment":false,"modalities":{"input":["text"],"output":["text"]},"options":{"thinking":{"type":"disabled"}}}))).collect());
+            d["provider"][&group]["models"] = Value::Object(
+                entries
+                    .iter()
+                    .map(|(id, name, caps)| (id.clone(), opencode_model(name, caps)))
+                    .collect(),
+            );
             Ok(())
         });
     }
@@ -220,12 +225,33 @@ pub(super) fn service_models(
     Ok(())
 }
 
+fn opencode_model(name: &str, caps: &crate::model_services::Capabilities) -> Value {
+    json!({
+        "name": name,
+        "limit": {"context": caps.context_window, "output": caps.max_output_tokens},
+        "tool_call": caps.tools,
+        "reasoning": false,
+        "attachment": false,
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "options": {"thinking": {"type": "disabled"}}
+    })
+}
+
 pub(in crate::providers) fn iam_client_model(
+    agent: &str,
     bytes: &mut Vec<u8>,
     provider: &Provider,
     capabilities: &crate::model_services::Capabilities,
 ) -> Result<(), ConfigError> {
     capabilities.validate()?;
+    if agent == "opencode" {
+        let group = super::super::desktop_clients::opencode_group(&provider.id);
+        return opencode_config::update(bytes, |config| {
+            config["provider"][&group]["models"][&provider.model] =
+                opencode_model(&provider.name, capabilities);
+            Ok(())
+        });
+    }
     let mut settings: Value = serde_json::from_slice(bytes)
         .map_err(|_| ConfigError::new("invalid_config", "Claude Code 配置无法解析"))?;
     if settings.get("availableModels").is_some_and(|allow| {

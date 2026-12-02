@@ -59,6 +59,7 @@
     "test:iam": "node scripts/test-iam.mjs",
     "test:iam-member-gateway": "node scripts/test-iam-member-gateway.mjs",
     "test:iam-claude-binding": "node scripts/test-iam-member-gateway.mjs --claude-binding",
+    "test:iam-opencode-binding": "node scripts/test-iam-member-gateway.mjs --opencode-binding",
     "test:plugins": "node scripts/test-plugins.mjs",
     "test:builtin-plugins": "node scripts/test-builtin-plugins.mjs",
     "test:plugin-database": "node scripts/test-plugin-database.mjs",

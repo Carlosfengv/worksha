@@ -160,7 +160,6 @@ export function localTokenOperation(value: unknown): LocalTokenOperation {
     !purpose(request.purpose) ||
     (request.purpose === "iam_client") !==
       object(request.iamClientCapabilities) ||
-    (request.purpose === "iam_client" && request.agentId !== "claude") ||
     !agent(request.agentId) ||
     (request.purpose !== "fixed_route" &&
       !["claude", "opencode"].includes(request.agentId)) ||
