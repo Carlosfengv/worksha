@@ -117,9 +117,7 @@ test("long input and tool labels stay within the table at the minimum native win
   const text = await title.textContent();
   expect(text).toMatch(/^检查包含中文和🙂的长输入/);
   await expect(title).toHaveAttribute("title", text!);
-  expect(await title.evaluate((e) => e.scrollHeight > e.clientHeight)).toBe(
-    true,
-  );
+  expect(await title.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
 });
 
 test("disabled native sources cannot expose excerpts from an already populated overview", async ({

@@ -9,6 +9,7 @@ test("guided provider onboarding probes before saving and offers a directory and
   await expect(wizard.getByRole("button", { name: "下一步" })).toBeDisabled();
   await wizard.getByRole("combobox", { name: "供应商", exact: true }).click();
   await page.getByRole("option", { name: "DeepSeek", exact: true }).click();
+  await wizard.getByRole("button", { name: "高级设置", exact: true }).click();
   await expect(
     wizard.getByRole("combobox", { name: "接口协议" }),
   ).toBeVisible();

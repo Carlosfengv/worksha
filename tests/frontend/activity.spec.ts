@@ -82,10 +82,12 @@ test("unassociated gateway activity opens its exact request without guessing a S
   ).toBeVisible();
   await expect(
     page
-      .getByRole("region", { name: "请求详情", exact: true })
-      .getByRole("listitem")
-      .filter({ hasText: "请求 ID" })
-      .getByText("codex-cli", { exact: true }),
+      .getByRole("region", { name: "请求摘要", exact: true })
+      .getByRole("term")
+      .filter({ hasText: /^请求 ID$/ })
+      .locator("xpath=..")
+      .getByRole("definition")
+      .filter({ hasText: /^codex-cli$/ }),
   ).toBeVisible();
   await expect(popover).toBeHidden();
 });

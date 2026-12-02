@@ -107,7 +107,15 @@ test("registry rejects conflicts and keeps navigation and scroll ownership", asy
     navigation
       .filter((item: { ownsBody: boolean }) => item.ownsBody)
       .map((item: { id: string }) => item.id),
-  ).toEqual(["overview", "mcp", "sessions", "requests", "plugins", "settings"]);
+  ).toEqual([
+    "overview",
+    "model-services",
+    "mcp",
+    "sessions",
+    "requests",
+    "plugins",
+    "settings",
+  ]);
   expect(
     navigation
       .filter(
