@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "sign:desktop": "node scripts/sign-desktop.mjs",
+    "package:macos": "node scripts/package-macos.mjs",
     "clean:test-apps": "python3 scripts/cleanup-test-apps.py",
     "test:cleanup-test-apps": "python3 -m unittest discover -s tests/cleanup -p 'test_*.py'",
     "typecheck": "tsc --noEmit && tsc --project tsconfig.tests.json --noEmit",

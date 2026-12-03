@@ -52,6 +52,14 @@ pnpm tauri dev
 
 ### 打包应用
 
+给其他 Apple 芯片 Mac 安装时，在仓库根目录运行 `pnpm package:macos`。安装包位于 `target/release/bundle/pkg/`。macOS 安装器在原位置替换 `/Applications/Local Agent.app`，并在安装前要求退出正在运行的应用。可用 `pnpm package:macos --debug` 构建测试安装包。
+
+确认新版已安装后，安装器先归档已识别的 `Local Agent Test dd10794.app`，校验归档后移除旧 App。安装日志会记录 `/Applications/.local-agent-rollback.*/` 下的具体归档路径。若需恢复旧 App，请先退出新版，再用管理员权限将该归档解压到 `/Applications`。
+
+新版首次启动时会继续使用已有网关数据。OpenCode 中归属已确认的旧连接会自动更新地址，仍使用会话原先保存的供应商 ID、模型 ID 和变体。需要改写配置时，服务会等 OpenCode CLI 和桌面端退出，并保留加密备份。在两套独立数据目录并存时，已确认的旧动态绑定会通过新版监听地址继续使用原库的模型目录和会话路由记录。有等价新版路由的旧固定连接会自动重接。无法确认的连接会在 OpenCode 配置状态中显示提示。
+
+本机开发验收可单独构建应用包。
+
 ```sh
 pnpm tauri build --debug --bundles app
 pnpm sign:desktop --app 'target/debug/bundle/macos/Local Agent.app'

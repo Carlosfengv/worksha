@@ -1,0 +1,220 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+if (process.platform !== "darwin" || process.arch !== "arm64") {
+  throw new Error("请在 Apple 芯片 Mac 上构建安装包");
+}
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const { values } = parseArgs({
+  options: { debug: { type: "boolean" }, app: { type: "string" } },
+});
+const profile = values.debug ? "debug" : "release";
+const identifier = "app.localagent.desktop";
+const previousIdentifier = "app.localagent.test.dd10794";
+const name = "Local Agent.app";
+const previousName = "Local Agent Test dd10794.app";
+const run = (command, args) =>
+  execFileSync(command, args, { cwd: root, stdio: "inherit" });
+const read = (command, args) =>
+  execFileSync(command, args, { encoding: "utf8" }).trim();
+
+if (!values.app) {
+  run("pnpm", [
+    "tauri",
+    "build",
+    ...(values.debug ? ["--debug"] : []),
+    "--bundles",
+    "app",
+    "--no-sign",
+    "--ci",
+  ]);
+}
+const app = values.app
+  ? path.resolve(values.app)
+  : path.join(root, "target", profile, "bundle", "macos", name);
+const plist = (key) =>
+  read("/usr/libexec/PlistBuddy", [
+    "-c",
+    `Print ${key}`,
+    path.join(app, "Contents/Info.plist"),
+  ]);
+const version = plist("CFBundleShortVersionString");
+if (
+  plist("CFBundleIdentifier") !== identifier ||
+  !/^\d+\.\d+\.\d+$/.test(version)
+) {
+  throw new Error("请选择正式 Local Agent App，安装包不使用独立的测试应用 ID");
+}
+for (const binary of ["local-agent-desktop", "local-agent-service"]) {
+  if (
+    read("/usr/bin/lipo", [
+      "-archs",
+      path.join(app, "Contents/MacOS", binary),
+    ]) !== "arm64"
+  ) {
+    throw new Error(`安装包中的 ${binary} 必须为 arm64`);
+  }
+}
+
+const output = path.join(root, "target", profile, "bundle", "pkg");
+fs.mkdirSync(output, { recursive: true });
+const working = fs.mkdtempSync(path.join(output, ".local-agent-"));
+try {
+  const payload = path.join(working, "payload");
+  fs.mkdirSync(payload);
+  const staged = path.join(payload, name);
+  run("/usr/bin/ditto", [app, staged]);
+  fs.writeFileSync(
+    path.join(staged, "Contents/Resources/local-agent-managed-upgrade"),
+    "1\n",
+  );
+  run(process.execPath, [
+    path.join(root, "scripts/sign-desktop.mjs"),
+    "--app",
+    staged,
+    ...(process.env.APPLE_SIGNING_IDENTITY
+      ? ["--identity", process.env.APPLE_SIGNING_IDENTITY]
+      : []),
+  ]);
+
+  const components = path.join(working, "components.plist");
+  fs.writeFileSync(
+    components,
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><array><dict>
+<key>RootRelativeBundlePath</key><string>${name}</string>
+<key>BundleIsRelocatable</key><false/>
+<key>BundleIsVersionChecked</key><true/>
+<key>BundleHasStrictIdentifier</key><true/>
+<key>BundleOverwriteAction</key><string>upgrade</string>
+</dict></array></plist>
+`,
+  );
+  const scripts = path.join(working, "scripts");
+  fs.mkdirSync(scripts);
+  fs.writeFileSync(
+    path.join(scripts, "preinstall"),
+    `#!/bin/sh
+set -eu
+if /bin/ps -axww -o stat=,comm= | /usr/bin/awk '
+  $1 !~ /^Z/ && /\\/(Local Agent|Local Agent Test dd10794)\\.app\\/Contents\\/MacOS\\/local-agent-(desktop|service)$/ { found = 1 }
+  END { exit !found }
+'; then
+  echo '请正常退出 Local Agent 及其后台服务后继续安装。' >&2
+  exit 1
+fi
+`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(scripts, "postinstall"),
+    `#!/bin/sh
+set -eu
+volume=\${3:?Missing target volume}
+case "$volume" in /*) ;; *) exit 1 ;; esac
+applications="\${volume%/}/Applications"
+current="$applications/${name}"
+legacy="$applications/${previousName}"
+bundle_is() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$1/Contents" ] &&
+    [ -f "$1/Contents/Info.plist" ] && [ ! -L "$1/Contents/Info.plist" ] &&
+    [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null)" = "$2" ]
+}
+if [ ! -L "$applications" ] && bundle_is "$current" '${identifier}' &&
+  [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$current/Contents/Info.plist" 2>/dev/null)" = '${version}' ] &&
+  [ -f "$current/Contents/Resources/local-agent-managed-upgrade" ] &&
+  bundle_is "$legacy" '${previousIdentifier}'; then
+  umask 077
+  rollback=$(/usr/bin/mktemp -d "$applications/.local-agent-rollback.XXXXXXXX")
+  archive="$rollback/${previousName}.zip"
+  original=$(/usr/bin/stat -f '%d:%i' "$legacy")
+  if ! /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$legacy" "$archive" ||
+    ! /usr/bin/unzip -tq "$archive" >/dev/null; then
+    /bin/rm -f -- "$archive"
+    /bin/rmdir "$rollback"
+    echo '未能保存旧应用的恢复归档。旧版仍在原位置。' >&2
+    exit 1
+  fi
+  /bin/chmod 600 "$archive"
+  if ! bundle_is "$legacy" '${previousIdentifier}' ||
+    [ "$(/usr/bin/stat -f '%d:%i' "$legacy")" != "$original" ]; then
+    echo '旧应用已变化，未清理。' >&2
+    exit 1
+  fi
+  retired="$rollback/retired"
+  /bin/mv -- "$legacy" "$retired"
+  if ! bundle_is "$retired" '${previousIdentifier}' ||
+    [ "$(/usr/bin/stat -f '%d:%i' "$retired")" != "$original" ]; then
+    echo "应用身份已变化，恢复文件保存在 $rollback。" >&2
+    exit 1
+  fi
+  /bin/rm -rf -- "$retired"
+  echo "旧应用恢复归档 $archive"
+fi
+`,
+    { mode: 0o755 },
+  );
+  const component = path.join(working, "LocalAgentComponent.pkg");
+  run("/usr/bin/pkgbuild", [
+    "--root",
+    payload,
+    "--install-location",
+    "/Applications",
+    "--identifier",
+    identifier,
+    "--version",
+    version,
+    "--component-plist",
+    components,
+    "--scripts",
+    scripts,
+    component,
+  ]);
+
+  const resources = path.join(working, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "Welcome.txt"),
+    "安装将覆盖「应用程序」中的 Local Agent。安装成功后，已识别的旧测试版会移出应用程序目录并保留恢复归档。首次打开时，Local Agent 会接续已管理的 OpenCode 网关连接。已有会话保留原供应商和模型标识。\n",
+  );
+  const distribution = path.join(working, "Distribution.xml");
+  fs.writeFileSync(
+    distribution,
+    `<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Local Agent</title>
+  <welcome file="Welcome.txt" mime-type="text/plain"/>
+  <options customize="never" hostArchitectures="arm64"/>
+  <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+  <choices-outline><line choice="local-agent"/></choices-outline>
+  <choice id="local-agent" visible="false"><pkg-ref id="${identifier}"/></choice>
+  <pkg-ref id="${identifier}" version="${version}">LocalAgentComponent.pkg</pkg-ref>
+  <pkg-ref id="${identifier}"><must-close><app id="${identifier}"/><app id="${previousIdentifier}"/></must-close></pkg-ref>
+</installer-gui-script>
+`,
+  );
+  const filename = `LocalAgent-${version}-arm64.pkg`;
+  const product = path.join(working, filename);
+  run("/usr/bin/productbuild", [
+    "--distribution",
+    distribution,
+    "--resources",
+    resources,
+    "--package-path",
+    working,
+    ...(process.env.APPLE_INSTALLER_IDENTITY
+      ? ["--sign", process.env.APPLE_INSTALLER_IDENTITY]
+      : []),
+    product,
+  ]);
+  const destination = path.join(output, filename);
+  fs.renameSync(product, destination);
+  console.log(destination);
+} finally {
+  fs.rmSync(working, { recursive: true, force: true });
+}
