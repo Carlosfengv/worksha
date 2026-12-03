@@ -136,10 +136,16 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None
     };
-    if directory
-        == dirs::home_dir()
-            .ok_or("Missing home")?
-            .join("Library/Application Support/app.localagent.desktop")
+    let installed_upgrade = !options.persistent
+        && std::env::var_os("LOCAL_AGENT_DATA_DIR").is_none()
+        && local_agent_core::runtime::packaged_desktop_upgrade()
+        && local_agent_core::runtime::desktop_data_dir(local_agent_core::runtime::DESKTOP_ID)
+            .is_ok_and(|path| path == directory);
+    if installed_upgrade
+        || directory
+            == dirs::home_dir()
+                .ok_or("Missing home")?
+                .join("Library/Application Support/app.localagent.desktop")
     {
         local_agent_core::providers::vault::install_worker()
             .map_err(|e| format!("钥匙串助手初始化失败：{}", e.message))?;
@@ -278,6 +284,18 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
         )?),
     };
     state.readonly.bind_resources(&state)?;
+    if installed_upgrade
+        && providers::ensure_write_enabled(&state).is_ok()
+        && plugin_host::features::active(&state, "builtin.agents")
+    {
+        let current = state.clone();
+        let data = directory.clone();
+        if let Ok(Err(error)) =
+            blocking::run(move || gateway::upgrade::restore(&current, &data)).await
+        {
+            eprintln!("旧 OpenCode 网关暂未接续（{}）", error.code);
+        }
+    }
     let identity = runtime_guard.publish_mode(
         address.port(),
         state.token.as_ref().clone(),
@@ -286,6 +304,13 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let runtime = runtime::Runtime::new(identity);
     let app = routes::management(state.clone()).merge(runtime.routes(state.clone()));
+    if installed_upgrade {
+        tokio::spawn(gateway::upgrade::run(
+            state.clone(),
+            runtime.clone(),
+            directory.clone(),
+        ));
+    }
     // Installing jobs does not start a disabled collector. A background/recovery
     // combination can later activate its declared scopes without a UI runtime.
     tasks::start(&state);

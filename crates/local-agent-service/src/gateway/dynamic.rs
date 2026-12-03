@@ -410,14 +410,36 @@ pub async fn action(
     .await
     .map_err(worker_error)?
 }
-pub async fn capture(state: AppState, id: String, request: Request) -> Response {
+pub async fn capture(mut state: AppState, id: String, request: Request) -> Response {
     let readers = state.store_readers.clone();
+    let store = state.store.clone();
+    let legacy = state
+        .gateway
+        .legacy_opencode
+        .try_lock()
+        .ok()
+        .and_then(|mounted| {
+            mounted
+                .as_ref()
+                .and_then(|profile| profile.binding_store(&id))
+        });
     let plugins = state.plugins.clone();
     let credentials = state.credentials.clone();
     let result = crate::blocking::run(move || {
-        let b = readers
-            .read(unavailable, |store| store.dynamic_binding(&id))?
-            .ok_or_else(unavailable)?;
+        let (b, store, readers) =
+            match readers.read(unavailable, |store| store.dynamic_binding(&id))? {
+                Some(binding) => (binding, store, readers),
+                None => {
+                    let (store, readers, reference) = legacy.ok_or_else(unavailable)?;
+                    let binding = readers
+                        .read(unavailable, |store| store.dynamic_binding(&id))?
+                        .filter(|binding| {
+                            binding.agent_id == "opencode" && binding.credential_ref == reference
+                        })
+                        .ok_or_else(unavailable)?;
+                    (binding, store, readers)
+                }
+            };
         let external = routing::agent_connection_digest(&b.agent_id, &b.scope);
         let chat = b.agent_id == routing::chat::AGENT;
         let plugin_active = external.is_some_and(|digest| {
@@ -506,7 +528,16 @@ pub async fn capture(state: AppState, id: String, request: Request) -> Response 
         {
             return Err(unavailable());
         }
-        Ok::<_, ConfigError>((request, b, query, codex_catalog, service, key_version))
+        Ok::<_, ConfigError>((
+            request,
+            b,
+            query,
+            codex_catalog,
+            service,
+            key_version,
+            store,
+            readers,
+        ))
     })
     .await;
     let result = match result {
@@ -519,7 +550,8 @@ pub async fn capture(state: AppState, id: String, request: Request) -> Response 
                 .into_response();
         }
     };
-    let Ok((mut request, b, query, codex_catalog, service, key_version)) = result else {
+    let Ok((mut request, b, query, codex_catalog, service, key_version, store, readers)) = result
+    else {
         return (StatusCode::UNAUTHORIZED, "未授权的动态入口").into_response();
     };
     if service.is_some() && !crate::plugin_host::features::active(&state, "builtin.model-services")
@@ -613,6 +645,10 @@ pub async fn capture(state: AppState, id: String, request: Request) -> Response 
         routing::chat::AGENT => (b.agent_id, Some(b.id)),
         _ => (b.agent_id, None),
     };
+    // A migrated binding keeps the original store's admission, leases and
+    // accounting while all HTTP and plugin admission uses the current gateway.
+    state.store = store;
+    state.store_readers = readers;
     let response = crate::observation::proxy::forward(
         state,
         crate::observation::proxy::Forward {

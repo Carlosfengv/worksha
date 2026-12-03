@@ -16,6 +16,9 @@ pub mod local_tokens;
 mod metadata;
 pub mod model_observations;
 mod opencode_config;
+mod opencode_upgrade;
+pub(crate) use opencode_upgrade::configured_route_ids;
+pub use opencode_upgrade::{OpenCodeUpgrade, OpenCodeUpgradeEndpoint};
 pub mod operations;
 pub mod subscription;
 #[cfg(test)]
@@ -193,6 +196,7 @@ pub struct ProviderManager {
     credential_namespace_id: Option<String>,
     credential_journal: Option<Arc<credential_scope::journal::Journal>>,
     legacy_credential_fence: Arc<std::sync::OnceLock<Arc<credential_scope::journal::Journal>>>,
+    opencode_upgrade_warning: Option<String>,
 }
 impl ProviderManager {
     pub fn new(
@@ -225,6 +229,7 @@ impl ProviderManager {
             credential_namespace_id: None,
             credential_journal: None,
             legacy_credential_fence: Arc::new(std::sync::OnceLock::new()),
+            opencode_upgrade_warning: None,
         })
     }
     pub fn provider_edit_guard(&self) -> Result<ConfigTransactionGuard, ConfigError> {
@@ -314,7 +319,12 @@ impl ProviderManager {
         let encrypted = files::read_protected(&self.plan_path(id)?)?
             .bytes
             .ok_or_else(|| ConfigError::new("backup_failed", "找不到配置备份"))?;
-        let plain = if encrypted.starts_with(b"LAC2") {
+        let plain = self.open_backup(&encrypted, id)?;
+        serde_json::from_slice(&plain)
+            .map_err(|_| ConfigError::new("backup_failed", "无法读取加密配置备份"))
+    }
+    fn open_backup(&self, encrypted: &[u8], id: &str) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
+        if encrypted.starts_with(b"LAC2") {
             if encrypted.len() < 40 {
                 return fail("backup_failed", "配置备份格式无效");
             }
@@ -322,14 +332,22 @@ impl ProviderManager {
                 .map_err(|_| ConfigError::new("backup_failed", "备份引用无效"))?;
             uuid::Uuid::parse_str(reference)
                 .map_err(|_| ConfigError::new("backup_failed", "备份引用无效"))?;
-            vault::open(&self.vault.get(reference)?, &encrypted[40..], id)?
+            vault::open(&self.vault.get(reference)?, &encrypted[40..], id)
         } else if encrypted.starts_with(b"LAC1") {
-            vault::open(&self.key(false)?, &encrypted, id)?
+            vault::open(&self.key(false)?, encrypted, id)
         } else {
-            return fail("backup_failed", "配置备份格式无效");
-        };
-        serde_json::from_slice(&plain)
-            .map_err(|_| ConfigError::new("backup_failed", "无法读取加密配置备份"))
+            fail("backup_failed", "配置备份格式无效")
+        }
+    }
+    fn seal_backup(&self, plain: &[u8], id: &str) -> Result<Vec<u8>, ConfigError> {
+        let encrypted = vault::seal(&self.key(true)?, plain, id)?;
+        let reference: String = serde_json::from_slice(
+            &files::read(&self.directory.join("backup-key-v2.json"))?
+                .bytes
+                .ok_or_else(|| ConfigError::new("backup_failed", "备份引用缺失"))?,
+        )
+        .map_err(|_| ConfigError::new("backup_failed", "备份引用损坏"))?;
+        Ok([b"LAC2".as_slice(), reference.as_bytes(), &encrypted].concat())
     }
     fn transaction_path(&self, transaction: &Transaction) -> Result<PathBuf, ConfigError> {
         let path = self
@@ -626,14 +644,7 @@ impl ProviderManager {
             serde_json::to_vec(&p)
                 .map_err(|_| ConfigError::new("backup_failed", "无法生成配置备份"))?,
         );
-        let encrypted = vault::seal(&self.key(true)?, &plain, &t.id)?;
-        let reference: String = serde_json::from_slice(
-            &files::read(&self.directory.join("backup-key-v2.json"))?
-                .bytes
-                .ok_or_else(|| ConfigError::new("backup_failed", "备份引用缺失"))?,
-        )
-        .map_err(|_| ConfigError::new("backup_failed", "备份引用损坏"))?;
-        let encrypted = [b"LAC2".as_slice(), reference.as_bytes(), &encrypted].concat();
+        let encrypted = self.seal_backup(&plain, &t.id)?;
         let file = self.plan_path(&t.id)?;
         files::atomic_write(&file, &encrypted, 0o600)?;
         // Read and authenticate the durable backup before exposing an applicable transaction.

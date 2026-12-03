@@ -145,6 +145,7 @@ impl Fixture {
             credential_namespace_id: None,
             credential_journal: None,
             legacy_credential_fence: Arc::new(std::sync::OnceLock::new()),
+            opencode_upgrade_warning: None,
         }
     }
     fn version9(&self) {

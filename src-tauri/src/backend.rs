@@ -662,7 +662,10 @@ pub(crate) fn query_path(path: &str, query: impl serde::Serialize) -> Result<Str
     Ok(format!("{}?{}", url.path(), url.query().unwrap_or("")))
 }
 
-pub(crate) fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn start(
+    app: &mut tauri::App,
+    startup_error: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
@@ -673,7 +676,11 @@ pub(crate) fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     backend
         .state()?
         .record(&operation, Phase::Startup, Category::Starting, None, None);
-    if let Err(error) = connect_or_start(app, &backend, &operation) {
+    let startup = match startup_error {
+        Some(error) => Err(error),
+        None => connect_or_start(app, &backend, &operation),
+    };
+    if let Err(error) = startup {
         let mut state = backend.state()?;
         state.status = Status::StartupFailed;
         state.startup_error = Some(error);

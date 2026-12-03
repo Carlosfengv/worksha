@@ -10,28 +10,30 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
-    let data = match local_agent_core::runtime::desktop_data_dir(&context.config().identifier) {
-        Ok(data) => data,
-        Err(error) => {
-            eprintln!("{error}");
-            return;
-        }
-    };
-    let _owner = match instance::acquire(&data, &context.config().identifier) {
-        Ok(Some(owner)) => owner,
-        Ok(None) => return,
-        Err(error) => {
-            eprintln!("{error}");
-            return;
-        }
+    use local_agent_core::runtime;
+    let identifier = &context.config().identifier;
+    let upgrade_error = (identifier == runtime::DESKTOP_ID && runtime::packaged_desktop_upgrade())
+        .then(runtime::prepare_desktop_upgrade)
+        .and_then(Result::err)
+        .map(|error| format!("升级未能核对原数据目录。{error}。修复后请重新打开 Local Agent。"));
+    let (data, _owner, startup_error) = match runtime::desktop_data_dir(identifier) {
+        Ok(data) => match instance::acquire(&data, identifier) {
+            Ok(Some(owner)) => (Some(data), Some(owner), upgrade_error),
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("{error}");
+                return;
+            }
+        },
+        Err(error) => (None, None, Some(error)),
     };
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
-            backend::start(app)?;
+        .setup(move |app| {
+            backend::start(app, startup_error)?;
             budget_notifications::start(app.handle().clone());
             Ok(())
         })
@@ -237,8 +239,10 @@ pub fn run() {
                     let stopped = stopped.clone();
                     let data = data.clone();
                     std::thread::spawn(move || {
-                        if let Some(backend) = app.try_state::<Backend>() {
-                            backend.stop(&data);
+                        if let Some(backend) = app.try_state::<Backend>()
+                            && let Some(data) = data.as_ref()
+                        {
+                            backend.stop(data);
                         }
                         stopped.store(true, Ordering::Release);
                         app.exit(code.unwrap_or(0));
@@ -251,8 +255,9 @@ pub fn run() {
             // is no remaining interactive work to unblock at this final event.
             if !stopped.load(std::sync::atomic::Ordering::Acquire)
                 && let Some(backend) = app.try_state::<Backend>()
+                && let Some(data) = data.as_ref()
             {
-                backend.stop(&data);
+                backend.stop(data);
             }
         }
         #[cfg(target_os = "macos")]

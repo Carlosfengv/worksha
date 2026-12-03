@@ -333,7 +333,7 @@ impl ProcessSnapshot {
         Some(count)
     }
 }
-fn check_idle(state: &AppState, agent: &str) -> Result<(), ConfigError> {
+pub(crate) fn check_idle(state: &AppState, agent: &str) -> Result<(), ConfigError> {
     let count = if fixture_version(agent).is_some() {
         ProcessCount::default()
     } else {
@@ -446,6 +446,13 @@ pub async fn status(State(state): State<AppState>) -> ApiResult {
         let manager = state.providers.lock().map_err(|_| error(unavailable()))?;
         let mut value = serde_json::to_value(manager.status().map_err(error)?)
             .map_err(|_| error(unavailable()))?;
+        if let Some(warning) = manager.opencode_upgrade_warning()
+            && let Some(configs) = value["configs"].as_array_mut()
+            && let Some(opencode) = configs.iter_mut().find(|config| config["agentId"] == "opencode")
+            && let Some(warnings) = opencode["warnings"].as_array_mut()
+        {
+            warnings.push(json!(warning));
+        }
         let mut verifications = manager.verifications().map_err(error)?;
         {
             let store = state.store.lock().map_err(|_| error(unavailable()))?;

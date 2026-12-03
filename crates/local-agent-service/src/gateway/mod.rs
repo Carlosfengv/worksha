@@ -14,6 +14,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 pub mod tools;
+pub(crate) mod upgrade;
 use crate::{
     AppState,
     observation::proxy::{Forward, forward},
@@ -54,6 +55,7 @@ pub struct Gateway {
     directory: PathBuf,
     pub host: String,
     routes: Mutex<HashMap<String, Route>>,
+    legacy_opencode: Mutex<Option<upgrade::LegacyOpencode>>,
     _lock: std::fs::File,
 }
 // Preserve the historical first 13 SHA-256 hex digits without formatting and reparsing them.
@@ -209,6 +211,7 @@ impl Gateway {
                 directory,
                 host: address.to_string(),
                 routes: Mutex::new(routes),
+                legacy_opencode: Mutex::new(None),
                 _lock: lock,
             },
             listener,

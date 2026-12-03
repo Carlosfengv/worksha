@@ -1393,6 +1393,8 @@ async fn http_gateway_converts_all_paths_authenticates_observes_and_restores_tem
         }
     }
     recovery::verify(&state, &client, &p).await;
+    super::upgrade::verify_fixture(&state, &client, &data, &home, &p).await;
+    super::upgrade::verify_dynamic_upgrade(&state, &client, &data, &home, &p, &seen).await;
     fn scan(path: &std::path::Path) {
         for p in std::fs::read_dir(path).unwrap() {
             let p = p.unwrap().path();

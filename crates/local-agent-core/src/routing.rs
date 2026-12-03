@@ -360,7 +360,7 @@ pub(crate) fn version(db: &Connection, id: &str) -> Result<Version, ConfigError>
         .map_err(db_error)?;
     decode(&value)
 }
-fn binding(db: &Connection, id: &str) -> Result<Option<Binding>, ConfigError> {
+pub(crate) fn binding(db: &Connection, id: &str) -> Result<Option<Binding>, ConfigError> {
     let raw = db.query_row("SELECT agent,scope,credential,target,generation,created FROM gateway_bindings WHERE id=?1", [id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,String>(5)?))).optional().map_err(db_error)?;
     raw.map(|(agent, scope, credential, target, generation, created)| {
         Ok(Binding {

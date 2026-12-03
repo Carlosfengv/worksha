@@ -158,6 +158,7 @@ impl ProviderManager {
             credential_namespace_id: namespace_id.map(str::to_owned),
             credential_journal: Some(scope.journal.domain(domain)),
             legacy_credential_fence: self.legacy_credential_fence.clone(),
+            opencode_upgrade_warning: None,
         })
     }
     pub fn scoped_credential_protocol(
