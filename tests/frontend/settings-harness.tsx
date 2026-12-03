@@ -2,12 +2,15 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { IconProvider } from "@/lib/icon-context";
 import { SettingsPreferences } from "@/features/settings/components/settings-preferences";
+import { RequestCapturePreferences } from "@/features/settings/components/request-capture-preferences";
 import { settingsApi, SettingsPreflightError } from "@/features/settings/api";
 import type {
   Settings,
   SettingsUpdate,
   ScopedSettingsSaved,
   SettingsWriteProtocol,
+  RequestCaptureStatus,
+  RequestCaptureUpdate,
 } from "@/features/settings/types";
 import { DesktopError } from "@/shared/lib/desktop-command";
 import { scopedSettingsReceipt } from "@/features/settings/save-result";
@@ -28,6 +31,7 @@ declare global {
   interface Window {
     settingsWrites: Pending[];
     settingsChecks: Pending[];
+    requestCaptureWrites: RequestCaptureUpdate[];
     publishSettings: (
       value: Settings,
       revision: number,
@@ -44,6 +48,7 @@ declare global {
 }
 window.settingsWrites = [];
 window.settingsChecks = [];
+window.requestCaptureWrites = [];
 window.settingsRecovery = {
   read: readSettingsRecovery,
   remember: rememberSettingsOperation,
@@ -64,6 +69,28 @@ const pending = (request: SettingsUpdate, target: Pending[]) =>
 settingsApi.saveSettings = (request) => pending(request, window.settingsWrites);
 settingsApi.scopedSettingsOperation = (request) =>
   pending(request, window.settingsChecks);
+
+let requestCapture: RequestCaptureStatus = {
+  storeId: "00000000-0000-4000-8000-000000000079",
+  revision: 0,
+  value: { enabled: true, maxMib: 32, maxRequests: 1000 },
+  usedBytes: 2048,
+  usedRequests: 2,
+};
+settingsApi.requestCaptureSettings = async () => requestCapture;
+settingsApi.saveRequestCaptureSettings = async (update) => {
+  window.requestCaptureWrites.push(update);
+  requestCapture = {
+    ...requestCapture,
+    value: update.value,
+    revision: requestCapture.revision + 1,
+    usedRequests: Math.min(
+      requestCapture.usedRequests,
+      update.value.maxRequests,
+    ),
+  };
+  return requestCapture;
+};
 
 function Harness() {
   const [state, setState] = useState({
@@ -94,7 +121,10 @@ function Harness() {
       <main className="p-6">
         <button onClick={() => setVisible((v) => !v)}>切换挂载</button>
         <output data-testid="refreshes">{refreshes}</output>
-        {visible && (
+        {visible && location.search.includes("requestCapture") && (
+          <RequestCapturePreferences />
+        )}
+        {visible && !location.search.includes("requestCapture") && (
           <SettingsPreferences
             value={available ? state.value : undefined}
             revision={

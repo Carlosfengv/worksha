@@ -23,9 +23,11 @@ const outcomes: Record<
 export function RequestRetryWaterfall({
   request,
   returnTo,
+  onInspectAttempt,
 }: {
   request: RequestRecord;
   returnTo: string;
+  onInspectAttempt?: (id: string) => void;
 }) {
   const { attempts, nativeLinks } = request;
   const origin = attempts[0];
@@ -123,6 +125,16 @@ export function RequestRetryWaterfall({
                   </span>
                 )}
                 {offset === null && <span>相对起点未知</span>}
+                {onInspectAttempt && (
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="px-0"
+                    onClick={() => onInspectAttempt(attempt.id)}
+                  >
+                    查看 HTTP 详情
+                  </Button>
+                )}
                 {link && (
                   <Button
                     variant="link"

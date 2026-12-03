@@ -3,6 +3,8 @@ import type {
   GatewayClientDraft,
   GatewayOperationRequest,
   PendingGatewayOperation,
+  RequestCaptureStatus,
+  RequestCaptureUpdate,
 } from "@/features/settings/types";
 import { command, DesktopError } from "@/shared/lib/desktop-command";
 import {
@@ -45,6 +47,12 @@ export class SettingsPreflightError extends DesktopError {
   }
 }
 export const settingsApi = {
+  requestCaptureSettings: () =>
+    command<RequestCaptureStatus>("get_request_capture_settings"),
+  saveRequestCaptureSettings: (settings: RequestCaptureUpdate) =>
+    command<RequestCaptureStatus>("save_request_capture_settings", {
+      settings,
+    }),
   async archiveRouteSessions(request: {
     storeId: string;
     confirmation?: string;

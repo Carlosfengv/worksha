@@ -230,9 +230,11 @@ export function RequestsPage({
     return (
       <PageBody ref={bodyRef} className="relative p-4 lg:p-6">
         <RequestDetail
+          key={selectedId}
           id={selectedId}
           returnSearch={routeSearch}
           titleRef={titleRef}
+          canReadSessionCalls={canReadSessionCalls}
         />
       </PageBody>
     );

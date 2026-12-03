@@ -34,6 +34,55 @@ pub(crate) async fn get_request_detail(
         )
         .await
 }
+
+fn validate_diagnostic_scope(id: &str, attempt_id: Option<&str>) -> Result<(), String> {
+    if std::iter::once(id)
+        .chain(attempt_id)
+        .any(|id| id.is_empty() || id.len() > 1024)
+    {
+        return Err("请求或尝试 ID 无效".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn get_request_diagnostics(
+    backend: tauri::State<'_, Backend>,
+    id: String,
+    attempt_id: Option<String>,
+    include_body: bool,
+) -> Result<serde_json::Value, String> {
+    validate_diagnostic_scope(&id, attempt_id.as_deref())?;
+    backend
+        .request(
+            reqwest::Method::GET,
+            &query_path(
+                "/api/request-diagnostics",
+                serde_json::json!({
+                    "id": id, "attemptId": attempt_id, "includeBody": include_body
+                }),
+            )?,
+            None,
+        )
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn set_request_capture(
+    backend: tauri::State<'_, Backend>,
+    id: String,
+    attempt_id: Option<String>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    validate_diagnostic_scope(&id, attempt_id.as_deref())?;
+    backend
+        .request(
+            reqwest::Method::PUT,
+            "/api/request-diagnostics/capture",
+            Some(serde_json::json!({"id": id, "attemptId": attempt_id, "enabled": enabled})),
+        )
+        .await
+}
 #[tauri::command]
 pub(crate) async fn export_request_csv(
     app: tauri::AppHandle,

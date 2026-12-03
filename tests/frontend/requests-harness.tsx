@@ -16,6 +16,7 @@ import type {
   RequestQuery,
   RequestRecord,
   RequestDashboard,
+  RequestExchange,
 } from "@/features/observation/request-types";
 import { requestRecord, requestDashboard } from "./request-fixture";
 import { visualizationRequests } from "./visualization-fixture";
@@ -361,6 +362,115 @@ observationApi.requestDetail = async (id) => {
       : {}),
     asOf: "2026-10-19T12:00:00Z",
     sourceError: null,
+  };
+};
+let captureEnabled = true;
+observationApi.requestDiagnostics = async (id, attemptId, includeBody) => {
+  const missingAttempt = new URLSearchParams(location.search).has(
+    "missing-attempt-evidence",
+  );
+  const recorded =
+    id === "request-001" &&
+    !(missingAttempt && attemptId === "trace-different-clock");
+  const failed = attemptId === "trace-first";
+  const messages = missingAttempt
+    ? [{ role: "__proto__", content: "角色未知的模型输入" }]
+    : [{ role: "user", content: "已保存的模型输入" }];
+  const messageJson = `{
+    "messages": ${JSON.stringify(messages)},
+    "api_key": "[已脱敏]",
+    "tool_call_id": 9007199254740993
+  }`;
+  const message: unknown = JSON.parse(messageJson);
+  const events = [
+    { type: "response.created", response: { id: "response-0" } },
+    { type: "response.output_text.delta", delta: "已保存的模型输出" },
+  ];
+  const exchange = (patch: Partial<RequestExchange>): RequestExchange => ({
+    method: null,
+    path: null,
+    status: null,
+    headers: {},
+    context: null,
+    bodyState: "disabled",
+    body: null,
+    expiresAt: null,
+    ...patch,
+  });
+  return {
+    clientRequest: recorded
+      ? exchange({
+          method: "POST",
+          path: "/v1/responses",
+          headers: {
+            "content-type": ["application/json"],
+            authorization: ["[已脱敏]"],
+          },
+          context: {
+            hasSystem: false,
+            messageCount: 1,
+            toolCount: 0,
+            parameters: { stream: true },
+          },
+          bodyFormat: "json",
+          bodyState: "ready",
+          body: includeBody ? message : null,
+          bodyJson: includeBody ? messageJson : undefined,
+        })
+      : null,
+    clientResponse: recorded
+      ? exchange({
+          status: 200,
+          headers: { "content-type": ["text/event-stream"] },
+          bodyFormat: "sse",
+          bodyState: "ready",
+          body: includeBody ? events : null,
+          bodyJson: includeBody ? JSON.stringify(events, null, 2) : undefined,
+        })
+      : null,
+    upstreamRequest:
+      recorded && attemptId
+        ? exchange({
+            method: "POST",
+            path: "/v1/responses",
+            headers: { "content-type": ["application/json"] },
+            context: {
+              hasSystem: false,
+              messageCount: 1,
+              toolCount: 0,
+              parameters: { stream: true, max_output_tokens: 64 },
+            },
+            bodyState: "ready",
+            bodyFormat: "json",
+            body: includeBody ? message : null,
+            bodyJson: includeBody ? messageJson : undefined,
+          })
+        : null,
+    upstreamResponse:
+      recorded && attemptId
+        ? exchange({
+            status: failed ? 429 : 200,
+            headers: failed
+              ? { "retry-after": ["7"], "request-id": ["fixture-first"] }
+              : { "request-id": ["fixture-last"] },
+          })
+        : null,
+    capture: {
+      available: recorded,
+      defaultEnabled: true,
+      enabled: captureEnabled,
+      enabledUntil: null,
+    },
+    degraded: false,
+  };
+};
+observationApi.setRequestCapture = async (id, _attemptId, enabled) => {
+  captureEnabled = enabled;
+  return {
+    available: id === "request-001",
+    defaultEnabled: true,
+    enabled,
+    enabledUntil: null,
   };
 };
 observationApi.exportRequests = async (snapshot) => {

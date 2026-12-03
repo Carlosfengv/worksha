@@ -29,6 +29,7 @@ import { useAppTheme, type AppTheme } from "@/shared/hooks/use-theme";
 import { BackendConnection } from "./components/backend-connection";
 import { RetentionPreviewPanel } from "./components/retention-preview";
 import { RouteArchive } from "./components/route-archive";
+import { RequestCapturePreferences } from "./components/request-capture-preferences";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { createReadResource } from "@/shared/lib/read-resource";
 import { settingsApi } from "./api";
@@ -216,6 +217,7 @@ export function SettingsPage({
         )}
         {current === "storage" && (
           <>
+            <RequestCapturePreferences />
             <SqliteStorage storage={data?.sqliteStorage} />
             <h2 className="text-title font-medium">
               留存到期干跑预览

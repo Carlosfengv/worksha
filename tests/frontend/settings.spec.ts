@@ -1,6 +1,46 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { SettingsUpdate } from "../../src/features/settings/types";
 import type {} from "./settings-harness";
+
+test("sets the request capture default and saves both retention limits", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 720, height: 620 });
+  await page.goto("/tests/frontend/settings.html?requestCapture");
+  const card = page.getByRole("region", { name: "网关正文采集与留存" });
+  const enabled = card.getByRole("switch", { name: "默认采集网关正文" });
+  const capacity = card.getByRole("spinbutton", {
+    name: "正文容量上限（MiB）",
+  });
+  const count = card.getByRole("spinbutton", { name: "最多保留请求数" });
+  const save = card.getByRole("button", { name: "保存正文设置" });
+  await expect(enabled).toBeChecked();
+  await expect(capacity).toHaveValue("32");
+  await expect(count).toHaveValue("1000");
+  await expect(card.getByText("已保存正文")).toContainText("2 / 1,000 条请求");
+  await enabled.click();
+  await capacity.fill("16");
+  await count.fill("0");
+  await save.click();
+  expect(await page.evaluate(() => window.requestCaptureWrites)).toEqual([]);
+  await count.fill("1");
+  await save.click();
+  await expect(card.getByRole("status")).toHaveText(
+    "正文采集与留存设置已保存。",
+  );
+  await expect(card.getByText("已保存正文")).toContainText("1 / 1 条请求");
+  expect(await page.evaluate(() => window.requestCaptureWrites)).toEqual([
+    {
+      storeId: "00000000-0000-4000-8000-000000000079",
+      expectedRevision: 0,
+      value: { enabled: false, maxMib: 16, maxRequests: 1 },
+    },
+  ]);
+  await page.getByRole("button", { name: "切换挂载" }).click();
+  await page.getByRole("button", { name: "切换挂载" }).click();
+  await expect(enabled).not.toBeChecked();
+  await expect(capacity).toHaveValue("16");
+});
 import {
   settingsReceipt,
   scopedSettingsReceipt,

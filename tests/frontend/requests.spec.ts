@@ -11,6 +11,10 @@ async function openSources(page: Page) {
     await trigger.click();
 }
 
+async function openRouting(page: Page) {
+  await page.getByRole("tab", { name: "路由与尝试", exact: true }).click();
+}
+
 test("request detail shows candidate decisions when no upstream send occurred", async ({
   page,
 }) => {
@@ -18,6 +22,7 @@ test("request detail shows candidate decisions when no upstream send occurred", 
   await page.goto(
     "/tests/frontend/requests.html?route-decisions=1#/requests/request-001",
   );
+  await openRouting(page);
   const decisions = page.getByRole("region", { name: "候选路由决策" });
   await expect(decisions).toContainText(
     "本轮未向候选发送请求 · 网关返回 HTTP 403",
@@ -44,6 +49,7 @@ test("request detail distinguishes an unconfirmed send from a skipped candidate"
   await page.goto(
     "/tests/frontend/requests.html?route-decisions=unknown#/requests/request-001",
   );
+  await openRouting(page);
   const decisions = page.getByRole("region", { name: "候选路由决策" });
   await expect(decisions).toContainText("本轮发送 1 次 · 网关返回 HTTP 504");
   await expect(decisions.getByRole("listitem").first()).toContainText(
@@ -84,6 +90,7 @@ test("request overview, full count, frozen pages, detail and return retain scope
   await expect(page.getByRole("region", { name: "请求详情" })).toContainText(
     "request-040",
   );
+  await openRouting(page);
   await page.getByRole("button", { name: /^尝试 1 · 测试 Provider/ }).click();
   await expect(page.getByText("上游报告模型", { exact: true })).toBeVisible();
   await expect(
@@ -122,6 +129,7 @@ test("gateway retry waterfall uses measured spans and links only the exact attem
   await page.goto(
     "/tests/frontend/requests.html?trace=1#/requests/request-001?range=all",
   );
+  await openRouting(page);
   const trace = page.getByRole("region", { name: "重试瀑布图", exact: true });
   await expect(trace.getByRole("heading")).toBeInViewport();
   await expect(trace.getByRole("img")).toHaveCount(2);
@@ -149,6 +157,98 @@ test("gateway retry waterfall uses measured spans and links only the exact attem
   expect(params.get("anchor")).toBe("native-0");
   expect(params.get("view")).toBe("timeline");
   expect(params.get("returnTo")).toBe("/requests/request-001?range=all");
+});
+
+test("invocation inspector opens the exact retry headers and controls scoped payload capture", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(
+    "/tests/frontend/requests.html?trace=1#/requests?tab=calls&source=gateway",
+  );
+  await page.getByRole("textbox", { name: "搜索调用日志" }).fill("request-001");
+  const table = page.getByRole("region", { name: "调用日志表" });
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await table.getByRole("row").last().click();
+  const detail = page.getByRole("complementary", { name: "调用详情" });
+  await detail.getByRole("tab", { name: "请求与响应" }).click();
+  await expect(detail.getByRole("region", { name: "请求头" })).toContainText(
+    "[已脱敏]",
+  );
+  await detail.getByRole("tab", { name: "响应头", exact: true }).click();
+  await expect(detail.getByRole("region", { name: "响应头" })).toContainText(
+    "HTTP 200",
+  );
+  await detail.getByRole("tab", { name: "响应 JSON", exact: true }).click();
+  const responseJson = detail
+    .getByRole("region", { name: "响应正文" })
+    .locator("pre");
+  await expect(responseJson).toContainText("response.output_text.delta");
+  expect(JSON.parse((await responseJson.textContent()) ?? "null")).toEqual([
+    { type: "response.created", response: { id: "response-0" } },
+    { type: "response.output_text.delta", delta: "已保存的模型输出" },
+  ]);
+  await openRouting(page);
+  await detail.getByRole("button", { name: "查看 HTTP 详情" }).first().click();
+  const response = detail.getByRole("region", { name: "响应头" });
+  await expect(response).toContainText("HTTP 429");
+  await expect(response).toContainText("retry-after");
+  await expect(response).toContainText("fixture-first");
+  await detail
+    .getByRole("textbox", { name: "搜索请求头与响应头" })
+    .fill("retry");
+  await expect(response).toContainText("retry-after");
+  await expect(response).not.toContainText("fixture-first");
+  await detail.getByRole("tab", { name: "请求 JSON", exact: true }).click();
+  const requestJson = detail
+    .getByRole("region", { name: "请求正文" })
+    .locator("pre");
+  await expect(requestJson).toContainText("已保存的模型输入");
+  await expect(requestJson).toContainText('"tool_call_id": 9007199254740993');
+  expect(JSON.parse((await requestJson.textContent()) ?? "null")).toMatchObject(
+    {
+      messages: [{ role: "user", content: "已保存的模型输入" }],
+      api_key: "[已脱敏]",
+    },
+  );
+  await detail.getByRole("tab", { name: "模型上下文" }).click();
+  await expect(
+    detail.getByRole("region", { name: "本次尝试发送" }),
+  ).toContainText("已保存的模型输入");
+  await expect(detail.getByText("采集中", { exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "停止此连接采集" }).click();
+  await expect(detail.getByText("已关闭", { exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "开启此连接采集" }).click();
+  await expect(detail.getByText("采集中", { exact: true })).toBeVisible();
+  await expect(
+    detail.getByRole("link", { name: "管理正文留存" }),
+  ).toHaveAttribute("href", "#/settings?tab=storage");
+  await detail.getByRole("link", { name: "展开完整详情" }).click();
+  await expect(page.getByRole("tab", { name: "模型上下文" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(
+    page.getByRole("region", { name: "本次尝试发送" }),
+  ).toContainText("已保存的模型输入");
+});
+
+test("client diagnostics survive missing upstream evidence and unknown message roles", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/requests.html?trace=1&missing-attempt-evidence=1#/requests/request-001",
+  );
+  const detail = page.getByRole("region", { name: "请求详情", exact: true });
+  await detail.getByRole("tab", { name: "请求与响应" }).click();
+  const headers = detail.getByRole("region", { name: "请求头" }).last();
+  await expect(headers).toContainText("authorization");
+  await detail.getByRole("tab", { name: "网关 ↔ Provider" }).click();
+  await expect(headers).toContainText(/未记录向上游发送|未保存此方向的请求头/);
+  await detail.getByRole("tab", { name: "客户端 ↔ 网关" }).click();
+  await detail.getByRole("tab", { name: "模型上下文" }).click();
+  const input = detail.getByRole("region", { name: "客户端提交" });
+  await expect(input).toContainText("角色未知的模型输入");
 });
 
 test("keyboard detail navigation restores the triggering record in a short window", async ({
@@ -317,6 +417,7 @@ test("native source keeps usable filters, labels response units and opens origin
     .getByRole("link", { name: /^查看请求 / })
     .first()
     .click();
+  await openRouting(page);
   await expect(page.getByRole("region", { name: "原生证据" })).toContainText(
     "明确响应 ID 一对一关联",
   );
@@ -325,6 +426,7 @@ test("native source keeps usable filters, labels response units and opens origin
     "用量字段冲突",
   );
   await page.getByRole("button", { name: "查看关联的网关请求" }).click();
+  await openRouting(page);
   await expect(
     page.getByRole("region", { name: "跨源关联证据" }),
   ).toContainText("消费只采用网关记录");

@@ -89,7 +89,10 @@ export function requestsViewHref(
 }
 
 export function requestDetailReturnHref(search: string) {
-  return search ? `#/requests?${search}` : requestsViewHref("", "calls");
+  const params = new URLSearchParams(search);
+  for (const key of ["detail", "attempt", "leg", "httpPart"])
+    params.delete(key);
+  return params.size ? `#/requests?${params}` : requestsViewHref("", "calls");
 }
 
 export function sessionInvocationHref(id: string, title?: string) {

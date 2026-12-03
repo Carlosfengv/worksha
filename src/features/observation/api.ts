@@ -7,7 +7,9 @@ import type {
 import { command } from "@/shared/lib/desktop-command";
 import type {
   RequestDashboard,
+  RequestCapturePolicy,
   RequestDetailResponse,
+  RequestDiagnostics,
   RequestQuery,
 } from "./request-types";
 
@@ -56,6 +58,20 @@ export const observationApi = {
   },
   requestDetail(id: string): Promise<RequestDetailResponse> {
     return command("get_request_detail", { id });
+  },
+  requestDiagnostics(
+    id: string,
+    attemptId: string | null,
+    includeBody: boolean,
+  ): Promise<RequestDiagnostics> {
+    return command("get_request_diagnostics", { id, attemptId, includeBody });
+  },
+  setRequestCapture(
+    id: string,
+    attemptId: string | null,
+    enabled: boolean,
+  ): Promise<RequestCapturePolicy> {
+    return command("set_request_capture", { id, attemptId, enabled });
   },
   exportRequests(snapshot: string): Promise<{
     status: "saved" | "cancelled";

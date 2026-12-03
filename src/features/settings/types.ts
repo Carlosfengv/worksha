@@ -6,6 +6,26 @@ export interface Settings {
   retentionDays: 7 | 30 | 90;
 }
 
+export interface RequestCaptureSettings {
+  enabled: boolean;
+  maxMib: number;
+  maxRequests: number;
+}
+
+export interface RequestCaptureStatus {
+  storeId: string;
+  revision: number;
+  value: RequestCaptureSettings;
+  usedBytes: number;
+  usedRequests: number;
+}
+
+export interface RequestCaptureUpdate {
+  storeId: string;
+  expectedRevision: number;
+  value: RequestCaptureSettings;
+}
+
 export interface SettingsUpdate {
   storeId: string;
   value: Settings;

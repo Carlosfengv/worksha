@@ -57,6 +57,8 @@
   "get_provider_write_protocol": [],
   "get_native_provider_import": ["input"],
   "get_request_detail": ["id"],
+  "get_request_capture_settings": [],
+  "get_request_diagnostics": ["attemptId", "id", "includeBody"],
   "get_scoped_provider_credential_operation": ["operationId", "storeId"],
   "get_scoped_settings_operation": ["operationId", "storeId"],
   "get_settings_operation": ["operationId"],
@@ -99,6 +101,8 @@
   "revoke_gateway_client": ["id"],
   "save_gateway_client_operation": ["input"],
   "save_model_service": ["draft"],
+  "save_request_capture_settings": ["settings"],
+  "set_request_capture": ["attemptId", "enabled", "id"],
   "save_observation_binding": [
     "agentId",
     "enabled",

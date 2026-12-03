@@ -327,6 +327,11 @@ export function SettingsPreferences({
             内容归档待接入。已采集的
             Token、耗时、状态码与路由归属仍按元数据记录。
           </FieldDescription>
+          <div>
+            <Button size="sm" variant="link" asChild>
+              <a href="#/settings?tab=storage">管理网关正文采集与留存</a>
+            </Button>
+          </div>
         </Field>
         <Field>
           <FieldLabel>单轮连续报错熔断护栏 (Loop Guard)</FieldLabel>

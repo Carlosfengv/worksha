@@ -97,6 +97,29 @@ pub(crate) async fn save_settings(
 }
 
 #[tauri::command]
+pub(crate) async fn get_request_capture_settings(
+    backend: tauri::State<'_, Backend>,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(reqwest::Method::GET, "/api/settings/request-capture", None)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn save_request_capture_settings(
+    backend: tauri::State<'_, Backend>,
+    settings: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(
+            reqwest::Method::PUT,
+            "/api/settings/request-capture",
+            Some(settings),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn get_settings_operation(
     backend: tauri::State<'_, Backend>,
     operation_id: String,

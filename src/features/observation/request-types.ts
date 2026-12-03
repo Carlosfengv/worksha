@@ -204,3 +204,47 @@ export interface RequestDetailResponse {
   asOf: string;
   sourceError: string | null;
 }
+
+export interface RequestContentContext {
+  messageCount: number | null;
+  toolCount: number | null;
+  hasSystem: boolean;
+  parameters: Record<string, number | boolean>;
+}
+
+export interface RequestExchange {
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  headers: Record<string, string[]>;
+  context: RequestContentContext | null;
+  bodyFormat?: "json" | "sse" | null;
+  bodyState:
+    | "disabled"
+    | "pending"
+    | "ready"
+    | "partial"
+    | "truncated"
+    | "expired"
+    | "capacity"
+    | "unavailable";
+  body: unknown;
+  bodyJson?: string;
+  expiresAt: string | null;
+}
+
+export interface RequestCapturePolicy {
+  available: boolean;
+  enabled?: boolean;
+  defaultEnabled?: boolean;
+  enabledUntil: string | null;
+}
+
+export interface RequestDiagnostics {
+  clientRequest: RequestExchange | null;
+  clientResponse: RequestExchange | null;
+  upstreamRequest: RequestExchange | null;
+  upstreamResponse: RequestExchange | null;
+  capture: RequestCapturePolicy;
+  degraded: boolean;
+}

@@ -64,7 +64,7 @@ import {
   type InvocationSource,
 } from "../invocation-log-data";
 import { requestAgentName, requestStates } from "../request-display";
-import type { RequestDetailResponse } from "../request-types";
+import { RequestDetail } from "./request-detail";
 
 const kindLabels: Record<InvocationKind, string> = {
   model: "MODEL",
@@ -181,7 +181,7 @@ function InvocationDetail({
   onFollowSession,
   onClose,
 }: {
-  row: Invocation;
+  row: Extract<Invocation, { call: NativeCall }>;
   agent: string;
   project: string;
   canReadSessionCalls: boolean;
@@ -193,56 +193,33 @@ function InvocationDetail({
   const epoch = useBackendReadEpoch();
   const [detail, setDetail] = useState<{
     epoch: symbol;
-    request: PromiseSettledResult<RequestDetailResponse | undefined>;
     event: PromiseSettledResult<ConversationEvent | undefined>;
   }>();
-  const source = "request" in row ? row.request : row.call;
-  const request = "request" in row ? row.request : undefined;
-  const link =
-    request?.nativeLinks?.length === 1 ? request.nativeLinks[0] : null;
-  const sessionId = source.sessionId ?? link?.sessionId;
-  const requestId = request?.id;
-  const anchor =
-    "call" in row
-      ? row.call.id
-      : (request?.native?.eventId ??
-        (link?.sessionId === sessionId ? link?.eventId : undefined));
+  const source = row.call;
+  const sessionId = source.sessionId;
+  const anchor = source.id;
   useEffect(() => {
     let alive = true;
     void Promise.allSettled([
-      requestId ? observationApi.requestDetail(requestId) : undefined,
       canReadSessionCalls && sessionId && anchor
         ? sessionsApi
             .conversation(sessionId, undefined, anchor)
             .then((data) => data.items.find((event) => event.id === anchor))
         : undefined,
-    ]).then(([request, event]) => {
-      if (alive && epoch === backendReadEpoch())
-        setDetail({ epoch, request, event });
+    ]).then(([event]) => {
+      if (alive && epoch === backendReadEpoch()) setDetail({ epoch, event });
     });
     return () => {
       alive = false;
     };
-  }, [anchor, canReadSessionCalls, epoch, requestId, sessionId]);
+  }, [anchor, canReadSessionCalls, epoch, sessionId]);
   const current = detail?.epoch === epoch ? detail : undefined;
-  const requestDetail =
-    current?.request.status === "fulfilled" ? current.request.value : undefined;
   const event =
     canReadSessionCalls && current?.event.status === "fulfilled"
       ? current.event.value
       : undefined;
-  const nativeSource = "call" in row ? row.call.toolSource : null;
+  const nativeSource = row.call.toolSource;
   const usage = source.usage;
-  const route = requestDetail?.routeTrace?.decisions.map((item) =>
-    [
-      item.path
-        .map(({ service, model }) => `${service} / ${model}`)
-        .join(" → "),
-      item.reason,
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  );
   const content =
     event &&
     [
@@ -252,10 +229,6 @@ function InvocationDetail({
     ]
       .filter(Boolean)
       .join("\n\n");
-  const routeError =
-    current?.request.status === "rejected"
-      ? String(current.request.reason)
-      : requestDetail?.sourceError;
   const payloadState =
     anchor && !canReadSessionCalls
       ? "无权读取原生会话载荷"
@@ -264,12 +237,7 @@ function InvocationDetail({
         : current.event.status === "rejected"
           ? `载荷暂不可用 · ${String(current.event.reason)}`
           : "来源未提供可读载荷";
-  const failure = (
-    "call" in row ? row.call.failure : row.request.native?.failure
-  )?.message;
-  const clientName = request?.client?.name ?? agent;
-  const provider = targetProvider(row);
-  const returnSearch = returnHref?.split("?")[1];
+  const failure = row.call.failure?.message;
 
   return (
     <aside
@@ -314,8 +282,8 @@ function InvocationDetail({
             客户端
           </DetailListLabel>
           <DetailListValue className="inline-flex items-center justify-end gap-1.5 wrap-anywhere">
-            <EntityMark kind="agent" name={clientName} size={14} />
-            <span>{clientName}</span>
+            <EntityMark kind="agent" name={agent} size={14} />
+            <span>{agent}</span>
           </DetailListValue>
         </DetailListItem>
         <DetailListSeparator className="h-1" />
@@ -338,29 +306,12 @@ function InvocationDetail({
         </DetailListItem>
       </DetailList>
       <div className="space-y-1">
-        <h3 className="text-label text-fg-muted">路由决策与来源上下文</h3>
+        <h3 className="text-label text-fg-muted">调用来源</h3>
         <div className="space-y-1 rounded-lg border border-border bg-surface-base p-2.5 text-label">
-          <span className="text-fg-subtle">
-            {"request" in row
-              ? row.request.source === "native"
-                ? "原生会话记录"
-                : "模型请求观测"
-              : "原生会话调用"}
-          </span>
-          {route?.length && provider && (
-            <p className="wrap-anywhere">{provider}</p>
-          )}
-          <p className="wrap-anywhere text-fg-default">
-            {route?.length
-              ? route.join("\n")
-              : (nativeSource?.reason ??
-                ("request" in row && row.request.provider
-                  ? row.request.provider
-                  : "路由决策来源未提供"))}
-          </p>
-          {routeError && (
-            <p role="status" className="wrap-anywhere text-fg-muted">
-              {routeError}
+          <span className="text-fg-subtle">原生会话调用</span>
+          {nativeSource?.reason && (
+            <p className="wrap-anywhere text-fg-default">
+              {nativeSource.reason}
             </p>
           )}
         </div>
@@ -377,16 +328,6 @@ function InvocationDetail({
             .join("\n")}
         </pre>
       </div>
-      {requestId && request?.source !== "native" && (
-        <Button size="sm" variant="tertiary" asChild>
-          <a
-            href={`#/requests/${encodeURIComponent(requestId)}${returnSearch ? `?${returnSearch}` : ""}`}
-            data-workspace-resource
-          >
-            查看请求详情
-          </a>
-        </Button>
-      )}
       {sessionId && canReadSessionCalls ? (
         <Button size="sm" variant="tertiary" asChild>
           <a
@@ -763,18 +704,38 @@ export function UnifiedInvocationLog({
 
   const detailNode =
     showInspector && selected && selectedSource ? (
-      <InvocationDetail
-        key={selected.id}
-        row={selected}
-        agent={requestAgentName(selectedSource, agentNames)}
-        project={selectedSource.projectName ?? "项目未知"}
-        canReadSessionCalls={canReadSessionCalls}
-        returnHref={returnHref}
-        onFollowSession={() => {
-          returnFocus.current = true;
-        }}
-        onClose={wide ? undefined : closeInspector}
-      />
+      "request" in selected ? (
+        <aside
+          aria-label="调用详情"
+          key={selected.id}
+          className="h-full min-h-0 min-w-0 overflow-hidden"
+        >
+          <RequestDetail
+            id={selected.request.id}
+            initial={selected.request}
+            compact
+            returnSearch={returnHref?.split("?")[1] ?? "tab=calls"}
+            canReadSessionCalls={canReadSessionCalls}
+            onFollow={() => {
+              returnFocus.current = true;
+            }}
+            onClose={closeInspector}
+          />
+        </aside>
+      ) : (
+        <InvocationDetail
+          key={selected.id}
+          row={selected}
+          agent={requestAgentName(selectedSource, agentNames)}
+          project={selectedSource.projectName ?? "项目未知"}
+          canReadSessionCalls={canReadSessionCalls}
+          returnHref={returnHref}
+          onFollowSession={() => {
+            returnFocus.current = true;
+          }}
+          onClose={wide ? undefined : closeInspector}
+        />
+      )
     ) : null;
   const scopeRow = items[0];
   const scopeTitle = sessionId
