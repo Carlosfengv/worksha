@@ -28,6 +28,117 @@ const originals = Object.fromEntries(
 );
 const token = randomUUID();
 const key = "disposable-auto-fixture-key";
+const kimiModel = "kimi-k2.6";
+const kimiSignature = "fixture-native-thinking-signature";
+const toolId = "call_kimi_fixture";
+const toolArgs = { path: "fixture.txt" };
+const toolResult = "fixture tool result";
+const finalText = "工具结果已读取";
+const toolName = "read_fixture";
+const frame = (value) => `data: ${JSON.stringify(value)}\n\n`;
+
+function kimiStream(protocol, body) {
+  const last = body.messages.at(-1);
+  if (protocol === "chat-completions") {
+    const continued = last.role === "tool";
+    const chunk = (delta, finish_reason = null) =>
+      frame({
+        id: "chatcmpl_fixture",
+        object: "chat.completion.chunk",
+        model: body.model,
+        choices: [{ index: 0, delta, finish_reason }],
+      });
+    const thinking =
+      body.thinking?.type === "disabled"
+        ? ""
+        : chunk({ reasoning_content: "K2.6 thinks by default" });
+    const answer = continued
+      ? { content: finalText }
+      : {
+          tool_calls: [
+            {
+              index: 0,
+              id: toolId,
+              type: "function",
+              function: {
+                name: body.tools[0].function.name,
+                arguments: JSON.stringify(toolArgs),
+              },
+            },
+          ],
+        };
+    return (
+      thinking +
+      chunk(answer) +
+      chunk({}, continued ? "stop" : "tool_calls") +
+      frame({
+        choices: [],
+        usage: { prompt_tokens: 5, completion_tokens: 2 },
+      }) +
+      "data: [DONE]\n\n"
+    );
+  }
+  const continued =
+    Array.isArray(last.content) &&
+    last.content.some((part) => part.type === "tool_result");
+  const thinking = body.thinking?.type === "enabled";
+  const event = (type, fields = {}) =>
+    `event: ${type}\n` + frame({ type, ...fields });
+  const index = Number(thinking);
+  return [
+    event("message_start", {
+      message: {
+        id: "msg_fixture",
+        type: "message",
+        role: "assistant",
+        content: [],
+        model: body.model,
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 5, output_tokens: 0 },
+      },
+    }),
+    ...(thinking
+      ? [
+          event("content_block_start", {
+            index: 0,
+            content_block: { type: "thinking", thinking: "", signature: "" },
+          }),
+          event("content_block_delta", {
+            index: 0,
+            delta: { type: "thinking_delta", thinking: "原生思考" },
+          }),
+          event("content_block_delta", {
+            index: 0,
+            delta: { type: "signature_delta", signature: kimiSignature },
+          }),
+          event("content_block_stop", { index: 0 }),
+        ]
+      : []),
+    event("content_block_start", {
+      index,
+      content_block: continued
+        ? { type: "text", text: "" }
+        : { type: "tool_use", id: toolId, name: toolName, input: {} },
+    }),
+    event("content_block_delta", {
+      index,
+      delta: continued
+        ? { type: "text_delta", text: finalText }
+        : { type: "input_json_delta", partial_json: JSON.stringify(toolArgs) },
+    }),
+    event("content_block_stop", { index }),
+    event("message_delta", {
+      delta: {
+        stop_reason: continued ? "end_turn" : "tool_use",
+        stop_sequence: null,
+      },
+      usage: { output_tokens: 2 },
+    }),
+    event("message_stop"),
+  ].join("");
+}
+
 const seen = [];
 let trapRequests = 0,
   child,
@@ -136,6 +247,8 @@ const upstream = http.createServer(async (req, res) => {
     messages: "messages",
     flat: "messages",
     header: "messages",
+    "kimi-messages": "messages",
+    "kimi-chat": "chat-completions",
   }[kind];
   if (
     protocol !== expected ||
@@ -150,6 +263,11 @@ const upstream = http.createServer(async (req, res) => {
   }
   if (kind === "flat" && req.url !== "/flat/messages") {
     json(404, {});
+    return;
+  }
+  if (kind.startsWith("kimi-") && body.stream) {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(kimiStream(expected, body));
     return;
   }
   if (expected === "messages")
@@ -395,6 +513,173 @@ try {
       ([id, file]) => fs.readFileSync(file, "utf8") === originals[id],
     ),
   );
+  const kimiPreset = (await api("/api/snapshot")).providers.find(
+    (provider) => provider.id === "kimi",
+  );
+  assert.equal(kimiPreset.protocol, "messages");
+  assert.equal(kimiPreset.endpoint, "https://api.moonshot.cn/anthropic");
+  for (const [protocol, prefix] of [
+    ["messages", "/kimi-messages/anthropic"],
+    ["chat-completions", "/kimi-chat/v1"],
+  ]) {
+    const native = protocol === "messages";
+    const source = {
+      ...draft(origin + prefix, kimiModel),
+      name: `Kimi fixture ${protocol}`,
+      vendor: "kimi",
+      protocol,
+    };
+    await api("/api/providers", source, 200, "PUT");
+    const saved = (await api("/api/snapshot")).providers.find(
+      (provider) => provider.id === source.id,
+    );
+    assert.equal(
+      (
+        await api(`/api/providers/${saved.id}/verify`, {
+          expectedRevision: saved.revision,
+        })
+      ).state,
+      "verified",
+    );
+    const config = (await api("/api/provider-status")).configs.find(
+      (item) => item.agentId === "opencode",
+    );
+    const connection = await api("/api/provider-switches", {
+      agentId: "opencode",
+      providerId: saved.id,
+      expectedProviderRevision: saved.revision,
+      expectedRevision: config.revision,
+      model: kimiModel,
+    });
+    assert.equal(connection.routing.clientProtocol, "messages");
+    assert.equal(connection.routing.upstreamProtocol, protocol);
+    await api(`/api/provider-switches/${connection.id}/apply`, {});
+    const installed = JSON.parse(fs.readFileSync(files.opencode));
+    const selected = installed.provider[installed.model.split("/")[0]];
+    const tools = [
+      {
+        name: toolName,
+        input_schema: {
+          type: "object",
+          properties: { path: { type: "string" } },
+        },
+      },
+    ];
+    const user = { role: "user", content: "Read the fixture." };
+    const request = async (fields, status = 200) => {
+      const response = await fetch(selected.options.baseURL + "/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": selected.options.apiKey,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: kimiModel,
+          max_tokens: 4096,
+          stream: true,
+          tools,
+          messages: [user],
+          ...fields,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const reply = await response.text();
+      assert.equal(response.status, status, reply);
+      if (status !== 200) return reply;
+      const events = reply
+        .split("\n")
+        .filter((line) => line.startsWith("data: "))
+        .map((line) => JSON.parse(line.slice(6)));
+      assert(!events.some(({ type }) => type === "error"), reply);
+      assert.equal(events.at(-1).type, "message_stop");
+      return events;
+    };
+    const thinking = native
+      ? { type: "enabled", budget_tokens: 1024 }
+      : selected.models[kimiModel].options.thinking;
+    assert.equal(selected.models[kimiModel].options.thinking.type, "disabled");
+    const start = seen.length;
+    const first = await request({ thinking });
+    const blocks = first
+      .filter(({ type }) => type === "content_block_start")
+      .map(({ content_block }) => content_block);
+    for (const { index, delta } of first.filter(
+      ({ type }) => type === "content_block_delta",
+    )) {
+      if (delta.type === "thinking_delta")
+        blocks[index].thinking += delta.thinking;
+      if (delta.type === "signature_delta")
+        blocks[index].signature += delta.signature;
+      if (delta.type === "input_json_delta")
+        blocks[index].input = JSON.parse(delta.partial_json);
+    }
+    assert.deepEqual(blocks.at(-1), {
+      type: "tool_use",
+      id: toolId,
+      name: toolName,
+      input: toolArgs,
+    });
+    if (native) {
+      assert.deepEqual(blocks[0], {
+        type: "thinking",
+        thinking: "原生思考",
+        signature: kimiSignature,
+      });
+    }
+    assert.equal(
+      first.find(({ type }) => type === "message_delta").delta.stop_reason,
+      "tool_use",
+    );
+    const result = {
+      type: "tool_result",
+      tool_use_id: toolId,
+      content: toolResult,
+    };
+    const final = await request({
+      ...(native ? { thinking } : {}),
+      messages: [
+        user,
+        { role: "assistant", content: blocks },
+        { role: "user", content: [result] },
+      ],
+    });
+    assert(final.some(({ delta }) => delta?.text === finalText));
+    assert.equal(
+      final.find(({ type }) => type === "message_delta").delta.stop_reason,
+      "end_turn",
+    );
+    const attempts = seen.slice(start);
+    assert.equal(attempts.length, 2);
+    for (const attempt of attempts) {
+      assert.equal(
+        attempt.path,
+        prefix + (native ? "/v1/messages" : "/chat/completions"),
+      );
+      assert.equal(attempt.body.thinking.type, native ? "enabled" : "disabled");
+    }
+    const history = attempts[1].body.messages;
+    if (native) {
+      assert.deepEqual(history.at(-2).content, blocks);
+      assert.deepEqual(history.at(-1).content, [result]);
+    } else {
+      assert.equal(history.at(-2).tool_calls[0].id, toolId);
+      assert.equal(
+        history.at(-2).tool_calls[0].function.name,
+        attempts[0].body.tools[0].function.name,
+      );
+      assert.deepEqual(history.at(-1), {
+        role: "tool",
+        tool_call_id: toolId,
+        content: toolResult,
+      });
+      const rejected = await request({ thinking: { type: "enabled" } }, 400);
+      assert.match(rejected, /Kimi 的 Messages/);
+      assert.equal(seen.length, start + 2);
+    }
+    checks.push(
+      `Kimi ${protocol} → OpenCode finishes the streamed tool round trip`,
+    );
+  }
   // Exercise the detected formats through the existing gateway, using disposable client copies only.
   const sources = connected.slice(0, 3);
   const models = sources.map((p, index) => ({

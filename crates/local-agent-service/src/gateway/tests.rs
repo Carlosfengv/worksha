@@ -99,6 +99,72 @@ fn ollama_text_service_preserves_explicit_thinking_disable_in_its_wire_format() 
             .is_none()
     );
 }
+
+#[test]
+fn kimi_k26_chat_uses_disabled_thinking_only_for_cross_protocol_requests() {
+    let mut provider: local_agent_core::Provider = serde_json::from_value(json!({
+        "id":"custom-kimi",
+        "vendor":"kimi",
+        "name":"Kimi",
+        "endpoint":"https://api.moonshot.cn/v1",
+        "protocol":"chat-completions",
+        "model":"kimi-k2.6",
+        "configured":true
+    }))
+    .unwrap();
+    let mut body = json!({"messages":[{"role":"user","content":"hello"}],"stream":true});
+    for thinking in [Value::Null, json!({"type":"disabled"})] {
+        body["thinking"] = thinking;
+        let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+        assert_eq!(converted["thinking"], json!({"type":"disabled"}));
+        assert!(converted.get("reasoning_effort").is_none());
+        assert_eq!(converted["stream_options"]["include_usage"], true);
+    }
+    let responses = json!({"input":"hello","reasoning":{"effort":"none"}});
+    let converted = protocol::provider_request("responses", &provider, &responses).unwrap();
+    assert_eq!(converted["thinking"], json!({"type":"disabled"}));
+    assert!(converted.get("reasoning_effort").is_none());
+    for kind in ["enabled", "adaptive"] {
+        body["thinking"] = json!({"type":kind});
+        assert!(
+            protocol::provider_request("messages", &provider, &body)
+                .unwrap_err()
+                .contains("Kimi 的 Messages")
+        );
+    }
+    let native_chat = json!({"messages":[],"thinking":{"type":"enabled","keep":"all"}});
+    let native = protocol::provider_request("chat-completions", &provider, &native_chat).unwrap();
+    assert_eq!(native["thinking"], native_chat["thinking"]);
+    let mut messages = provider.clone();
+    messages.protocol = "messages".into();
+    let native = protocol::provider_request("messages", &messages, &body).unwrap();
+    assert_eq!(native["thinking"], body["thinking"]);
+
+    body["thinking"] = json!({"type":"disabled"});
+    provider.vendor = "custom".into();
+    provider.endpoint = "https://api.moonshot.ai/v1/chat/completions".into();
+    assert_eq!(
+        protocol::provider_request("messages", &provider, &body).unwrap()["thinking"]["type"],
+        "disabled"
+    );
+    provider.endpoint = "https://relay.invalid/v1".into();
+    assert!(
+        protocol::provider_request("messages", &provider, &body)
+            .unwrap()
+            .get("thinking")
+            .is_none()
+    );
+    provider.vendor = "kimi".into();
+    for model in ["kimi-k2.7-code", "kimi-k3"] {
+        provider.model = model.into();
+        assert!(
+            protocol::provider_request("messages", &provider, &body)
+                .unwrap()
+                .get("thinking")
+                .is_none()
+        );
+    }
+}
 #[path = "recovery_tests.rs"]
 mod recovery;
 fn event(v: Value) -> String {

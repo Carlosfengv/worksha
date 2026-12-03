@@ -90,6 +90,28 @@ fn call(id: &Value, name: &Value, args: Value) -> Value {
     json!({"id":id,"type":"function","function":{"name":name,"arguments":args}})
 }
 
+fn kimi_k26_chat(provider: &local_agent_core::Provider) -> bool {
+    if provider.protocol != "chat-completions" || provider.model != "kimi-k2.6" {
+        return false;
+    }
+    match provider.vendor.as_str() {
+        "kimi" => true,
+        "" | "custom" => {
+            provider.id == "kimi"
+                || local_agent_core::providers::validate_endpoint(&provider.endpoint).is_ok_and(
+                    |url| {
+                        local_agent_core::providers::catalog::is_kimi_open_platform(&url)
+                            && matches!(
+                                url.path().trim_end_matches('/'),
+                                "/v1" | "/v1/chat/completions"
+                            )
+                    },
+                )
+        }
+        _ => false,
+    }
+}
+
 pub fn provider_request(
     source: &str,
     provider: &local_agent_core::Provider,
@@ -104,6 +126,23 @@ pub fn provider_request(
         let mut out = request(source, &provider.protocol, v, &provider.model)?;
         out.as_object_mut().unwrap().remove("reasoning");
         out["reasoning_effort"] = json!("none");
+        return Ok(out);
+    }
+    if source != provider.protocol && kimi_k26_chat(provider) {
+        let mut out = request(source, &provider.protocol, v, &provider.model)?;
+        if v.get("thinking")
+            .is_some_and(|thinking| !thinking.is_null() && thinking["type"] != "disabled")
+            || out
+                .get("reasoning_effort")
+                .is_some_and(|effort| effort != "none")
+        {
+            return Err(
+                "Kimi K2.6 跨协议接入请使用非思考模式；需要思考时请选择 Kimi 的 Messages 连接",
+            );
+        }
+        // K2.6 defaults to thinking, which this cross-protocol route cannot replay.
+        out["thinking"] = json!({"type":"disabled"});
+        out.as_object_mut().unwrap().remove("reasoning_effort");
         return Ok(out);
     }
     let Some(scope) = super::deepseek::scope(provider).filter(|_| source != provider.protocol)

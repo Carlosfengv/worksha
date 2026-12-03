@@ -59,6 +59,31 @@ fn discovery_preserves_custom_prefixes_and_bounds_deepseek_rewrite() {
 }
 
 #[test]
+fn kimi_messages_reads_the_shared_model_catalog_on_the_same_origin() {
+    for host in ["api.moonshot.cn", "api.moonshot.ai"] {
+        for path in ["/anthropic", "/anthropic/v1/", "/anthropic/v1/messages"] {
+            let request = input(&format!("https://{host}{path}"), "messages");
+            assert_eq!(
+                model_url(&request).unwrap().as_str(),
+                format!("https://{host}/v1/models")
+            );
+        }
+    }
+    for base in [
+        "https://api.moonshot.cn:8443/anthropic",
+        "https://api.moonshot.ai/proxy/anthropic",
+        "https://api.moonshot.ai.invalid/anthropic",
+    ] {
+        let mut request = input(base, "messages");
+        request.vendor = "kimi".into();
+        assert_eq!(
+            model_url(&request).unwrap().as_str(),
+            format!("{base}/v1/models")
+        );
+    }
+}
+
+#[test]
 fn catalog_validates_deduplicates_bounds_and_never_echoes_key() {
     let mut models = BTreeMap::new();
     read_models(

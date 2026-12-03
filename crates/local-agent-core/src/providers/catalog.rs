@@ -81,6 +81,13 @@ pub fn builtin() -> &'static ProviderCatalogue {
     });
     &CATALOGUE
 }
+
+pub fn is_kimi_open_platform(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && matches!(url.host_str(), Some("api.moonshot.cn" | "api.moonshot.ai"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

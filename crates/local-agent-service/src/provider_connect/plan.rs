@@ -8,16 +8,20 @@ pub(super) fn candidates(endpoint: &str) -> Result<Vec<ModelsRequest>, ConfigErr
     }
     let url = validate_endpoint(endpoint.trim())?;
     let path = url.path().trim_end_matches('/');
-    let vendor = catalog::builtin()
-        .presets()
-        .iter()
-        .find(|preset| {
-            preset
-                .endpoints
-                .values()
-                .any(|base| url::Url::parse(base).is_ok_and(|base| base.origin() == url.origin()))
-        })
-        .map_or("custom", |preset| preset.id.as_str());
+    let kimi_platform = catalog::is_kimi_open_platform(&url);
+    let vendor = if kimi_platform {
+        "kimi"
+    } else {
+        catalog::builtin()
+            .presets()
+            .iter()
+            .find(|preset| {
+                preset.endpoints.values().any(|base| {
+                    url::Url::parse(base).is_ok_and(|base| base.origin() == url.origin())
+                })
+            })
+            .map_or("custom", |preset| preset.id.as_str())
+    };
     let mut plans = vec![];
     let mut seen = BTreeSet::new();
     let mut push = |base: String, protocol: &str| {
@@ -55,6 +59,30 @@ pub(super) fn candidates(endpoint: &str) -> Result<Vec<ModelsRequest>, ConfigErr
     } else if let Some(path) = path.strip_suffix("/models") {
         base.set_path(path);
     }
+    if kimi_platform
+        && matches!(
+            path,
+            "" | "/v1"
+                | "/v1/models"
+                | "/v1/chat/completions"
+                | "/v1/responses"
+                | "/anthropic"
+                | "/anthropic/v1"
+                | "/anthropic/v1/messages"
+                | "/anthropic/v1/models"
+        )
+    {
+        // The two regions share paths, but the credential stays on the supplied origin.
+        for (path, protocol) in [
+            ("/anthropic", "messages"),
+            ("/v1", "chat-completions"),
+            ("/v1", "responses"),
+        ] {
+            base.set_path(path);
+            push(base.to_string(), protocol);
+        }
+        return Ok(plans);
+    }
     if path.is_empty() {
         for preset in catalog::builtin().presets() {
             let preferred = preset.endpoints.get(&preset.protocol);
@@ -84,6 +112,48 @@ pub(super) fn candidates(endpoint: &str) -> Result<Vec<ModelsRequest>, ConfigErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kimi_open_platform_prefers_messages_and_honors_complete_urls() {
+        for host in ["api.moonshot.cn", "api.moonshot.ai"] {
+            for (path, preferred) in [
+                ("", "messages"),
+                ("/v1", "messages"),
+                ("/v1/models", "messages"),
+                ("/anthropic", "messages"),
+                ("/anthropic/v1", "messages"),
+                ("/v1/chat/completions", "chat-completions"),
+                ("/v1/responses", "responses"),
+                ("/anthropic/v1/messages", "messages"),
+            ] {
+                let plans = candidates(&format!("https://{host}{path}")).unwrap();
+                assert_eq!(plans.len(), 3);
+                assert_eq!(plans[0].protocol, preferred);
+                for p in plans {
+                    let wire = capabilities::builtin().resolve(&p.protocol).unwrap();
+                    let expected = match p.protocol.as_str() {
+                        "messages" => "/anthropic/v1/messages",
+                        "chat-completions" => "/v1/chat/completions",
+                        _ => "/v1/responses",
+                    };
+                    assert_eq!(
+                        wire.endpoint(&p.endpoint),
+                        format!("https://{host}{expected}")
+                    );
+                    assert_eq!(p.vendor, "kimi");
+                }
+            }
+        }
+        for base in [
+            "https://api.moonshot.ai:8443/proxy",
+            "https://api.moonshot.cn.invalid/proxy",
+            "https://api.moonshot.cn/proxy",
+        ] {
+            let first = &candidates(base).unwrap()[0];
+            assert_eq!(first.endpoint, base);
+            assert_eq!(first.protocol, "chat-completions");
+        }
+    }
+
     #[test]
     fn plans_preserve_origin_prefix_and_complete_urls_without_guessing_hosts() {
         for endpoint in [

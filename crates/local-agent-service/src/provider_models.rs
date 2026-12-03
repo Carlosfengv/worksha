@@ -3,7 +3,7 @@ use crate::{ApiResult, AppState, json_value};
 use axum::{Json, extract::State};
 use local_agent_core::{
     domain::provider as d,
-    providers::{ConfigError, validate_endpoint},
+    providers::{ConfigError, catalog::is_kimi_open_platform, validate_endpoint},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,6 +58,15 @@ pub(crate) fn model_url_with(
     }
     let adapter = adapters.resolve(&input.protocol)?;
     let mut url = validate_endpoint(&input.endpoint)?;
+    if input.protocol == "messages"
+        && is_kimi_open_platform(&url)
+        && matches!(
+            url.path().trim_end_matches('/'),
+            "/anthropic" | "/anthropic/v1" | "/anthropic/v1/messages"
+        )
+    {
+        url.set_path("/v1");
+    }
     let context = d::CatalogContext {
         protocol: input.protocol.clone(),
         vendor: input.vendor.clone(),
@@ -271,8 +280,13 @@ where
     check().await?;
     let url = model_url_with(adapters, input)?;
     let adapter = adapters.resolve(&input.protocol)?;
+    let catalog_protocol = if url.path() == "/v1/models" && is_kimi_open_platform(&url) {
+        "chat-completions"
+    } else {
+        &input.protocol
+    };
     let wire = crate::gateway::capabilities::builtin()
-        .resolve(&input.protocol)
+        .resolve(catalog_protocol)
         .map_err(|_| invalid("不支持此接口协议的模型目录"))?;
     let source_url = url.to_string();
     let key = secret
