@@ -1,6 +1,24 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./render-boundary-harness";
 
+test("the desktop version sits above the system separator with the service offline", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 730 });
+  await page.goto("/tests/frontend/render-boundary.html?app&version#/overview");
+  const sidebar = page.getByRole("complementary", { name: "应用导航" });
+  const version = sidebar.getByText("v0.1.2612011234", { exact: true });
+  const system = sidebar.getByRole("navigation", { name: "系统入口" });
+  await expect(version).toBeVisible();
+  await expect(system.getByRole("link", { name: /插件中心/ })).toBeVisible();
+  await expect(sidebar.getByRole("status")).toContainText("连接中断");
+  const versionBounds = await version.boundingBox();
+  const separator = await system.locator("..").boundingBox();
+  expect(versionBounds!.y + versionBounds!.height).toBeLessThanOrEqual(
+    separator!.y,
+  );
+});
+
 test("render failure preserves navigation and retries without writes or private diagnostics", async ({
   page,
 }) => {

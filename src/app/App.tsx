@@ -9,8 +9,11 @@ import {
   useState,
   type MouseEvent,
 } from "react";
+import { appApi } from "./api";
 import { pageRegistry } from "./builtin-plugins";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
+import { isDesktopRuntime } from "@/shared/lib/desktop-command";
+import { createReadResource } from "@/shared/lib/read-resource";
 import {
   builtinPluginResource,
   pluginDirectoryResource,
@@ -110,6 +113,9 @@ const MemberWorkspace = retryableLazy(() =>
     default: MemberWorkspace,
   })),
 );
+const appVersionResource = createReadResource(() => appApi.version(), {
+  interval: false,
+});
 
 function Workspace() {
   const [workspace, setWorkspace] = useState(() =>
@@ -138,6 +144,10 @@ function Workspace() {
     undefined,
   );
   const { data, error, loading, refresh } = useSnapshot();
+  const { data: appVersion } = useSharedRead(
+    appVersionResource,
+    isDesktopRuntime(),
+  );
   const builtin = useSharedRead(builtinPluginResource);
   const uploaded = useSharedRead(pluginDirectoryResource);
   const readEpoch = useBackendReadEpoch();
@@ -735,6 +745,14 @@ function Workspace() {
                         ),
                     )}
                   </div>
+                  {appVersion && (
+                    <p
+                      className="shrink-0 truncate px-2.5 pt-1 font-mono text-label text-fg-subtle select-text"
+                      title={`Local Agent v${appVersion}`}
+                    >
+                      v{appVersion}
+                    </p>
+                  )}
                   <div className="mt-2 shrink-0 space-y-1.5 border-t border-border-subtle pt-2">
                     <NavMenu
                       aria-label="系统入口"

@@ -22,7 +22,11 @@ const run = (command, args) =>
 const read = (command, args) =>
   execFileSync(command, args, { encoding: "utf8" }).trim();
 
+let buildVersion;
 if (!values.app) {
+  buildVersion = read(process.execPath, [
+    path.join(root, "scripts/bump-version.mjs"),
+  ]);
   run("pnpm", [
     "tauri",
     "build",
@@ -43,6 +47,9 @@ const plist = (key) =>
     path.join(app, "Contents/Info.plist"),
   ]);
 const version = plist("CFBundleShortVersionString");
+if (buildVersion && version !== buildVersion) {
+  throw new Error("打包应用版本与本次分配的版本不一致");
+}
 if (
   plist("CFBundleIdentifier") !== identifier ||
   !/^\d+\.\d+\.\d+$/.test(version)

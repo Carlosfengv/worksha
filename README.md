@@ -4,7 +4,7 @@
 
 Local Agent 使用 Tauri 2 和 Rust，界面与本地服务随 macOS 应用包分发。应用运行时无需 Node.js、Vite 或外部浏览器，业务数据保存在本机 SQLite 中。
 
-当前版本为 **0.1.8**，处于开发与验收阶段，尚未完成完整功能及正式发布验收。内容按天到期、完整归档恢复和部分客户端能力仍未完成。
+应用处于开发与验收阶段，尚未完成完整功能及正式发布验收。内容按天到期、完整归档恢复和部分客户端能力仍未完成。当前构建版本显示在左侧导航底部的「插件中心」分隔线上方。
 
 ## 功能概览
 
@@ -53,6 +53,8 @@ pnpm tauri dev
 ### 打包应用
 
 给其他 Apple 芯片 Mac 安装时，在仓库根目录运行 `pnpm package:macos`。安装包位于 `target/release/bundle/pkg/`。macOS 安装器在原位置替换 `/Applications/Local Agent.app`，并在安装前要求退出正在运行的应用。可用 `pnpm package:macos --debug` 构建测试安装包。
+
+版本格式为 `主版本.次版本.YYMMDDHHmm`。打包前按构建机当地时间更新版本，同一前缀下末段至少递增 1。构建命令同步前端、桌面配置、Rust 工作区和锁文件。可运行 `pnpm bump:version` 单独生成版本，或通过 `pnpm package:macos --app <应用路径>` 为已构建的应用生成安装包。
 
 确认新版已安装后，安装器先归档已识别的 `Local Agent Test dd10794.app`，校验归档后移除旧 App。安装日志会记录 `/Applications/.local-agent-rollback.*/` 下的具体归档路径。若需恢复旧 App，请先退出新版，再用管理员权限将该归档解压到 `/Applications`。
 

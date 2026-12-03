@@ -1,7 +1,7 @@
 {
   "name": "local-agent",
   "private": true,
-  "version": "0.1.8",
+  "version": "0.1.2612031607",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "sign:desktop": "node scripts/sign-desktop.mjs",
+    "bump:version": "node scripts/bump-version.mjs",
     "package:macos": "node scripts/package-macos.mjs",
     "clean:test-apps": "python3 scripts/cleanup-test-apps.py",
     "test:cleanup-test-apps": "python3 -m unittest discover -s tests/cleanup -p 'test_*.py'",

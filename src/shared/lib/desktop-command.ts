@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+export { getVersion as desktopAppVersion } from "@tauri-apps/api/app";
 export { isTauri as isDesktopRuntime };
 
 function requireDesktop() {

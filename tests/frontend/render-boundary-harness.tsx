@@ -1,3 +1,4 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { iamApi } from "@/features/iam/api";
 import { Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -41,6 +42,13 @@ iamApi.status = async () => ({
 appApi.snapshot = async () => {
   throw new Error("fixture service offline");
 };
+if (new URLSearchParams(location.search).has("version")) {
+  Object.defineProperty(globalThis, "isTauri", { value: true });
+  mockIPC((command) => {
+    if (command === "plugin:app|version") return "0.1.2612011234";
+    throw new Error("fixture service offline");
+  });
+}
 builtinPluginsApi.catalog = async () => ({
   ...structuredClone(emptyBuiltinCatalog),
   host: { ...emptyBuiltinCatalog.host, plugins: builtinBusinessPlugins() },
