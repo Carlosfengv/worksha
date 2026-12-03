@@ -98,6 +98,10 @@ pub(crate) fn management(state: AppState) -> Router {
         .permanent("/api/snapshot", get(settings::snapshot))
         .route("/api/settings", axum::routing::put(settings::save_settings))
         .route(
+            "/api/settings/request-capture",
+            get(observation::capture_settings).put(observation::save_capture_settings),
+        )
+        .route(
             "/api/settings/route-archive",
             axum::routing::post(settings::route_archive),
         )

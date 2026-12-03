@@ -43,6 +43,10 @@ pub(super) async fn handle_error_reply(
             _ => break false,
         }
     };
+    if let Some(mut sample) = reply.diagnostic_body.take() {
+        sample.feed(&bytes);
+        sample.finish(complete);
+    }
     // A bounded prefix can parse as JSON even when the response did not
     // finish. Only the complete error body is accounting evidence.
     if complete {

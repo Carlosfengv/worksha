@@ -25,10 +25,14 @@ impl Journal {
     pub(in crate::observation) fn new(
         observation: Arc<Observation>,
         mut row: ModelObservation,
+        recording: Option<&crate::observation::request_diagnostics::Recording>,
     ) -> (Self, Attempt) {
         let logical_id = format!("model-service-{}", uuid::Uuid::new_v4());
         row.id = format!("{ROUTE_TRACE_ID_PREFIX}{logical_id}");
         row.logical_id = Some(logical_id.clone());
+        if let Some(recording) = recording {
+            recording.track(&local_agent_core::requests::logical_request_key(&row));
+        }
         (
             Self {
                 observation,

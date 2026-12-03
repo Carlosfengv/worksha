@@ -165,6 +165,7 @@ pub async fn capture(
     forward(
         state,
         Forward {
+            diagnostic_connection: Some(format!("legacy:{agent}:{}", binding.revision)),
             agent_product_id: Some(
                 if agent == "claude" {
                     "claude-code-cli"

@@ -1395,11 +1395,18 @@ async fn http_gateway_converts_all_paths_authenticates_observes_and_restores_tem
     recovery::verify(&state, &client, &p).await;
     super::upgrade::verify_fixture(&state, &client, &data, &home, &p).await;
     super::upgrade::verify_dynamic_upgrade(&state, &client, &data, &home, &p, &seen).await;
-    fn scan(path: &std::path::Path) {
+    const CAPTURED_TEXT: [&str; 4] = [
+        "request-private-sentinel",
+        "response-private-sentinel",
+        "fixture-result",
+        "refusal-private-sentinel",
+    ];
+    const PRIVATE_TEXT: [&str; 2] = ["upstream-secret-fixture", "reasoning-private-sentinel"];
+    fn scan(path: &std::path::Path, observation: &std::path::Path) {
         for p in std::fs::read_dir(path).unwrap() {
             let p = p.unwrap().path();
             if p.is_dir() {
-                scan(&p)
+                scan(&p, observation)
             } else {
                 let mut b = std::fs::read(&p)
                     .unwrap_or_else(|error| panic!("privacy audit {}: {error}", p.display()));
@@ -1417,17 +1424,18 @@ async fn http_gateway_converts_all_paths_authenticates_observes_and_restores_tem
                     }
                     b = serde_json::to_vec(&summaries).unwrap();
                 }
-                for secret in [
-                    "request-private-sentinel",
-                    "response-private-sentinel",
-                    "upstream-secret-fixture",
-                    "fixture-result",
-                    "reasoning-private-sentinel",
-                    "refusal-private-sentinel",
-                ] {
+                let diagnostics_file = p.parent() == Some(observation)
+                    && matches!(
+                        p.file_name().and_then(|name| name.to_str()),
+                        Some("request-diagnostics.sqlite3" | "request-diagnostics.sqlite3-wal")
+                    );
+                for marker in PRIVATE_TEXT
+                    .into_iter()
+                    .chain(CAPTURED_TEXT.into_iter().filter(|_| !diagnostics_file))
+                {
                     assert!(
-                        !b.windows(secret.len()).any(|w| w == secret.as_bytes()),
-                        "{}",
+                        !b.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                        "unexpected fixture marker {marker} in {}",
                         p.display()
                     );
                 }
@@ -1445,9 +1453,31 @@ async fn http_gateway_converts_all_paths_authenticates_observes_and_restores_tem
     // A fixed sleep does not fence atomic replacement / SQLite writer files.
     // Audit the same complete committed data after the real persistence barrier.
     state.observation.flush().unwrap();
-    scan(&data);
     gateway_task.abort();
     upstream_task.abort();
     let _ = gateway_task.await;
     let _ = upstream_task.await;
+    drop(state);
+
+    // Ordinary conversation and tool output can only be retained as diagnostic bodies.
+    let observation = data.join("observation");
+    let diagnostics = rusqlite::Connection::open_with_flags(
+        observation.join("request-diagnostics.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    for marker in CAPTURED_TEXT {
+        let (in_body, in_http): (bool, bool) = diagnostics
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM exchange WHERE instr(body, ?1)>0),
+                        EXISTS(SELECT 1 FROM exchange WHERE instr(http, ?1)>0)",
+                [marker],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(in_body, "expected captured body to contain {marker}");
+        assert!(!in_http, "unexpected diagnostic metadata marker {marker}");
+    }
+    drop(diagnostics);
+    scan(&data, &observation);
 }

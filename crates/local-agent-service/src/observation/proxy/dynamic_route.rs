@@ -272,6 +272,11 @@ pub(super) async fn resolve_dynamic_route(
             )
         })
         .flatten();
+    let recording = ingress
+        .parts
+        .extensions
+        .get::<crate::observation::request_diagnostics::Recording>()
+        .cloned();
     let journal_for = |selected: &local_agent_core::routing::Selection| {
         let mut service = selected.service.clone();
         if let Some(service) = &mut service {
@@ -304,6 +309,7 @@ pub(super) async fn resolve_dynamic_route(
                 }),
                 ..ModelObservation::default()
             },
+            recording.as_ref(),
         )
     };
     if !responses

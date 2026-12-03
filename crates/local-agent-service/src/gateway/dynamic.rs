@@ -631,6 +631,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
             .into_response();
     };
     let protocol = client_protocol(&b.agent_id);
+    let diagnostic_connection = Some(format!("dynamic:{}", b.id));
     let (agent, product) = match b.agent_id.as_str() {
         "claude-desktop" => ("claude".into(), Some("claude-code-desktop".into())),
         "claude" => (b.agent_id, Some("claude-code-cli".into())),
@@ -652,6 +653,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
     let response = crate::observation::proxy::forward(
         state,
         crate::observation::proxy::Forward {
+            diagnostic_connection,
             agent_product_id: product,
             provider: b.target.provider,
             agent,

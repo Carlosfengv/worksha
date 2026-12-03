@@ -629,6 +629,7 @@ pub async fn capture(
     forward(
         state,
         Forward {
+            diagnostic_connection: Some(format!("fixed:{id}")),
             agent_product_id: match route.agent.as_str() {
                 "claude-desktop" => Some("claude-code-desktop".into()),
                 "claude" => Some("claude-code-cli".into()),

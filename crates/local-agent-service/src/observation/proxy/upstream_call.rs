@@ -2,7 +2,10 @@ use super::{
     Forward, Guard, LocalCapacity, ingress::IngressData, process_clock, reject,
     send_gate::SendGateOutcome, uncertain_response, wire_prep::PreparedWire,
 };
-use crate::AppState;
+use crate::{
+    AppState,
+    observation::request_diagnostics::{Recording, ResponseSample},
+};
 use axum::{
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -20,6 +23,7 @@ pub(super) struct UpstreamReply {
     pub openrouter_reply: bool,
     pub compressed: bool,
     pub sse: bool,
+    pub diagnostic_body: Option<ResponseSample>,
 }
 
 pub(super) async fn send_upstream(
@@ -46,61 +50,67 @@ pub(super) async fn send_upstream(
     };
     let remote_session = remote.as_ref().and(ingress.session_id.clone());
     let id = gate.id;
-    state.observation.hub.start(
-        ModelObservation {
-            last_rate_sample: None,
-            routing,
-            activity_message: wire.activity_message.take(),
-            client: ingress.client.take(),
-            sent_ms: None,
-            upstream_request_id: None,
-            response_id: None,
-            client_response_id: None,
-            upstream_response_id: None,
-            stop_reason: None,
-            downstream_status: None,
-            requested_model: ingress.requested_model.take(),
-            routed_model: wire.model.clone(),
-            reported_model: None,
-            first_output_kind: None,
-            clock_id: Some(process_clock().0.clone()),
-            start_tick_ms: Some(
-                ingress
-                    .clock
-                    .saturating_duration_since(process_clock().1)
-                    .as_secs_f64()
-                    * 1000.0,
-            ),
-            reported_cost: None,
-            provider_id: Some(binding.provider.id.clone()),
-            agent_product_id: ingress.agent_product_id.take(),
-            id: id.clone(),
-            logical_id: wire.logical_id.take(),
-            agent_id: ingress.agent.clone(),
-            session_id: ingress.session_id.take(),
-            model: wire.model.take(),
-            provider: crate::observation::label(&binding.provider.name),
-            endpoint: binding.provider.endpoint.clone(),
-            binding_revision: binding.revision,
-            started_at: ingress.started_at.clone(),
-            ended_at: None,
-            status: "in_progress".into(),
-            http_status: None,
-            ttft_ms: None,
-            first_text_ms: None,
-            last_text_ms: None,
-            estimated_text_tokens: None,
-            duration_ms: None,
-            usage: Usage::default(),
-            protocol: binding.provider.protocol.clone(),
-            client_protocol: Some(binding.client_protocol.clone()),
-            timing_issue: (!wire.streamed)
-                .then(|| "非流式响应不测 TTFT；仅保留端到端耗时与已报告用量".into()),
-            revision: 0,
-        },
-        ingress.clock,
-        ingress.user_input.take(),
-    );
+    let recording = ingress.parts.extensions.get::<Recording>().cloned();
+    let row = ModelObservation {
+        last_rate_sample: None,
+        routing,
+        activity_message: wire.activity_message.take(),
+        client: ingress.client.take(),
+        sent_ms: None,
+        upstream_request_id: None,
+        response_id: None,
+        client_response_id: None,
+        upstream_response_id: None,
+        stop_reason: None,
+        downstream_status: None,
+        requested_model: ingress.requested_model.take(),
+        routed_model: wire.model.clone(),
+        reported_model: None,
+        first_output_kind: None,
+        clock_id: Some(process_clock().0.clone()),
+        start_tick_ms: Some(
+            ingress
+                .clock
+                .saturating_duration_since(process_clock().1)
+                .as_secs_f64()
+                * 1000.0,
+        ),
+        reported_cost: None,
+        provider_id: Some(binding.provider.id.clone()),
+        agent_product_id: ingress.agent_product_id.take(),
+        id: id.clone(),
+        logical_id: wire.logical_id.take(),
+        agent_id: ingress.agent.clone(),
+        session_id: ingress.session_id.take(),
+        model: wire.model.take(),
+        provider: crate::observation::label(&binding.provider.name),
+        endpoint: binding.provider.endpoint.clone(),
+        binding_revision: binding.revision,
+        started_at: ingress.started_at.clone(),
+        ended_at: None,
+        status: "in_progress".into(),
+        http_status: None,
+        ttft_ms: None,
+        first_text_ms: None,
+        last_text_ms: None,
+        estimated_text_tokens: None,
+        duration_ms: None,
+        usage: Usage::default(),
+        protocol: binding.provider.protocol.clone(),
+        client_protocol: Some(binding.client_protocol.clone()),
+        timing_issue: (!wire.streamed)
+            .then(|| "非流式响应不测 TTFT；仅保留端到端耗时与已报告用量".into()),
+        revision: 0,
+    };
+    let request_id = recording.as_ref().map(|recording| {
+        let key = local_agent_core::requests::logical_request_key(&row);
+        recording.track(&key);
+        key
+    });
+    state
+        .observation
+        .hub
+        .start(row, ingress.clock, ingress.user_input.take());
     let mut guard = Guard {
         observation: state.observation.clone(),
         id: id.clone(),
@@ -115,7 +125,8 @@ pub(super) async fn send_upstream(
         .as_ref()
         .map(|auth| &auth.http)
         .or_else(|| wire.external_protocol.as_ref().map(|p| &p.client))
-        .unwrap_or(&state.observation.client);
+        .unwrap_or(&state.observation.client)
+        .clone();
     let builtin_upstream = wire.external_protocol.is_none();
     let openrouter_reply =
         builtin_upstream && local_agent_core::provider_cost::openrouter_endpoint(&wire.upstream);
@@ -183,7 +194,14 @@ pub(super) async fn send_upstream(
         evidence.mark_sent();
     }
     drop(remote);
-    let response = match tokio::time::timeout(Duration::from_secs(120), call.send()).await {
+    let send = async {
+        let call = call.build()?;
+        if let Some((recording, request_id)) = recording.as_ref().zip(request_id.as_deref()) {
+            recording.sent(request_id, &id, &call, wire.diagnostic_context.take());
+        }
+        request_client.execute(call).await
+    };
+    let response = match tokio::time::timeout(Duration::from_secs(120), send).await {
         Ok(Ok(r)) => r,
         Ok(Err(reason)) => {
             guard.finish(
@@ -208,6 +226,17 @@ pub(super) async fn send_upstream(
         }
     };
     let status = response.status();
+    let diagnostic_body = recording
+        .zip(request_id)
+        .and_then(|(recording, request_id)| {
+            recording.upstream(
+                &request_id,
+                &id,
+                status,
+                response.headers(),
+                !builtin_upstream,
+            )
+        });
     let observed_at = chrono::Utc::now();
     let retry_after = crate::observation::policy::single_retry_after(response.headers()).cloned();
     let upstream_id = response
@@ -252,5 +281,6 @@ pub(super) async fn send_upstream(
         openrouter_reply,
         compressed,
         sse,
+        diagnostic_body,
     })
 }

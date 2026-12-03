@@ -296,6 +296,12 @@ async fn forward_messages(
         .clone()
         .try_read_owned()
         .map_err(|_| busy())?;
+    let record_reply = crate::observation::proxy::record_member_ingress(
+        &state,
+        format!("member:{}:{}", admission.client.id, binding.id),
+        &mut parts,
+        &parsed,
+    );
     parsed["model"] = json!(ALIAS);
     parts.headers.remove(header::AUTHORIZATION);
     parts.headers.remove("x-api-key");
@@ -319,6 +325,7 @@ async fn forward_messages(
     let mut reply = forward(
         state,
         Forward {
+            diagnostic_connection: None,
             agent_product_id: None,
             provider,
             agent: "claude".into(),
@@ -341,13 +348,13 @@ async fn forward_messages(
             code if code.is_client_error() => ("invalid_request_error", "模型服务无法接受此请求"),
             _ => ("api_error", "模型服务暂未能完成请求"),
         };
-        return Ok(no_store(
+        return Ok(record_reply(no_store(
             (
                 status,
                 Json(json!({"type":"error","error":{"type":kind,"message":message}})),
             )
                 .into_response(),
-        ));
+        )));
     }
     let content_type = reply.headers().get(header::CONTENT_TYPE).cloned();
     reply.headers_mut().clear();
@@ -356,8 +363,8 @@ async fn forward_messages(
             .headers_mut()
             .insert(header::CONTENT_TYPE, content_type);
     }
-    Ok(no_store(hold_response(
+    Ok(record_reply(no_store(hold_response(
         reply,
         (archive, iam_permit, model_permit),
-    )))
+    ))))
 }

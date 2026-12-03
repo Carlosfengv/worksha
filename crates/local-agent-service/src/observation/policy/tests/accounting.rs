@@ -91,7 +91,7 @@ async fn fallback_attributes_reported_error_cost_without_counting_incomplete_evi
                 "usage":{"prompt_tokens":10,"completion_tokens":2,"cost":cost}
             });
             match key {
-                "charged" => (StatusCode::BAD_GATEWAY, axum::Json(error(0.002))).into_response(),
+                "charged" => (StatusCode::BAD_GATEWAY, [("x-request-id", "fixture-first-attempt")], axum::Json(error(0.002))).into_response(),
                 "incomplete" => {
                     let prefix = Bytes::from(serde_json::to_vec(&error(9.99)).unwrap());
                     let body = Body::from_stream(async_stream::stream! {
@@ -161,6 +161,112 @@ async fn fallback_attributes_reported_error_cost_without_counting_incomplete_evi
     assert_eq!(request["cost"]["unknownCalls"], 2);
     assert_eq!(request["usage"]["totalTokens"], 19);
     assert_eq!(request["usageMissing"], 1);
+
+    let endpoint = format!("http://{}/api/request-diagnostics", fixture.state.host);
+    let id = request["id"].as_str().unwrap();
+    let first = attempts[0]["id"].as_str().unwrap();
+    let last = attempts[2]["id"].as_str().unwrap();
+    assert_eq!(
+        fixture
+            .client
+            .get(&endpoint)
+            .query(&[("id", id)])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for (attempt, status) in [(first, 502), (last, 200)] {
+        let evidence = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let value: serde_json::Value = fixture
+                    .client
+                    .get(&endpoint)
+                    .bearer_auth(fixture.state.token.as_str())
+                    .query(&[("id", id), ("attemptId", attempt), ("includeBody", "true")])
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if value["clientResponse"].is_object() && value["upstreamResponse"].is_object() {
+                    break value;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(evidence["upstreamResponse"]["status"], status);
+        assert_eq!(evidence["clientResponse"]["status"], 200);
+        assert_eq!(evidence["upstreamRequest"]["path"], "…/v1/chat/completions");
+        assert_eq!(
+            evidence["upstreamRequest"]["headers"]["authorization"][0],
+            "[已脱敏]"
+        );
+        assert_eq!(evidence["capture"]["enabled"], true);
+        assert_eq!(
+            evidence["clientRequest"]["body"]["messages"][0]["content"],
+            "Check attempt accounting"
+        );
+        if attempt == first {
+            assert_eq!(
+                evidence["upstreamResponse"]["headers"]["x-request-id"][0],
+                "fixture-first-attempt"
+            );
+        } else {
+            assert!(evidence["upstreamResponse"]["headers"]["x-request-id"].is_null());
+        }
+    }
+    let settings_url = format!("http://{}/api/settings/request-capture", fixture.state.host);
+    assert_eq!(
+        fixture
+            .client
+            .get(&settings_url)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let read: serde_json::Value = fixture
+        .client
+        .get(&settings_url)
+        .bearer_auth(fixture.state.token.as_str())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["usedRequests"], 1);
+    let updated: serde_json::Value = fixture
+        .client
+        .put(&settings_url)
+        .bearer_auth(fixture.state.token.as_str())
+        .json(&json!({
+            "storeId":read["storeId"],"expectedRevision":read["revision"],
+            "value":{"enabled":false,"maxMib":16,"maxRequests":250}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        updated["value"],
+        json!({"enabled":false,"maxMib":16,"maxRequests":250})
+    );
+    assert_eq!(updated["usedRequests"], 1);
 }
 
 #[tokio::test]

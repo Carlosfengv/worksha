@@ -15,6 +15,8 @@ mod persistence;
 pub(crate) mod policy;
 pub(crate) mod proxy;
 mod query_queue;
+mod request_diagnostics;
+pub(crate) use request_diagnostics::{capture_settings, save_capture_settings};
 pub(crate) mod request_export;
 pub(crate) mod request_query;
 mod route_notices;
@@ -69,6 +71,7 @@ pub(crate) mod telemetry;
 pub struct Observation {
     native_collecting: std::sync::atomic::AtomicBool,
     hub: Arc<Hub>,
+    diagnostics: request_diagnostics::Diagnostics,
     bindings: Mutex<HashMap<String, Binding>>,
     directory: PathBuf,
     host: String,
@@ -396,6 +399,7 @@ impl Observation {
         let result = Self {
             native_collecting: std::sync::atomic::AtomicBool::new(true),
             hub: Arc::new(Hub::open(&directory)?),
+            diagnostics: request_diagnostics::Diagnostics::open(&directory),
             bindings: Mutex::new(bindings),
             directory: directory.clone(),
             host: host.into(),
@@ -777,6 +781,14 @@ pub(crate) fn request_routes() -> crate::routes::Routes {
         .route(
             "/api/request-detail",
             get(observation::request_query::detail),
+        )
+        .route(
+            "/api/request-diagnostics",
+            get(observation::request_diagnostics::detail),
+        )
+        .route(
+            "/api/request-diagnostics/capture",
+            axum::routing::put(observation::request_diagnostics::set_capture),
         )
         .route(
             "/api/request-export",

@@ -323,6 +323,7 @@ async fn send(
     let response = Box::pin(super::super::proxy::forward(
         state.clone(),
         super::super::proxy::Forward {
+            diagnostic_connection: None,
             agent_product_id: None,
             revision: provider.revision,
             provider,

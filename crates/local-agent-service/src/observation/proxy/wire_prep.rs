@@ -12,6 +12,7 @@ pub(super) struct PreparedWire {
     pub streamed: bool,
     pub model: Option<String>,
     pub logical_id: Option<String>,
+    pub diagnostic_context: Option<serde_json::Value>,
     pub outgoing: Vec<u8>,
     pub classifier_size: Option<local_agent_core::model_services::ContextBudget>,
     pub upstream_wire: &'static dyn crate::gateway::capabilities::WireProtocol,
@@ -165,6 +166,11 @@ pub(super) async fn prepare_wire(
     } else {
         None
     };
+    let mut diagnostic_context = ingress
+        .parts
+        .extensions
+        .get::<crate::observation::request_diagnostics::Recording>()
+        .map(|_| crate::observation::request_diagnostics::summarize(&parsed_value));
     drop(parsed_value);
     let upstream_wire =
         match crate::gateway::capabilities::builtin().resolve(&binding.provider.protocol) {
@@ -199,6 +205,12 @@ pub(super) async fn prepare_wire(
     if let Some(protocol) = &mut external_protocol {
         upstream = protocol.url.to_string();
         outgoing = std::mem::take(&mut protocol.body);
+        if diagnostic_context.is_some() {
+            diagnostic_context = (outgoing.len() <= 64 * 1024)
+                .then(|| serde_json::from_slice(&outgoing).ok())
+                .flatten()
+                .map(|body| crate::observation::request_diagnostics::summarize(&body));
+        }
     }
     Ok(PreparedWire {
         minimax_plan,
@@ -209,6 +221,7 @@ pub(super) async fn prepare_wire(
         streamed,
         model,
         logical_id,
+        diagnostic_context,
         outgoing,
         classifier_size,
         upstream_wire,

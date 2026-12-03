@@ -474,6 +474,7 @@ pub async fn capture(
     forward(
         state,
         Forward {
+            diagnostic_connection: Some(format!("lan:{}", client.id)),
             agent_product_id: Some(
                 match client.agent.as_str() {
                     "claude" => "claude-code-cli",

@@ -1,4 +1,4 @@
-use super::Observation;
+use super::{Observation, request_diagnostics::Recording};
 use crate::AppState;
 use axum::{
     extract::Request,
@@ -119,6 +119,7 @@ pub(super) fn uncertain_response(message: &str) -> Response {
 #[derive(Clone)]
 pub struct Forward {
     pub agent_product_id: Option<String>,
+    pub diagnostic_connection: Option<String>,
     pub provider: Provider,
     pub agent: String,
     pub revision: u64,
@@ -133,6 +134,49 @@ pub async fn forward(state: AppState, mut binding: Forward, request: Request) ->
         Ok(data) => data,
         Err(response) => return response,
     };
+    let recording = (ingress.parts.extensions.get::<Recording>().is_none())
+        .then(|| {
+            state.observation.diagnostics.begin(
+                binding.diagnostic_connection.clone(),
+                &ingress.parts,
+                &ingress.parsed,
+            )
+        })
+        .flatten();
+    if let Some(recording) = &recording {
+        ingress.parts.extensions.insert(recording.clone());
+    }
+    let response = forward_ingress(state, binding, ingress).await;
+    match recording {
+        Some(recording) => recording.downstream(response),
+        None => response,
+    }
+}
+
+pub(crate) fn record_member_ingress(
+    state: &AppState,
+    connection: String,
+    parts: &mut axum::http::request::Parts,
+    body: &serde_json::Value,
+) -> impl FnOnce(Response) -> Response + use<> {
+    let recording = state
+        .observation
+        .diagnostics
+        .begin(Some(connection), parts, body);
+    if let Some(recording) = &recording {
+        parts.extensions.insert(recording.clone());
+    }
+    move |response| match recording {
+        Some(recording) => recording.downstream(response),
+        None => response,
+    }
+}
+
+async fn forward_ingress(
+    state: AppState,
+    mut binding: Forward,
+    mut ingress: ingress::IngressData,
+) -> Response {
     let (routing, fallback_notice) =
         match dynamic_route::resolve_dynamic_route(&state, &mut binding, &mut ingress).await {
             dynamic_route::DynamicRouteOutcome::Continue {

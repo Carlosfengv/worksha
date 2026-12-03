@@ -1074,6 +1074,7 @@ async fn cancelled_dispatch_retains_turn_guard_until_its_unfinished_write_return
     let (parts, _) = request.into_parts();
     let forward = crate::observation::proxy::Forward {
         provider,
+        diagnostic_connection: None,
         agent: "claude".into(),
         agent_product_id: Some("claude-code-cli".into()),
         revision: 1,
@@ -1101,6 +1102,7 @@ async fn cancelled_dispatch_retains_turn_guard_until_its_unfinished_write_return
         let (mut journal, attempt) = trace::Journal::new(
             state.observation.clone(),
             local_agent_core::observation::ModelObservation::default(),
+            None,
         );
         let mut parts = parts;
         parts.extensions.insert(attempt);

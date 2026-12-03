@@ -49,6 +49,7 @@ pub(super) async fn deliver_converted(
         return uncertain_response("上游返回的流式或编码类型无法转换");
     }
     if !wire.streamed {
+        let mut sample = reply.diagnostic_body.take();
         let mut response = reply.response;
         let deadline = tokio::time::Instant::now() + crate::observation::delivery::REQUEST_LIMIT;
         loop {
@@ -61,6 +62,9 @@ pub(super) async fn deliver_converted(
                 Ok(Ok(Some(chunk)))
                     if wire.native_protocol.json_bytes().len() + chunk.len() <= 8 * 1024 * 1024 =>
                 {
+                    if let Some(sample) = &mut sample {
+                        sample.feed(&chunk);
+                    }
                     if wire.native_protocol.feed(&chunk).await.is_err() {
                         reply
                             .guard
@@ -76,6 +80,9 @@ pub(super) async fn deliver_converted(
                     return uncertain_response("上游响应超限、中断或超时");
                 }
             }
+        }
+        if let Some(sample) = sample {
+            sample.finish(true);
         }
         // Accounting is independent of rendering: even an unsupported answer
         // can contain authoritative final usage that must survive the failure.
@@ -161,6 +168,7 @@ pub(super) async fn deliver_converted(
     let upstream_wire = wire.upstream_wire;
     let mut guard = reply.guard;
     let response = reply.response;
+    let mut sample = reply.diagnostic_body;
     let stream = async_stream::stream! {
         let _permit = permit;
         let deadline = tokio::time::Instant::now() + crate::observation::delivery::REQUEST_LIMIT;
@@ -178,6 +186,9 @@ pub(super) async fn deliver_converted(
                     if !recovery.allows(chunk.len()) {
                         break;
                     }
+                    if let Some(sample) = &mut sample {
+                        sample.feed(&chunk);
+                    }
                     let received_at = std::time::Instant::now();
                     observation.hub.touch(&id);
                     let mut generated = false;
@@ -193,6 +204,9 @@ pub(super) async fn deliver_converted(
                             let _ = recorded_rejection.0.set(rejection);
                         }
                     } else if output.complete {
+                        if let Some(sample) = sample.take() {
+                            sample.finish(true);
+                        }
                         // A client may close as soon as it receives the terminal event.
                         guard.verified_usage = true;
                         guard.finish(native_protocol.end_status(), None);
@@ -243,6 +257,9 @@ pub(super) async fn deliver_converted(
                     let output = native_protocol.finish().await;
                     match output {
                         Ok(Finished::Stream(output)) if output.complete => {
+                            if let Some(sample) = sample.take() {
+                                sample.finish(true);
+                            }
                             guard.verified_usage = true;
                             guard.finish(native_protocol.end_status(), None);
                             guard.wait_budget().await;
@@ -339,6 +356,7 @@ pub(super) async fn deliver_passthrough(
     let delivery_recovery = recovery.clone();
     let mut guard = reply.guard;
     let response = reply.response;
+    let mut sample = reply.diagnostic_body;
     let upstream_wire = wire.upstream_wire;
     let stream = async_stream::try_stream! {
         let _permit = permit;
@@ -357,6 +375,9 @@ pub(super) async fn deliver_passthrough(
                     if !recovery.allows(chunk.len()) {
                         break;
                     }
+                    if let Some(sample) = &mut sample {
+                        sample.feed(&chunk);
+                    }
                     observation.hub.touch(&id);
                     if sse && status.is_success() {
                         let received_at = std::time::Instant::now();
@@ -369,6 +390,9 @@ pub(super) async fn deliver_passthrough(
                             observation.hub.update_at(&id, update, received_at);
                         }
                         if let Some(state) = terminal {
+                            if let Some(sample) = sample.take() {
+                                sample.finish(true);
+                            }
                             guard.verified_usage = true;
                             guard.finish(state, None);
                             guard.wait_budget().await;
@@ -412,6 +436,9 @@ pub(super) async fn deliver_passthrough(
                     } else {
                         terminal.unwrap_or("interrupted")
                     };
+                    if let Some(sample) = sample.take() {
+                        sample.finish(!sse || terminal.is_some());
+                    }
                     guard.verified_usage = !compressed
                         && ((!sse && total <= 8 * 1024 * 1024) || terminal.is_some());
                     guard.finish(
