@@ -1048,6 +1048,7 @@ async fn probe_request(
         ));
     }
     let mut body = wire.verification_body(&p.model);
+    let ollama = p.vendor == "ollama" || (p.vendor.is_empty() && p.id == "ollama");
     let intrinsic_reasoning =
         allow_intrinsic_reasoning && providers::subscription::intrinsic_reasoning(p);
     if intrinsic_reasoning {
@@ -1057,14 +1058,34 @@ async fn probe_request(
             "max_tokens"
         }] = json!(256);
         crate::gateway::protocol::use_intrinsic_reasoning(&p.protocol, &mut body);
+    } else if ollama {
+        match p.protocol.as_str() {
+            "messages" => body["thinking"] = json!({"type": "disabled"}),
+            "chat-completions" => body["reasoning_effort"] = json!("none"),
+            _ => body["reasoning"] = json!({"effort": "none"}),
+        }
     }
+    // Allow time for a local model to load within the desktop's 30-second request.
+    let timeout = if ollama {
+        25
+    } else if intrinsic_reasoning {
+        15
+    } else {
+        6
+    };
+    let network_error = |reason: &reqwest::Error, fallback: &str| {
+        let message = if ollama && reason.is_connect() {
+            "无法连接 Ollama 服务，请确认当前 Mac 可以访问该服务地址"
+        } else if ollama && reason.is_timeout() {
+            "等待 Ollama 模型回复超时，请核对模型加载状态后重试"
+        } else {
+            fallback
+        };
+        ConfigError::new("probe_network", message)
+    };
     let mut request = client
         .post(wire.endpoint(&p.endpoint))
-        .timeout(Duration::from_secs(if intrinsic_reasoning {
-            15
-        } else {
-            6
-        }))
+        .timeout(Duration::from_secs(timeout))
         .json(&body);
     if let Some(key) = secret.as_deref() {
         let key = std::str::from_utf8(key)
@@ -1080,7 +1101,7 @@ async fn probe_request(
     let mut response = request
         .send()
         .await
-        .map_err(|_| ConfigError::new("probe_network", "网络、证书或连接超时；未保存成功验证"))?;
+        .map_err(|reason| network_error(&reason, "网络、证书或连接超时；未保存成功验证"))?;
     adapter
         .ensure_active()
         .map_err(|e| ConfigError::new("incompatible", &e.message))?;
@@ -1108,7 +1129,7 @@ async fn probe_request(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| ConfigError::new("probe_network", "验证响应中断"))?
+        .map_err(|reason| network_error(&reason, "验证响应中断"))?
     {
         adapter
             .ensure_active()

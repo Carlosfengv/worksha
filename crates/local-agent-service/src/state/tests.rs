@@ -1,8 +1,9 @@
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Request, State},
-    http::{StatusCode, header::LOCATION},
+    http::{HeaderMap, StatusCode, header::LOCATION},
     response::IntoResponse,
+    routing::post,
 };
 use local_agent_core::Provider;
 use serde_json::json;
@@ -10,7 +11,7 @@ use std::{
     collections::HashSet,
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -21,6 +22,44 @@ struct Seen {
     api_key: Option<String>,
 }
 type Requests = Arc<Mutex<Vec<Seen>>>;
+
+#[tokio::test]
+async fn ollama_verification_waits_for_a_cold_model_and_requests_a_short_reply() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider: Provider = serde_json::from_value(json!({
+        "id": "custom-ollama-fixture",
+        "vendor": "ollama",
+        "name": "Ollama fixture",
+        "endpoint": format!("http://{}/v1", listener.local_addr().unwrap()),
+        "protocol": "responses",
+        "model": "fixture-model",
+        "configured": true,
+    }))
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/v1/responses",
+            post(|headers: HeaderMap, Json(body): Json<serde_json::Value>| async move {
+                assert!(!headers.contains_key("authorization"));
+                assert!(!headers.contains_key("x-api-key"));
+                assert_eq!(body["reasoning"]["effort"], "none");
+                assert_eq!(body["max_output_tokens"], 16);
+                tokio::time::sleep(Duration::from_secs(7)).await;
+                Json(json!({
+                    "id": "fixture",
+                    "model": "fixture-model",
+                    "object": "response",
+                    "status": "completed",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "OK"}]}],
+                }))
+            }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let result = crate::providers::probe(&super::provider_client().unwrap(), &provider, None).await;
+    server.abort();
+    result.unwrap();
+}
 
 async fn upstream(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

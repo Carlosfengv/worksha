@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Local Agent 需要连接您配置的局域网模型服务（例如 Ollama），以读取模型列表并验证连接。</string>
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>
