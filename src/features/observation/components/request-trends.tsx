@@ -18,7 +18,7 @@ import {
   TableHead,
   TableRow,
   TableCell,
-} from "@/components/ui/table";
+} from "@/shared/ui/table";
 import {
   Accordion,
   AccordionItem,

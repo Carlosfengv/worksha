@@ -2,7 +2,7 @@ import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { recordAgentKey } from "@/shared/types/agent";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { DialogClose } from "@/components/ui/dialog";
 import { MobileDrawer } from "@/components/ui/mobile-drawer";
 import {

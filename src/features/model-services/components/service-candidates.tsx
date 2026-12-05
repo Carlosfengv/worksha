@@ -7,7 +7,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@/shared/ui/table";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import type { ModelService, ModelServiceCatalog } from "../types";
 

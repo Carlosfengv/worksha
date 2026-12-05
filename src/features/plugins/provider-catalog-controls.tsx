@@ -11,7 +11,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";

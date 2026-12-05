@@ -14,7 +14,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@/shared/ui/table";
 import type { AnalysisValue, CallAnalysis } from "@/features/observation/types";
 import { date, number } from "@/features/sessions/display";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";

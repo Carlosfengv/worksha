@@ -3,7 +3,7 @@ import { useDeferredValue, useMemo, useState, useRef, useEffect } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import {
   Select,
   SelectContent,

@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";

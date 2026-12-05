@@ -21,7 +21,7 @@ import {
   DataTable,
   DataTableColumnHeader,
   useDataTable,
-} from "@/components/ui/data-table";
+} from "@/shared/ui/data-table";
 import { ProviderCallCost } from "./provider-call-cost";
 import type { ProviderUsage, ProviderUsageTotals } from "../types";
 import {

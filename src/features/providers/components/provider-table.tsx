@@ -5,7 +5,7 @@ import {
   DataTable,
   DataTableColumnHeader,
   useDataTable,
-} from "@/components/ui/data-table";
+} from "@/shared/ui/data-table";
 import {
   availableProviderModelIds,
   providerCatalog,

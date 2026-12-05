@@ -1,6 +1,6 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { useSharedQuery, useSharedRead } from "@/shared/hooks/use-shared-read";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";

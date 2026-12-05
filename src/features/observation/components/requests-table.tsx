@@ -15,7 +15,7 @@ import {
   useDataTable,
   DataTableColumnHeader,
   DataTableViewOptions,
-} from "@/components/ui/data-table";
+} from "@/shared/ui/data-table";
 import { dataTableControls } from "@/shared/ui/data-table-labels";
 import { providerCosts } from "@/features/providers/usage-display";
 import { date, number } from "@/features/sessions/display";

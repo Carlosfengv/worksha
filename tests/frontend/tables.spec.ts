@@ -516,6 +516,29 @@ test("provider records use localized DataTable pagination and sorting", async ({
   await expect(region.getByRole("row").nth(1)).toContainText("连接 044");
 });
 
+test("record dividers are separated cell borders that stop at the last row", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/tables.html?mode=providers");
+  const table = page
+    .getByRole("region", { name: "供应商连接", exact: true })
+    .getByRole("table");
+  const rows = table.locator("tbody > tr");
+  const firstCell = rows.first().getByRole("cell").first();
+  await expect(table).toHaveCSS("border-collapse", "separate");
+  await expect(table).toHaveCSS("border-spacing", "0px");
+  await expect(rows.first()).toHaveCSS("border-bottom-width", "0px");
+  await expect(firstCell).toHaveCSS("border-bottom-width", "1px");
+  await expect(table.getByRole("columnheader").first()).toHaveCSS(
+    "border-bottom-width",
+    "1px",
+  );
+  await expect(rows.last().getByRole("cell").first()).toHaveCSS(
+    "border-bottom-width",
+    "0px",
+  );
+});
+
 test("model pagination, filtering and immediate switches preserve the full catalog", async ({
   page,
 }) => {

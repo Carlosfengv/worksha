@@ -7,7 +7,7 @@ import { agentsApi } from "../api";
 import type { MemoryFile, MemorySnapshot } from "../types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import {
   Accordion,
   AccordionContent,

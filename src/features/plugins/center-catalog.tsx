@@ -24,7 +24,7 @@ import {
   DataTable,
   DataTablePagination,
   useDataTable,
-} from "@/components/ui/data-table";
+} from "@/shared/ui/data-table";
 import {
   InfoItem,
   InfoItemContent,

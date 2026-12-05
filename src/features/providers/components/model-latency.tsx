@@ -27,7 +27,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@/shared/ui/table";
 import { useIam } from "@/features/iam/context";
 import { useSharedQuery, useSharedRead } from "@/shared/hooks/use-shared-read";
 import { modelLatencyApi } from "../api";

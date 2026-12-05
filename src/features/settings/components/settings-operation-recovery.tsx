@@ -1,6 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import type { SettingsRecovery } from "../pending-settings";

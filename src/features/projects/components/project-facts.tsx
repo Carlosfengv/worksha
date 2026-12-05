@@ -2,7 +2,7 @@ import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { AssociatedCostsView } from "@/shared/ui/associated-costs";
 import { costText } from "@/shared/lib/money";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo } from "react";
 import type { ProjectSummary, ProjectTotals } from "@/features/projects/types";

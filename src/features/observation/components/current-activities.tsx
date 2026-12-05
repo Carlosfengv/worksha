@@ -17,7 +17,7 @@ import {
   DataTable,
   DataTablePagination,
   useDataTable,
-} from "@/components/ui/data-table";
+} from "@/shared/ui/data-table";
 import { Button } from "@/components/ui/button";
 import { useIcon } from "@/lib/icon-context";
 import { TabItem, TabPanel, Tabs, TabsList } from "@/components/ui/tabs";

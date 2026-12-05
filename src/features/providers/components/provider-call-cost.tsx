@@ -14,7 +14,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
+} from "@/shared/ui/table";
 import type { ProviderUsage } from "../types";
 import { costReason, providerMoney } from "../usage-display";
 import { date } from "@/features/sessions/display";

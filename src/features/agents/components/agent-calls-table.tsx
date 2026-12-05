@@ -1,6 +1,6 @@
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { failureLabels } from "@/features/sessions/components/model-failure-detail";
 import {

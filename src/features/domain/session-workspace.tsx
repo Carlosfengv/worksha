@@ -13,7 +13,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { Input } from "@/components/ui/input";
 import { useSharedRead, useSharedQuery } from "@/shared/hooks/use-shared-read";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";

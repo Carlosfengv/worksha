@@ -1,6 +1,6 @@
 import { costText } from "@/shared/lib/money";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import type { AgentUsage, AgentUsageQuery } from "@/features/agents/types";
 import { usageNumber } from "@/features/agents/usage-display";
 import { date, number } from "@/features/sessions/display";

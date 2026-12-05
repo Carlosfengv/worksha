@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
 import { formatDateTime } from "@/shared/lib/date-time";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";

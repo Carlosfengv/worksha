@@ -1,0 +1,14 @@
+/* WebKit can composite translucent borders twice when table borders collapse. */
+:is(table.record-table, .record-table table:not(table table)) {
+  border-collapse: separate;
+  border-spacing: 0;
+
+  & > :is(thead, tbody) > tr {
+    border-bottom-width: 0;
+  }
+
+  & > thead > tr > :is(th, td),
+  & > tbody > tr:not(:last-child) > :is(th, td) {
+    border-bottom: 1px solid var(--border);
+  }
+}

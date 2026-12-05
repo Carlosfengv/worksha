@@ -13,7 +13,7 @@ import {
   DataTable,
   DataTableColumnHeader,
   useDataTable,
-} from "@/components/ui/data-table";
+} from "@/shared/ui/data-table";
 import { Line, LineChart } from "@/components/ui/line-chart";
 import { date } from "@/features/sessions/display";
 import { dataTableControls } from "@/shared/ui/data-table-labels";

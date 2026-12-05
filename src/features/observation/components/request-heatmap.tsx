@@ -18,7 +18,7 @@ import {
   TableHead,
   TableRow,
   TableCell,
-} from "@/components/ui/table";
+} from "@/shared/ui/table";
 import { Button } from "@/components/ui/button";
 import {
   HeatmapChart,

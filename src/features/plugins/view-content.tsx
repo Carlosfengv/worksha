@@ -8,7 +8,7 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import type { Provider } from "@/features/providers/types";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";

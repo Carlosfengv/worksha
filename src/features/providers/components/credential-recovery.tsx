@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { DataTable, useDataTable } from "@/components/ui/data-table";
+import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { useCredentialOperations } from "../hooks/use-credential-operations";
 import type { RecoverableCredentialReceipt } from "../credential-receipt";
