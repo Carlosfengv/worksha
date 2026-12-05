@@ -91,9 +91,7 @@ export function useProviderEditor({
   const current = (source: CatalogContext | null) =>
     context.isCurrent(source) && source?.storeId === originStoreId;
   const sourceUnavailable = !originStoreId || originStoreId !== storeId;
-  const [createDefaultService, setCreateDefaultService] = useState(
-    !provider.configured,
-  );
+  const [createDefaultService, setCreateDefaultService] = useState(false);
   const reloadSaved = async (saved: Provider) => {
     const source = context.capture();
     try {

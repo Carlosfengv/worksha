@@ -133,6 +133,31 @@ test("声明模型连接能力的新 Agent 复用列表入口和模型服务恢�
   await expect(current).toHaveText("dsh · native");
 });
 
+test("模型详情可把所选模型接入 DSH 并回读当前连接", async ({ page }) => {
+  const name = "DeepSeek Harness 桌面端";
+  const modelDetail = "#/providers/_model%3Amodel-000";
+  await page.goto(
+    `/tests/frontend/tables.html?mode=agents&uploadedAgent&connectionAdapter&cleanDsh&connectFromModel${modelDetail}`,
+  );
+  await page.getByRole("button", { name: "用于 Agent" }).click();
+  await page.getByRole("link", { name, exact: true }).click();
+  await page.getByRole("button", { name: "配置所选模型" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("授权保存在此设备");
+  await expect(dialog.getByRole("combobox", { name: "选择模型" })).toHaveValue(
+    "model-000",
+  );
+  await dialog.getByRole("button", { name: "授权、验证并预览" }).click();
+  await dialog.getByRole("button", { name: "确认切换默认模型" }).click();
+  await expect(
+    page.getByRole("status", { name: `${name} 当前连接` }),
+  ).toHaveText("Provider · 连接 000 · model-000");
+  await page.evaluate((hash) => {
+    location.hash = hash;
+  }, modelDetail);
+  await expect(page.getByText(`已接入 ${name}`)).toBeVisible();
+});
+
 test("DSH 官方账号从同一选择器读取登录状态、切换并恢复默认模型", async ({
   page,
 }) => {

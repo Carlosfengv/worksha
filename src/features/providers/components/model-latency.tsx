@@ -287,10 +287,12 @@ export function ModelLatencyButton({
   scope,
   name,
   label = scope.kind === "service" ? "测速与选路" : "测速",
+  ariaLabel,
 }: {
   scope: ModelLatencyScope;
   name: string;
   label?: string;
+  ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -334,7 +336,9 @@ export function ModelLatencyButton({
         }
       }}
     >
-      <DialogTrigger render={<Button size="xs" variant="tertiary" />}>
+      <DialogTrigger
+        render={<Button size="xs" variant="tertiary" aria-label={ariaLabel} />}
+      >
         {label}
       </DialogTrigger>
       <DialogContent

@@ -672,7 +672,9 @@ test("a refreshed smaller collection clamps the current page without hiding rema
   await region.getByRole("button", { name: "最后一页", exact: true }).click();
   await expect(region.getByText("第 3 / 3 页")).toBeVisible();
   await page.getByRole("button", { name: "模拟目录减少", exact: true }).click();
-  await expect(region.getByText("第 1 / 1 页")).toBeVisible();
+  await expect(
+    region.getByRole("button", { name: "下一页", exact: true }),
+  ).toHaveCount(0);
   await expect(region.getByRole("row")).toHaveCount(4);
 });
 

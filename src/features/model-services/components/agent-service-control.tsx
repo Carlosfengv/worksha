@@ -25,6 +25,10 @@ import {
 } from "@/components/ui/info-item";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { providersApi } from "@/features/providers/api";
+import {
+  selectedProviderModel,
+  type ProviderModelSelection,
+} from "@/features/providers/navigation";
 import { LocalTokenRecovery } from "@/features/providers/components/local-token-recovery";
 import { NativeProviderImport } from "@/features/providers/components/native-provider-import";
 import { ProviderConfigControl } from "@/features/providers/components/provider-config-control";
@@ -54,7 +58,10 @@ import {
   type ModelServiceCatalog,
 } from "../types";
 import { verifyServiceModels } from "../verification";
-import { AgentConnectionPicker } from "./agent-connection-picker";
+import {
+  AgentConnectionPicker,
+  SelectedAgentModel,
+} from "./agent-connection-picker";
 
 export function AgentServiceControl({
   agentId,
@@ -554,6 +561,8 @@ export function ModelServiceSettings({
   providers,
   refresh,
   showConfigurationPreview,
+  modelSelection,
+  providerStoreId,
 }: {
   agentId: string;
   agentProductId?: AgentProductId;
@@ -561,9 +570,24 @@ export function ModelServiceSettings({
   providers: Provider[];
   refresh?: () => Promise<void>;
   showConfigurationPreview?: boolean;
+  modelSelection?: ProviderModelSelection;
+  providerStoreId?: string;
 }) {
   const status = useSharedRead(providerStatusResource);
   const catalog = useSharedRead(modelServicesResource);
+  const selectedProvider = selectedProviderModel(
+    providers,
+    providerStoreId,
+    modelSelection,
+  );
+  const selectedConfig = status.data?.configs.find(
+    (config) =>
+      config.agentId === agentId && !!config.revision && !config.error,
+  );
+  const hasPendingSwitch = status.data?.transactions.some(
+    (transaction) =>
+      transaction.agentId === agentId && transaction.state === "pending",
+  );
   const reloadProviderStatus = status.reload;
   const reloadServiceCatalog = catalog.reload;
   const invalidateProviderStatus = status.invalidate;
@@ -602,19 +626,48 @@ export function ModelServiceSettings({
           agentProductId={agentProductId}
           showConfigurationPreview={showConfigurationPreview}
           renderPicker={(openSwitch, switching) => (
-            <AgentServiceControl
-              agentId={agentId}
-              name={name}
-              providers={providers}
-              status={status.data}
-              catalog={catalog.data}
-              unavailable={!!status.error}
-              servicesUnavailable={!!catalog.error}
-              checking={status.loading || switching}
-              onProviderSelect={openSwitch}
-              showRecovery={false}
-              reload={invalidate}
-            />
+            <>
+              {modelSelection && (
+                <SelectedAgentModel
+                  model={modelSelection.model}
+                  provider={selectedProvider}
+                  disabled={
+                    switching ||
+                    status.loading ||
+                    !!status.error ||
+                    hasPendingSwitch
+                  }
+                  unavailable={
+                    !selectedConfig && !status.loading
+                      ? "请先核对当前 Agent 的本机配置。"
+                      : undefined
+                  }
+                  onConfigure={
+                    selectedConfig && selectedProvider
+                      ? () =>
+                          openSwitch(
+                            selectedConfig,
+                            selectedProvider.id,
+                            modelSelection.model,
+                          )
+                      : undefined
+                  }
+                />
+              )}
+              <AgentServiceControl
+                agentId={agentId}
+                name={name}
+                providers={providers}
+                status={status.data}
+                catalog={catalog.data}
+                unavailable={!!status.error}
+                servicesUnavailable={!!catalog.error}
+                checking={status.loading || switching}
+                onProviderSelect={openSwitch}
+                showRecovery={false}
+                reload={invalidate}
+              />
+            </>
           )}
         />
       ) : (

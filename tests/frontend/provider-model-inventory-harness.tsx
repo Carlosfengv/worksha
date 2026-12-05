@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { useState } from "react";
+import { Activity, useEffect, useState } from "react";
 import { notifyBackendRecovery } from "@/shared/lib/backend-recovery";
 import { IconProvider } from "@/lib/icon-context";
 import { ProvidersPage } from "@/features/providers/page";
@@ -327,6 +327,14 @@ const data: Snapshot = {
   observationBindings: [],
 };
 function Harness() {
+  const [hash, setHash] = useState(location.hash);
+  useEffect(() => {
+    const update = () => setHash(location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  const [path, search] = hash.split("?");
+  const id = path.split("/")[2];
   const [storeId, setStoreId] = useState<string | undefined>(
     mode === "source-missing"
       ? undefined
@@ -337,26 +345,35 @@ function Harness() {
     fixture.backendStoreId = value;
     flushSync(() => setStoreId(value));
   };
+  const snapshot: Snapshot = {
+    ...data,
+    providerWriteProtocol: storeId
+      ? {
+          version: 1,
+          storeId,
+          sequence: 0,
+          receiptLimit: 256,
+          receiptBytes: 2097152,
+          pendingLimit: 4,
+          pendingOperationIds: [],
+        }
+      : undefined,
+  };
   return (
     <IconProvider>
       <main className="min-w-0 p-4">
-        <ProvidersPage
-          data={{
-            ...data,
-            providerWriteProtocol: storeId
-              ? {
-                  version: 1,
-                  storeId,
-                  sequence: 0,
-                  receiptLimit: 256,
-                  receiptBytes: 2097152,
-                  pendingLimit: 4,
-                  pendingOperationIds: [],
-                }
-              : undefined,
-          }}
-          refresh={async () => undefined}
-        />
+        <Activity mode={id ? "hidden" : "visible"}>
+          <ProvidersPage data={snapshot} refresh={async () => undefined} />
+        </Activity>
+        {id && (
+          <ProvidersPage
+            data={snapshot}
+            selectedId={decodeURIComponent(id)}
+            selectedTab={new URLSearchParams(search).get("tab") ?? undefined}
+            routeSearch={search}
+            refresh={async () => undefined}
+          />
+        )}
       </main>
     </IconProvider>
   );

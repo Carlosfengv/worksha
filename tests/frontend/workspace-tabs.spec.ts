@@ -369,12 +369,32 @@ test("publishes the selected provider model and protects referenced connections"
   await wizard.getByRole("button", { name: "继续并获取模型" }).click();
   await wizard.getByRole("combobox", { name: "默认模型" }).click();
   await page.getByRole("option", { name: /Test Alternate/ }).click();
+  await wizard
+    .getByRole("checkbox", { name: "同时生成同名默认模型服务" })
+    .check();
   await wizard.getByRole("button", { name: "保存并前往绑定 Agent" }).click();
   await expect(page).toHaveURL(/#\/agents\/opencode-cli\?tab=connection/);
 
   await page.getByRole("button", { name: "Home", exact: true }).click();
-  await page.getByRole("link", { name: "验收供应商", exact: true }).click();
-  await page.getByRole("tab", { name: "模型", exact: true }).click();
+  await page.setViewportSize({ width: 720, height: 560 });
+  const search = page.getByRole("textbox", { name: "搜索模型或供应商" });
+  await search.fill("test-alternate");
+  const modelDetail = page.getByRole("link", {
+    name: "查看 test-alternate 详情",
+  });
+  await expect(modelDetail).toBeInViewport();
+  await modelDetail.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#\/providers\/_model%3Atest-alternate/);
+  const detail = page.getByRole("region", { name: "模型详情", exact: true });
+  await expect(
+    detail.getByRole("heading", { name: "test-alternate", exact: true }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await detail.getByRole("link", { name: "管理模型", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "搜索模型 ID" })).toHaveValue(
+    "test-alternate",
+  );
   const model = page.getByRole("row", { name: /test-alternate/ });
   await expect(model).toContainText("默认模型");
   await model.getByRole("switch", { name: "启用模型 test-alternate" }).click();
@@ -390,6 +410,8 @@ test("publishes the selected provider model and protects referenced connections"
   await guard.getByRole("button", { name: "取消" }).click();
 
   await page.getByRole("button", { name: "Home", exact: true }).click();
+  await expect(search).toHaveValue("test-alternate");
+  await page.getByRole("tab", { name: "连接与账号", exact: true }).click();
   await page.getByRole("link", { name: "独立供应商", exact: true }).click();
   const standalone = page.locator('[data-workspace-tab="provider:fixture-0"]');
   await expect(standalone).toBeVisible();

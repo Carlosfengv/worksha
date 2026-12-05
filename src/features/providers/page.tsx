@@ -1,6 +1,12 @@
 import { ProbeUsage } from "./components/model-latency";
 import type { Snapshot } from "@/app/types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { useIcon } from "@/lib/icon-context";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
@@ -15,6 +21,7 @@ import {
 } from "@/components/ui/dialog";
 import { providersApi } from "@/features/providers/api";
 import { bundledDshAgent } from "@/features/agents/bundled-source";
+import { modelConnectionTargets } from "@/features/agents/connection-targets";
 import { NativeProviderImport } from "@/features/providers/components/native-provider-import";
 import type { Provider } from "@/features/providers/types";
 import { useSharedRead, useSharedQuery } from "@/shared/hooks/use-shared-read";
@@ -44,7 +51,11 @@ import { ProviderOperationRecovery } from "./components/provider-operation-recov
 import { ProviderTable } from "./components/provider-table";
 import { ProviderOverview } from "./components/provider-overview";
 import { ProviderModelInventory } from "./components/provider-model-inventory";
-import { AvailableModelsCatalog } from "./components/available-models-catalog";
+import {
+  modelDirectoryId,
+  providerConnectionsHref,
+  providerModelsHref,
+} from "./navigation";
 import { PluginEntries } from "@/features/plugins/entries";
 import { message, protocolName } from "./display";
 import {
@@ -94,20 +105,23 @@ export function ProvidersPage({
   const Plus = useIcon("plus");
   const status = useSharedRead(providerStatusResource, !!data);
   const fallbackListTab =
-    selectedTab === "quotas" ||
-    selectedTab === "models" ||
-    selectedTab === "sources" ||
-    selectedTab === "iam-client"
+    selectedTab === "quotas" || selectedTab === "iam-client"
       ? selectedTab
-      : "connections";
+      : selectedTab === "connections" || selectedTab === "sources"
+        ? "connections"
+        : "models";
   const [listSelection, setListSelection] = useState({
     entry: selectedTab,
     value: fallbackListTab,
   });
   const listTab =
     listSelection.entry === selectedTab ? listSelection.value : fallbackListTab;
-  const setListTab = (value: string) =>
+  const setListTab = (value: string) => {
     setListSelection({ entry: selectedTab, value });
+    setNotice(null);
+  };
+  const topTab = listTab === "iam-client" ? "connections" : listTab;
+  const [usageSection, setUsageSection] = useState("");
   const [usageFilters, setUsageFilters] = useState<UsageFilters>(() => {
     const params = new URLSearchParams(routeSearch);
     const days = Number(params.get("days"));
@@ -119,17 +133,18 @@ export function ProvidersPage({
   });
   const usage = useSharedQuery(
     providerUsageResource,
-    listTab === "models" || listTab === "sources"
-      ? { source: "gateway" }
-      : usageFilters,
-    !!data && !selectedId && listTab !== "quotas" && listTab !== "iam-client",
+    usageFilters,
+    !!data && !selectedId && listTab === "quotas" && usageSection === "usage",
   );
   const setupReturn =
     selectedId === "_new" ? modelServiceSetupReturn(routeSearch) : null;
   const [draft, setDraft] = useState<Provider | null>(() =>
     setupReturn ? newProviderDraft() : null,
   );
-  const [verify, setVerify] = useState<Provider | null>(null);
+  const [verify, setVerify] = useState<{
+    provider: Provider;
+    model: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -162,16 +177,15 @@ export function ProvidersPage({
       throw Error("请先核查上一条模型服务保存结果，再创建新服务。");
     const catalog = await modelServicesApi.catalog();
     if (!active.current) return;
-    const clients =
-      data?.agents.filter(
-        (agent) =>
-          agent.found &&
-          !agent.readonly &&
-          !agent.sourceId &&
-          ["claude", "codex", "opencode", "claude-desktop"].includes(
-            agent.configId,
-          ),
-      ) ?? [];
+    const clients = modelConnectionTargets(
+      data?.agents ?? [],
+      catalog.connectionAgents ?? [
+        "claude",
+        "codex",
+        "opencode",
+        "claude-desktop",
+      ],
+    ).filter((agent) => agent.found);
     const preferredId = {
       messages: "claude",
       responses: "codex",
@@ -262,8 +276,9 @@ export function ProvidersPage({
     setNotice(null);
     try {
       const result = await providersApi.verifyProvider(
-        verify.id,
-        verify.revision,
+        verify.provider.id,
+        verify.provider.revision,
+        verify.model,
       );
       if (result.state !== "verified") {
         setError(result.message);
@@ -287,7 +302,8 @@ export function ProvidersPage({
         <ConnectionEmpty title="尚未连接服务商配置" icon="globe" />
       </div>
     );
-  const freshStatus = status.error ? null : status.data;
+  const freshStatus = status.error || status.loading ? null : status.data;
+  const modelId = modelDirectoryId(selectedId);
   const selected = data.providers.find((p) => p.id === selectedId);
   const configured = data.providers.filter((p) => p.configured);
   const adding =
@@ -304,9 +320,18 @@ export function ProvidersPage({
   };
   const addProvider = () => edit(newProviderDraft());
   const showAddInEmpty = listTab === "models" && configured.length === 0;
-  const requestVerification = (p: Provider) => {
-    setVerify(p);
+  const requestVerification = (provider: Provider, model = provider.model) => {
+    setVerify({ provider, model });
     setError(null);
+  };
+  const inventoryProps = {
+    storeId: data.providerWriteProtocol?.storeId,
+    providers: data.providers,
+    status: freshStatus,
+    agents: data.agents,
+    connections: data.agentConnections,
+    canCreateService: canCreateDefaultService,
+    onVerify: requestVerification,
   };
   const closeEditor = () => {
     setDraft(null);
@@ -322,9 +347,11 @@ export function ProvidersPage({
           <h2 className="text-title font-medium">
             {setupReturn ? "模型服务" : "可用模型"}
           </h2>
-          {(adding || listTab !== "iam-client") && (
+          {(adding || listTab === "models" || listTab === "connections") && (
             <PageActions>
-              {!adding && <NativeProviderImport onImported={updated} />}
+              {!adding && listTab === "connections" && (
+                <NativeProviderImport onImported={updated} />
+              )}
               {adding ? (
                 <Button
                   key="return"
@@ -362,13 +389,19 @@ export function ProvidersPage({
         </Alert>
       )}
       {selectedId && !setupReturn ? (
-        selectedId === "_unknown" ? (
+        modelId ? (
+          <ProviderModelInventory
+            {...inventoryProps}
+            modelId={modelId}
+            modelSearch={routeSearch}
+          />
+        ) : selectedId === "_unknown" ? (
           <>
             <PageHeader className="px-0">
               <h2 className="text-title font-medium">未归属调用</h2>
               <PageActions>
                 <Button variant="tertiary" asChild>
-                  <a href="#/providers">返回供应商列表</a>
+                  <a href="#/providers?tab=quotas">返回额度与账单</a>
                 </Button>
               </PageActions>
             </PageHeader>
@@ -384,6 +417,9 @@ export function ProvidersPage({
             key={`${data.providerWriteProtocol?.storeId ?? "unknown"}:${selected.id}`}
             provider={selected}
             initialTab={selectedTab}
+            initialModel={
+              new URLSearchParams(routeSearch).get("model") ?? undefined
+            }
             storeId={data.providerWriteProtocol?.storeId}
             status={freshStatus}
             onEdit={edit}
@@ -401,33 +437,64 @@ export function ProvidersPage({
             icon="globe"
             action="返回供应商列表"
             onAction={() => {
-              window.location.hash = "/providers";
+              window.location.hash = providerConnectionsHref;
             }}
           />
         )
       ) : !adding ? (
         <>
           <Tabs
-            value={listTab}
+            value={topTab}
             onValueChange={setListTab}
             variant="segment"
             color="default"
           >
-            <TabsList aria-label="Provider 页面">
-              <TabItem value="models" label="按模型聚合" />
-              <TabItem value="sources" label="按供应商与订阅" />
-              <TabItem value="iam-client" label="IAM 网关账号" />
-              {listTab === "connections" && (
-                <TabItem value="connections" label="供应商连接" />
-              )}
-              {listTab === "quotas" && (
-                <TabItem value="quotas" label="额度与账单" />
-              )}
+            <TabsList aria-label="可用模型">
+              <TabItem value="models" label="模型目录" />
+              <TabItem value="connections" label="连接与账号" />
+              <TabItem value="quotas" label="额度与账单" />
             </TabsList>
-            <TabPanel value="iam-client" className="pt-3">
-              <IamClientConnection />
+            <TabPanel value="models" keepMounted className="pt-3">
+              <ProviderModelInventory
+                {...inventoryProps}
+                active={listTab === "models"}
+                onAddProvider={addProvider}
+                onConnections={() => setListTab("connections")}
+              />
             </TabPanel>
-            <TabPanel value="quotas" className="space-y-3 pt-3">
+            <TabPanel value="connections" className="pt-3">
+              <Tabs
+                value={listTab === "iam-client" ? "iam-client" : "connections"}
+                onValueChange={setListTab}
+                variant="underline"
+                color="default"
+              >
+                <TabsList aria-label="连接方式">
+                  <TabItem value="connections" label="供应商连接" />
+                  <TabItem value="iam-client" label="团队网关" />
+                </TabsList>
+                <TabPanel value="connections" className="space-y-3 pt-3">
+                  <p className="text-body text-fg-muted">
+                    使用供应商 API
+                    或本机推理地址添加连接，也可导入已有的客户端配置。
+                  </p>
+                  <ProviderTable
+                    providers={configured}
+                    status={freshStatus}
+                    onEdit={edit}
+                    onVerify={requestVerification}
+                    connectionsOnly
+                  />
+                </TabPanel>
+                <TabPanel value="iam-client" className="space-y-3 pt-3">
+                  <p className="text-body text-fg-muted">
+                    使用团队管理员提供的网关地址和成员账号登录，查看获授权的模型服务。
+                  </p>
+                  <IamClientConnection />
+                </TabPanel>
+              </Tabs>
+            </TabPanel>
+            <TabPanel value="quotas" className="space-y-4 pt-3">
               <AccountQuota />
               {listTab === "quotas" && <ProbeUsage />}
               <GatewayCostComparison />
@@ -435,110 +502,67 @@ export function ProvidersPage({
                 providers={data.providers}
                 dshConnectionHref={`#/agents/${encodeURIComponent(bundledDshAgent.id)}?tab=connection`}
               />
-            </TabPanel>
-            <TabPanel value="models" keepMounted className="space-y-4 pt-3">
-              <AvailableModelsCatalog
-                providers={data.providers}
-                usage={
-                  usage.error || usage.data?.sourceState === "disabled"
-                    ? null
-                    : usage.data
-                }
-                emptyAction={
-                  showAddInEmpty
-                    ? {
-                        label: "添加供应商",
-                        description: "添加供应商连接后，选择要使用的模型。",
-                        onClick: addProvider,
-                      }
-                    : {
-                        label: "管理供应商",
-                        description: "选择已有连接并启用所需模型。",
-                        onClick: () => setListTab("connections"),
-                      }
-                }
-              />
-              {configured.length > 0 && (
-                <ProviderModelInventory
-                  storeId={data.providerWriteProtocol?.storeId}
-                  providers={data.providers}
-                  active={listTab === "models"}
-                />
-              )}
-            </TabPanel>
-            <TabPanel value="sources" className="space-y-2 pt-3">
-              <AvailableModelsCatalog
-                providers={data.providers}
-                usage={usage.error ? null : usage.data}
-                bySource
-              />
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="tertiary"
-                  size="sm"
-                  onClick={() => setListTab("connections")}
-                >
-                  管理供应商连接
-                </Button>
-                <Button variant="tertiary" size="sm" asChild>
-                  <a href="#/providers?tab=quotas">额度与账单</a>
-                </Button>
-              </div>
-            </TabPanel>
-            <TabPanel value="connections" className="pt-3">
-              <section
-                className="min-w-0 space-y-3"
-                aria-label="服务商连接列表"
+              <Accordion
+                className="w-full"
+                value={usageSection}
+                onValueChange={setUsageSection}
               >
-                <p className="text-label text-fg-muted">
-                  已添加 · {configured.length}
-                </p>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <ProviderUsageFilters
-                    value={usageFilters}
-                    onChange={setUsageFilters}
-                  />
-                  <Button
-                    variant="tertiary"
-                    size="sm"
-                    loading={usage.loading}
-                    onClick={usage.reload}
-                  >
-                    刷新调用统计
-                  </Button>
-                </div>
-                <ProviderUsageStatus
-                  data={usage.data}
-                  error={usage.error}
-                  reload={usage.reload}
-                />
-                <ProviderTable
-                  providers={configured}
-                  usageFilters={usageFilters}
-                  status={freshStatus}
-                  onEdit={edit}
-                  onVerify={requestVerification}
-                  usage={
-                    usage.data?.sourceState === "disabled" ? null : usage.data
-                  }
-                />
-                <ProviderUsageSummary
-                  totals={
-                    usage.data?.sourceState === "disabled"
-                      ? null
-                      : usage.data?.summary
-                  }
-                />
-                {usage.data && usage.data.unattributed.calls > 0 && (
-                  <Button variant="link" size="sm" asChild>
-                    <a href={providerHistoryHref("_unknown", usageFilters)}>
-                      未归属调用 ·{" "}
-                      {usage.data.unattributed.calls.toLocaleString("zh-CN")} 次
-                    </a>
-                  </Button>
-                )}
-                <ProviderUsageNotes />
-              </section>
+                <AccordionItem value="usage">
+                  <AccordionTrigger>供应商调用统计</AccordionTrigger>
+                  <AccordionContent className="min-w-0 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <ProviderUsageFilters
+                        value={usageFilters}
+                        onChange={setUsageFilters}
+                      />
+                      <Button
+                        variant="tertiary"
+                        size="sm"
+                        loading={usage.loading}
+                        onClick={usage.reload}
+                      >
+                        刷新调用统计
+                      </Button>
+                    </div>
+                    <ProviderUsageStatus
+                      data={usage.data}
+                      error={usage.error}
+                      reload={usage.reload}
+                    />
+                    <ProviderTable
+                      providers={configured}
+                      usageFilters={usageFilters}
+                      status={freshStatus}
+                      onEdit={edit}
+                      onVerify={requestVerification}
+                      usage={
+                        usage.data?.sourceState === "disabled"
+                          ? null
+                          : usage.data
+                      }
+                    />
+                    <ProviderUsageSummary
+                      totals={
+                        usage.data?.sourceState === "disabled"
+                          ? null
+                          : usage.data?.summary
+                      }
+                    />
+                    {usage.data && usage.data.unattributed.calls > 0 && (
+                      <Button variant="link" size="sm" asChild>
+                        <a href={providerHistoryHref("_unknown", usageFilters)}>
+                          未归属调用 ·{" "}
+                          {usage.data.unattributed.calls.toLocaleString(
+                            "zh-CN",
+                          )}{" "}
+                          次
+                        </a>
+                      </Button>
+                    )}
+                    <ProviderUsageNotes />
+                  </AccordionContent>
+                </AccordionItem>
+              </Accordion>
             </TabPanel>
           </Tabs>
           <PluginEntries kind="providers" />
@@ -587,10 +611,7 @@ export function ProvidersPage({
                 setError(`供应商已保存，默认服务创建失败：${message(reason)}`);
               }
             } else if (adding) {
-              workspace.open(
-                `#/providers/${encodeURIComponent(saved.id)}?tab=models`,
-                { pin: true },
-              );
+              workspace.open(providerModelsHref(saved.id), { pin: true });
             }
           }}
         />
@@ -612,18 +633,18 @@ export function ProvidersPage({
           className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
         >
           <DialogHeader>
-            <DialogTitle>验证 {verify?.name}</DialogTitle>
+            <DialogTitle>验证 {verify?.provider.name}</DialogTitle>
             <DialogDescription>
               将向以下地址发送 1 次模型请求，最多生成 16 个输出 Token，可能产生
               API 费用。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <p className="break-all text-body">{verify?.endpoint}</p>
+            <p className="break-all text-body">{verify?.provider.endpoint}</p>
             <p className="text-body text-fg-muted">
-              {verify && protocolName(verify.protocol)} ·{" "}
+              {verify && protocolName(verify.provider.protocol)} ·{" "}
               {verify?.model || "未填写模型"} · 凭据：
-              {verify?.credentialLabel ?? "本地无鉴权"}
+              {verify?.provider.credentialLabel ?? "本地无鉴权"}
             </p>
             <p className="text-label text-fg-subtle">
               验证仅确认当前协议和模型可返回结果；完整工具循环及 MCP 能力需在

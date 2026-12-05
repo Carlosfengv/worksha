@@ -8,6 +8,7 @@ import type {
   ProviderUsage,
   ProviderUsageTotals,
   ModelObservation,
+  ProviderStatus,
 } from "./types";
 
 export type CatalogState = {
@@ -20,7 +21,7 @@ export type InventoryRow = {
   provider: Provider;
   model: ProviderModelInfo;
   contextNote?: string;
-  state: string;
+  state: "已启用" | "已停用" | "目录可选";
   catalog: CatalogState | undefined;
   totals: ProviderUsageTotals | undefined;
   usageState: "ready" | "unknown" | "partial";
@@ -63,6 +64,33 @@ export function providerCatalogSource(
 }
 export const modelKey = (providerId: string, model: string) =>
   JSON.stringify([providerId, model]);
+
+export function groupModelInventory(rows: InventoryRow[]) {
+  const groups = new Map<string, InventoryRow[]>();
+  for (const row of rows) {
+    const group = groups.get(row.model.id);
+    if (group) group.push(row);
+    else groups.set(row.model.id, [row]);
+  }
+  return Array.from(groups, ([id, channels]) => ({ id, channels })).sort(
+    (a, b) =>
+      Number(b.channels.some((row) => row.state === "已启用")) -
+        Number(a.channels.some((row) => row.state === "已启用")) ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+export function modelVerification(
+  row: InventoryRow,
+  status?: ProviderStatus | null,
+) {
+  return status?.verifications.find(
+    (entry) =>
+      entry.accountRevision == null &&
+      entry.providerId === row.provider.id &&
+      (entry.model ?? row.provider.model) === row.model.id,
+  );
+}
 
 export function modelInventory(
   providers: Provider[],

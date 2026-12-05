@@ -30,6 +30,7 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo } from "react";
 import { verificationName } from "../display";
+import { providerModelsHref } from "../navigation";
 import {
   InfoItem,
   InfoItemContent,
@@ -47,6 +48,8 @@ type ProviderRow = {
   v: ProviderStatus["verifications"][number] | undefined;
   usage: ProviderUsageTotals | undefined;
   href: string;
+  connectionsOnly: boolean;
+  statusKnown: boolean;
 };
 const providerColumns: ColumnDef<ProviderRow>[] = [
   {
@@ -94,6 +97,11 @@ const providerColumns: ColumnDef<ProviderRow>[] = [
               {p.endpoint}
               {catalogName ? ` · ${catalogName}` : ""}
             </InfoItemDescription>
+            {row.original.connectionsOnly && (
+              <InfoItemDescription>
+                {availableProviderModelIds(p).length} 个已启用模型
+              </InfoItemDescription>
+            )}
           </InfoItemContent>
         </InfoItem>
       );
@@ -116,7 +124,11 @@ const providerColumns: ColumnDef<ProviderRow>[] = [
                   : "neutral"
             }
           >
-            {p.configured ? verificationName(v) : "未配置"}
+            {p.configured
+              ? row.original.statusKnown
+                ? verificationName(v)
+                : "验证状态未读取"
+              : "未配置"}
           </Badge>
           {v && (
             <p className="mt-1 text-label text-fg-subtle">
@@ -209,6 +221,13 @@ const providerColumns: ColumnDef<ProviderRow>[] = [
     },
   },
 ];
+const connectionColumns = providerColumns.filter(
+  (column) =>
+    column.id === "provider" ||
+    column.id === "verification" ||
+    column.id === "actions",
+);
+
 export function ProviderTable({
   providers,
   status,
@@ -216,6 +235,7 @@ export function ProviderTable({
   onVerify,
   usage,
   usageFilters,
+  connectionsOnly = false,
 }: {
   providers: Provider[];
   status: ProviderStatus | null;
@@ -223,20 +243,25 @@ export function ProviderTable({
   onVerify: (p: Provider) => void;
   usage?: ProviderUsage | null;
   usageFilters?: UsageFilters;
+  connectionsOnly?: boolean;
 }) {
   const rows = useMemo(
     () =>
       providers.map((p) => {
         const defaultEnabled = availableProviderModelIds(p).includes(p.model);
         const v = status?.verifications.find(
-          (v) => v.providerId === p.id && (v.model ?? p.model) === p.model,
+          (v) =>
+            v.accountRevision == null &&
+            v.providerId === p.id &&
+            (v.model ?? p.model) === p.model,
         );
         return {
           p,
-          href: providerHistoryHref(
-            p.id,
-            usageFilters ?? { source: "gateway" },
-          ),
+          href: connectionsOnly
+            ? providerModelsHref(p.id)
+            : providerHistoryHref(p.id, usageFilters ?? { source: "gateway" }),
+          connectionsOnly,
+          statusKnown: !!status,
           defaultEnabled,
           v,
           onEdit,
@@ -245,13 +270,13 @@ export function ProviderTable({
             ?.totals,
         };
       }),
-    [providers, status, onEdit, onVerify, usage, usageFilters],
+    [providers, status, onEdit, onVerify, usage, usageFilters, connectionsOnly],
   );
 
   const pagination = useTablePagination(rows.length, 20);
   const { table } = useDataTable({
     data: rows,
-    columns: providerColumns,
+    columns: connectionsOnly ? connectionColumns : providerColumns,
     getRowId: (row) => row.p.id,
     enableRowSelection: false,
     enableHiding: false,
@@ -263,9 +288,10 @@ export function ProviderTable({
     <DataTable
       table={table}
       role="region"
-      aria-label="供应商连接"
+      aria-label={connectionsOnly ? "供应商连接" : "供应商调用记录"}
       emptyMessage="尚无已配置的供应商连接"
       paginationProps={{ labels: dataTablePagination }}
+      showPagination={!connectionsOnly || rows.length > 20}
     />
   );
 }

@@ -41,9 +41,11 @@ test("guided provider onboarding probes before saving and offers a directory and
   await wizard
     .getByRole("textbox", { name: "补充模型目录" })
     .fill("extra-model, another-model");
-  await expect(
-    wizard.getByRole("checkbox", { name: "同时生成同名默认模型服务" }),
-  ).toBeChecked();
+  const defaultService = wizard.getByRole("checkbox", {
+    name: "同时生成同名默认模型服务",
+  });
+  await expect(defaultService).not.toBeChecked();
+  await defaultService.check();
   await wizard.getByRole("button", { name: "保存并前往绑定 Agent" }).click();
   await expect(wizard).toHaveCount(0);
   const result = await page.evaluate(() => ({
@@ -85,9 +87,6 @@ test("a LAN Ollama provider reads and saves its models without an API key", asyn
   await continueButton.click();
   await wizard.getByRole("combobox", { name: "默认模型" }).click();
   await page.getByRole("option", { name: /Fixture Chat/ }).click();
-  await wizard
-    .getByRole("checkbox", { name: "同时生成同名默认模型服务" })
-    .uncheck();
   await wizard.getByRole("button", { name: "保存并管理模型" }).click();
   await expect(wizard).toHaveCount(0);
   const result = await page.evaluate(() => ({

@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { openEvidenceModel } from "./fixtures/model-directory";
+
 test("official supplements distinguish JSON Schema, JSON mode and Claude Code context markers", async ({
   page,
 }) => {
@@ -8,38 +10,31 @@ test("official supplements distinguish JSON Schema, JSON mode and Claude Code co
   await page
     .getByRole("button", { name: "读取全部模型目录", exact: true })
     .click();
-  const table = page.getByRole("region", {
-    name: "全部 Provider 模型",
-    exact: true,
-  });
-  const row = (protocol: string, id: string) =>
-    table
-      .getByRole("row")
-      .filter({ has: page.getByRole("link", { name: protocol, exact: true }) })
-      .filter({ has: page.getByText(id, { exact: true }) });
-  await expect(row("chat-completions", "deepseek-flash")).toContainText(
-    "工具调用：支持",
+  const flash = await openEvidenceModel(page, "deepseek-flash");
+  await expect(flash("chat-completions")).toContainText("工具调用：支持");
+  await expect(flash("chat-completions")).toContainText("结构化输出：不支持");
+  await expect(flash("chat-completions")).toContainText("JSON 模式：支持");
+  await expect(
+    flash("messages").getByRole("link", { name: "输出格式" }),
+  ).toHaveAttribute(
+    "href",
+    "https://api-docs.deepseek.com/guides/anthropic_api/",
   );
-  await expect(row("chat-completions", "deepseek-flash")).toContainText(
-    "结构化输出：不支持",
-  );
-  await expect(row("chat-completions", "deepseek-flash")).toContainText(
-    "JSON 模式：支持",
-  );
-  await expect(row("responses", "deepseek-v4-pro")).toContainText(
-    "结构化输出：支持",
-  );
-  await expect(row("messages", "deepseek-v4-pro")).toContainText(
-    "JSON 模式：未知",
-  );
+  const pro = await openEvidenceModel(page, "deepseek-v4-pro");
+  await expect(pro("responses")).toContainText("结构化输出：支持");
+  await expect(pro("messages")).toContainText("JSON 模式：未知");
+
   for (const id of ["deepseek-flash[1M]", "deepseek-v4-pro[1m]"]) {
-    const alias = row("messages", id);
-    await expect(alias.getByRole("cell").nth(3)).toContainText(
-      "1,000,000 Token",
-    );
+    const channel = await openEvidenceModel(page, id);
+    const alias = channel("messages");
+    await expect(
+      alias.getByText("1,000,000 Token", { exact: true }),
+    ).toBeVisible();
     await expect(alias).toContainText("Claude Code 窗口；上游 1,048,576 Token");
     await expect(alias).toContainText("工具调用：未知");
-    await expect(alias.getByRole("cell").nth(4)).toHaveText("未知");
+    await expect(
+      alias.locator("dl > div").filter({ hasText: "最大输出" }).locator("dd"),
+    ).toHaveText("未知");
     await expect(
       alias.getByRole("link", { name: "Claude Code 上下文标记" }),
     ).toHaveAttribute(
@@ -47,27 +42,24 @@ test("official supplements distinguish JSON Schema, JSON mode and Claude Code co
       "https://code.claude.com/docs/en/model-config#context-window-and-auto-compaction",
     );
     for (const protocol of ["chat-completions", "responses"])
-      await expect(row(protocol, id).getByRole("cell").nth(3)).toHaveText(
-        "未知",
-      );
+      await expect(
+        channel(protocol)
+          .locator("dl > div")
+          .filter({ hasText: "上下文" })
+          .locator("dd"),
+      ).toHaveText("未知");
   }
+  const unknown = await openEvidenceModel(page, "unknown[1M]");
   await expect(
-    row("messages", "unknown[1M]").getByRole("cell").nth(3),
+    unknown("messages")
+      .locator("dl > div")
+      .filter({ hasText: "上下文" })
+      .locator("dd"),
   ).toHaveText("未知");
-  await expect(
-    row("messages", "deepseek-flash").getByRole("link", { name: "输出格式" }),
-  ).toHaveAttribute(
-    "href",
-    "https://api-docs.deepseek.com/guides/anthropic_api/",
-  );
   await page.setViewportSize({ width: 720, height: 800 });
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-  ).toBe(true);
-  const sourceLink = row("messages", "deepseek-flash[1M]").getByRole("link", {
+  const marker = await openEvidenceModel(page, "deepseek-flash[1M]");
+  const sourceLink = marker("messages").getByRole("link", {
     name: "Claude Code 上下文标记",
   });
   await sourceLink.focus();
@@ -77,19 +69,20 @@ test("official supplements distinguish JSON Schema, JSON mode and Claude Code co
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+
   // A catalog left open beyond the review period loses only the supplemental values.
   await page.clock.setSystemTime(new Date("2026-11-09T04:00:00Z"));
   await page.getByRole("button", { name: "刷新用量", exact: true }).click();
-  await expect(row("chat-completions", "deepseek-flash")).toContainText(
-    "工具调用：未知",
-  );
-  await expect(row("chat-completions", "deepseek-flash")).toContainText(
-    "官方资料已过期",
-  );
   await expect(
-    row("chat-completions", "deepseek-flash").getByRole("cell").nth(3),
-  ).toHaveText("1,048,576 Token");
-  await expect(
-    row("messages", "deepseek-flash[1M]").getByRole("cell").nth(3),
+    marker("messages")
+      .locator("dl > div")
+      .filter({ hasText: "上下文" })
+      .locator("dd"),
   ).toHaveText("未知");
+  await openEvidenceModel(page, "deepseek-flash");
+  await expect(flash("chat-completions")).toContainText("工具调用：未知");
+  await expect(flash("chat-completions")).toContainText("官方资料已过期");
+  await expect(
+    flash("chat-completions").getByText("1,048,576 Token", { exact: true }),
+  ).toBeVisible();
 });

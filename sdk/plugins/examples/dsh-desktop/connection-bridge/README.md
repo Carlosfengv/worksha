@@ -2,7 +2,7 @@
 
 适配 DSH 0.2.2-rc.1。这个伴随包与会话读取桥接分别启用。用 DSH 自带的 `dsh plugin --profile desktop add /absolute/path/to/connection-bridge` 安装伴随包，通过 DSH 插件面板启用。
 
-在 Local Agent 的 Agents 列表中选择 DSH，授权并验证后预览默认模型变更。随附模型连接使用 `~/.local/share/local-agent/dsh-desktop`。使用自定义输出目录时，已有会话来源可通过所授权文件的同级目录连接。明确确认保存授权后，同一 Worksha 数据目录重启后可继续使用已发布的本机入口。撤销模型连接授权会停用该 Agent 的本机入口，并保留已有请求历史。
+在 Local Agent 的 Agents 列表或模型详情的「用于 Agent」中选择 DSH，授权并验证后预览默认模型变更。随附模型连接使用 `~/.local/share/local-agent/dsh-desktop`。使用自定义输出目录时，已有会话来源可通过所授权文件的同级目录连接。明确确认保存授权后，同一 Worksha 数据目录重启后可继续使用已发布的本机入口。撤销模型连接授权会停用该 Agent 的本机入口，并保留已有请求历史。
 
 桥接 1.1 起，先在 DeepSeek Harness 登录官方账号，再在 Local Agent 的同一选择器选择「DeepSeek 官方账号」。模型列表来自 DSH 当前账号。确认切换后，DSH 将选中的账号模型用于新会话，账号与套餐由 DSH 管理。
 

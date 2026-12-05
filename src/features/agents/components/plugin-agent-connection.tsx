@@ -17,7 +17,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { AgentConnectionPicker } from "@/features/model-services/components/agent-connection-picker";
+import {
+  AgentConnectionPicker,
+  SelectedAgentModel,
+} from "@/features/model-services/components/agent-connection-picker";
 import { modelServicesApi } from "@/features/model-services/api";
 import { modelServicesResource } from "@/features/model-services/queries";
 import {
@@ -28,6 +31,10 @@ import { verifyServiceModels } from "@/features/model-services/verification";
 import { pluginUploadsApi } from "@/features/plugins/api";
 import { providersApi } from "@/features/providers/api";
 import { availableProviderModelIds } from "@/features/providers/catalog";
+import {
+  selectedProviderModel,
+  type ProviderModelSelection,
+} from "@/features/providers/navigation";
 import type { Provider } from "@/features/providers/types";
 import { useSharedQuery, useSharedRead } from "@/shared/hooks/use-shared-read";
 import { DesktopError } from "@/shared/lib/desktop-command";
@@ -87,11 +94,15 @@ export function PluginAgentConnection({
   agent,
   providers,
   compact = false,
+  modelSelection,
+  providerStoreId,
   refresh,
 }: {
   agent: AgentDiscovery;
   providers: Provider[];
   compact?: boolean;
+  modelSelection?: ProviderModelSelection;
+  providerStoreId?: string;
   refresh?: () => Promise<void>;
 }) {
   const status = useSharedQuery(statusResource, agent.id);
@@ -115,6 +126,11 @@ export function PluginAgentConnection({
     bundled &&
     status.data?.state === "authorization-required" &&
     status.data.canRemember;
+  const selectedProvider = selectedProviderModel(
+    providers,
+    providerStoreId,
+    modelSelection,
+  );
   const installedService = !services.error
     ? services.data?.attachments.find(
         (attachment) => attachment.bindingId === authorized?.bindingId,
@@ -402,6 +418,23 @@ export function PluginAgentConnection({
       className={compact ? "min-w-48 max-w-72 space-y-1" : "space-y-3"}
     >
       {!compact && <h3 className="text-title font-medium">模型连接</h3>}
+      {modelSelection && (
+        <SelectedAgentModel
+          model={modelSelection.model}
+          provider={selectedProvider}
+          disabled={!status.data || !!status.error || busy}
+          onConfigure={
+            selectedProvider
+              ? () =>
+                  open({
+                    kind: "switch",
+                    choice: { kind: "provider", provider: selectedProvider },
+                    model: modelSelection.model,
+                  })
+              : undefined
+          }
+        />
+      )}
       <p
         role="status"
         aria-label={`${agent.name} 当前连接`}

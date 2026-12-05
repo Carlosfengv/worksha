@@ -19,6 +19,7 @@ import { installPlatformFixture } from "./plugin-platform";
 import { installLocalConnectionFixture } from "./local-connections";
 import { installLoopGuards } from "./loop-guards";
 import { appApi } from "@/app/api";
+import { bundledDshAgent } from "@/features/agents/bundled-source";
 import {
   agentConnectionApi,
   type AgentConnectionReview,
@@ -83,6 +84,8 @@ export function installTableFixtures() {
     });
     const connection = context.params.has("connectionAdapter");
     const cleanDsh = context.params.has("cleanDsh");
+    const fromModel = context.params.has("connectFromModel");
+    let connectedProvider: { id: string; model: string } | undefined;
     if (cleanDsh)
       fullPluginsApi.list = async () => ({ apiVersion: "1.0.0", items: [] });
     if (connection) {
@@ -136,17 +139,35 @@ export function installTableFixtures() {
         action = { kind: "status" },
       ): Promise<AgentConnectionStatus> => {
         if (agentId !== id) throw Error("wrong Agent");
-        if (action.kind === "authorize") authorized = true;
-        if (action.kind === "revoke") authorized = false;
-        if (!authorized) return { state: "authorization-required" };
+        if (action.kind === "authorize") {
+          if (fromModel && !action.remember)
+            throw Error("missing remembered authorization");
+          authorized = true;
+        }
+        if (action.kind === "revoke") {
+          authorized = false;
+          connectedProvider = undefined;
+        }
+        if (!authorized)
+          return {
+            state: "authorization-required",
+            ...(fromModel ? { canRemember: true } : {}),
+          };
         if (action.kind === "apply") {
           if (!preview || preview.reviewId !== action.reviewId)
             throw Error("missing preview");
           selected = accountModel
             ? { provider: "deepseek-account", model: accountModel }
             : { provider: "local-agent-fixture", model: "local-agent-default" };
+          connectedProvider =
+            choice?.kind === "provider"
+              ? { id: choice.id, model: choice.model }
+              : undefined;
         }
-        if (action.kind === "restore") selected = original;
+        if (action.kind === "restore") {
+          selected = original;
+          connectedProvider = undefined;
+        }
         const applied = selected !== original;
         return {
           state: "authorized",
@@ -232,6 +253,40 @@ export function installTableFixtures() {
     }
     appApi.snapshot = async () => {
       const data = await snapshot();
+      if (fromModel) {
+        return {
+          ...data,
+          agents: [...data.agents, bundledDshAgent],
+          providerWriteProtocol: {
+            version: 1,
+            storeId: PROVIDER_FIXTURE_STORE_ID,
+            sequence: 0,
+            receiptLimit: 1024,
+            receiptBytes: 32768,
+            pendingLimit: 1,
+            pendingOperationIds: [],
+          },
+          agentConnections: {
+            checkedAt: new Date().toISOString(),
+            error: null,
+            items: connectedProvider
+              ? [
+                  {
+                    agentId: id,
+                    mode: "gateway",
+                    configState: "ready",
+                    providerId: connectedProvider.id,
+                    providerName: fixtureProvider(0).name,
+                    model: connectedProvider.model,
+                    endpoint: null,
+                    reason: null,
+                    activeRequests: 0,
+                  },
+                ]
+              : [],
+          },
+        };
+      }
       if (cleanDsh) return data;
       return {
         ...data,

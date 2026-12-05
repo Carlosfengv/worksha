@@ -22,6 +22,7 @@ import { AgentModelUsage } from "@/features/agents/components/agent-model-usage"
 import { ObservationConnection } from "@/features/observation/components/observation-connection";
 import { ModelServiceSettings } from "@/features/model-services/components/agent-service-control";
 import { ProviderActivationStatus } from "@/features/providers/components/provider-activation-status";
+import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { sessionsApi } from "@/features/sessions/api";
 import { SessionDateFilter } from "@/features/sessions/components/session-date-filter";
 import { SessionList } from "@/features/sessions/components/session-list";
@@ -65,12 +66,14 @@ export function AgentDetail({
   tab,
   refresh,
   data,
+  modelSelection,
 }: {
   agent: AgentDiscovery;
   source?: SessionSource;
   tab?: string;
   refresh: () => Promise<void>;
   data: Snapshot;
+  modelSelection?: ProviderModelSelection;
 }) {
   const [days, setDays] = useState("all");
   const [grouped, setGrouped] = useState(false);
@@ -339,6 +342,8 @@ export function AgentDetail({
                   agentProductId={agent.id}
                   name={agent.name}
                   providers={data.providers}
+                  providerStoreId={data.providerWriteProtocol?.storeId}
+                  modelSelection={modelSelection}
                   refresh={refresh}
                   showConfigurationPreview
                 />

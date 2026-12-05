@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { PageAside, PageHeader } from "@/components/ui/page-layout";
 import { useIcon } from "@/lib/icon-context";
 import { AgentList } from "@/features/agents/components/agent-list";
+import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { bundledDshAgent } from "./bundled-source";
 import { AgentDetail } from "./components/agent-detail";
@@ -15,11 +16,13 @@ export function AgentsPage({
   data,
   selectedId,
   selectedTab,
+  modelSelection,
   refresh,
 }: {
   data: Snapshot | null;
   selectedId?: string;
   selectedTab?: string;
+  modelSelection?: ProviderModelSelection;
   refresh: () => Promise<void>;
 }) {
   const [inspectedId, setInspectedId] = useState<string | null | undefined>();
@@ -65,6 +68,7 @@ export function AgentsPage({
         agent={selected}
         tab={selectedTab}
         data={data}
+        modelSelection={modelSelection}
         refresh={refresh}
       />
     );
@@ -77,6 +81,7 @@ export function AgentsPage({
         tab={selectedTab}
         refresh={refresh}
         data={data}
+        modelSelection={modelSelection}
       />
     );
 

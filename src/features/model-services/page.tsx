@@ -34,6 +34,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Provider } from "@/features/providers/types";
+import {
+  selectedProviderModel,
+  type ProviderModelSelection,
+} from "@/features/providers/navigation";
 import { availableProviderModelIds } from "@/features/providers/catalog";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { modelServicesResource } from "./queries";
@@ -51,6 +55,7 @@ import {
 import {
   commonCapabilities,
   serviceDraft,
+  defaultCapabilities,
   defaultRoutingPolicy,
   type ModelServiceDraft,
   type ModelService,
@@ -225,6 +230,8 @@ export function ModelServicesPage({
   canUseIam,
   canConfigureProviders = true,
   providersLoaded = true,
+  providerStoreId,
+  modelSelection,
 }: {
   providers: Provider[];
   selectedId?: string;
@@ -233,6 +240,8 @@ export function ModelServicesPage({
   canUseIam?: boolean;
   canConfigureProviders?: boolean;
   providersLoaded?: boolean;
+  providerStoreId?: string;
+  modelSelection?: ProviderModelSelection;
 }) {
   const Plus = useIcon("plus");
   const Refresh = useIcon("rotate-ccw");
@@ -257,18 +266,32 @@ export function ModelServicesPage({
     ? selectedId.slice(6)
     : undefined;
   const clone = services?.find((service) => service.id === cloneFrom);
+  const selectedProvider = selectedProviderModel(
+    providers,
+    providerStoreId,
+    modelSelection,
+  );
+  const [initialModelId] = useState(() => crypto.randomUUID());
+  const initialModel = selectedProvider &&
+    modelSelection && {
+      id: initialModelId,
+      name: modelSelection.model,
+      model: modelSelection.model,
+      providerId: selectedProvider.id,
+      capabilities: defaultCapabilities(),
+    };
   const initialDraft: ModelServiceDraft | undefined = draftId
     ? {
         ...(clone
           ? serviceDraft(clone)
           : {
-              models: [],
-              defaultModelId: "",
+              models: initialModel ? [initialModel] : [],
+              defaultModelId: initialModel?.id ?? "",
               routingPolicy: defaultRoutingPolicy(),
             }),
         id: draftId,
         revision: 0,
-        name: clone ? `${clone.name} 副本` : "",
+        name: clone ? `${clone.name} 副本` : (initialModel?.name ?? ""),
       }
     : undefined;
   const title = selected?.name ?? (draftId ? "新建模型服务" : undefined);
@@ -527,6 +550,14 @@ export function ModelServicesPage({
                     </Button>
                   </div>
                 </div>
+              )}
+              {draftId && modelSelection && !initialModel && (
+                <Alert status="warning">
+                  <AlertTitle>需要重新选择来源</AlertTitle>
+                  <AlertDescription>
+                    原所选模型或连接配置已变化，请在服务中重新选择。
+                  </AlertDescription>
+                </Alert>
               )}
               <ServiceEditor
                 key={selectedId}

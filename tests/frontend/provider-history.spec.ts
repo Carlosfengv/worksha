@@ -5,10 +5,14 @@ async function openHistory(page: import("@playwright/test").Page, url: string) {
   await page.goto(url);
   await page
     .getByRole("tab", {
-      name: url.endsWith("/providers") ? "供应商连接" : "调用与用量",
+      name: url.endsWith("/providers") ? "额度与账单" : "调用与用量",
       exact: true,
     })
     .click();
+  if (url.endsWith("/providers"))
+    await page
+      .getByRole("button", { name: "供应商调用统计", exact: true })
+      .click();
 }
 
 test("costs keep actual zero, estimates and unknown separate, with per-call evidence and model scopes", async ({
@@ -19,7 +23,10 @@ test("costs keep actual zero, estimates and unknown separate, with per-call evid
     page,
     "/tests/frontend/tables.html?mode=provider-history#/providers",
   );
-  const list = page.getByRole("region", { name: "供应商连接", exact: true });
+  const list = page.getByRole("region", {
+    name: "供应商调用记录",
+    exact: true,
+  });
   await expect(list).toContainText("累计费用");
   await expect(list).toContainText("0 USD · 实际 / 6.23 USD · 估算 / 1 次未知");
   await page.getByRole("link", { name: "连接 000", exact: true }).click();
@@ -89,7 +96,10 @@ test("provider list keeps narrow overflow inside its table and an unconnected so
     page,
     "/tests/frontend/tables.html?mode=provider-history&sourceDisabled#/providers",
   );
-  const region = page.getByRole("region", { name: "供应商连接", exact: true });
+  const region = page.getByRole("region", {
+    name: "供应商调用记录",
+    exact: true,
+  });
   await expect(region).toContainText("6,250");
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -115,10 +125,10 @@ test("provider list shows full-history totals, detail keeps totals across call p
     "/tests/frontend/tables.html?mode=provider-history#/providers",
   );
   await expect(
-    page.getByRole("region", { name: "供应商连接", exact: true }),
+    page.getByRole("region", { name: "供应商调用记录", exact: true }),
   ).toContainText("625");
   await expect(
-    page.getByRole("region", { name: "供应商连接", exact: true }),
+    page.getByRole("region", { name: "供应商调用记录", exact: true }),
   ).toContainText("6,250");
   await expect(
     page.getByRole("link", { name: "未归属调用 · 2 次" }),
@@ -188,7 +198,7 @@ test("source, date and independent Agent filters scope totals and unknown calls 
     .click();
   await page.getByRole("option", { name: "原生模型响应", exact: true }).click();
   await expect(
-    page.getByRole("region", { name: "供应商连接", exact: true }),
+    page.getByRole("region", { name: "供应商调用记录", exact: true }),
   ).toContainText("200");
   await page
     .getByRole("combobox", { name: "供应商调用日期", exact: true })

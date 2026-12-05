@@ -1,10 +1,19 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {} from "./provider-model-inventory-harness";
+import { openDirectoryModel } from "./fixtures/model-directory";
+
+const modelTable = (page: Page) =>
+  page.getByRole("region", { name: "模型目录", exact: true });
+
+function fact(channel: Locator, label: string) {
+  return channel.locator("dl > div").filter({ hasText: label }).locator("dd");
+}
 
 test("IAM Client 登录、读取额度、处理远端失效和断开", async ({ page }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html");
   await page.setViewportSize({ width: 720, height: 840 });
-  await page.getByRole("tab", { name: "IAM 网关账号" }).click();
+  await page.getByRole("tab", { name: "连接与账号" }).click();
+  await page.getByRole("tab", { name: "团队网关" }).click();
   const form = page.getByRole("form", { name: "登录 IAM 网关" });
   const host = form.getByLabel("Host 地址");
   const username = form.getByLabel("成员登录名");
@@ -69,11 +78,11 @@ for (const change of ["database", "recovery"] as const) {
     page,
   }) => {
     await page.goto("/tests/frontend/provider-model-inventory.html");
-    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
+    await page.getByRole("tab", { name: "模型目录", exact: true }).click();
     await page.getByRole("button", { name: "读取全部模型目录" }).click();
     await expect(
       page.getByRole("status").filter({ hasText: "显示" }),
-    ).toContainText("65 / 65");
+    ).toContainText("64 / 64");
     await page.evaluate((kind) => {
       if (kind === "database")
         window.providerModelsFixture.changeStore(
@@ -83,11 +92,11 @@ for (const change of ["database", "recovery"] as const) {
     }, change);
     await expect(
       page.getByRole("status").filter({ hasText: "显示" }),
-    ).toContainText("3 / 3");
+    ).toContainText("2 / 2");
     await page.getByRole("button", { name: "读取全部模型目录" }).click();
     await expect(
       page.getByRole("status").filter({ hasText: "显示" }),
-    ).toContainText("65 / 65");
+    ).toContainText("64 / 64");
     expect(
       await page.evaluate(
         () => window.providerModelsFixture.catalogReads.length,
@@ -100,7 +109,7 @@ for (const change of ["database", "recovery"] as const) {
     await page.goto(
       "/tests/frontend/provider-model-inventory.html?mode=source-hold",
     );
-    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
+    await page.getByRole("tab", { name: "模型目录", exact: true }).click();
     await page.getByRole("button", { name: "读取全部模型目录" }).click();
     await expect
       .poll(() =>
@@ -120,7 +129,7 @@ for (const change of ["database", "recovery"] as const) {
     ).toBeEnabled();
     await expect(
       page.getByRole("status").filter({ hasText: "显示" }),
-    ).toContainText("3 / 3");
+    ).toContainText("2 / 2");
     expect(
       await page.evaluate(
         () => window.providerModelsFixture.catalogReads.length,
@@ -134,7 +143,7 @@ test("a fresh batch can finish after recovery while the old first reply is still
   await page.goto(
     "/tests/frontend/provider-model-inventory.html?mode=source-hold",
   );
-  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
+  await page.getByRole("tab", { name: "模型目录", exact: true }).click();
   const read = page.getByRole("button", { name: "读取全部模型目录" });
   await read.click();
   await expect
@@ -146,10 +155,10 @@ test("a fresh batch can finish after recovery while the old first reply is still
   await expect(read).toBeEnabled();
   await read.click();
   const count = page.getByRole("status").filter({ hasText: "显示" });
-  await expect(count).toContainText("65 / 65");
+  await expect(count).toContainText("64 / 64");
   await page.evaluate(() => window.providerModelsFixture.finishCatalog?.());
   await expect(read).toBeEnabled();
-  await expect(count).toContainText("65 / 65");
+  await expect(count).toContainText("64 / 64");
   expect(
     await page.evaluate(() => window.providerModelsFixture.catalogReads.length),
   ).toBe(3);
@@ -160,7 +169,7 @@ test("missing database identity keeps registered models and prevents catalog dis
   await page.goto(
     "/tests/frontend/provider-model-inventory.html?mode=source-missing",
   );
-  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
+  await page.getByRole("tab", { name: "模型目录", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "读取全部模型目录" }),
   ).toBeDisabled();
@@ -169,7 +178,7 @@ test("missing database identity keeps registered models and prevents catalog dis
   ).toBeVisible();
   await expect(
     page.getByRole("status").filter({ hasText: "显示" }),
-  ).toContainText("3 / 3");
+  ).toContainText("2 / 2");
   expect(
     await page.evaluate(() => window.providerModelsFixture.catalogReads.length),
   ).toBe(0);
@@ -181,14 +190,14 @@ for (const phase of ["before", "after"] as const) {
     await page.goto(
       `/tests/frontend/provider-model-inventory.html?mode=source-mismatch-${phase}`,
     );
-    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
+    await page.getByRole("tab", { name: "模型目录", exact: true }).click();
     await page.getByRole("button", { name: "读取全部模型目录" }).click();
     await expect(
       page.getByText(/草稿属于另一个本机数据库/).first(),
     ).toBeVisible();
     await expect(
       page.getByRole("status").filter({ hasText: "显示" }),
-    ).toContainText("3 / 3");
+    ).toContainText("2 / 2");
     expect(
       await page.evaluate(
         () => window.providerModelsFixture.catalogReads.length,
@@ -197,38 +206,48 @@ for (const phase of ["before", "after"] as const) {
   });
 }
 
-test("all-models tab isolates provider-model usage and displays directory metadata without inference", async ({
+test("flat model rows lead to an independent page with scoped evidence and focused actions", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html");
-  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
-  const table = page.getByRole("region", {
-    name: "全部 Provider 模型",
-    exact: true,
+  const table = modelTable(page);
+  const search = page.getByRole("textbox", { name: "搜索模型或供应商" });
+  await expect(search).toBeInViewport();
+  await expect(table.getByRole("columnheader")).toHaveText([
+    "模型",
+    "通道数",
+    "已启用",
+    "已停用",
+    "目录可选",
+    "验证通过",
+    "操作",
+  ]);
+  const shared = table.getByRole("row").filter({
+    has: page.getByRole("cell", { name: "shared", exact: true }),
   });
-  const a = table
-    .getByRole("row")
-    .filter({ has: page.getByRole("link", { name: "连接 A", exact: true }) })
-    .filter({ hasText: "shared" });
-  const b = table
-    .getByRole("row")
-    .filter({ has: page.getByRole("link", { name: "连接 B", exact: true }) });
-  await expect(a.getByRole("cell").nth(7)).toHaveText("85");
+  await expect(shared).toHaveCount(1);
+  await expect(shared.getByRole("cell")).toHaveText([
+    "shared",
+    "2",
+    "2",
+    "0",
+    "0",
+    "0",
+    "详情",
+  ]);
+  await search.fill("shared");
+  const detail = await openDirectoryModel(page, "shared");
+  const a = detail.getByRole("region", { name: "连接 A", exact: true });
+  const b = detail.getByRole("region", { name: "连接 B", exact: true });
+  await expect(fact(a, "调用次数")).toHaveText("85");
   await expect(a).toContainText("1,000 · 部分");
-  await expect(b.getByRole("cell").nth(7)).toHaveText("1");
+  await expect(fact(b, "调用次数")).toHaveText("1");
   await expect(b).toContainText("0 USD · 实际");
   expect(
     await page.evaluate(() => window.providerModelsFixture.catalogReads),
   ).toHaveLength(0);
-  await page.getByRole("button", { name: "读取全部模型目录" }).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "显示" }),
-  ).toContainText("65 / 65");
-  await page.getByRole("button", { name: "下一页", exact: true }).click();
-  await expect(b).toContainText("200,000 Token");
-  await page
-    .getByRole("textbox", { name: "搜索模型或 Provider" })
-    .fill("shared");
+
+  await detail.getByRole("button", { name: "读取来源目录" }).click();
   await expect(a).toContainText("131,072 Token");
   await expect(a).toContainText("8,192 Token");
   await expect(a).toContainText("工具调用：支持");
@@ -236,25 +255,42 @@ test("all-models tab isolates provider-model usage and displays directory metada
   await expect(b).toContainText("200,000 Token");
   await expect(b).toContainText("输入上限");
   await expect(b).toContainText("工具调用：未知");
+
+  await page.goBack();
+  await expect(search).toHaveValue("shared");
+  await page.getByRole("button", { name: "读取全部模型目录" }).click();
   await expect(
     page.getByRole("status").filter({ hasText: "显示" }),
-  ).toContainText("2 / 65");
-  await page
-    .getByRole("textbox", { name: "搜索模型或 Provider" })
-    .fill("remote-model-061");
-  await expect(table).toContainText("remote-model-061");
-  await expect(table).toContainText("目录可选");
-  await expect(
-    table.getByRole("row").nth(1).getByRole("cell").nth(7),
-  ).toHaveText("0");
-  await page
-    .getByRole("textbox", { name: "搜索模型或 Provider" })
-    .fill("disabled");
-  await expect(table).toContainText("已停用");
-  await expect(table).toContainText("未报告");
-  await page
-    .getByRole("textbox", { name: "搜索模型或 Provider" })
-    .fill("no-such-model");
+  ).toContainText("1 / 64");
+  await search.fill("remote-model-061");
+  await expect(table.getByRole("cell")).toHaveText([
+    "remote-model-061",
+    "1",
+    "0",
+    "0",
+    "1",
+    "0",
+    "详情",
+  ]);
+  await openDirectoryModel(page, "remote-model-061");
+  await expect(a).toContainText("目录可选");
+  await expect(fact(a, "调用次数")).toHaveText("0");
+  await expect(a.getByRole("link", { name: "添加模型" })).toHaveAttribute(
+    "href",
+    "#/providers/a?tab=models&model=remote-model-061",
+  );
+
+  await page.goBack();
+  await search.fill("disabled");
+  await openDirectoryModel(page, "disabled");
+  await expect(a).toContainText("已停用");
+  await expect(a).toContainText("未报告");
+  await expect(a.getByRole("link", { name: "启用模型" })).toHaveAttribute(
+    "href",
+    "#/providers/a?tab=models&model=disabled",
+  );
+  await page.goBack();
+  await search.fill("no-such-model");
   await expect(page.getByText("没有匹配的模型", { exact: true })).toBeVisible();
 });
 
@@ -262,11 +298,10 @@ test("catalog loading, per-provider denial and retry preserve other providers an
   page,
 }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html?mode=loading");
-  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
-  await page
-    .getByRole("textbox", { name: "搜索模型或 Provider" })
-    .fill("shared");
-  await page.getByRole("button", { name: "读取全部模型目录" }).click();
+  await page.getByRole("tab", { name: "模型目录", exact: true }).click();
+  await page.getByRole("textbox", { name: "搜索模型或供应商" }).fill("shared");
+  await openDirectoryModel(page, "shared");
+  await page.getByRole("button", { name: "读取来源目录" }).click();
   await expect(
     page.getByText("读取中…", { exact: true }).first(),
   ).toBeVisible();
@@ -276,17 +311,17 @@ test("catalog loading, per-provider denial and retry preserve other providers an
     window.providerModelsFixture.denied = true;
     window.providerModelsFixture.usageFailed = true;
   });
-  await page.getByRole("button", { name: "读取全部模型目录" }).click();
+  await page.getByRole("button", { name: "读取来源目录" }).click();
   await expect(page.getByText(/模型目录鉴权被拒绝/)).toBeVisible();
   await expect(page.getByText("200,000 Token")).toBeVisible();
   await expect(page.getByText(/上次快照 ·/)).toBeVisible();
   await page.getByRole("button", { name: "刷新用量" }).click();
-  await expect(page.getByText(/保留上次快照/)).toBeVisible();
+  await expect(page.getByText(/保留上次快照/).first()).toBeVisible();
   await page.evaluate(() => {
     window.providerModelsFixture.denied = false;
     window.providerModelsFixture.usageFailed = false;
   });
-  await page.getByRole("button", { name: "读取全部模型目录" }).click();
+  await page.getByRole("button", { name: "读取来源目录" }).click();
   await expect(page.getByText(/模型目录鉴权被拒绝/)).toHaveCount(0);
   await page.getByRole("button", { name: "重试调用统计" }).click();
   await expect(page.getByText("调用统计未更新", { exact: true })).toHaveCount(
@@ -299,20 +334,21 @@ test("source and provider filters retain unknown permission state and narrow lay
 }) => {
   await page.setViewportSize({ width: 720, height: 700 });
   await page.goto("/tests/frontend/provider-model-inventory.html");
-  await page.getByRole("tab", { name: "按供应商与订阅", exact: true }).focus();
+  await page.getByRole("tab", { name: "连接与账号", exact: true }).focus();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Enter");
   await expect(
-    page.getByRole("tab", { name: "按模型聚合", exact: true }),
+    page.getByRole("tab", { name: "模型目录", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "读取全部模型目录" }).click();
   await page
-    .getByRole("combobox", { name: "模型 Provider 筛选", exact: true })
+    .getByRole("combobox", { name: "模型来源筛选", exact: true })
     .click();
   await page.getByRole("option", { name: "连接 B", exact: true }).click();
   await expect(
     page.getByRole("status").filter({ hasText: "显示" }),
-  ).toContainText("1 / 65");
+  ).toContainText("1 / 64");
+  await openDirectoryModel(page, "shared");
   await page
     .getByRole("combobox", { name: "供应商调用来源", exact: true })
     .click();
@@ -320,12 +356,13 @@ test("source and provider filters retain unknown permission state and narrow lay
   await expect(
     page.getByText("原生会话来源未接入", { exact: true }),
   ).toBeVisible();
-  const table = page.getByRole("region", {
-    name: "全部 Provider 模型",
-    exact: true,
-  });
   await expect(
-    table.getByRole("row").nth(1).getByRole("cell").nth(7),
+    fact(
+      page
+        .getByRole("region", { name: "模型详情", exact: true })
+        .getByRole("region", { name: "连接 B", exact: true }),
+      "调用次数",
+    ),
   ).toHaveText("未知");
   expect(
     await page.evaluate(
@@ -341,7 +378,7 @@ test("partial coverage, older services and missing providers do not fabricate ze
     await page.goto(
       `/tests/frontend/provider-model-inventory.html?mode=${mode}`,
     );
-    await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
+    await page.getByRole("tab", { name: "模型目录", exact: true }).click();
     if (mode === "empty") {
       await expect(
         page.getByRole("heading", {
@@ -351,20 +388,23 @@ test("partial coverage, older services and missing providers do not fabricate ze
       ).toBeVisible();
       continue;
     }
-    if (mode === "legacy")
+    if (mode === "legacy") {
+      await openDirectoryModel(page, "shared");
       await expect(page.getByText(/尚未提供按连接划分/)).toBeVisible();
-    else {
+    } else {
       await page.getByRole("button", { name: "读取全部模型目录" }).click();
       await page
-        .getByRole("textbox", { name: "搜索模型或 Provider" })
+        .getByRole("textbox", { name: "搜索模型或供应商" })
         .fill("remote-model-061");
+      await openDirectoryModel(page, "remote-model-061");
     }
-    const table = page.getByRole("region", {
-      name: "全部 Provider 模型",
-      exact: true,
-    });
     await expect(
-      table.getByRole("row").nth(1).getByRole("cell").nth(7),
+      fact(
+        page
+          .getByRole("region", { name: "模型详情", exact: true })
+          .getByRole("region", { name: "连接 A", exact: true }),
+        "调用次数",
+      ),
     ).toHaveText("未知");
   }
 });
@@ -373,15 +413,15 @@ test("same-authority refresh preserves the committed model page while metadata a
   page,
 }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html");
-  await page.getByRole("tab", { name: "按模型聚合", exact: true }).click();
+  await page.getByRole("tab", { name: "模型目录", exact: true }).click();
   const read = page.getByRole("button", { name: "读取全部模型目录" });
   await read.click();
   await expect(
     page.getByRole("status").filter({ hasText: "显示" }),
-  ).toContainText("65 / 65");
+  ).toContainText("64 / 64");
   await page.getByRole("button", { name: "下一页", exact: true }).click();
   const first = page
-    .getByRole("region", { name: "全部 Provider 模型", exact: true })
+    .getByRole("region", { name: "模型目录", exact: true })
     .getByRole("row")
     .nth(1);
   const firstModel = first.getByRole("cell").first();

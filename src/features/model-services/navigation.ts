@@ -1,7 +1,16 @@
+import {
+  providerModelSearch,
+  type ProviderModelSelection,
+} from "@/features/providers/navigation";
+
 const servicesPath = "/model-services";
 
 export function modelServiceHref(id: string) {
   return `#${servicesPath}/${encodeURIComponent(id)}`;
+}
+
+export function modelServiceDraftHref(selection: ProviderModelSelection) {
+  return `${modelServiceHref(`draft-${crypto.randomUUID()}`)}?${providerModelSearch(selection)}`;
 }
 
 export function providerSetupHref(id?: string) {

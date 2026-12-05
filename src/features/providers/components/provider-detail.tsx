@@ -165,6 +165,7 @@ const modelColumns: ColumnDef<ModelRow>[] = [
 export function ProviderDetail({
   provider,
   initialTab = "overview",
+  initialModel,
   status,
   onEdit,
   onVerify,
@@ -177,6 +178,7 @@ export function ProviderDetail({
 }: {
   provider: Provider;
   initialTab?: string;
+  initialModel?: string;
   status: ProviderStatus | null;
   onEdit: (p: Provider) => void;
   onVerify: (p: Provider) => void;
@@ -187,20 +189,32 @@ export function ProviderDetail({
   onHistoryFiltersChange?: (filters: UsageFilters) => void;
   storeId?: string;
 }) {
-  const [search, setSearch] = useState("");
   const entryTab = ["history", "models", "connection", "accounts"].includes(
     initialTab,
   )
     ? initialTab
     : "overview";
+  const targetModel =
+    entryTab === "models" && initialModel && initialModel.length <= 200
+      ? initialModel.trim()
+      : "";
+  const entryKey = `${entryTab}:${targetModel}`;
+  const [modelSearch, setModelSearch] = useState({
+    entry: entryKey,
+    value: targetModel,
+  });
+  const search =
+    modelSearch.entry === entryKey ? modelSearch.value : targetModel;
+  const setSearch = (value: string) =>
+    setModelSearch({ entry: entryKey, value });
   const [tabSelection, setTabSelection] = useState({
-    entry: entryTab,
+    entry: entryKey,
     value: entryTab,
   });
   const detailTab =
-    tabSelection.entry === entryTab ? tabSelection.value : entryTab;
+    tabSelection.entry === entryKey ? tabSelection.value : entryTab;
   const setDetailTab = (value: string) =>
-    setTabSelection({ entry: entryTab, value });
+    setTabSelection({ entry: entryKey, value });
   const [page, setPage] = useState(0);
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [modelNotice, setModelNotice] = useState<string | null>(null);
@@ -251,6 +265,7 @@ export function ProviderDetail({
   const vendor = providerCatalog[providerVendor(provider)];
   const verification = status?.verifications.find(
     (v) =>
+      v.accountRevision == null &&
       v.providerId === provider.id &&
       (v.model ?? provider.model) === provider.model,
   );
@@ -260,7 +275,7 @@ export function ProviderDetail({
     [provider],
   );
   const saveModels = useCallback(
-    async (id: string, changes: Partial<Provider>) => {
+    async (id: string, changes: Partial<Provider>, catalogModel?: string) => {
       if (savingModel || !storeId) return;
       setActiveModel(id);
       setModelNotice(null);
@@ -299,12 +314,15 @@ export function ProviderDetail({
               );
               if (!catalog.models.length)
                 throw Error("上游目录为空，已登记模型保留。");
+              const ids = catalog.models.map((model) => model.id);
+              if (catalogModel && !ids.includes(catalogModel))
+                throw Error("所选模型已从目录移除，请重新读取模型目录。");
               return {
                 ...provider,
                 models: [
                   ...new Set([
                     ...models,
-                    ...catalog.models.map((model) => model.id),
+                    ...(catalogModel ? [catalogModel] : ids),
                   ]),
                 ],
                 modelCatalog: providerCatalogSource(provider, catalog),
@@ -336,10 +354,16 @@ export function ProviderDetail({
     .map((id) => id.trim())
     .filter(Boolean);
   const query = search.trim().toLowerCase();
+  const focused = !!targetModel && search === targetModel;
   const matching = useMemo(
-    () => models.filter((id) => id.toLowerCase().includes(query)),
-    [models, query],
+    () =>
+      models.filter((id) =>
+        focused ? id === targetModel : id.toLowerCase().includes(query),
+      ),
+    [models, query, focused, targetModel],
   );
+  const canAddTarget =
+    focused && !models.includes(targetModel) && provider.configured;
   const [pageSize, setPageSize] = useState(50);
   const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
   const currentPage = Math.min(page, pageCount - 1);
@@ -622,6 +646,23 @@ export function ProviderDetail({
                 从上游同步模型目录
               </Button>
             </div>
+            {canAddTarget && (
+              <Alert>
+                <AlertTitle>添加目录中的模型</AlertTitle>
+                <AlertDescription className="space-y-2">
+                  <p className="wrap-anywhere">{targetModel}</p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!!savingModel || !canWrite}
+                    loading={savingModel === "_catalog"}
+                    onClick={() => void saveModels("_catalog", {}, targetModel)}
+                  >
+                    核对目录并添加
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
             <form
               className="flex flex-wrap items-end gap-2"
               onSubmit={(event) => {
@@ -734,7 +775,7 @@ export function ProviderDetail({
                       pageSizeOptions: [20, 50, 100],
                     }}
                   />
-                ) : (
+                ) : !canAddTarget ? (
                   <ConnectionEmpty
                     compact
                     title="没有匹配的模型"
@@ -745,7 +786,7 @@ export function ProviderDetail({
                       setPage(0);
                     }}
                   />
-                )}
+                ) : null}
               </>
             ) : (
               <ConnectionEmpty

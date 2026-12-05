@@ -37,6 +37,7 @@ function Harness() {
         {mode === "providers" ? (
           <ProviderTable
             providers={connectionRows}
+            connectionsOnly
             status={null}
             onEdit={() => setEditing(true)}
             onVerify={() => undefined}

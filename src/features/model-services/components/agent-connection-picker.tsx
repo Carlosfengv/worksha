@@ -1,3 +1,5 @@
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -88,5 +90,42 @@ export function AgentConnectionPicker({
         </SelectGroup>
       </SelectContent>
     </Select>
+  );
+}
+export function SelectedAgentModel({
+  model,
+  provider,
+  onConfigure,
+  disabled,
+  unavailable,
+}: {
+  model: string;
+  provider?: Provider;
+  onConfigure?: () => void;
+  disabled?: boolean;
+  unavailable?: string;
+}) {
+  return (
+    <Alert status={provider ? "default" : "warning"}>
+      <AlertTitle>所选模型</AlertTitle>
+      <AlertDescription className="space-y-2">
+        <p className="wrap-anywhere">
+          {provider
+            ? `${model} · ${provider.name}`
+            : "原所选模型或连接配置已变化，请重新选择。"}
+        </p>
+        {provider && onConfigure && (
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={disabled}
+            onClick={onConfigure}
+          >
+            配置所选模型
+          </Button>
+        )}
+        {provider && unavailable && <p>{unavailable}</p>}
+      </AlertDescription>
+    </Alert>
   );
 }

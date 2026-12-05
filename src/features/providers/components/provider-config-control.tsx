@@ -47,6 +47,7 @@ import {
   type LocalTokenSource,
 } from "../local-token-operation";
 import { useLocalTokenError } from "../hooks/use-local-token-error";
+import { providerConnectionsHref } from "../navigation";
 import { dynamicBindingFor, type DynamicChange } from "../types";
 import type {
   NativeConfig,
@@ -149,7 +150,11 @@ export function ProviderConfigControl({
   agentProductId: AgentProductId;
   showConfigurationPreview?: boolean;
   renderPicker?: (
-    openSwitch: (config: NativeConfig, providerId: string) => void,
+    openSwitch: (
+      config: NativeConfig,
+      providerId: string,
+      selectedModel?: string,
+    ) => void,
     busy: boolean,
   ) => ReactNode;
 }) {
@@ -503,16 +508,19 @@ export function ProviderConfigControl({
     providerId: string,
     enroll = false,
     fixed = false,
+    selectedModel?: string,
   ) => {
     if (busy || checking) return;
     setNotice(null);
     const provider = providers.find(
       (item) => item.id === providerId && item.configured,
     );
+    const available = provider ? availableProviderModelIds(provider) : [];
     if (
       providerId &&
       providerId !== "native" &&
-      (!provider || !availableProviderModelIds(provider).length)
+      (!available.length ||
+        (selectedModel && !available.includes(selectedModel)))
     )
       return;
     if (
@@ -525,7 +533,7 @@ export function ProviderConfigControl({
     setEnrollDynamic(enroll);
     setFixedSelection(fixed);
     setSelection(providerId);
-    setModel(provider ? (availableProviderModelIds(provider)[0] ?? "") : "");
+    setModel(selectedModel ?? available[0] ?? "");
     setError(null);
   };
   return (
@@ -541,7 +549,8 @@ export function ProviderConfigControl({
         />
       )}
       {renderPicker?.(
-        (config, id) => openSwitch(config, id, false, true),
+        (config, id, selectedModel) =>
+          openSwitch(config, id, false, true, selectedModel),
         !!busy,
       )}
       <DynamicRouteControl
@@ -651,7 +660,7 @@ export function ProviderConfigControl({
                       variant="tertiary"
                       size="sm"
                       onClick={() => {
-                        window.location.hash = "/providers";
+                        window.location.hash = providerConnectionsHref;
                       }}
                     >
                       管理供应商

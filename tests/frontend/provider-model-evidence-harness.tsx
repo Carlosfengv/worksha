@@ -1,4 +1,6 @@
+import { Activity, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { modelDirectoryId } from "@/features/providers/navigation";
 import { ProviderModelInventory } from "@/features/providers/components/provider-model-inventory";
 import { providersApi, providerSourceApi } from "@/features/providers/api";
 import type {
@@ -237,11 +239,30 @@ providersApi.providerUsage = async (query) => ({
   nextCursor: null,
   missingTime: 0,
 });
-createRoot(document.getElementById("root")!).render(
-  <main className="min-w-0 p-4">
-    <ProviderModelInventory
-      providers={providers}
-      storeId="c9e027fe-4536-4d08-8a55-74e6cbaf6313"
-    />
-  </main>,
-);
+const storeId = "c9e027fe-4536-4d08-8a55-74e6cbaf6313";
+function Harness() {
+  const [hash, setHash] = useState(location.hash);
+  useEffect(() => {
+    const update = () => setHash(location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  const [path, search] = hash.split("?");
+  const id = modelDirectoryId(decodeURIComponent(path.split("/")[2] ?? ""));
+  return (
+    <main className="min-w-0 p-4">
+      <Activity mode={id ? "hidden" : "visible"}>
+        <ProviderModelInventory providers={providers} storeId={storeId} />
+      </Activity>
+      {id && (
+        <ProviderModelInventory
+          providers={providers}
+          storeId={storeId}
+          modelId={id}
+          modelSearch={search}
+        />
+      )}
+    </main>
+  );
+}
+createRoot(document.getElementById("root")!).render(<Harness />);

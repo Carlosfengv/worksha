@@ -187,98 +187,101 @@ export function useModelCatalogs(
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [active, storeId, epoch, access, current, present, put, update]);
-  const readAll = async () => {
-    if (
-      current(running.current) ||
-      !active ||
-      document.visibilityState === "hidden"
-    )
-      return;
-    const source = capture();
-    if (!source) return;
-    const job: Job = {
-      source,
-      access: capabilityAccessEpoch(),
-      generation: generation.current,
-    };
-    running.current = job;
-    setPending(job);
-    try {
-      // Retain sequential admission to the shared verification capacity.
-      for (const provider of providers) {
-        if (!current(job)) break;
-        const key = catalogKey(provider);
-        if (!present(key, job)) continue;
-        const old = entriesRef.current[key];
-        const retained =
-          old &&
-          current(old) &&
-          (deadlines.current.get(old) ?? 0) > performance.now()
-            ? old
-            : null;
-        put(
-          key,
-          {
-            ...job,
-            data: retained?.data,
-            authority: retained?.authority,
-            loading: true,
-          },
-          retained ? deadlines.current.get(retained) : undefined,
-        );
-        const query = {
-          storeId: source.storeId,
-          providerId: provider.id,
-          expectedRevision: String(provider.revision),
-        };
-        try {
-          await providersApi.writeProtocol(source.storeId);
+  const readAll = useCallback(
+    async (requested = providers) => {
+      if (
+        current(running.current) ||
+        !active ||
+        document.visibilityState === "hidden"
+      )
+        return;
+      const source = capture();
+      if (!source) return;
+      const job: Job = {
+        source,
+        access: capabilityAccessEpoch(),
+        generation: generation.current,
+      };
+      running.current = job;
+      setPending(job);
+      try {
+        // Retain sequential admission to the shared verification capacity.
+        for (const provider of requested) {
+          if (!current(job)) break;
+          const key = catalogKey(provider);
           if (!present(key, job)) continue;
-          const state = await providerSourceApi.state(query);
-          if (!present(key, job)) continue;
-          const authority = catalogAuthority(state);
-          const previous =
-            old && current(old) && old.authority === authority
-              ? old.data
-              : undefined;
-          put(key, { ...job, authority, data: previous, loading: true });
-          let data: typeof previous,
-            failure: unknown,
-            failed = false;
+          const old = entriesRef.current[key];
+          const retained =
+            old &&
+            current(old) &&
+            (deadlines.current.get(old) ?? 0) > performance.now()
+              ? old
+              : null;
+          put(
+            key,
+            {
+              ...job,
+              data: retained?.data,
+              authority: retained?.authority,
+              loading: true,
+            },
+            retained ? deadlines.current.get(retained) : undefined,
+          );
+          const query = {
+            storeId: source.storeId,
+            providerId: provider.id,
+            expectedRevision: String(provider.revision),
+          };
           try {
-            data = await providerSourceApi.read(
-              query,
-              state.sourceRevision ?? null,
-            );
+            await providersApi.writeProtocol(source.storeId);
+            if (!present(key, job)) continue;
+            const state = await providerSourceApi.state(query);
+            if (!present(key, job)) continue;
+            const authority = catalogAuthority(state);
+            const previous =
+              old && current(old) && old.authority === authority
+                ? old.data
+                : undefined;
+            put(key, { ...job, authority, data: previous, loading: true });
+            let data: typeof previous,
+              failure: unknown,
+              failed = false;
+            try {
+              data = await providerSourceApi.read(
+                query,
+                state.sourceRevision ?? null,
+              );
+            } catch (reason) {
+              failure = reason;
+              failed = true;
+            }
+            if (!present(key, job)) continue;
+            // Recheck even on directory failure before retaining a prior snapshot.
+            const latest = await providerSourceApi.state(query);
+            if (!present(key, job)) continue;
+            if (catalogAuthority(latest) !== authority)
+              throw Error("目录来源或授权已变化，旧结果没有交付；请重新读取");
+            put(key, {
+              ...job,
+              authority,
+              data: failed ? previous : data,
+              loading: false,
+              error: failed ? message(failure) : undefined,
+            });
           } catch (reason) {
-            failure = reason;
-            failed = true;
+            if (present(key, job))
+              put(key, { ...job, loading: false, error: message(reason) });
           }
-          if (!present(key, job)) continue;
-          // Recheck even on directory failure before retaining a prior snapshot.
-          const latest = await providerSourceApi.state(query);
-          if (!present(key, job)) continue;
-          if (catalogAuthority(latest) !== authority)
-            throw Error("目录来源或授权已变化，旧结果没有交付；请重新读取");
-          put(key, {
-            ...job,
-            authority,
-            data: failed ? previous : data,
-            loading: false,
-            error: failed ? message(failure) : undefined,
-          });
-        } catch (reason) {
-          if (present(key, job))
-            put(key, { ...job, loading: false, error: message(reason) });
+        }
+      } finally {
+        if (running.current === job) {
+          running.current = null;
+          if (current(job)) setPending(null);
         }
       }
-    } finally {
-      if (running.current === job) {
-        running.current = null;
-        if (current(job)) setPending(null);
-      }
-    }
-  };
+    },
+    [active, capture, current, present, providers, put],
+  );
   return {
     catalogs,
     reading: active && current(pending),

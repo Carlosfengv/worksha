@@ -14,6 +14,7 @@ import { fullPluginsApi } from "@/features/plugins/api";
 import { fullPluginDirectoryResource } from "@/features/plugins/queries";
 import { SourceAccessControls } from "@/features/plugins/source-access-controls";
 import { PluginUpload } from "@/features/plugins/upload";
+import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import type { AgentDiscovery } from "@/shared/types/agent";
 import { bundledDshAgent } from "../bundled-source";
@@ -42,11 +43,13 @@ export function SourceAgentDetail({
   agent,
   tab,
   data,
+  modelSelection,
   refresh,
 }: {
   agent: AgentDiscovery;
   tab?: string;
   data: Snapshot;
+  modelSelection?: ProviderModelSelection;
   refresh: () => Promise<void>;
 }) {
   const available = views.filter(({ mode }) => sourceProvides(agent, mode));
@@ -229,6 +232,8 @@ export function SourceAgentDetail({
               <PluginAgentConnection
                 agent={agent}
                 providers={data.providers}
+                modelSelection={modelSelection}
+                providerStoreId={data.providerWriteProtocol?.storeId}
                 refresh={refresh}
               />
             )}

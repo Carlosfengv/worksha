@@ -1,6 +1,7 @@
 import type { UiPlugin } from "@/app/plugin-registry";
 import type { Snapshot } from "@/app/types";
 import type { ComponentType } from "react";
+import { modelDirectoryId } from "./navigation";
 
 export interface ProvidersPageProps {
   data: Snapshot | null;
@@ -29,10 +30,15 @@ export function createProvidersPlugin(
         describeResourceTab: (id, data) =>
           id === "_new"
             ? "添加供应商"
-            : data?.providers.find((provider) => provider.id === id)?.name,
+            : (modelDirectoryId(id) ??
+              data?.providers.find((provider) => provider.id === id)?.name),
         render: ({ data, refresh, route, routeSearch, featureAvailable }) => (
           <ProvidersPage
-            key={route.objectId === "_new" ? routeSearch : undefined}
+            key={
+              route.objectId === "_new" || modelDirectoryId(route.objectId)
+                ? routeSearch
+                : undefined
+            }
             data={data}
             refresh={refresh}
             selectedId={route.objectId}
