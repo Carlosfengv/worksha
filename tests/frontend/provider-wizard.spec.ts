@@ -14,6 +14,9 @@ test("guided provider onboarding probes before saving and offers a directory and
     wizard.getByRole("combobox", { name: "接口协议" }),
   ).toBeVisible();
   await wizard.getByRole("button", { name: "下一步" }).click();
+  await expect(
+    wizard.getByRole("button", { name: "继续并获取模型" }),
+  ).toBeDisabled();
   await wizard
     .getByRole("textbox", { name: "API Key", exact: true })
     .fill("fixture-key");
@@ -59,6 +62,50 @@ test("guided provider onboarding probes before saving and offers a directory and
   expect(result.provider.models).not.toContain("fixture-chat");
   expect(result.createService).toBe(true);
   expect(result.credentialWrites).toBe(1);
+});
+
+test("a LAN Ollama provider reads and saves its models without an API key", async ({
+  page,
+}) => {
+  const endpoint = "http://192.168.50.10:11434/v1";
+  await page.goto("/tests/frontend/provider-auto-connect.html?guided");
+  const wizard = page.getByRole("region", { name: "添加模型供应商" });
+  await wizard.getByRole("combobox", { name: "供应商", exact: true }).click();
+  await page.getByRole("option", { name: "Ollama", exact: true }).click();
+  await wizard.getByRole("button", { name: "高级设置", exact: true }).click();
+  await wizard
+    .getByRole("textbox", { name: "服务地址", exact: true })
+    .fill(endpoint);
+  await wizard.getByRole("button", { name: "下一步" }).click();
+  await expect(wizard.getByRole("textbox", { name: "API Key" })).toHaveValue(
+    "",
+  );
+  const continueButton = wizard.getByRole("button", { name: "继续并获取模型" });
+  await expect(continueButton).toBeEnabled();
+  await continueButton.click();
+  await wizard.getByRole("combobox", { name: "默认模型" }).click();
+  await page.getByRole("option", { name: /Fixture Chat/ }).click();
+  await wizard
+    .getByRole("checkbox", { name: "同时生成同名默认模型服务" })
+    .uncheck();
+  await wizard.getByRole("button", { name: "保存并管理模型" }).click();
+  await expect(wizard).toHaveCount(0);
+  const result = await page.evaluate(() => ({
+    requests: window.autoConnectFixture.modelRequests,
+    provider: window.autoConnectFixture.manualSaves[0],
+    credentialWrites: window.autoConnectFixture.credentials.length,
+  }));
+  expect(result.requests).toEqual([
+    { endpoint, protocol: "responses", vendor: "ollama", credentialRef: null },
+  ]);
+  expect(result.provider).toMatchObject({
+    endpoint,
+    vendor: "ollama",
+    model: "fixture-chat",
+    credentialRef: null,
+    modelCatalog: { sourceUrl: `${endpoint}/models`, credentialRef: null },
+  });
+  expect(result.credentialWrites).toBe(0);
 });
 
 test("empty directory offers a manual default and a save without publishing a model service", async ({

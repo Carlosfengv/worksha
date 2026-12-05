@@ -770,6 +770,38 @@ mod tests {
     }
 
     #[test]
+    fn lan_ollama_saves_its_catalog_and_validates_as_a_source_without_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let mut provider = default_providers()
+            .into_iter()
+            .find(|p| p.id == "ollama")
+            .unwrap();
+        provider.id = format!("custom-{}", uuid::Uuid::new_v4());
+        provider.vendor = "ollama".into();
+        provider.endpoint = "http://192.168.50.10:11434/v1".into();
+        provider.model = "installed-model".into();
+        let source_url = format!("{}/models", provider.endpoint);
+        provider.model_catalog = Some(crate::ModelCatalogSource {
+            endpoint: provider.endpoint.clone(),
+            protocol: provider.protocol.clone(),
+            credential_ref: None,
+            source_url: source_url.clone(),
+            fetched_at: "2026-10-30T00:00:00Z".into(),
+        });
+
+        store.save_provider(provider.clone()).unwrap();
+        let mut saved = store.provider_by_id(&provider.id).unwrap().unwrap();
+        assert_eq!(saved.credential_ref, None);
+        assert_eq!(saved.model_catalog.as_ref().unwrap().source_url, source_url);
+        assert!(providers::validate_source(&saved).is_ok());
+
+        saved.model_catalog.as_mut().unwrap().source_url =
+            "http://192.168.50.11:11434/v1/models".into();
+        assert!(store.save_provider(saved).is_err());
+    }
+
+    #[test]
     fn model_availability_survives_reopen_and_catalog_refresh() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();

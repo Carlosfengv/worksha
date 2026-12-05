@@ -59,6 +59,35 @@ fn discovery_preserves_custom_prefixes_and_bounds_deepseek_rewrite() {
 }
 
 #[test]
+fn ollama_discovers_models_over_lan_http_without_credentials() {
+    for endpoint in [
+        "http://10.0.0.8:11434/v1",
+        "http://172.31.0.8:11434/v1",
+        "http://192.168.50.10:11434/v1",
+        "http://[fd00::8]:11434/v1",
+    ] {
+        let mut request = input(endpoint, "responses");
+        assert!(model_url(&request).is_err());
+        request.vendor = "ollama".into();
+        assert_eq!(
+            model_url(&request).unwrap().as_str(),
+            format!("{endpoint}/models")
+        );
+        request.credential_ref = Some("credential-fixture".into());
+        assert!(model_url(&request).is_err());
+    }
+    for endpoint in [
+        "http://203.0.113.10:11434/v1",
+        "http://169.254.169.254/v1",
+        "http://192.168.50.10:11434/v1?key=fixture",
+    ] {
+        let mut request = input(endpoint, "responses");
+        request.vendor = "ollama".into();
+        assert!(model_url(&request).is_err());
+    }
+}
+
+#[test]
 fn kimi_messages_reads_the_shared_model_catalog_on_the_same_origin() {
     for host in ["api.moonshot.cn", "api.moonshot.ai"] {
         for path in ["/anthropic", "/anthropic/v1/", "/anthropic/v1/messages"] {

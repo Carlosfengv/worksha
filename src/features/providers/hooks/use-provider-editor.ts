@@ -1,6 +1,6 @@
 import { useCallback, useReducer, useRef, useState } from "react";
 import { providersApi } from "../api";
-import { isLoopbackEndpoint, providerCatalog } from "../catalog";
+import { providerCatalog, providerKeyPolicy } from "../catalog";
 import { message } from "../display";
 import { providerEditorDraft, reduceProviderDraft } from "../editor-draft";
 import { catalogKey, providerCatalogSource } from "../model-inventory";
@@ -41,6 +41,7 @@ export function useProviderEditor({
   );
   const draft = form.provider,
     automatic = form.mode === "automatic";
+  const keyPolicy = providerKeyPolicy(draft);
   const context = useCatalogContext(storeId);
   const catalogSource = useEditorCatalogSource(
     provider,
@@ -140,6 +141,8 @@ export function useProviderEditor({
     (preparation.kind === "preparing-save" && current(preparation.source));
   const readSecret = () => {
     const secret = keyInput.current?.value ?? "";
+    if (keyPolicy === "omit" && (secret || draft.credentialRef))
+      throw Error("通过 HTTP 连接局域网 Ollama 时请留空 API Key。");
     if (
       secret &&
       draft.vendor === "minimax-plan" &&
@@ -309,7 +312,7 @@ export function useProviderEditor({
         intent !== "save" &&
         !keyInput.current?.value &&
         !draft.credentialRef &&
-        !isLoopbackEndpoint(draft.endpoint)
+        keyPolicy === "required"
       )
         throw Error(
           intent === "models"
@@ -383,6 +386,7 @@ export function useProviderEditor({
     credentials,
     write,
     keyInput,
+    keyPolicy,
     hasNewKey,
     activeCatalog,
     modelOptions,

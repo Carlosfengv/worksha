@@ -21,6 +21,7 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import { presetDefaultEndpoint } from "../preset-advice";
+import type { ProviderKeyPolicy } from "../catalog";
 import type { Provider } from "../types";
 import { ProviderPresetField } from "./provider-preset-field";
 import type { useProviderPresets } from "../hooks/use-provider-presets";
@@ -29,6 +30,7 @@ export function ProviderConnectionFields({
   state,
   dispatch,
   keyInput,
+  keyPolicy,
   busy,
   clearError,
   hasNewKey,
@@ -40,6 +42,7 @@ export function ProviderConnectionFields({
   step?: string;
   dispatch: Dispatch<ProviderDraftAction>;
   keyInput: RefObject<HTMLInputElement | null>;
+  keyPolicy: ProviderKeyPolicy;
   busy: boolean;
   clearError: () => void;
   hasNewKey: boolean;
@@ -147,7 +150,9 @@ export function ProviderConnectionFields({
             ? "MiniMax M Plan 国际站官方地址。"
             : automatic
               ? "可填写服务地址或完整调用地址。"
-              : "远程使用 HTTPS，本机回环可用 HTTP。"}
+              : draft.vendor === "ollama"
+                ? "本机和 Ollama 的局域网私有地址可用 HTTP。其他远程地址使用 HTTPS。"
+                : "远程使用 HTTPS，本机回环可用 HTTP。"}
           地址中请勿填写密钥或认证参数。
         </FieldDescription>
       </Field>
@@ -218,19 +223,25 @@ export function ProviderConnectionFields({
               placeholder={
                 draft.credentialRef
                   ? "已存入钥匙串；留空沿用"
-                  : "输入供应商提供的 API Key"
+                  : keyPolicy === "required"
+                    ? "输入供应商提供的 API Key"
+                    : "留空可获取模型"
               }
             />
             <FieldDescription>
               {subscription
                 ? "使用 MiniMax M Plan 控制台签发的 sk-cp- 订阅 Key。已保存的 Key 可留空沿用。"
-                : hasNewKey
-                  ? step === "credentials"
-                    ? "验证连接或读取模型目录时会将新 Key 写入 macOS 钥匙串。"
-                    : "新 API Key 尚未保存；获取模型或保存连接后生效。"
-                  : draft.credentialRef
-                    ? `当前凭据：${draft.credentialLabel ?? "已保存"}。留空沿用。`
-                    : "只保存到 macOS 钥匙串；本机无鉴权服务可留空。"}
+                : keyPolicy === "omit"
+                  ? "通过 HTTP 连接局域网 Ollama 时，请留空 API Key。"
+                  : hasNewKey
+                    ? step === "credentials"
+                      ? "验证连接或读取模型目录时会将新 Key 写入 macOS 钥匙串。"
+                      : "新 API Key 尚未保存；获取模型或保存连接后生效。"
+                    : draft.credentialRef
+                      ? `当前凭据：${draft.credentialLabel ?? "已保存"}。留空沿用。`
+                      : keyPolicy === "optional"
+                        ? "此连接可留空 API Key，直接获取模型。"
+                        : "API Key 仅保存到 macOS 钥匙串。"}
             </FieldDescription>
           </Field>
 

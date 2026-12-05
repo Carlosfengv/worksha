@@ -8,7 +8,7 @@ use crate::{
 use axum::{Json, extract::State};
 use local_agent_core::{
     ModelCatalogSource, Provider,
-    providers::{ConfigError, validate_endpoint},
+    providers::{ConfigError, allows_credentialless_provider, validate_provider_endpoint},
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -77,17 +77,20 @@ where
     Fut: std::future::Future<Output = Result<(), ConfigError>>,
 {
     check().await?;
-    let mut candidates = plan::candidates(&provider.endpoint)?;
+    let candidates = plan::candidates(
+        &provider.endpoint,
+        &provider.vendor,
+        provider.credential_ref.as_deref(),
+    )?;
     let mut catalogs: BTreeMap<String, Option<Arc<Catalog>>> = BTreeMap::new();
     let mut attempted = 0;
     let mut auth_rejected = false;
     let mut saw_model = false;
     for round in 0..3 {
-        for candidate in &mut candidates {
+        for candidate in &candidates {
             if attempted >= 6 {
                 break;
             }
-            candidate.credential_ref = provider.credential_ref.clone();
             // Catalog supplements depend on the wire format even when the URL is identical.
             let key = format!(
                 "{}:{}",
@@ -269,7 +272,14 @@ pub(crate) async fn prepare(
     state: &AppState,
     mut input: Provider,
 ) -> Result<(Provider, Option<Zeroizing<Vec<u8>>>), ConfigError> {
-    let url = validate_endpoint(input.endpoint.trim())?;
+    if input.vendor.is_empty() && input.id == "ollama" {
+        input.vendor = input.id.clone();
+    }
+    let url = validate_provider_endpoint(
+        input.endpoint.trim(),
+        &input.vendor,
+        input.credential_ref.as_deref(),
+    )?;
     if input.name.trim().is_empty() {
         input.name = url.host_str().unwrap_or("模型连接").into();
     }
@@ -302,7 +312,7 @@ pub(crate) async fn prepare(
     {
         return Err(fail("conflict", "连接版本已改变，请重新读取"));
     }
-    if input.credential_ref.is_none() && !local_agent_core::providers::is_loopback_url(&url) {
+    if input.credential_ref.is_none() && !allows_credentialless_provider(&url, &input.vendor) {
         return Err(fail("invalid_credential", "请先填写 API Key"));
     }
     let secret = if let Some(reference) = &input.credential_ref {

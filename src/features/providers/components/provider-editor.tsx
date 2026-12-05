@@ -27,7 +27,6 @@ import {
   StepperTrigger,
 } from "@/components/ui/stepper";
 import { EntityMark } from "@/shared/ui/entity-mark";
-import { isLoopbackEndpoint } from "../catalog";
 import {
   useProviderEditor,
   type ProviderEditorProps,
@@ -74,9 +73,11 @@ export function ProviderEditor(
   const automatic = form.mode === "automatic";
   const endpointReady = form.vendorChosen && !!form.provider.endpoint.trim();
   const credentialReady =
-    editor.hasNewKey ||
-    !!form.provider.credentialRef ||
-    isLoopbackEndpoint(form.provider.endpoint);
+    editor.keyPolicy === "omit"
+      ? !editor.hasNewKey && !form.provider.credentialRef
+      : editor.keyPolicy === "optional" ||
+        editor.hasNewKey ||
+        !!form.provider.credentialRef;
   const availableStep = (next: string) =>
     next === "endpoint" ||
     (endpointReady && (next === "credentials" || credentialReady));
@@ -170,6 +171,7 @@ export function ProviderEditor(
               state={form}
               dispatch={dispatch}
               keyInput={editor.keyInput}
+              keyPolicy={editor.keyPolicy}
               busy={flags.saving || flags.fetching || flags.probing}
               clearError={actions.clearError}
               hasNewKey={editor.hasNewKey}

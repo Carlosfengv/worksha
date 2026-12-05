@@ -75,15 +75,29 @@ export function usesDefaultEndpoint(provider: Provider): boolean {
   );
 }
 
-export function isLoopbackEndpoint(endpoint: string): boolean {
+export type ProviderKeyPolicy = "required" | "optional" | "omit";
+
+export function providerKeyPolicy({
+  endpoint,
+  vendor,
+}: Pick<Provider, "endpoint" | "vendor">): ProviderKeyPolicy {
   try {
-    const { hostname } = new URL(endpoint);
-    return (
+    const { hostname, protocol } = new URL(endpoint);
+    if (protocol !== "http:" && protocol !== "https:") return "required";
+    if (
       hostname === "localhost" ||
       hostname === "[::1]" ||
       /^127(?:\.\d{1,3}){3}$/.test(hostname)
-    );
+    )
+      return "optional";
+    const privateAddress =
+      /^(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)(?:\.\d{1,3}){2}$/.test(
+        hostname,
+      ) || /^\[f[cd][0-9a-f]{2}:/.test(hostname);
+    if (vendor === "ollama" && privateAddress)
+      return protocol === "http:" ? "omit" : "optional";
+    return "required";
   } catch {
-    return false;
+    return "required";
   }
 }

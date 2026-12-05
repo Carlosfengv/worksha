@@ -3,7 +3,7 @@ use crate::{ApiResult, AppState, json_value};
 use axum::{Json, extract::State};
 use local_agent_core::{
     domain::provider as d,
-    providers::{ConfigError, catalog::is_kimi_open_platform, validate_endpoint},
+    providers::{ConfigError, catalog::is_kimi_open_platform, validate_provider_endpoint},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -57,7 +57,11 @@ pub(crate) fn model_url_with(
         return Err(invalid("Endpoint 或供应商标识超出长度限制"));
     }
     let adapter = adapters.resolve(&input.protocol)?;
-    let mut url = validate_endpoint(&input.endpoint)?;
+    let mut url = validate_provider_endpoint(
+        &input.endpoint,
+        &input.vendor,
+        input.credential_ref.as_deref(),
+    )?;
     if input.protocol == "messages"
         && is_kimi_open_platform(&url)
         && matches!(

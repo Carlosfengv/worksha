@@ -1245,6 +1245,16 @@ pub fn is_loopback_url(url: &url::Url) -> bool {
     }
 }
 
+pub fn allows_credentialless_provider(url: &url::Url, vendor: &str) -> bool {
+    is_loopback_url(url)
+        || vendor == "ollama"
+            && match url.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_private(),
+                Some(url::Host::Ipv6(ip)) => ip.is_unique_local(),
+                _ => false,
+            }
+}
+
 pub fn validate(agent: &str, p: &Provider) -> Result<(), ConfigError> {
     validate_with(config::builtin(), agent, p)
 }
@@ -1263,10 +1273,17 @@ fn validate_with(
 }
 
 pub fn validate_endpoint(endpoint: &str) -> Result<url::Url, ConfigError> {
+    validate_provider_endpoint(endpoint, "", None)
+}
+
+pub fn validate_provider_endpoint(
+    endpoint: &str,
+    vendor: &str,
+    credential_ref: Option<&str>,
+) -> Result<url::Url, ConfigError> {
     let url =
         url::Url::parse(endpoint).map_err(|_| ConfigError::new("invalid_provider", "端点无效"))?;
-    let local = is_loopback_url(&url);
-    if !(url.scheme() == "https" || url.scheme() == "http" && local)
+    if !matches!(url.scheme(), "https" | "http")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -1275,8 +1292,19 @@ pub fn validate_endpoint(endpoint: &str) -> Result<url::Url, ConfigError> {
     {
         return fail(
             "invalid_provider",
-            "远程连接需要 HTTPS；HTTP 仅用于本机回环端点，禁止 URL 凭据或参数",
+            "端点必须为 HTTP(S) 地址，不能包含凭据、查询参数或片段",
         );
+    }
+    if url.scheme() == "http" && !is_loopback_url(&url) {
+        if !allows_credentialless_provider(&url, vendor) {
+            return fail("invalid_provider", "远程连接需要 HTTPS");
+        }
+        if credential_ref.is_some() {
+            return fail(
+                "invalid_provider",
+                "通过 HTTP 连接局域网 Ollama 时请留空 API Key",
+            );
+        }
     }
     Ok(url)
 }
@@ -1284,16 +1312,18 @@ pub fn validate_source(p: &Provider) -> Result<(), ConfigError> {
     if !["messages", "responses", "chat-completions"].contains(&p.protocol.as_str()) {
         return fail("incompatible", "供应商接口协议不受支持");
     }
-    let url = validate_endpoint(&p.endpoint)?;
+    let vendor = if p.vendor.is_empty() {
+        &p.id
+    } else {
+        &p.vendor
+    };
+    let url = validate_provider_endpoint(&p.endpoint, vendor, p.credential_ref.as_deref())?;
     subscription::validate_endpoint(p)?;
     if !p.configured
         || p.model.trim().is_empty()
-        || (!is_loopback_url(&url) && p.credential_ref.is_none())
+        || (p.credential_ref.is_none() && !allows_credentialless_provider(&url, vendor))
     {
-        return fail(
-            "invalid_provider",
-            "请先保存模型和钥匙串凭据；本地无鉴权连接可不设置密钥",
-        );
+        return fail("invalid_provider", "请先保存模型和所需的 API Key");
     }
     Ok(())
 }

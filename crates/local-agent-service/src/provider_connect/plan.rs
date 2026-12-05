@@ -1,27 +1,36 @@
 use crate::{gateway::capabilities, provider_models::ModelsRequest};
-use local_agent_core::providers::{ConfigError, catalog, validate_endpoint};
+use local_agent_core::providers::{
+    ConfigError, allows_credentialless_provider, catalog, validate_provider_endpoint,
+};
 use std::collections::BTreeSet;
 
-pub(super) fn candidates(endpoint: &str) -> Result<Vec<ModelsRequest>, ConfigError> {
+pub(super) fn candidates(
+    endpoint: &str,
+    selected_vendor: &str,
+    credential_ref: Option<&str>,
+) -> Result<Vec<ModelsRequest>, ConfigError> {
     if endpoint.len() > 2048 {
         return Err(ConfigError::new("invalid_provider", "服务地址过长"));
     }
-    let url = validate_endpoint(endpoint.trim())?;
+    let url = validate_provider_endpoint(endpoint.trim(), selected_vendor, credential_ref)?;
     let path = url.path().trim_end_matches('/');
     let kimi_platform = catalog::is_kimi_open_platform(&url);
-    let vendor = if kimi_platform {
-        "kimi"
-    } else {
-        catalog::builtin()
-            .presets()
-            .iter()
-            .find(|preset| {
-                preset.endpoints.values().any(|base| {
-                    url::Url::parse(base).is_ok_and(|base| base.origin() == url.origin())
+    let vendor =
+        if selected_vendor == "ollama" && allows_credentialless_provider(&url, selected_vendor) {
+            "ollama"
+        } else if kimi_platform {
+            "kimi"
+        } else {
+            catalog::builtin()
+                .presets()
+                .iter()
+                .find(|preset| {
+                    preset.endpoints.values().any(|base| {
+                        url::Url::parse(base).is_ok_and(|base| base.origin() == url.origin())
+                    })
                 })
-            })
-            .map_or("custom", |preset| preset.id.as_str())
-    };
+                .map_or("custom", |preset| preset.id.as_str())
+        };
     let mut plans = vec![];
     let mut seen = BTreeSet::new();
     let mut push = |base: String, protocol: &str| {
@@ -33,7 +42,7 @@ pub(super) fn candidates(endpoint: &str) -> Result<Vec<ModelsRequest>, ConfigErr
                 endpoint: base,
                 protocol: protocol.into(),
                 vendor: vendor.into(),
-                credential_ref: None,
+                credential_ref: credential_ref.map(str::to_owned),
             });
         }
     };
@@ -112,6 +121,11 @@ pub(super) fn candidates(endpoint: &str) -> Result<Vec<ModelsRequest>, ConfigErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plans(endpoint: &str) -> Result<Vec<ModelsRequest>, ConfigError> {
+        candidates(endpoint, "custom", None)
+    }
+
     #[test]
     fn kimi_open_platform_prefers_messages_and_honors_complete_urls() {
         for host in ["api.moonshot.cn", "api.moonshot.ai"] {
@@ -125,7 +139,7 @@ mod tests {
                 ("/v1/responses", "responses"),
                 ("/anthropic/v1/messages", "messages"),
             ] {
-                let plans = candidates(&format!("https://{host}{path}")).unwrap();
+                let plans = plans(&format!("https://{host}{path}")).unwrap();
                 assert_eq!(plans.len(), 3);
                 assert_eq!(plans[0].protocol, preferred);
                 for p in plans {
@@ -148,7 +162,7 @@ mod tests {
             "https://api.moonshot.cn.invalid/proxy",
             "https://api.moonshot.cn/proxy",
         ] {
-            let first = &candidates(base).unwrap()[0];
+            let first = &plans(base).unwrap()[0];
             assert_eq!(first.endpoint, base);
             assert_eq!(first.protocol, "chat-completions");
         }
@@ -163,7 +177,7 @@ mod tests {
             "https://fixture.invalid/proxy/messages",
             "http://127.0.0.1:1234/v1/models",
         ] {
-            let plans = candidates(endpoint).unwrap();
+            let plans = plans(endpoint).unwrap();
             let original = url::Url::parse(endpoint).unwrap();
             assert!(plans.len() <= 8);
             for p in &plans {
@@ -186,7 +200,7 @@ mod tests {
             }
         }
         assert_eq!(
-            candidates("https://api.deepseek.com").unwrap()[0].protocol,
+            plans("https://api.deepseek.com").unwrap()[0].protocol,
             "chat-completions"
         );
         for bad in [
@@ -195,7 +209,19 @@ mod tests {
             "https://host.invalid?key=x",
             "file:///tmp/models",
         ] {
-            assert!(candidates(bad).is_err());
+            assert!(plans(bad).is_err());
         }
+    }
+
+    #[test]
+    fn lan_ollama_keeps_its_vendor_in_auto_connect() {
+        let endpoint = "http://192.168.50.10:11434/v1";
+        let plans = candidates(endpoint, "ollama", None).unwrap();
+        assert!(!plans.is_empty());
+        assert!(
+            plans.iter().all(|p| p.endpoint == endpoint
+                && p.vendor == "ollama"
+                && p.credential_ref.is_none())
+        );
     }
 }

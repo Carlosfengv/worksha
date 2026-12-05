@@ -139,25 +139,13 @@ impl Store {
         if !["responses", "messages", "chat-completions"].contains(&provider.protocol.as_str()) {
             return Err(invalid("不支持的接口协议"));
         }
-        let endpoint = url::Url::parse(provider.endpoint.trim())
-            .map_err(|_| invalid("请输入完整的 HTTP 或 HTTPS 地址"))?;
-        if !["http", "https"].contains(&endpoint.scheme())
-            || endpoint.host_str().is_none()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-        {
-            return Err(invalid(
-                "端点必须为 HTTP(S) 地址，不能包含凭据、查询参数或片段",
-            ));
-        }
-        let loopback = providers::is_loopback_url(&endpoint);
-        if endpoint.scheme() == "http" && !loopback {
-            return Err(invalid("远程 Endpoint 需要 HTTPS；HTTP 仅支持本机回环地址"));
-        }
+        let endpoint = providers::validate_provider_endpoint(
+            provider.endpoint.trim(),
+            &provider.vendor,
+            provider.credential_ref.as_deref(),
+        )?;
         // Retain the legacy field for stored snapshots; it no longer controls UI grouping or trust.
-        provider.category = if loopback {
+        provider.category = if providers::is_loopback_url(&endpoint) {
             "local"
         } else if ["ollama", "vllm", "custom"].contains(&provider.vendor.as_str()) {
             "custom"
@@ -181,8 +169,12 @@ impl Store {
             {
                 provider.model_catalog = None;
             } else {
-                let source_url = providers::validate_endpoint(&source.source_url)
-                    .map_err(|_| invalid("模型目录来源地址无效"))?;
+                let source_url = providers::validate_provider_endpoint(
+                    &source.source_url,
+                    &provider.vendor,
+                    provider.credential_ref.as_deref(),
+                )
+                .map_err(|_| invalid("模型目录来源地址无效"))?;
                 if source.source_url.len() > 2048
                     || source_url.origin() != endpoint.origin()
                     || chrono::DateTime::parse_from_rfc3339(&source.fetched_at).is_err()
