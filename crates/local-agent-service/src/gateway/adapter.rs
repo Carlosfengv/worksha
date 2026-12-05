@@ -60,6 +60,12 @@ impl Native {
         self.response_model = model;
         self
     }
+    fn hide_response_reasoning(&self) -> bool {
+        // Ollama summaries lack the provider signature used by Messages thinking blocks.
+        self.hide_intrinsic_reasoning
+            || (self.managed
+                && protocol::ollama_responses_for_messages(&self.source, &self.provider))
+    }
     // Called only after the host has accepted status, encoding and content type.
     // Starting client output before this point would change the existing error behavior.
     pub(crate) fn start_stream(
@@ -73,7 +79,7 @@ impl Native {
         let decoder = upstream
             .decoder()
             .with_provider(&self.provider)
-            .hide_intrinsic_reasoning(self.hide_intrinsic_reasoning);
+            .hide_intrinsic_reasoning(self.hide_response_reasoning());
         let mut encoder = client
             .encoder(
                 self.response_model
@@ -188,7 +194,7 @@ impl ProtocolAdapter for Native {
             let id = format!("resp_{}", uuid::Uuid::new_v4().simple());
             let mut v: Value =
                 serde_json::from_slice(&self.json).map_err(|_| "上游响应不是有效 JSON")?;
-            if self.hide_intrinsic_reasoning {
+            if self.hide_response_reasoning() {
                 protocol::remove_intrinsic_reasoning(&self.provider.protocol, &mut v);
             }
             let answer = Answer::parse_provider(&self.provider, &v)?;

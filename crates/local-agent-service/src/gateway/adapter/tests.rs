@@ -126,6 +126,75 @@ async fn flash_adapts_intrinsic_reasoning_across_all_supported_streams() {
         );
     }
 }
+
+#[tokio::test]
+async fn ollama_responses_deliver_text_and_tools_after_reasoning_to_messages() {
+    let mut p = provider("responses");
+    p.vendor = "ollama".into();
+    let registry = super::super::capabilities::builtin();
+    let upstream = registry.resolve("responses").unwrap();
+    let client = registry.resolve("messages").unwrap();
+    let reasoning = json!({"type":"reasoning","id":"rs_1","summary":[{
+        "type":"summary_text","text":"private-sample"
+    }]});
+    let message = json!({"type":"message","role":"assistant","content":[{
+        "type":"output_text","text":"你好"
+    }]});
+    let tool = json!({"type":"function_call","call_id":"call-owned","name":"read","arguments":"{\"path\":\"你.txt\"}"});
+    let response = json!({"object":"response","status":"completed",
+        "output":[reasoning, message, tool],
+        "usage":{"input_tokens":10,"output_tokens":23,"input_tokens_details":{"cached_tokens":2}}
+    });
+    let private = event(json!({"type":"response.output_item.added","output_index":0,
+        "item":{"type":"reasoning","id":"rs_1","summary":[]}}))
+        + &event(
+            json!({"type":"response.reasoning_summary_text.delta","output_index":0,
+            "item_id":"rs_1","summary_index":0,"delta":"private-sample"}),
+        );
+    let stream = event(
+        json!({"type":"response.output_text.delta","output_index":1,"delta":"你好"}),
+    ) + &event(json!({"type":"response.output_item.added","output_index":2,
+        "item":{"type":"function_call","call_id":"call-owned","name":"read","arguments":""}}))
+        + &event(
+            json!({"type":"response.function_call_arguments.delta","output_index":2,"delta":tool["arguments"]}),
+        )
+        + &event(json!({"type":"response.completed","response":response}));
+
+    let mut adapter = Native::new(&p, "messages", Tools::default(), true, true);
+    adapter.open(request("messages", true)).await.unwrap();
+    adapter.start_stream(upstream, client).unwrap();
+    let first = adapter.feed(private.as_bytes()).await.unwrap();
+    assert!(first.chunks.is_empty() && !first.complete);
+    let output = adapter.feed(stream.as_bytes()).await.unwrap();
+    assert!(output.complete);
+    assert_eq!(adapter.end_status(), "success");
+    let events = String::from_utf8(output.chunks.concat()).unwrap();
+    assert_eq!(events.matches("你好").count(), 1);
+    assert!(events.contains("call-owned") && events.contains("你.txt"));
+    assert!(events.contains("\"output_tokens\":23") && events.contains("message_stop"));
+    assert!(!events.contains("private-sample"));
+    adapter.finish().await.unwrap();
+
+    let mut adapter = Native::new(&p, "messages", Tools::default(), true, true);
+    adapter.open(request("messages", false)).await.unwrap();
+    adapter.feed(response.to_string().as_bytes()).await.unwrap();
+    let Finished::Json(body) = adapter.finish().await.unwrap() else {
+        panic!("JSON result")
+    };
+    assert_eq!(body["content"][0], json!({"type":"text","text":"你好"}));
+    assert_eq!(body["content"][1]["id"], "call-owned");
+    assert_eq!(body["content"].as_array().unwrap().len(), 2);
+
+    p.vendor = "custom".into();
+    let mut adapter = Native::new(&p, "messages", Tools::default(), true, true);
+    adapter.open(request("messages", true)).await.unwrap();
+    adapter.start_stream(upstream, client).unwrap();
+    assert_eq!(
+        adapter.feed(private.as_bytes()).await.err(),
+        Some("思考增量尚不能跨协议转换")
+    );
+}
+
 fn normalized(parts: Vec<Vec<u8>>, id: &str, earliest: i64) -> Vec<String> {
     assert!(id.starts_with("resp_"));
     uuid::Uuid::parse_str(id.strip_prefix("resp_").unwrap()).unwrap();

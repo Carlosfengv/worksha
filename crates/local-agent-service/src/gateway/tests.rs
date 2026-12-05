@@ -101,6 +101,42 @@ fn ollama_text_service_preserves_explicit_thinking_disable_in_its_wire_format() 
 }
 
 #[test]
+fn ollama_responses_respects_messages_thinking_controls() {
+    let mut provider: local_agent_core::Provider = serde_json::from_value(json!({
+        "id":"custom-ollama", "vendor":"ollama", "name":"Ollama",
+        "endpoint":"http://127.0.0.1:11434/v1", "protocol":"responses",
+        "model":"qwen4:35b-a3b", "configured":true
+    }))
+    .unwrap();
+    let mut body = json!({
+        "model":"chat", "messages":[{"role":"user","content":"hello"}],
+        "max_tokens":128, "stream":true, "thinking":{"type":"disabled"},
+        "output_config":{"effort":"low"}
+    });
+    let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+    assert_eq!(converted["reasoning"], json!({"effort":"none"}));
+    assert_eq!(converted["max_output_tokens"], 128);
+    assert_eq!(converted["stream"], true);
+    assert!(converted.get("thinking").is_none());
+    body.as_object_mut().unwrap().remove("thinking");
+    let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+    assert_eq!(converted["reasoning"], json!({"effort":"none"}));
+
+    body["thinking"] = json!({"type":"adaptive"});
+    let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+    assert_eq!(converted["reasoning"], json!({"effort":"low"}));
+
+    let native = json!({"input":"hello","reasoning":{"effort":"low"}});
+    let converted = protocol::provider_request("responses", &provider, &native).unwrap();
+    assert_eq!(converted["reasoning"], native["reasoning"]);
+
+    provider.vendor = "custom".into();
+    body["thinking"]["type"] = json!("disabled");
+    let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+    assert!(converted.get("reasoning").is_none());
+}
+
+#[test]
 fn kimi_k26_chat_uses_disabled_thinking_only_for_cross_protocol_requests() {
     let mut provider: local_agent_core::Provider = serde_json::from_value(json!({
         "id":"custom-kimi",

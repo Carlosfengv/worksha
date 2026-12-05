@@ -30,7 +30,7 @@
 
 模型服务发布文本与标准工具。客户端思考控制关闭。上下文 2048–2000000 Token，输出 16–65536 Token 且小于上下文。默认入口发布全组共同支持的最小窗口、最小输出与工具交集，因此默认可跨成员切换而不扩大承诺。
 
-常规 Messages 来源使用 `thinking.type=disabled`，已识别的 Ollama OpenAI 兼容来源使用 `reasoning_effort=none`。MiniMax Flash 的内置推理按订阅适配规则处理。已有历史块保持原样，已产生签名思考历史的会话仍受原路由保护。 [Ollama 官方兼容文档](https://github.com/ollama/ollama/blob/main/docs/api/openai-compatibility.mdx)
+常规 Messages 来源使用 `thinking.type=disabled`。对于 Ollama，Chat Completions 使用 `reasoning_effort=none`。Messages 转 Responses 时，未开启思考的请求使用 `reasoning.effort=none`，也覆盖客户端省略 `thinking` 的情况。Ollama Responses 若仍返回思考摘要，网关跳过摘要并继续转发 Messages 正文和工具调用。MiniMax Flash 的内置推理按订阅适配规则处理。已有签名思考历史受原路由保护。 [Ollama 官方兼容文档](https://github.com/ollama/ollama/blob/main/docs/api/openai-compatibility.mdx)
 
 OpenCode 每个目录条目注入独立的上下文、输出和工具 / 模态信息。Claude Code 使用原生 `modelPicker` 提供默认与具体条目，并显示各模型声明；其未知模型上下文和输出环境配置是全局设置，统一使用组内保守上限，不承诺按菜单项动态改变 Claude 内部压缩窗口。
 

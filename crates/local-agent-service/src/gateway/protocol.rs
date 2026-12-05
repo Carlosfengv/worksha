@@ -112,6 +112,15 @@ fn kimi_k26_chat(provider: &local_agent_core::Provider) -> bool {
     }
 }
 
+pub(super) fn ollama_responses_for_messages(
+    source: &str,
+    provider: &local_agent_core::Provider,
+) -> bool {
+    source == "messages"
+        && provider.protocol == "responses"
+        && (provider.vendor == "ollama" || (provider.vendor.is_empty() && provider.id == "ollama"))
+}
+
 pub fn provider_request(
     source: &str,
     provider: &local_agent_core::Provider,
@@ -126,6 +135,14 @@ pub fn provider_request(
         let mut out = request(source, &provider.protocol, v, &provider.model)?;
         out.as_object_mut().unwrap().remove("reasoning");
         out["reasoning_effort"] = json!("none");
+        return Ok(out);
+    }
+    if ollama_responses_for_messages(source, provider) {
+        let mut out = request(source, &provider.protocol, v, &provider.model)?;
+        // OpenCode can omit disabled thinking; Ollama treats missing effort as its default.
+        if out.get("reasoning").is_none() {
+            out["reasoning"] = json!({"effort":"none"});
+        }
         return Ok(out);
     }
     if source != provider.protocol && kimi_k26_chat(provider) {
@@ -205,7 +222,7 @@ pub(crate) fn remove_intrinsic_reasoning(protocol: &str, body: &mut Value) {
             }
         }
         _ => {
-            if let Some(output) = body["output"].as_array_mut() {
+            if let Some(output) = body.get_mut("output").and_then(Value::as_array_mut) {
                 output.retain(|item| item["type"] != "reasoning");
             }
         }
