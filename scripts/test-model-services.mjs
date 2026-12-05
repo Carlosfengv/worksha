@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
@@ -1045,7 +1045,9 @@ try {
   mkdirSync(workspace);
   mkdirSync(v2Workspace);
   mkdirSync(opencodeData, { recursive: true });
-  const native = new DatabaseSync(path.join(opencodeData, "opencode.db"));
+  const nativePath = path.join(opencodeData, "opencode.db");
+  // The source scanner may read the database as soon as it appears.
+  const native = new DatabaseSync(`${nativePath}.fixture`);
   try {
     native.exec(`
       CREATE TABLE session(id TEXT PRIMARY KEY,title TEXT,directory TEXT,version TEXT,time_created INTEGER,time_updated INTEGER);
@@ -1069,6 +1071,7 @@ try {
   } finally {
     native.close();
   }
+  renameSync(`${nativePath}.fixture`, nativePath);
   const projectId = "project:" + createHash("sha256").update(workspace).digest("hex");
   const rule = (name, modelId, conditions) => ({ id: randomUUID(), name, modelId, ...conditions });
   const [a, b] = models.map(model => model.id);
