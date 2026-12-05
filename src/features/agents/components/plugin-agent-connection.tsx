@@ -40,6 +40,7 @@ import {
   type AgentConnectionReview,
   type AgentConnectionStatus,
   type DshAccountCatalog,
+  type PendingAgentConnection,
 } from "../api";
 
 const statusResource = createReadResourceFamily(
@@ -61,6 +62,7 @@ type Flow =
       needsCheck?: boolean;
     }
   | { kind: "restore"; recovery: AgentConnectionRecovery; needsCheck?: boolean }
+  | { kind: "check"; pending: PendingAgentConnection }
   | { kind: "revoke" };
 
 function selectionLabel(selection: { provider: string; model: string } | null) {
@@ -72,7 +74,9 @@ function selectionLabel(selection: { provider: string; model: string } | null) {
 
 function currentLabel(status: AgentConnectionStatus | null) {
   if (!status) return "正在读取当前连接…";
-  if (status.state === "authorization-required") return "切换时授权";
+  if (status.state === "authorization-required")
+    return status.bridgePresent === false ? "模型连接桥接待启用" : "切换时授权";
+  if (status.readError) return "当前连接待核对";
   if (!status.currentTarget) return selectionLabel(status.selected);
   const { kind, name, model } = status.currentTarget;
   if (kind === "account") return `${name} · ${model}`;
@@ -83,10 +87,12 @@ export function PluginAgentConnection({
   agent,
   providers,
   compact = false,
+  refresh,
 }: {
   agent: AgentDiscovery;
   providers: Provider[];
   compact?: boolean;
+  refresh?: () => Promise<void>;
 }) {
   const status = useSharedQuery(statusResource, agent.id);
   const services = useSharedRead(modelServicesResource);
@@ -98,7 +104,25 @@ export function PluginAgentConnection({
   const inFlight = useRef(false);
   const authorized = status.data?.state === "authorized" ? status.data : null;
   const recovery = !status.error ? authorized?.recovery : undefined;
+  const pending = !status.error ? authorized?.pending : undefined;
   const bundled = agent.id === bundledDshAgent.id;
+  const needsBridge =
+    bundled &&
+    (status.data?.state === "authorization-required"
+      ? status.data.bridgePresent === false
+      : !!authorized?.readError);
+  const canRemember =
+    bundled &&
+    status.data?.state === "authorization-required" &&
+    status.data.canRemember;
+  const installedService = !services.error
+    ? services.data?.attachments.find(
+        (attachment) => attachment.bindingId === authorized?.bindingId,
+      )
+    : undefined;
+  const publishedService = services.data?.services.find(
+    (service) => service.id === installedService?.serviceId,
+  );
 
   function open(next: Flow | null) {
     setFlow(next);
@@ -124,9 +148,18 @@ export function PluginAgentConnection({
 
   async function authorize() {
     if (!authorized) {
-      await agentConnectionApi.status(agent.id, { kind: "authorize" });
+      await agentConnectionApi.status(agent.id, {
+        kind: "authorize",
+        ...(canRemember ? { remember: true } : {}),
+      });
       await status.invalidate();
     }
+  }
+
+  async function refreshConnection() {
+    await status.invalidate();
+    void services.invalidate();
+    void refresh?.().catch(() => {});
   }
 
   async function readAccountModels(
@@ -145,8 +178,44 @@ export function PluginAgentConnection({
     if (!flow) return;
     if (flow.kind === "revoke") {
       await agentConnectionApi.status(agent.id, { kind: "revoke" });
-      await status.invalidate();
+      await refreshConnection();
       open(null);
+      return;
+    }
+    if (flow.kind === "check") {
+      const { pending } = flow;
+      const value = await agentConnectionApi.status(agent.id, {
+        kind: "check",
+        reviewId: pending.reviewId,
+      });
+      if (value.state !== "authorized") throw Error("连接授权已失效。");
+      await refreshConnection();
+      if (value.configured && value.selectedTarget) {
+        if (pending.operation === "restore" && pending.before) {
+          open({
+            kind: "restore",
+            recovery: { ...pending, before: pending.before },
+          });
+        } else {
+          open(null);
+          setNotice("已回读连接配置 · 默认模型已选中");
+        }
+      } else if (value.configured && pending.before) {
+        open({
+          kind: "restore",
+          recovery: { ...pending, before: pending.before },
+        });
+      } else if (
+        value.selected?.provider === pending.before?.provider &&
+        value.selected?.model === pending.before?.model &&
+        (value.selected?.reasoningEffort ?? null) ===
+          (pending.before?.reasoningEffort ?? null)
+      ) {
+        open(null);
+        setNotice("已核对变更前的连接");
+      } else {
+        throw Error("尚未读到预期配置，请核对客户端当前选择。");
+      }
       return;
     }
     if (flow.needsCheck) {
@@ -157,7 +226,7 @@ export function PluginAgentConnection({
         reviewId: pending.reviewId,
       });
       if (value.state !== "authorized") throw Error("连接授权已失效。");
-      await status.invalidate();
+      await refreshConnection();
       if (flow.kind === "switch" && value.configured && value.selectedTarget) {
         open(null);
         setNotice("已回读连接配置 · 默认模型已选中");
@@ -214,6 +283,7 @@ export function PluginAgentConnection({
           kind: "provider",
           id,
           model,
+          expectedRevision: revision,
         });
         setFlow({ ...flow, review });
       } else {
@@ -241,6 +311,7 @@ export function PluginAgentConnection({
         const review = await agentConnectionApi.preview(agent.id, {
           kind: "service",
           id: choice.service.id,
+          expectedRevision: choice.service.revision,
         });
         setFlow({ ...flow, review });
       }
@@ -254,7 +325,7 @@ export function PluginAgentConnection({
         kind: flow.kind === "restore" ? "restore" : "apply",
         reviewId,
       });
-      await status.invalidate();
+      await refreshConnection();
       open(null);
       setNotice(
         flow.kind === "restore"
@@ -277,7 +348,7 @@ export function PluginAgentConnection({
       } else if (code !== "busy") {
         setFlow({ ...flow, needsCheck: true });
       }
-      await status.invalidate();
+      await refreshConnection();
       throw reason;
     }
   }
@@ -292,23 +363,25 @@ export function PluginAgentConnection({
         }))
       : (account?.catalog?.models ?? []);
   const title =
-    flow?.kind === "restore"
-      ? "恢复变更前的连接"
-      : flow?.kind === "revoke"
-        ? "撤销连接授权"
-        : flow?.review
-          ? "确认切换默认模型"
-          : choice?.kind === "provider"
-            ? choice.provider.name
-            : choice?.kind === "service"
-              ? choice.service.name
-              : account
-                ? accountLabel
-                : undefined;
+    flow?.kind === "check"
+      ? "核查上次连接变更"
+      : flow?.kind === "restore"
+        ? "恢复变更前的连接"
+        : flow?.kind === "revoke"
+          ? "撤销连接授权"
+          : flow?.review
+            ? "确认切换默认模型"
+            : choice?.kind === "provider"
+              ? choice.provider.name
+              : choice?.kind === "service"
+                ? choice.service.name
+                : account
+                  ? accountLabel
+                  : undefined;
   const actionLabel =
     flow?.kind === "revoke"
       ? "撤销连接授权"
-      : flow?.needsCheck
+      : flow?.kind === "check" || flow?.needsCheck
         ? "核对本次变更"
         : flow?.kind === "restore"
           ? "确认恢复"
@@ -375,7 +448,23 @@ export function PluginAgentConnection({
           }
         }}
       />
-      {status.error && (
+      {needsBridge && !compact && (
+        <Alert>
+          <AlertTitle>模型连接桥接待启用</AlertTitle>
+          <AlertDescription>
+            在 DeepSeek Harness 中启用随附的 connection-bridge 并启动客户端。
+          </AlertDescription>
+          <Button
+            variant="tertiary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void run(pluginUploadsApi.openDshBridges)}
+          >
+            打开 DSH 桥接文件夹
+          </Button>
+        </Alert>
+      )}
+      {(status.error || needsBridge || !compact) && (
         <Button
           size="sm"
           variant="tertiary"
@@ -385,6 +474,34 @@ export function PluginAgentConnection({
           重新读取连接
         </Button>
       )}
+      {pending && (
+        <Button
+          size="sm"
+          variant="tertiary"
+          disabled={busy}
+          onClick={() => open({ kind: "check", pending })}
+        >
+          核查上次连接变更
+        </Button>
+      )}
+      {!compact &&
+        installedService?.directorySyncRequired &&
+        publishedService && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() =>
+              open({
+                kind: "switch",
+                choice: { kind: "service", service: publishedService },
+                model: null,
+              })
+            }
+          >
+            同步模型目录
+          </Button>
+        )}
       {recovery && (
         <Button
           size="sm"
@@ -420,17 +537,21 @@ export function PluginAgentConnection({
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription>
-              {flow?.kind === "restore"
-                ? flow.recovery.kind === "account"
-                  ? `恢复到 ${selectionLabel(flow.recovery.before)}，供新会话使用。`
-                  : `恢复到 ${selectionLabel(flow.recovery.before)}，并撤下本次创建的模型入口。使用该入口的会话会受到影响。`
-                : flow?.kind === "revoke"
-                  ? "撤销后此插件的本机模型入口将不可用，Agent 原有设置需要在客户端核对。"
-                  : flow?.review
-                    ? `将 ${agent.name} 新会话的默认模型切换到「${flow.review.targetName}」。已有会话保留各自的选择。`
-                    : authorized
-                      ? `为 ${agent.name} 的新会话选择默认连接，预览后再确认写入。`
-                      : `继续会授权 Local Agent 在本次运行中管理 ${agent.name} 的默认连接。预览后仍需确认写入。`}
+              {flow?.kind === "check"
+                ? "读取客户端设置，确认上次切换或恢复的结果。"
+                : flow?.kind === "restore"
+                  ? flow.recovery.kind === "account"
+                    ? `恢复到 ${selectionLabel(flow.recovery.before)}，供新会话使用。`
+                    : `恢复到 ${selectionLabel(flow.recovery.before)}，并撤下本次创建的模型入口。使用该入口的会话会受到影响。`
+                  : flow?.kind === "revoke"
+                    ? "撤销后此插件的本机模型入口将不可用，Agent 原有设置需要在客户端核对。"
+                    : flow?.review
+                      ? `将 ${agent.name} 新会话的默认模型切换到「${flow.review.targetName}」。已有会话保留各自的选择。`
+                      : authorized
+                        ? `为 ${agent.name} 的新会话选择默认连接，预览后再确认写入。`
+                        : canRemember
+                          ? `继续会授权 Local Agent 管理 ${agent.name} 的默认连接。授权保存在此设备，重启后可继续使用，随时可撤销。写入前仍需确认预览。`
+                          : `继续会授权 Local Agent 在本次运行中管理 ${agent.name} 的默认连接。预览后仍需确认写入。`}
               {flow?.kind === "switch" &&
                 !flow.review &&
                 (account

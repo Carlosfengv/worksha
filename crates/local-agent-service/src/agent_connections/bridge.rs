@@ -23,20 +23,21 @@ pub(super) struct Selection {
     pub reasoning_effort: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Route {
     endpoint: String,
     models: Vec<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Status {
     pub revision: u64,
     pub instance: String,
     pub selected: Option<Selection>,
     pub route: Option<Route>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountCatalog>,
 }
 impl Status {
@@ -52,7 +53,7 @@ impl Status {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AccountCatalog {
     pub signed_in: bool,
@@ -67,7 +68,7 @@ pub(super) struct AccountModel {
     pub name: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Model {
     pub id: String,
@@ -76,7 +77,7 @@ pub(super) struct Model {
     pub max_output_tokens: u32,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Profile {
     pub route: String,
@@ -115,10 +116,10 @@ fn key(directory: &Path, uid: u32) -> Result<zeroize::Zeroizing<String>> {
     Ok(token)
 }
 
-async fn call(access: &ConnectionAccess, request: Value, mutating: bool) -> Result<Status> {
+fn socket_path(access: &ConnectionAccess) -> Result<(std::path::PathBuf, u32)> {
     // The bundled path is fixed by the host. Other directories are selected
     // through an existing, checked file grant.
-    if access.bundled {
+    if access.bundled || access.remembered {
         local_agent_core::providers::files::checked_path(&access.directory)
             .map_err(|_| fail("permission_denied"))?;
     }
@@ -132,6 +133,15 @@ async fn call(access: &ConnectionAccess, request: Value, mutating: bool) -> Resu
     if !socket.file_type().is_socket() || socket.uid() != uid || socket.mode() & 0o077 != 0 {
         return Err(fail("permission_denied"));
     }
+    Ok((path, uid))
+}
+
+pub(super) fn is_present(access: &ConnectionAccess) -> bool {
+    socket_path(access).is_ok()
+}
+
+async fn call(access: &ConnectionAccess, request: Value, mutating: bool) -> Result<Status> {
+    let (path, uid) = socket_path(access)?;
     let key = key(&access.directory, uid)?;
     let mut input = zeroize::Zeroizing::new(
         serde_json::to_vec(&json!({

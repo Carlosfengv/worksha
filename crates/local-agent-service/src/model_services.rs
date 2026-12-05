@@ -106,6 +106,7 @@ fn verify_sources(
     Ok(())
 }
 pub async fn list(State(state): State<AppState>) -> ApiResult {
+    let dsh = crate::agent_connections::dsh_snapshot(&state).await;
     crate::blocking::run(move||{
         let m=state.providers.lock().map_err(|_|unavailable())?;
         let configs=m.inspect_configs();
@@ -116,9 +117,19 @@ pub async fn list(State(state): State<AppState>) -> ApiResult {
             let binding=bindings.iter().find(|b|b.id==a.binding_id);
             if binding.is_some_and(|b| b.agent_id == local_agent_core::iam::member_gateway::AGENT) { return None; }
             let endpoint=binding.map(|b|crate::gateway::dynamic::configured_endpoint(&state,b));
-            let attached=binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.endpoint==endpoint && c.error.is_none()));
-            let referenced=binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.error.is_none() && (c.endpoint==endpoint || endpoint.as_ref().is_some_and(|e|c.catalog_endpoints.contains(e)))));
-            let configuration_unknown=binding.is_none_or(|b|configs.iter().find(|c|c.agent_id==b.agent_id && c.path==b.scope).is_none_or(|c|c.error.is_some()));
+            let is_dsh = binding.is_some_and(|b| b.agent_id == crate::agent_connections::DSH_DESKTOP);
+            let bridge_reference = binding.is_some_and(|b| crate::agent_connections::binding_authorized(&state.plugins, b));
+            let attached = if is_dsh {
+                bridge_reference && dsh.binding_id.as_deref() == Some(a.binding_id.as_str())
+            } else {
+                binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.endpoint==endpoint && c.error.is_none()))
+            };
+            let referenced = bridge_reference || binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.error.is_none() && (c.endpoint==endpoint || endpoint.as_ref().is_some_and(|e|c.catalog_endpoints.contains(e)))));
+            let configuration_unknown = if is_dsh {
+                dsh.config_state == "unavailable"
+            } else {
+                binding.is_none_or(|b|configs.iter().find(|c|c.agent_id==b.agent_id && c.path==b.scope).is_none_or(|c|c.error.is_some()))
+            };
             let current=services.iter().find(|s|s.id==a.service_id);
             let directory_sync_required=current.is_none_or(|s|{
                 let a_ids=a.installed.models.iter().map(|m|(&m.id,&m.name,&m.capabilities)).collect::<Vec<_>>();
@@ -247,24 +258,18 @@ fn active_bindings(
         .dynamic_bindings()?
         .into_iter()
         .filter(|b| {
-            local_agent_core::routing::agent_connection_digest(&b.agent_id, &b.scope).is_some_and(
-                |digest| {
-                    state
-                        .plugins
-                        .agent_connection_access(&b.agent_id, None)
-                        .is_ok_and(|access| access.digest == digest && access.grant.is_some())
-                },
-            ) || configs.iter().any(|c| {
-                c.agent_id == b.agent_id
-                    && c.path == b.scope
-                    && (c.error.is_some()
-                        || c.catalog_endpoints
-                            .contains(&crate::gateway::dynamic::configured_endpoint(state, b))
-                        || c.endpoint.as_deref()
-                            == Some(
-                                crate::gateway::dynamic::configured_endpoint(state, b).as_str(),
-                            ))
-            })
+            crate::agent_connections::binding_authorized(&state.plugins, b)
+                || configs.iter().any(|c| {
+                    c.agent_id == b.agent_id
+                        && c.path == b.scope
+                        && (c.error.is_some()
+                            || c.catalog_endpoints
+                                .contains(&crate::gateway::dynamic::configured_endpoint(state, b))
+                            || c.endpoint.as_deref()
+                                == Some(
+                                    crate::gateway::dynamic::configured_endpoint(state, b).as_str(),
+                                ))
+                })
         })
         .map(|b| b.id)
         .collect())

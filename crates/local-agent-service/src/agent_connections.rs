@@ -9,25 +9,126 @@ use local_agent_core::{
     providers::{fingerprint, select_model},
     routing::{self, Binding},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
 mod bridge;
+mod journal;
 use bridge::{Profile, Selection, Status};
+pub(crate) use journal::Journal;
 
 type Result<T> = external::Result<T>;
 use external::fail;
 
-const REVIEW_TTL: Duration = Duration::from_secs(300);
+const REVIEW_TTL_MS: i64 = 5 * 60 * 1_000;
 const SOURCE_GATE_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const DSH_DESKTOP: &str = "net.worksha.dsh-desktop:desktop";
 const ACCOUNT_PROVIDER: &str = "deepseek-account";
 const ACCOUNT_NAME: &str = "DeepSeek 官方账号";
+
+pub(crate) fn binding_authorized(plugins: &external::Manager, binding: &Binding) -> bool {
+    routing::agent_connection_digest(&binding.agent_id, &binding.scope).is_some_and(|digest| {
+        plugins
+            .agent_connection_access(&binding.agent_id, None)
+            .is_ok_and(|access| access.digest == digest && access.grant.is_some())
+    })
+}
+
+pub(crate) fn publish_bundled_dsh(agents: &mut Vec<Value>) {
+    use local_agent_core::plugin::full::{AGENT_CONNECTION, Manifest};
+    let manifest: Manifest = serde_json::from_str(include_str!(
+        "../../../sdk/plugins/examples/dsh-desktop/package/manifest.json"
+    ))
+    .expect("bundled DSH manifest");
+    if let Some(agent) = agents.iter_mut().find(|agent| agent["id"] == DSH_DESKTOP) {
+        agent["connectionAdapter"] = json!(AGENT_CONNECTION);
+        return;
+    }
+    let source_id = manifest.source_id();
+    let name = &manifest
+        .source
+        .as_ref()
+        .expect("DSH source manifest")
+        .products[0]
+        .display_name;
+    agents.push(json!({
+        "id":DSH_DESKTOP,"configId":DSH_DESKTOP,"family":manifest.id,"name":name,
+        "pluginId":manifest.id,"sourceId":source_id,"connectionAdapter":AGENT_CONNECTION,
+        "capabilities":manifest.capabilities,"readonly":true,"found":false,
+        "connected":false,"location":null,
+    }));
+}
+
+pub(crate) async fn dsh_snapshot(state: &AppState) -> crate::connections::Connection {
+    let id = DSH_DESKTOP;
+    let active = state.observation.fresh_active_counts();
+    let mut connection = crate::connections::Connection {
+        agent_id: id.into(),
+        mode: "unknown",
+        config_state: "unavailable".into(),
+        config_override: None,
+        provider_name: String::new(),
+        model: None,
+        endpoint: None,
+        reason: None,
+        active_requests: active.get(id).copied().unwrap_or(0),
+        active_by_product: active,
+        provider_id: None,
+        binding_id: None,
+    };
+    let response = tokio::time::timeout(Duration::from_millis(350), read_status(state, id)).await;
+    match response {
+        Ok(Ok(value)) if value["state"] == "authorized" && value["readError"].is_null() => {
+            let target = &value["currentTarget"];
+            let selected = &value["selected"];
+            connection.mode = match target["kind"].as_str() {
+                Some("provider" | "service") => "gateway",
+                Some("account") => "official_login",
+                _ if selected["provider"]
+                    .as_str()
+                    .is_some_and(|provider| !provider.starts_with("local-agent-")) =>
+                {
+                    "direct"
+                }
+                _ => "unknown",
+            };
+            connection.config_state = if selected.is_null() {
+                "absent"
+            } else {
+                "ready"
+            }
+            .into();
+            connection.provider_name = target["name"]
+                .as_str()
+                .or(selected["provider"].as_str())
+                .unwrap_or_default()
+                .into();
+            connection.model = target["model"]
+                .as_str()
+                .or(selected["model"].as_str())
+                .map(String::from);
+            connection.provider_id = value["providerId"].as_str().map(String::from);
+            connection.binding_id = value["bindingId"].as_str().map(String::from);
+        }
+        Ok(Ok(value)) => {
+            connection.reason = Some(
+                value["readError"]
+                    .as_str()
+                    .unwrap_or(if value["bridgePresent"] == false {
+                        "请启动 DeepSeek Harness 并启用模型连接桥接。"
+                    } else {
+                        "切换模型时授权访问客户端配置。"
+                    })
+                    .into(),
+            );
+        }
+        Ok(Err(error)) => connection.reason = Some(external::message(error.code).into()),
+        Err(_) => connection.reason = Some("模型连接回读超时。".into()),
+    }
+    connection
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,21 +146,46 @@ pub(crate) struct Request {
 )]
 enum Action {
     Status,
-    Authorize,
+    Authorize {
+        #[serde(default)]
+        remember: bool,
+    },
     Revoke,
-    Preview { target: Target },
+    Preview {
+        target: Target,
+    },
     AccountModels,
-    PreviewAccount { model: String },
-    Apply { review_id: String },
-    Check { review_id: String },
-    Restore { review_id: String },
+    PreviewAccount {
+        model: String,
+    },
+    Apply {
+        review_id: String,
+    },
+    Check {
+        review_id: String,
+    },
+    Restore {
+        review_id: String,
+    },
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 enum Target {
-    Provider { id: String, model: String },
-    Service { id: String },
+    Provider {
+        id: String,
+        model: String,
+        expected_revision: Option<u64>,
+    },
+    Service {
+        id: String,
+        expected_revision: Option<u64>,
+    },
 }
 
 #[derive(Clone)]
@@ -136,16 +262,28 @@ impl Destination {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Review {
-    created: Instant,
+    created: i64,
     agent: String,
     access: ConnectionAccess,
     before: Status,
     change: ReviewChange,
-    applied: bool,
+    stage: Stage,
 }
-#[derive(Clone)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Stage {
+    Preview,
+    Applying,
+    Applied,
+    Restoring,
+    Restored,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum ReviewChange {
     Gateway {
         target: Target,
@@ -157,7 +295,32 @@ enum ReviewChange {
         version: String,
     },
 }
-pub(crate) type Reviews = BTreeMap<Uuid, Review>;
+pub(crate) type Reviews = BTreeMap<String, Review>;
+
+impl Review {
+    fn reviewable(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Applying | Stage::Applied | Stage::Restoring
+        ) || (0..REVIEW_TTL_MS).contains(
+            &chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(self.created),
+        )
+    }
+
+    fn pending(&self) -> bool {
+        matches!(self.stage, Stage::Applying | Stage::Restoring)
+    }
+
+    fn recovery(&self, id: &str) -> Value {
+        let mut value = json!({"reviewId":id,"before":self.before.selected});
+        if matches!(self.change, ReviewChange::Account { .. }) {
+            value["kind"] = json!("account");
+        }
+        value
+    }
+}
 
 fn access(state: &AppState, agent: &str, change: Option<bool>) -> Result<ConnectionAccess> {
     state.plugins.agent_connection_access(agent, change)
@@ -178,24 +341,37 @@ fn destination(state: &AppState, target: &Target) -> Result<Destination> {
     let manager = state.providers.lock().map_err(|_| fail("unavailable"))?;
     let store = state.store.lock().map_err(|_| fail("unavailable"))?;
     let (provider, service) = match target {
-        Target::Provider { id, model } => {
+        Target::Provider {
+            id,
+            model,
+            expected_revision,
+        } => {
             let source = store
                 .providers()
                 .map_err(|_| fail("unavailable"))?
                 .into_iter()
                 .find(|p| &p.id == id)
                 .ok_or(fail("not_found"))?;
+            if expected_revision.is_some_and(|revision| revision != source.revision) {
+                return Err(fail("stale_snapshot"));
+            }
             let selected = select_model(&source, Some(model)).map_err(|_| fail("invalid_input"))?;
             manager
                 .require_verification(&selected)
                 .map_err(|_| fail("connection_unverified"))?;
             (selected, None)
         }
-        Target::Service { id } => {
+        Target::Service {
+            id,
+            expected_revision,
+        } => {
             if !crate::plugin_host::features::active(state, "builtin.model-services") {
                 return Err(fail("plugin_disabled"));
             }
             let service = store.model_service(id).map_err(|_| fail("not_found"))?;
+            if expected_revision.is_some_and(|revision| revision != service.revision) {
+                return Err(fail("stale_snapshot"));
+            }
             crate::model_services::verify_snapshot(&store, &manager, &service)
                 .map_err(|_| fail("connection_unverified"))?;
             let model = service
@@ -241,28 +417,24 @@ async fn describe(
     status: &Status,
 ) -> Result<Value> {
     let mut value = reply(status, None);
+    value["remembered"] = json!(grant.remembered);
+    let reviews = matching_reviews(state, agent, grant)?;
+    publish_pending(&mut value, &reviews);
     let Some(selected) = &status.selected else {
         return Ok(value);
     };
     if agent == DSH_DESKTOP && selected.provider == ACCOUNT_PROVIDER {
         value["currentTarget"] =
             json!({"kind":"account","name":ACCOUNT_NAME,"model":selected.model});
-        let reviews = state
-            .plugins
-            .connection_reviews
-            .lock()
-            .map_err(|_| fail("unavailable"))?;
         if let Some((id, review)) = reviews.iter().filter(|(_, review)| {
-            review.agent == agent
-                && &review.access == grant
-                && review.applied
+            review.stage == Stage::Applied
                 && review.before.instance == status.instance
                 && review.before.selected.as_ref() != Some(selected)
                 && matches!(&review.change, ReviewChange::Account { model, .. } if account_selected(status, model))
         }).max_by_key(|(_, review)| review.created)
-            && let Some(before) = &review.before.selected
+            && review.before.selected.is_some()
         {
-            value["recovery"] = json!({"reviewId":id.to_string(),"before":before,"kind":"account"});
+            value["recovery"] = review.recovery(id);
         }
         return Ok(value);
     }
@@ -310,16 +482,36 @@ async fn describe(
     if !current.matches(&profile) {
         return Ok(value);
     }
+    value["configured"] = json!(true);
     if let Some(display) = target.display_target(&selected.model) {
         value["currentTarget"] = display;
+        if target.service.is_none() {
+            value["providerId"] = json!(target.provider.id);
+        }
+        value["bindingId"] = json!(id.to_string());
     }
-    if let Ok(review) = get_review(state, id, agent, grant)
-        && review.before.instance == current.instance
-        && let Some(before) = review.before.selected
+    if let Some(review) = reviews.get(&id.to_string())
+        && review.stage == Stage::Applied
+        && review.before.selected.is_some()
     {
-        value["recovery"] = json!({"reviewId":id.to_string(),"before":before});
+        value["recovery"] = review.recovery(&id.to_string());
     }
     Ok(value)
+}
+
+fn publish_pending(value: &mut Value, reviews: &Reviews) {
+    if let Some((id, review)) = reviews
+        .iter()
+        .filter(|(_, review)| review.pending())
+        .max_by_key(|(_, review)| review.created)
+    {
+        value["pending"] = review.recovery(id);
+        value["pending"]["operation"] = json!(if review.stage == Stage::Restoring {
+            "restore"
+        } else {
+            "apply"
+        });
+    }
 }
 
 fn get_review(
@@ -328,19 +520,49 @@ fn get_review(
     agent: &str,
     current: &ConnectionAccess,
 ) -> Result<Review> {
-    state
-        .plugins
-        .connection_reviews
-        .lock()
-        .map_err(|_| fail("unavailable"))?
-        .get(&id)
-        .filter(|r| {
-            r.agent == agent
-                && &r.access == current
-                && (r.applied || r.created.elapsed() < REVIEW_TTL)
-        })
-        .cloned()
+    matching_reviews(state, agent, current)?
+        .remove(&id.to_string())
         .ok_or(fail("stale_snapshot"))
+}
+
+fn matching_reviews(state: &AppState, agent: &str, access: &ConnectionAccess) -> Result<Reviews> {
+    let mut reviews = if access.remembered {
+        state
+            .plugins
+            .dsh_connection_journal()?
+            .reviews(access.grant.as_deref())?
+    } else {
+        state
+            .plugins
+            .connection_reviews
+            .lock()
+            .map_err(|_| fail("unavailable"))?
+            .clone()
+    };
+    reviews.retain(|_, review| {
+        review.agent == agent && &review.access == access && review.reviewable()
+    });
+    Ok(reviews)
+}
+
+fn edit_reviews<T>(
+    state: &AppState,
+    access: &ConnectionAccess,
+    edit: impl FnOnce(&mut Reviews) -> Result<T>,
+) -> Result<T> {
+    if access.remembered {
+        state
+            .plugins
+            .dsh_connection_journal()?
+            .edit_reviews(access.grant.as_deref(), edit)
+    } else {
+        let mut reviews = state
+            .plugins
+            .connection_reviews
+            .lock()
+            .map_err(|_| fail("unavailable"))?;
+        edit(&mut reviews)
+    }
 }
 
 fn connection_binding(state: &AppState, id: Uuid) -> Result<Option<Binding>> {
@@ -371,22 +593,26 @@ fn store_binding(
     let binding = state
         .store
         .lock()
-        .map_err(|_| fail("unavailable"))?
-        .create_agent_connection(
-            &id,
-            &review.agent,
-            &format!(
-                "{}{}",
-                routing::AGENT_CONNECTION_SCOPE,
-                review.access.digest
-            ),
-            &target.provider,
-            target.service.as_ref(),
-        );
+        .map_err(|_| fail("unavailable"))
+        .and_then(|store| {
+            store
+                .create_agent_connection(
+                    &id,
+                    &review.agent,
+                    &format!(
+                        "{}{}",
+                        routing::AGENT_CONNECTION_SCOPE,
+                        review.access.digest
+                    ),
+                    &target.provider,
+                    target.service.as_ref(),
+                )
+                .map_err(|_| fail("conflict"))
+        });
     if binding.is_err() {
         let _ = state.credentials.delete(&id);
     }
-    binding.map_err(|_| fail("conflict"))
+    binding
 }
 
 fn discard(state: &AppState, binding: &Binding) -> bool {
@@ -412,37 +638,40 @@ fn retire(state: &AppState, binding: &Binding) -> Result<()> {
     Ok(())
 }
 
-fn remember_review(state: &AppState, id: Uuid, applied: bool) {
-    if let Ok(mut reviews) = state.plugins.connection_reviews.lock()
-        && let Some(review) = reviews.get_mut(&id)
-    {
-        review.applied = applied;
-        if !applied {
-            // Keep readback available briefly when a restore reply is lost.
-            review.created = Instant::now();
+fn remember_review(
+    state: &AppState,
+    id: Uuid,
+    access: &ConnectionAccess,
+    stage: Stage,
+) -> Result<()> {
+    edit_reviews(state, access, |reviews| {
+        let review = reviews
+            .get_mut(&id.to_string())
+            .ok_or(fail("stale_snapshot"))?;
+        if &review.access != access {
+            return Err(fail("grant_revoked"));
         }
-    }
+        review.stage = stage;
+        review.created = chrono::Utc::now().timestamp_millis();
+        Ok(())
+    })
 }
 
 fn save_review(state: &AppState, id: Uuid, review: Review) -> Result<()> {
-    let mut reviews = state
-        .plugins
-        .connection_reviews
-        .lock()
-        .map_err(|_| fail("unavailable"))?;
-    reviews.retain(|_, review| {
-        review.created.elapsed()
-            < if review.applied {
-                Duration::from_secs(1800)
-            } else {
-                REVIEW_TTL
-            }
-    });
-    if reviews.len() >= 64 {
-        return Err(fail("resource_limit"));
-    }
-    reviews.insert(id, review);
-    Ok(())
+    edit_reviews(state, &review.access.clone(), |reviews| {
+        reviews.retain(|_, review| review.reviewable());
+        if reviews.len() >= 64 {
+            let oldest = reviews
+                .iter()
+                .filter(|(_, review)| matches!(review.stage, Stage::Applied | Stage::Restored))
+                .min_by_key(|(_, review)| review.created)
+                .map(|(id, _)| id.clone())
+                .ok_or(fail("resource_limit"))?;
+            reviews.remove(&oldest);
+        }
+        reviews.insert(id.to_string(), review);
+        Ok(())
+    })
 }
 
 async fn wait_for_source(
@@ -456,6 +685,9 @@ async fn wait_for_source(
 }
 
 async fn apply(state: &AppState, id: Uuid, review: &Review) -> Result<Value> {
+    if review.stage != Stage::Preview {
+        return Err(fail("connection_result_unknown"));
+    }
     let (target, target_version, profile) = match &review.change {
         ReviewChange::Gateway {
             target,
@@ -463,15 +695,25 @@ async fn apply(state: &AppState, id: Uuid, review: &Review) -> Result<Value> {
             profile,
         } => (target, target_version, profile),
         ReviewChange::Account { model, version } => {
-            let after =
-                bridge::select_account(&review.access, &review.before, model, version).await?;
+            remember_review(state, id, &review.access, Stage::Applying)?;
+            let after = match bridge::select_account(&review.access, &review.before, model, version)
+                .await
+            {
+                Ok(after) => after,
+                Err(error) => {
+                    if known_rejection(&error) {
+                        remember_review(state, id, &review.access, Stage::Preview)?;
+                    }
+                    return Err(error);
+                }
+            };
             if authorized(state, &review.agent)? != review.access {
                 return Err(fail("grant_revoked"));
             }
             if !account_selected(&after, model) || after.instance != review.before.instance {
                 return Err(fail("connection_result_unknown"));
             }
-            remember_review(state, id, true);
+            remember_review(state, id, &review.access, Stage::Applied)?;
             return Ok(account_reply(&after, model));
         }
     };
@@ -490,28 +732,30 @@ async fn apply(state: &AppState, id: Uuid, review: &Review) -> Result<Value> {
     if target.version() != *target_version || authorized(state, &review.agent)? != review.access {
         return Err(fail("stale_snapshot"));
     }
-    let binding = store_binding(state, id, review, &target)?;
+    remember_review(state, id, &review.access, Stage::Applying)?;
+    let binding = match store_binding(state, id, review, &target) {
+        Ok(binding) => binding,
+        Err(error) => {
+            remember_review(state, id, &review.access, Stage::Preview)?;
+            return Err(error);
+        }
+    };
     let token = match state.credentials.get(&binding.credential_ref) {
         Ok(token) => token,
         Err(_) => {
-            discard(state, &binding);
+            if discard(state, &binding) {
+                remember_review(state, id, &review.access, Stage::Preview)?;
+            }
             return Err(fail("credential_unavailable"));
         }
     };
     let token = std::str::from_utf8(&token).map_err(|_| fail("credential_unavailable"))?;
     let result = bridge::apply(&review.access, &review.before, profile, token).await;
-    if let Err(err) = result {
-        if matches!(
-            err.code,
-            "stale_snapshot"
-                | "invalid_input"
-                | "permission_denied"
-                | "bridge_unavailable"
-                | "busy"
-        ) {
-            discard(state, &binding);
+    if let Err(error) = result {
+        if known_rejection(&error) && discard(state, &binding) {
+            remember_review(state, id, &review.access, Stage::Preview)?;
         }
-        return Err(err);
+        return Err(error);
     }
     let after = result?;
     if authorized(state, &review.agent)? != review.access {
@@ -520,8 +764,20 @@ async fn apply(state: &AppState, id: Uuid, review: &Review) -> Result<Value> {
     if !after.matches(profile) || after.selected.as_ref() != Some(&profile.selection()) {
         return Err(fail("connection_result_unknown"));
     }
-    remember_review(state, id, true);
+    remember_review(state, id, &review.access, Stage::Applied)?;
     Ok(reply(&after, Some(profile)))
+}
+
+fn known_rejection(error: &external::Error) -> bool {
+    matches!(
+        error.code,
+        "stale_snapshot"
+            | "invalid_input"
+            | "permission_denied"
+            | "bridge_unavailable"
+            | "busy"
+            | "account_unsupported"
+    )
 }
 
 async fn operation(state: &AppState, request: Request) -> Result<Value> {
@@ -529,32 +785,34 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
     let gate = state.plugins.agent_connection_gate(&agent)?;
     let _guard = gate.try_lock_owned().map_err(|_| fail("busy"))?;
     match request.action {
-        Action::Status => {
-            let access = access(state, &agent, None)?;
-            if access.grant.is_none() {
-                return Ok(json!({"state":"authorization-required"}));
-            }
-            let status = bridge::read(&access, None).await?;
-            describe(state, &agent, &access, &status).await
-        }
-        Action::Authorize => {
+        Action::Status => read_status(state, &agent).await,
+        Action::Authorize { remember } => {
             let available = access(state, &agent, None)?;
             let status = bridge::read(&available, None).await?;
             let _source = wait_for_source(state, &agent).await?;
             if access(state, &agent, None)? != available {
                 return Err(fail("grant_revoked"));
             }
-            access(state, &agent, Some(true))?;
+            if remember && agent == DSH_DESKTOP {
+                state
+                    .plugins
+                    .dsh_connection_journal()?
+                    .authorize(&available)?;
+            } else {
+                access(state, &agent, Some(true))?;
+            }
             Ok(reply(&status, None))
         }
         Action::Revoke => {
-            access(state, &agent, Some(false))?;
+            let _source = wait_for_source(state, &agent).await?;
+            access(state, &agent, None)?;
             let retired = state
                 .store
                 .lock()
                 .map_err(|_| fail("unavailable"))?
                 .revoke_agent_connections(&agent)
                 .map_err(|_| fail("unavailable"))?;
+            access(state, &agent, Some(false))?;
             for reference in retired {
                 let _ = state.credentials.delete(&reference);
             }
@@ -584,7 +842,7 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
                 state,
                 id,
                 Review {
-                    created: Instant::now(),
+                    created: chrono::Utc::now().timestamp_millis(),
                     agent,
                     access,
                     before,
@@ -593,7 +851,7 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
                         target_version: selected.version(),
                         profile,
                     },
-                    applied: false,
+                    stage: Stage::Preview,
                 },
             )?;
             Ok(response)
@@ -603,11 +861,11 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
                 return Err(fail("unsupported"));
             }
             let access = authorized(state, &agent)?;
-            let before = bridge::account_models(&access).await?;
+            let mut before = bridge::account_models(&access).await?;
             if authorized(state, &agent)? != access {
                 return Err(fail("grant_revoked"));
             }
-            let catalog = before.account.as_ref().ok_or(fail("account_unsupported"))?;
+            let catalog = before.account.take().ok_or(fail("account_unsupported"))?;
             let Action::PreviewAccount { model } = request.action else {
                 return Ok(json!({"signedIn":catalog.signed_in,"models":catalog.models}));
             };
@@ -622,17 +880,17 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
             let id = Uuid::new_v4();
             let response = json!({"reviewId":id.to_string(),"before":before.selected,
                 "targetName":ACCOUNT_NAME,"models":[entry.name],"scope":"new-sessions"});
-            let version = catalog.version.clone();
+            let version = catalog.version;
             save_review(
                 state,
                 id,
                 Review {
-                    created: Instant::now(),
+                    created: chrono::Utc::now().timestamp_millis(),
                     agent,
                     access,
                     before,
                     change: ReviewChange::Account { model, version },
-                    applied: false,
+                    stage: Stage::Preview,
                 },
             )?;
             Ok(response)
@@ -663,23 +921,35 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
                 if status.instance != review.before.instance {
                     return Err(fail("stale_snapshot"));
                 }
-                remember_review(state, review_id, account_selected(&status, model));
+                let stage = if account_selected(&status, model) {
+                    Stage::Applied
+                } else if status.selected == review.before.selected {
+                    Stage::Restored
+                } else {
+                    return Err(fail("connection_result_unknown"));
+                };
+                if stage != review.stage {
+                    remember_review(state, review_id, &review.access, stage)?;
+                }
                 return Ok(account_reply(&status, model));
             }
             let profile = profile.ok_or(fail("invalid_record"))?;
-            if let Some(binding) = connection_binding(state, review_id)?
+            if status.route.is_none()
+                && let Some(binding) = connection_binding(state, review_id)?
                 && routing::agent_connection_digest(&binding.agent_id, &binding.scope).is_some()
+                && (review.stage == Stage::Applied || !discard(state, &binding))
             {
-                if status.route.is_none() {
-                    if review.applied || !discard(state, &binding) {
-                        retire(state, &binding)?;
-                    }
-                    remember_review(state, review_id, false);
-                } else if status.matches(profile)
-                    && status.selected.as_ref() == Some(&profile.selection())
-                {
-                    remember_review(state, review_id, true);
+                retire(state, &binding)?;
+            }
+            if status.route.is_none() && status.selected == review.before.selected {
+                if review.stage != Stage::Restored {
+                    remember_review(state, review_id, &review.access, Stage::Restored)?;
                 }
+            } else if status.matches(profile)
+                && status.selected.as_ref() == Some(&profile.selection())
+                && review.stage != Stage::Applied
+            {
+                remember_review(state, review_id, &review.access, Stage::Applied)?;
             }
             Ok(reply(&status, Some(profile)))
         }
@@ -689,35 +959,91 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
             let review = get_review(state, review_id, &agent, &authorized(state, &agent)?)?;
             let previous: &Selection =
                 review.before.selected.as_ref().ok_or(fail("unsupported"))?;
+            if !matches!(
+                review.stage,
+                Stage::Applied | Stage::Applying | Stage::Restoring
+            ) {
+                return Err(fail("stale_snapshot"));
+            }
             let profile = match &review.change {
                 ReviewChange::Gateway { profile, .. } => profile,
                 ReviewChange::Account { model, .. } => {
-                    let status = bridge::restore_account(
+                    remember_review(state, review_id, &review.access, Stage::Restoring)?;
+                    let result = bridge::restore_account(
                         &review.access,
                         &review.before.instance,
                         model,
                         previous,
                     )
-                    .await?;
+                    .await;
+                    let status = restore_result(state, review_id, &review, result)?;
                     if status.selected.as_ref() != Some(previous)
                         || status.instance != review.before.instance
                     {
                         return Err(fail("connection_result_unknown"));
                     }
-                    remember_review(state, review_id, false);
+                    remember_review(state, review_id, &review.access, Stage::Restored)?;
                     return Ok(reply(&status, None));
                 }
             };
             let binding = connection_binding(state, review_id)?.ok_or(fail("not_found"))?;
-            let status = bridge::restore(&review.access, profile, previous).await?;
+            if routing::agent_connection_digest(&binding.agent_id, &binding.scope)
+                != Some(review.access.digest.as_str())
+            {
+                return Err(fail("stale_snapshot"));
+            }
+            remember_review(state, review_id, &review.access, Stage::Restoring)?;
+            let result = bridge::restore(&review.access, profile, previous).await;
+            let status = restore_result(state, review_id, &review, result)?;
             if status.route.is_some() || status.selected.as_ref() != Some(previous) {
                 return Err(fail("connection_result_unknown"));
             }
             retire(state, &binding)?;
-            remember_review(state, review_id, false);
+            remember_review(state, review_id, &review.access, Stage::Restored)?;
             Ok(reply(&status, None))
         }
     }
+}
+
+async fn read_status(state: &AppState, agent: &str) -> Result<Value> {
+    let access = access(state, agent, None)?;
+    if access.grant.is_none() {
+        return Ok(json!({
+            "state":"authorization-required",
+            "bridgePresent": bridge::is_present(&access),
+            "canRemember": agent == DSH_DESKTOP
+        }));
+    }
+    let status = bridge::read(&access, None).await;
+    if access != state.plugins.agent_connection_access(agent, None)? {
+        return Err(fail("grant_revoked"));
+    }
+    match status {
+        Ok(status) => describe(state, agent, &access, &status).await,
+        Err(error) => {
+            let mut value = json!({
+                "state":"authorized","selected":null,"configured":false,"selectedTarget":false,
+                "remembered":access.remembered,"readError":external::message(error.code),
+            });
+            publish_pending(&mut value, &matching_reviews(state, agent, &access)?);
+            Ok(value)
+        }
+    }
+}
+
+fn restore_result(
+    state: &AppState,
+    id: Uuid,
+    review: &Review,
+    result: Result<Status>,
+) -> Result<Status> {
+    if let Err(error) = &result
+        && known_rejection(error)
+        && review.stage != Stage::Restoring
+    {
+        remember_review(state, id, &review.access, review.stage)?;
+    }
+    result
 }
 
 pub(crate) async fn handle(

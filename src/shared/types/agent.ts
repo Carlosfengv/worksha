@@ -133,6 +133,8 @@ export interface AgentConnection {
   configState?: string;
   configOverride?: "external" | "profile" | null;
   providerName: string;
+  providerId?: string;
+  bindingId?: string;
   model: string | null;
   endpoint: string | null;
   reason: string | null;

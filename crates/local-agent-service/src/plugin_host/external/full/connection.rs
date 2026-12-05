@@ -5,32 +5,59 @@ use std::{
     sync::Mutex,
 };
 
-use crate::agent_connections::DSH_DESKTOP;
+use crate::agent_connections::{DSH_DESKTOP, Journal};
 
 pub(in crate::plugin_host::external) struct BundledDshConnection {
     directory: PathBuf,
     digest: String,
     grant: Mutex<Option<String>>,
+    journal: Journal,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ConnectionAccess {
     pub directory: PathBuf,
     pub digest: String,
     pub grant: Option<String>,
     pub bundled: bool,
+    pub remembered: bool,
 }
 
 impl Manager {
-    pub(crate) fn with_bundled_dsh(mut self, home: &Path) -> Self {
+    pub(crate) fn with_bundled_dsh(mut self, home: &Path, data: &Path) -> Self {
         self.bundled_dsh = Some(BundledDshConnection {
             directory: home.join(".local/share/local-agent/dsh-desktop"),
             digest: local_agent_core::providers::files::hash(
                 b"net.worksha.dsh-desktop:desktop/bundled-connection@1",
             ),
             grant: Mutex::new(None),
+            journal: Journal::open(data.join("gateway/dsh-connection.json")),
         });
         self
+    }
+
+    pub(crate) fn dsh_connection_journal(&self) -> Result<&Journal> {
+        self.bundled_dsh
+            .as_ref()
+            .map(|bundled| &bundled.journal)
+            .ok_or(fail("unsupported"))
+    }
+
+    pub(crate) fn bundled_dsh_access(&self) -> Result<ConnectionAccess> {
+        self.ensure_running()?;
+        let bundled = self.bundled_dsh.as_ref().ok_or(fail("unsupported"))?;
+        if let Some(saved) = bundled.journal.grant()? {
+            return Ok(saved);
+        }
+        let temporary = bundled.grant.lock().checked("unavailable")?;
+        Ok(ConnectionAccess {
+            directory: bundled.directory.clone(),
+            digest: bundled.digest.clone(),
+            grant: temporary.clone(),
+            bundled: true,
+            remembered: false,
+        })
     }
 
     pub(crate) fn agent_connection_gate(
@@ -57,6 +84,28 @@ impl Manager {
         let Some(bundled) = self.bundled_dsh.as_ref().filter(|_| agent == DSH_DESKTOP) else {
             return self.source_agent_connection_access(agent, change);
         };
+        let access = self.bundled_dsh_access()?;
+        if access.remembered {
+            if change == Some(false) {
+                bundled.journal.revoke()?;
+                let mut grant = bundled.grant.lock().checked("unavailable")?;
+                *grant = None;
+                drop(grant);
+                // A run may have begun with the older, source-scoped grant.
+                if self
+                    .source_agent_connection_access(agent, None)
+                    .is_ok_and(|access| access.grant.is_some())
+                {
+                    self.source_agent_connection_access(agent, Some(false))?;
+                }
+                return Ok(ConnectionAccess {
+                    grant: None,
+                    remembered: false,
+                    ..access
+                });
+            }
+            return Ok(access);
+        }
         let mut grant = bundled.grant.lock().checked("unavailable")?;
         if grant.is_none() {
             // Keep existing authorized source directories and their binding identities usable.
@@ -72,10 +121,8 @@ impl Manager {
         }
         update_grant(&mut grant, change);
         Ok(ConnectionAccess {
-            directory: bundled.directory.clone(),
-            digest: bundled.digest.clone(),
             grant: grant.clone(),
-            bundled: true,
+            ..access
         })
     }
 
@@ -142,6 +189,7 @@ impl Manager {
             digest: query.digest,
             grant: grant.connection.clone(),
             bundled: false,
+            remembered: false,
         })
     }
 }

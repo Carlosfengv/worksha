@@ -64,7 +64,7 @@ export function AgentsPage({
         key={selected.id}
         agent={selected}
         tab={selectedTab}
-        providers={data.providers}
+        data={data}
         refresh={refresh}
       />
     );
@@ -133,7 +133,7 @@ export function AgentsPage({
                 <SourceAgentDetail
                   key={inspected.id}
                   agent={inspected}
-                  providers={data.providers}
+                  data={data}
                   refresh={refresh}
                 />
               ) : (

@@ -275,6 +275,7 @@ try {
   assert.equal(data.providers.length, 8);
   assert.ok(data.providers.some((provider) => provider.id === "minimax-plan"));
   assert.ok(data.agents.every((agent) => agent.connected === false));
+  const dshId = "net.worksha.dsh-desktop:desktop";
   assert.deepEqual(
     data.agents.map((agent) => agent.id),
     [
@@ -284,6 +285,7 @@ try {
       "codex-desktop",
       "opencode-cli",
       "opencode-desktop",
+      dshId,
     ],
   );
   assert.deepEqual(
@@ -294,7 +296,14 @@ try {
   );
   assert.ok(data.sessionSources.every((source) => !source.enabled));
   assert.equal(data.agentConnections.error, null);
-  assert.equal(data.agentConnections.items.length, 4);
+  assert.equal(data.agentConnections.items.length, 5);
+  const dsh = data.agents.find((agent) => agent.id === dshId);
+  assert.equal(dsh.connectionAdapter, "agent.connection@1");
+  assert.equal(dsh.found, false);
+  assert.equal(
+    data.agentConnections.items.find((item) => item.agentId === dshId).mode,
+    "unknown",
+  );
   assert.equal(
     data.agentConnections.items.find((item) => item.agentId === "codex").mode,
     "official_login",

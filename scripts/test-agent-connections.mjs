@@ -131,6 +131,43 @@ async function api(
   assert.equal(r.status, status, `${route}: ${JSON.stringify(value)}`);
   return value;
 }
+async function startService() {
+  child = spawn(binary, ["--data-dir", path.join(directory, "app")], {
+    env: {
+      ...process.env,
+      TMPDIR: directory,
+      LOCAL_AGENT_SOURCE_HOME: home,
+      LOCAL_AGENT_SERVICE_TOKEN: token,
+      LOCAL_AGENT_TEST_MEMORY_VAULT: "1",
+      LOCAL_AGENT_TEST_IDLE_AGENTS: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let serviceError = "";
+  child.stderr.on("data", (chunk) => {
+    serviceError = (serviceError + chunk).slice(-2000);
+  });
+  const [line] = await Promise.race([
+    once(createInterface({ input: child.stdout }), "line", {
+      signal: AbortSignal.timeout(15000),
+    }),
+    once(child, "exit").then(() => {
+      throw Error("Isolated service failed to start: " + serviceError);
+    }),
+  ]);
+  base = `http://127.0.0.1:${JSON.parse(line).port}`;
+}
+
+async function stopService() {
+  if (child?.exitCode !== null || child.signalCode !== null) return;
+  const done = once(child, "exit");
+  if (base)
+    await api("/api/runtime/shutdown", {}).catch(() => child.kill("SIGTERM"));
+  else child.kill("SIGTERM");
+  await done;
+  base = null;
+}
+
 try {
   if (!ownedSource) {
     await fs.mkdir(source, { mode: 0o700, recursive: true });
@@ -240,30 +277,7 @@ try {
   await fs.access(path.join(source, "agent-connection.sock"));
   await fs.mkdir(home, { recursive: true });
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-  child = spawn(binary, ["--data-dir", path.join(directory, "app")], {
-    env: {
-      ...process.env,
-      TMPDIR: directory,
-      LOCAL_AGENT_SOURCE_HOME: home,
-      LOCAL_AGENT_SERVICE_TOKEN: token,
-      LOCAL_AGENT_TEST_MEMORY_VAULT: "1",
-      LOCAL_AGENT_TEST_IDLE_AGENTS: "1",
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let serviceError = "";
-  child.stderr.on("data", (chunk) => {
-    serviceError = (serviceError + chunk).slice(-2000);
-  });
-  const [line] = await Promise.race([
-    once(createInterface({ input: child.stdout }), "line", {
-      signal: AbortSignal.timeout(15000),
-    }),
-    once(child, "exit").then(() => {
-      throw Error("Isolated service failed to start: " + serviceError);
-    }),
-  ]);
-  base = `http://127.0.0.1:${JSON.parse(line).port}`;
+  await startService();
   const pluginId =
     bundled || ownedSource
       ? "net.worksha.dsh-desktop"
@@ -405,7 +419,10 @@ try {
   };
   const target = { kind: "provider", id: provider.id, model: provider.model };
   await connect({ kind: "preview", target }, 403);
-  const original = await connect({ kind: "authorize" });
+  const original = await connect({
+    kind: "authorize",
+    ...(bundled ? { remember: true } : {}),
+  });
   assert.equal(original.state, "authorized");
   await api("/api/providers", provider, 200, "PUT");
   assert.equal(
@@ -543,6 +560,57 @@ try {
     model: model.name,
   });
   assert.equal(serviceStatus.recovery?.reviewId, serviceReview.reviewId);
+  const installed = profile.routes[serviceApply.selected.provider];
+  const installedKey = installed ? profile.keys[installed.apiKeyEnv] : null;
+  if (bundled) {
+    const snapshot = await api("/api/snapshot");
+    const product = snapshot.agents.find((agent) => agent.id === agentId);
+    assert.equal(product.connectionAdapter, "agent.connection@1");
+    assert.equal(product.found, false);
+    assert.equal(
+      snapshot.agentConnections.items.find((item) => item.agentId === agentId)
+        .bindingId,
+      serviceReview.reviewId,
+    );
+    const journal = path.join(directory, "app/gateway/dsh-connection.json");
+    assert.equal((await fs.stat(journal)).mode & 0o777, 0o600);
+    const journalText = await fs.readFile(journal, "utf8");
+    assert(installedKey && !journalText.includes(installedKey));
+
+    await stopService();
+    await startService();
+    const saved = await connect({ kind: "status" });
+    assert.equal(saved.remembered, true);
+    assert.deepEqual(saved.selected, serviceApply.selected);
+    assert.equal(saved.recovery?.reviewId, serviceReview.reviewId);
+    const catalog = await api("/api/model-services");
+    const attachment = catalog.attachments.find(
+      (entry) => entry.bindingId === serviceReview.reviewId,
+    );
+    assert.equal(attachment.attached, true);
+    assert.equal(attachment.referenced, true);
+    assert.equal(attachment.configurationUnknown, false);
+    // Reference admission uses the same grant as gateway admission. The debug
+    // vault intentionally clears credentials on process restart.
+    profile.loseRestoreReply = true;
+    const interrupted = await connect(
+      { kind: "restore", reviewId: serviceReview.reviewId },
+      400,
+    );
+    assert.equal(interrupted.code, "connection_result_unknown");
+
+    await stopService();
+    await startService();
+    const pending = (await connect({ kind: "status" })).pending;
+    assert.equal(pending?.operation, "restore");
+    assert.equal(pending.reviewId, serviceReview.reviewId);
+    const recovered = await connect({
+      kind: "check",
+      reviewId: serviceReview.reviewId,
+    });
+    assert.deepEqual(recovered.selected, serviceReview.before);
+    assert.equal((await connect({ kind: "status" })).pending, undefined);
+  }
   let dshGatewayRequest = false;
   if (ownedSource && process.env.DSH_TEST_TURN === "1") {
     const before = traffic.length;
@@ -601,13 +669,22 @@ try {
     "permission_denied",
   );
   if (!ownedSource) {
-    const installed = profile.routes[serviceApply.selected.provider];
-    const key = profile.keys[installed.apiKeyEnv];
-    await connect({ kind: "authorize" });
+    if (bundled) {
+      await stopService();
+      await startService();
+      assert.equal(
+        (await connect({ kind: "status" })).state,
+        "authorization-required",
+      );
+    }
+    await connect({
+      kind: "authorize",
+      ...(bundled ? { remember: true } : {}),
+    });
     assert.equal(
       (
         await fetch(installed.baseURL + "/v1/models", {
-          headers: { "x-api-key": key },
+          headers: { "x-api-key": installedKey },
         })
       ).status,
       401,
@@ -629,19 +706,14 @@ try {
       stalePreviewRejected: !ownedSource,
       mockGatewayRequestAndRestore: !ownedSource,
       recoveredLostRestoreReply: !ownedSource,
+      recoveredRememberedConnectionAfterRestart: bundled,
       dshGatewayRequest,
       liveModelRequests: 0,
       keychainCalls: 0,
     }),
   );
 } finally {
-  if (child?.exitCode === null) {
-    const done = once(child, "exit");
-    if (base)
-      await api("/api/runtime/shutdown", {}).catch(() => child.kill("SIGTERM"));
-    else child.kill("SIGTERM");
-    await done;
-  }
+  await stopService();
   stopBridge?.();
   upstream.closeAllConnections();
   if (upstream.listening)

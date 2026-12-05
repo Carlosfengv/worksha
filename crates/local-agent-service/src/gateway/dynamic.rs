@@ -440,13 +440,8 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
                     (binding, store, readers)
                 }
             };
-        let external = routing::agent_connection_digest(&b.agent_id, &b.scope);
         let chat = b.agent_id == routing::chat::AGENT;
-        let plugin_active = external.is_some_and(|digest| {
-            plugins
-                .agent_connection_access(&b.agent_id, None)
-                .is_ok_and(|access| access.digest == digest && access.grant.is_some())
-        });
+        let plugin_active = crate::agent_connections::binding_authorized(&plugins, &b);
         if !chat && !CONNECTION_AGENTS.contains(&b.agent_id.as_str()) && !plugin_active {
             return Err(unavailable());
         }

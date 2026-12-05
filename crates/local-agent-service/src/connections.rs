@@ -5,16 +5,20 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
-    agent_id: String,
-    mode: &'static str,
-    config_state: String,
-    config_override: Option<&'static str>,
-    provider_name: String,
-    model: Option<String>,
-    endpoint: Option<String>,
-    reason: Option<String>,
-    active_requests: usize,
-    active_by_product: std::collections::HashMap<String, usize>,
+    pub(crate) agent_id: String,
+    pub(crate) mode: &'static str,
+    pub(crate) config_state: String,
+    pub(crate) config_override: Option<&'static str>,
+    pub(crate) provider_name: String,
+    pub(crate) model: Option<String>,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) active_requests: usize,
+    pub(crate) active_by_product: std::collections::HashMap<String, usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) binding_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -83,6 +87,8 @@ pub fn snapshot(state: &AppState) -> Connections {
         .map(|config| {
             let mut mode = declared_mode(&config);
             let mut provider_name = config.provider_name.clone();
+            let mut provider_id = None;
+            let mut binding_id = None;
             let mut reason = config.error.clone();
             if config.state == "ready"
                 && !["external", "profile"].contains(&config.mode.as_str())
@@ -95,6 +101,7 @@ pub fn snapshot(state: &AppState) -> Connections {
                     Ok(Some(provider)) => {
                         mode = "gateway";
                         provider_name = provider.name;
+                        provider_id = Some(provider.id);
                     }
                     Ok(None) => {
                         match state
@@ -112,6 +119,7 @@ pub fn snapshot(state: &AppState) -> Connections {
                                 }) {
                                     mode = "gateway";
                                     provider_name = b.target.provider.name.clone();
+                                    binding_id = Some(b.id.clone());
                                     if !crate::plugin_host::features::active(state,"builtin.model-services") {
                                         match state.store.lock().ok().and_then(|store|store.model_service_attachment(&b.id).ok()) {
                                             Some(Some(_))=>{mode="unknown";reason=Some("此连接绑定的模型服务插件已停用或卸载，请在插件中心恢复".into());},
@@ -173,6 +181,8 @@ pub fn snapshot(state: &AppState) -> Connections {
                 reason,
                 active_requests,
                 active_by_product: active_counts.clone(),
+                provider_id,
+                binding_id,
             }
         })
         .collect();

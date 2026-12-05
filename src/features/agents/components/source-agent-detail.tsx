@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import type { Snapshot } from "@/app/types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,10 +14,10 @@ import { fullPluginsApi } from "@/features/plugins/api";
 import { fullPluginDirectoryResource } from "@/features/plugins/queries";
 import { SourceAccessControls } from "@/features/plugins/source-access-controls";
 import { PluginUpload } from "@/features/plugins/upload";
-import type { Provider } from "@/features/providers/types";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import type { AgentDiscovery } from "@/shared/types/agent";
 import { bundledDshAgent } from "../bundled-source";
+import { connectionView } from "../connection-display";
 import { sourceStatus } from "../source-status";
 import {
   AgentDetailLayout,
@@ -40,12 +41,12 @@ const displayCount = (value: string | null | undefined) =>
 export function SourceAgentDetail({
   agent,
   tab,
-  providers,
+  data,
   refresh,
 }: {
   agent: AgentDiscovery;
   tab?: string;
-  providers: Provider[];
+  data: Snapshot;
   refresh: () => Promise<void>;
 }) {
   const available = views.filter(({ mode }) => sourceProvides(agent, mode));
@@ -112,6 +113,11 @@ export function SourceAgentDetail({
     }
   };
   const canConfigure = !!agent.connectionAdapter;
+  const connection = connectionView({
+    agentId: agent.configId,
+    productId: agent.id,
+    connections: data.agentConnections,
+  });
   return (
     <AgentDetailLayout
       agent={agent}
@@ -122,6 +128,16 @@ export function SourceAgentDetail({
       refresh={reload}
       status={
         <div className="flex flex-wrap gap-2" aria-label="连接方式与采集范围">
+          {canConfigure && connection.mode !== "unknown" && (
+            <Badge size="sm" status={connection.status}>
+              {connection.label}
+            </Badge>
+          )}
+          {canConfigure && connection.confirmed && (
+            <Badge size="sm" status="success">
+              {connection.title}
+            </Badge>
+          )}
           <Badge
             size="sm"
             status={
@@ -210,7 +226,11 @@ export function SourceAgentDetail({
         {value === "connection" && (
           <>
             {canConfigure && (
-              <PluginAgentConnection agent={agent} providers={providers} />
+              <PluginAgentConnection
+                agent={agent}
+                providers={data.providers}
+                refresh={refresh}
+              />
             )}
             <section className="space-y-3" aria-label="会话来源">
               <h3 className="text-title font-medium">会话来源</h3>

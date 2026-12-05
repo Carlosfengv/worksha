@@ -263,7 +263,7 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
                 provider_vault,
                 writer.clone(),
             )
-            .with_bundled_dsh(&source_home),
+            .with_bundled_dsh(&source_home, &directory),
         ),
         readonly: readonly.clone(),
         billing,

@@ -50,7 +50,8 @@ fn database_bytes(path: &std::path::Path) -> Option<u64> {
 }
 
 pub(crate) async fn snapshot(State(state): State<AppState>) -> ApiResult {
-    crate::blocking::run(move || {
+    let snapshot_state = state.clone();
+    let Json(mut value) = crate::blocking::run(move || {
         let store = state
             .store
             .lock()
@@ -70,6 +71,9 @@ pub(crate) async fn snapshot(State(state): State<AppState>) -> ApiResult {
         let (plugin_agents, directory_problem) = crate::domain::plugin_agents(&state);
         if let Some(agents) = value["agents"].as_array_mut() {
             agents.extend(plugin_agents);
+            if crate::plugin_host::features::active(&state, "builtin.agents") {
+                crate::agent_connections::publish_bundled_dsh(agents);
+            }
         }
         value["agentDirectoryError"] = serde_json::json!(directory_problem);
         // Source consent and runtime flags must describe the same composition,
@@ -96,7 +100,14 @@ pub(crate) async fn snapshot(State(state): State<AppState>) -> ApiResult {
         Ok(Json(value))
     })
     .await
-    .map_err(worker_error)?
+    .map_err(worker_error)??;
+    if value["agentConnections"]["error"].is_null()
+        && let Some(items) = value["agentConnections"]["items"].as_array_mut()
+    {
+        let connection = crate::agent_connections::dsh_snapshot(&snapshot_state).await;
+        items.push(serde_json::to_value(connection).map_err(|_| error("读取连接状态失败".into()))?);
+    }
+    Ok(Json(value))
 }
 
 pub(crate) async fn save_settings(

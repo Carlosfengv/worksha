@@ -150,7 +150,12 @@ const columns: ColumnDef<AgentRow>[] = [
               }
             >
               {agent.readonly || agent.sourceId ? (
-                sourceStatus(agent, item.sourcePackage)
+                <>
+                  {agent.connectionAdapter &&
+                    connection.mode !== "unknown" &&
+                    `${connection.label} · `}
+                  {sourceStatus(agent, item.sourcePackage)}
+                </>
               ) : (
                 <>
                   {connection.label} · {connection.title}
@@ -211,6 +216,7 @@ const columns: ColumnDef<AgentRow>[] = [
               compact
               agent={item.agent}
               providers={item.data.providers}
+              refresh={item.refresh}
             />
           ) : (
             <AgentServiceControl

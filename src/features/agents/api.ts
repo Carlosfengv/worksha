@@ -64,8 +64,8 @@ export const agentsApi = {
 };
 
 export type ConnectionTarget =
-  | { kind: "provider"; id: string; model: string }
-  | { kind: "service"; id: string };
+  | { kind: "provider"; id: string; model: string; expectedRevision?: number }
+  | { kind: "service"; id: string; expectedRevision?: number };
 
 type Selection = {
   provider: string;
@@ -77,23 +77,35 @@ export type AgentConnectionRecovery = {
   before: Selection;
   kind?: "account";
 };
+export type PendingAgentConnection = Omit<AgentConnectionRecovery, "before"> & {
+  before: Selection | null;
+  operation: "apply" | "restore";
+};
 export type DshAccountCatalog = {
   signedIn: boolean;
   models: { id: string; name: string }[];
 };
 export type AgentConnectionStatus =
-  | { state: "authorization-required" }
+  | {
+      state: "authorization-required";
+      bridgePresent?: boolean;
+      canRemember?: boolean;
+    }
   | {
       state: "authorized";
       selected: Selection | null;
       configured: boolean;
       selectedTarget: boolean;
+      remembered?: boolean;
+      bindingId?: string;
+      readError?: string;
       currentTarget?: {
         kind: "provider" | "service" | "account";
         name: string;
         model: string;
       };
       recovery?: AgentConnectionRecovery;
+      pending?: PendingAgentConnection;
     };
 
 export type AgentConnectionReview = {
@@ -105,7 +117,8 @@ export type AgentConnectionReview = {
 };
 
 type StatusAction =
-  | { kind: "status" | "authorize" | "revoke" }
+  | { kind: "status" | "revoke" }
+  | { kind: "authorize"; remember?: boolean }
   | { kind: "apply" | "check" | "restore"; reviewId: string };
 
 function connectionCommand<T>(
