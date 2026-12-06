@@ -71,6 +71,7 @@
   "prepare_dynamic_connection": ["draft"],
   "prepare_dynamic_route": ["input"],
   "prepare_model_service_connection": ["input"],
+  "rebind_model_service": ["input"],
   "prepare_provider_switch": ["draft"],
   "preview_legacy_provider_credential": ["request"],
   "preview_model_service": ["input"],

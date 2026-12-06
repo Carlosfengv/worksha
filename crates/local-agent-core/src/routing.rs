@@ -117,6 +117,8 @@ pub struct Change {
     pub published: Option<Version>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_service_id: Option<String>,
     pub created_at: String,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -379,6 +381,42 @@ pub(crate) fn binding(db: &Connection, id: &str) -> Result<Option<Binding>, Conf
 fn required(db: &Connection, id: &str) -> Result<Binding, ConfigError> {
     binding(db, id)?.ok_or_else(|| ConfigError::new("not_found", "动态绑定不存在"))
 }
+pub(crate) fn rebind_target_in_tx(
+    tx: &Connection,
+    binding_id: &str,
+    expected_generation: &str,
+    target: &Provider,
+) -> Result<Binding, ConfigError> {
+    validate_source(target)?;
+    let b = required(tx, binding_id)?;
+    if b.generation != expected_generation {
+        return fail("conflict", "动态目标已变化，请重新读取后再切换");
+    }
+    let pending: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM gateway_route_changes WHERE binding=?1 AND state='pending')",
+            [binding_id],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if pending {
+        return fail("conflict", "此绑定已有待确认操作，请先确认或撤销");
+    }
+    let generation = b
+        .generation
+        .parse::<i64>()
+        .ok()
+        .and_then(|v| v.checked_add(1))
+        .ok_or_else(|| db("generation"))?;
+    let v = insert_version(tx, &b.id, target)?;
+    tx.execute(
+        "UPDATE gateway_bindings SET target=?2,generation=?3 WHERE id=?1",
+        params![b.id, v.id, generation],
+    )
+    .map_err(db_error)?;
+    required(tx, binding_id)
+}
+
 pub(crate) fn insert_version(
     db: &Connection,
     binding_id: &str,
@@ -820,6 +858,8 @@ impl Store {
         if count >= 4096 {
             retention::reclaim_changes(&tx)?;
         }
+        let detached_service_id =
+            crate::model_services::attachment(&tx, binding_id)?.map(|a| a.service_id);
         let c = Change {
             id: id.into(),
             binding_id: binding_id.into(),
@@ -829,6 +869,7 @@ impl Store {
             target: target.clone(),
             published: None,
             restored_from: restored_from.map(str::to_owned),
+            detached_service_id,
             created_at: chrono::Utc::now().to_rfc3339(),
         };
         tx.execute(
@@ -877,6 +918,11 @@ impl Store {
             .and_then(|v| v.checked_add(1))
             .ok_or_else(|| db("generation"))?;
         let v = insert_version(&tx, &b.id, &c.target)?;
+        tx.execute(
+            "DELETE FROM model_service_bindings WHERE binding=?1",
+            [&b.id],
+        )
+        .map_err(db_error)?;
         tx.execute(
             "UPDATE gateway_bindings SET target=?2,generation=?3 WHERE id=?1",
             params![b.id, v.id, generation],

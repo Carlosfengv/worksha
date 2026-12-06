@@ -101,6 +101,20 @@ pub(crate) async fn prepare_model_service_connection(
 }
 
 #[tauri::command]
+pub(crate) async fn rebind_model_service(
+    backend: tauri::State<'_, Backend>,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(
+            reqwest::Method::POST,
+            "/api/model-service-rebind",
+            Some(input),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn verify_model_service_member(
     backend: tauri::State<'_, Backend>,
     input: local_agent_core::model_services::operations::VerifyMemberRequest,

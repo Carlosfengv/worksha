@@ -1730,3 +1730,271 @@ fn m1_full_version_log_reclaims_unreachable_mappings_without_orphaning_routes() 
         0,
     );
 }
+
+#[test]
+fn permanent_gateway_slot_hot_switches_between_direct_and_model_services_safely() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let p_a = source(&store, false);
+    let p_b = source(&store, true);
+    let m_a = uuid::Uuid::new_v4().to_string();
+    let m_b = uuid::Uuid::new_v4().to_string();
+    let m_narrow = uuid::Uuid::new_v4().to_string();
+    let service_a = store
+        .save_model_service(ServiceDraft {
+            id: uuid::Uuid::new_v4().to_string(),
+            revision: 0,
+            name: "Service A".into(),
+            default_model_id: m_a.clone(),
+            models: vec![ModelDraft {
+                id: m_a,
+                name: "Alpha".into(),
+                provider_id: p_a.id.clone(),
+                model: "a".into(),
+                child: None,
+                capabilities: Capabilities {
+                    context_window: 128_000,
+                    max_output_tokens: 8_192,
+                    tools: true,
+                    thinking: false,
+                    input_modalities: vec!["text".into()],
+                },
+            }],
+            routing_policy: Default::default(),
+        })
+        .unwrap();
+    let service_b = store
+        .save_model_service(ServiceDraft {
+            id: uuid::Uuid::new_v4().to_string(),
+            revision: 0,
+            name: "Service B".into(),
+            default_model_id: m_b.clone(),
+            models: vec![ModelDraft {
+                id: m_b,
+                name: "Beta".into(),
+                provider_id: p_b.id.clone(),
+                model: "b".into(),
+                child: None,
+                capabilities: Capabilities {
+                    context_window: 128_000,
+                    max_output_tokens: 8_192,
+                    tools: true,
+                    thinking: false,
+                    input_modalities: vec!["text".into()],
+                },
+            }],
+            routing_policy: Default::default(),
+        })
+        .unwrap();
+    let service_narrow = store
+        .save_model_service(ServiceDraft {
+            id: uuid::Uuid::new_v4().to_string(),
+            revision: 0,
+            name: "Service Narrow".into(),
+            default_model_id: m_narrow.clone(),
+            models: vec![ModelDraft {
+                id: m_narrow,
+                name: "Small".into(),
+                provider_id: p_b.id.clone(),
+                model: "b".into(),
+                child: None,
+                capabilities: Capabilities {
+                    context_window: 32_000,
+                    max_output_tokens: 4_096,
+                    tools: true,
+                    thinking: false,
+                    input_modalities: vec!["text".into()],
+                },
+            }],
+            routing_policy: Default::default(),
+        })
+        .unwrap();
+
+    // 1. Direct binding -> hot-switch to Service A (single_alias) -> hot-switch to Service Narrow
+    let direct_slot = store
+        .dynamic_create(
+            "claude",
+            "/tmp/claude-direct.json",
+            &uuid::Uuid::new_v4().to_string(),
+            &p_a,
+        )
+        .unwrap();
+    let (att_single, slot_after_a) = store
+        .rebind_model_service(&direct_slot.id, &direct_slot.generation, &service_a)
+        .unwrap();
+    assert!(att_single.is_single_alias());
+    assert_eq!(att_single.service_id, service_a.id);
+    assert_eq!(att_single.catalog().len(), 1);
+    assert!(att_single.accepts(ALIAS));
+    assert!(!att_single.accepts(&service_a.models[0].alias()));
+    // Stale Local Agent model aliases left in an un-restarted client (e.g. OpenCode)
+    // normalize to the slot's default alias in single_alias and direct modes, while
+    // arbitrary upstream model names remain rejected.
+    let stale_alias = format!("local-agent-model-{}", uuid::Uuid::new_v4());
+    assert_eq!(
+        att_single
+            .alias_for_client_model("opencode", &stale_alias)
+            .as_deref(),
+        Some(ALIAS)
+    );
+    assert_eq!(
+        slot_alias_for_client_model("opencode", &stale_alias).as_deref(),
+        Some(ALIAS)
+    );
+    assert_eq!(
+        att_single.alias_for_client_model("opencode", "gpt-4o"),
+        None
+    );
+    assert_eq!(slot_alias_for_client_model("opencode", "gpt-4o"), None);
+    let turn1 = Turn {
+        session: Some("s-direct".into()),
+        digest: "d1".into(),
+        chain: vec!["u1".into()],
+        continuation: false,
+        portable: true,
+    };
+    let sel_a = store
+        .model_service_admit(&direct_slot.id, &turn1, ALIAS)
+        .unwrap();
+    assert_eq!(sel_a.version.provider.model, "a");
+
+    // In single_alias mode, switching to a narrower service succeeds and enforces the new model's own window.
+    let (att_narrow, slot_after_narrow) = store
+        .rebind_model_service(&direct_slot.id, &slot_after_a.generation, &service_narrow)
+        .unwrap();
+    assert!(att_narrow.is_single_alias());
+    assert_eq!(att_narrow.service_id, service_narrow.id);
+    let turn2 = Turn {
+        session: Some("s-direct".into()),
+        digest: "d2".into(),
+        chain: vec!["u1".into(), "u2".into()],
+        continuation: false,
+        portable: true,
+    };
+    let sel_narrow = store
+        .model_service_admit(&direct_slot.id, &turn2, ALIAS)
+        .unwrap();
+    assert_eq!(sel_narrow.version.provider.model, "b");
+    assert_eq!(
+        sel_narrow.service.unwrap().capabilities.context_window,
+        32_000
+    );
+
+    // 2. Full catalog binding (128K) refuses silent downgrade to 32K, allows hot-switch to 128K Service B.
+    let (full_slot, _) = store
+        .create_model_service_binding(
+            "claude",
+            "/tmp/claude-full.json",
+            &uuid::Uuid::new_v4().to_string(),
+            &service_a,
+        )
+        .unwrap();
+    let err = store
+        .rebind_model_service(&full_slot.id, &full_slot.generation, &service_narrow)
+        .unwrap_err();
+    assert_eq!(err.code, "catalog_sync_required");
+
+    let t_full_1 = Turn {
+        session: Some("s-full".into()),
+        digest: "f1".into(),
+        chain: vec!["u1".into()],
+        continuation: false,
+        portable: true,
+    };
+    let first_sel = store
+        .model_service_admit(&full_slot.id, &t_full_1, ALIAS)
+        .unwrap();
+    assert_eq!(first_sel.version.provider.model, "a");
+
+    let (att_b, full_after_b) = store
+        .rebind_model_service(&full_slot.id, &full_slot.generation, &service_b)
+        .unwrap();
+    assert!(!att_b.is_single_alias());
+    assert_eq!(att_b.service_id, service_b.id);
+    assert_eq!(att_b.installed.id, service_a.id);
+
+    // Tool continuation stays pinned to Service A's route version!
+    let t_full_cont = Turn {
+        session: Some("s-full".into()),
+        digest: "f1-tool".into(),
+        chain: vec!["u1".into()],
+        continuation: true,
+        portable: true,
+    };
+    let cont_sel = store
+        .model_service_admit(&full_slot.id, &t_full_cont, ALIAS)
+        .unwrap();
+    assert_eq!(cont_sel.version.id, first_sel.version.id);
+
+    // Next user turn routes live to Service B (both default alias and Service A's old model alias)!
+    let t_full_2 = Turn {
+        session: Some("s-full".into()),
+        digest: "f2".into(),
+        chain: vec!["u1".into(), "u2".into()],
+        continuation: false,
+        portable: true,
+    };
+    let second_sel = store
+        .model_service_admit(&full_slot.id, &t_full_2, ALIAS)
+        .unwrap();
+    assert_eq!(second_sel.version.provider.model, "b");
+    assert_eq!(second_sel.service.unwrap().service_id, service_b.id);
+
+    let t_full_2_old_alias = Turn {
+        session: Some("s-full-old-alias".into()),
+        digest: "f2-old".into(),
+        chain: vec!["u1".into()],
+        continuation: false,
+        portable: true,
+    };
+    let old_alias_sel = store
+        .model_service_admit(
+            &full_slot.id,
+            &t_full_2_old_alias,
+            &service_a.models[0].alias(),
+        )
+        .unwrap();
+    assert_eq!(old_alias_sel.version.provider.model, "b");
+    assert_eq!(old_alias_sel.service.unwrap().service_id, service_b.id);
+
+    // 3. Hot-switch from Service B -> Direct Model detaches model_service_bindings atomically.
+    let change_id = uuid::Uuid::new_v4().to_string();
+    let change = store
+        .dynamic_prepare(&change_id, &full_slot.id, &full_after_b.generation, &p_a)
+        .unwrap();
+    assert_eq!(
+        change.detached_service_id.as_deref(),
+        Some(service_b.id.as_str())
+    );
+    let committed = store.dynamic_commit(&change_id).unwrap();
+    assert_eq!(committed.state, "applied");
+    assert!(
+        store
+            .model_service_attachment(&full_slot.id)
+            .unwrap()
+            .is_none()
+    );
+
+    let t_full_3 = Turn {
+        session: Some("s-full".into()),
+        digest: "f3".into(),
+        chain: vec!["u1".into(), "u2".into(), "u3".into()],
+        continuation: false,
+        portable: true,
+    };
+    let third_sel = store.dynamic_admit(&full_slot.id, &t_full_3).unwrap();
+    assert_eq!(third_sel.version.provider.model, "a");
+    assert!(third_sel.service.is_none());
+
+    // Foreign key integrity holds across all transitions.
+    let _ = slot_after_narrow;
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+        0,
+    );
+}

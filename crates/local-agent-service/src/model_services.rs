@@ -55,21 +55,19 @@ pub(crate) async fn routing_projects(
 
 pub(crate) fn verify_snapshot(
     store: &local_agent_core::Store,
-    manager: &local_agent_core::providers::ProviderManager,
+    _manager: &local_agent_core::providers::ProviderManager,
     service: &ModelService,
 ) -> Result<(), ConfigError> {
     let sources = store
         .providers()
         .map_err(|_| ConfigError::new("service_unavailable", "Provider 不可读取"))?;
-    verify_sources(store, manager, service, &sources, true)
+    verify_sources(store, service, &sources)
 }
 
 fn verify_sources(
     store: &local_agent_core::Store,
-    manager: &local_agent_core::providers::ProviderManager,
     service: &ModelService,
     sources: &[local_agent_core::Provider],
-    require_recent_probe: bool,
 ) -> Result<(), ConfigError> {
     for model in &service.models {
         if let Some(child) = &model.child {
@@ -77,7 +75,7 @@ fn verify_sources(
             let published = store.model_service_child(child)?;
             // Publication already verified the frozen child targets. Recheck
             // their current configuration and account authorization on attach.
-            verify_sources(store, manager, &published, sources, false)?;
+            verify_sources(store, &published, sources)?;
             continue;
         }
         let source = sources
@@ -92,15 +90,8 @@ fn verify_sources(
                 "Provider 已改变，请重新验证并发布模型服务",
             ));
         }
-        let pool = service.routing_policy.accounts(&model.id);
-        if require_recent_probe && pool.is_empty() {
-            manager.require_verification(&model.provider)?;
-        }
-        for account in pool {
-            let (target, _) = store.upstream_account_target(&model.provider, account)?;
-            if require_recent_probe {
-                manager.require_upstream_verification(&target, account)?;
-            }
+        for account in service.routing_policy.accounts(&model.id) {
+            store.upstream_account_target(&model.provider, account)?;
         }
     }
     Ok(())
@@ -131,13 +122,18 @@ pub async fn list(State(state): State<AppState>) -> ApiResult {
                 binding.is_none_or(|b|configs.iter().find(|c|c.agent_id==b.agent_id && c.path==b.scope).is_none_or(|c|c.error.is_some()))
             };
             let current=services.iter().find(|s|s.id==a.service_id);
-            let directory_sync_required=current.is_none_or(|s|{
-                let a_ids=a.installed.models.iter().map(|m|(&m.id,&m.name,&m.capabilities)).collect::<Vec<_>>();
-                let b_ids=s.models.iter().map(|m|(&m.id,&m.name,&m.capabilities)).collect::<Vec<_>>();
-                a_ids!=b_ids || a.installed.name!=s.name
-            }) || (attached && binding.is_some_and(|b| b.agent_id == "codex")
-                && !m.codex_catalog_current(&crate::gateway::codex_catalog::service_catalog_bytes(&a)));
-            Some(json!({"bindingId":a.binding_id,"serviceId":a.service_id,"installed":a.installed,"agentId":binding.map(|b|&b.agent_id),"localEndpoint":endpoint,"attached":attached,"referenced":referenced,"configurationUnknown":configuration_unknown,"directorySyncRequired":directory_sync_required}))
+            let directory_sync_required = if a.is_single_alias() {
+                false
+            } else {
+                current.is_none_or(|s| {
+                    let a_ids = a.installed.models.iter().map(|m| (&m.id, &m.name, &m.capabilities)).collect::<Vec<_>>();
+                    let b_ids = s.models.iter().map(|m| (&m.id, &m.name, &m.capabilities)).collect::<Vec<_>>();
+                    a.installed.id != s.id || a_ids != b_ids || a.installed.name != s.name
+                }) || (attached
+                    && binding.is_some_and(|b| b.agent_id == "codex")
+                    && !m.codex_catalog_current(&crate::gateway::codex_catalog::service_catalog_bytes(&a)))
+            };
+            Some(json!({"bindingId":a.binding_id,"serviceId":a.service_id,"installed":a.installed,"catalogMode":a.catalog_mode,"agentId":binding.map(|b|&b.agent_id),"localEndpoint":endpoint,"attached":attached,"referenced":referenced,"configurationUnknown":configuration_unknown,"directorySyncRequired":directory_sync_required}))
         }).collect::<Vec<_>>();
         let cooldowns=CooldownSnapshot::read(&state,store);
         let health=services.iter().flat_map(|s|s.models.iter().map(|m|json!({
@@ -431,6 +427,92 @@ pub async fn connect(State(state): State<AppState>, Json(input): Json<Connect>) 
     .map_err(|e| providers::error(crate::blocking::config_error(e)))?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Rebind {
+    pub binding_id: String,
+    pub expected_generation: String,
+    pub service_id: String,
+    pub expected_service_revision: u64,
+}
+pub async fn rebind(State(state): State<AppState>, Json(input): Json<Rebind>) -> ApiResult {
+    crate::blocking::run(move || {
+        let manager = state.providers.lock().map_err(|_| unavailable())?;
+        let store = state.store.lock().map_err(|_| unavailable())?;
+        let binding = store
+            .dynamic_binding(&input.binding_id)
+            .map_err(providers::error)?
+            .ok_or_else(|| {
+                providers::error(ConfigError::new("not_found", "固定网关入口不存在"))
+            })?;
+        if !CONNECTION_AGENTS.contains(&binding.agent_id.as_str()) {
+            return Err(providers::error(ConfigError::new(
+                "unsupported",
+                "此 Agent 尚未支持模型服务热切换",
+            )));
+        }
+        providers::require_supported(&binding.agent_id).map_err(providers::error)?;
+        crate::gateway::dynamic::attached(&state, &manager, &binding).map_err(providers::error)?;
+        let status = manager.status().map_err(providers::error)?;
+        if status
+            .transactions
+            .iter()
+            .any(|t| t.agent_id == binding.agent_id && t.state == "pending")
+        {
+            return Err(providers::error(ConfigError::new(
+                "conflict",
+                "已有未完成的配置切换，请先完成或撤销后再热切换",
+            )));
+        }
+        let service = store
+            .model_service(&input.service_id)
+            .map_err(providers::error)?;
+        if service.revision != input.expected_service_revision {
+            return Err(providers::error(ConfigError::new(
+                "conflict",
+                "模型服务已改变，请重新读取",
+            )));
+        }
+        verify_snapshot(&store, &manager, &service).map_err(providers::error)?;
+        let (attachment, updated_binding) = store
+            .rebind_model_service(&binding.id, &input.expected_generation, &service)
+            .map_err(providers::error)?;
+        let directory_sync_required = !attachment.is_single_alias()
+            && (attachment.installed.id != service.id
+                || attachment.installed.name != service.name
+                || attachment
+                    .installed
+                    .models
+                    .iter()
+                    .map(|m| (&m.id, &m.name, &m.capabilities))
+                    .collect::<Vec<_>>()
+                    != service
+                        .models
+                        .iter()
+                        .map(|m| (&m.id, &m.name, &m.capabilities))
+                        .collect::<Vec<_>>());
+        Ok(Json(json!({
+            "binding": updated_binding,
+            "attachment": {
+                "bindingId": attachment.binding_id,
+                "serviceId": attachment.service_id,
+                "installed": attachment.installed,
+                "catalogMode": attachment.catalog_mode,
+                "agentId": updated_binding.agent_id,
+                "localEndpoint": crate::gateway::dynamic::configured_endpoint(&state, &updated_binding),
+                "attached": true,
+                "referenced": true,
+                "configurationUnknown": false,
+                "directorySyncRequired": directory_sync_required,
+            },
+            "hotSwitched": true,
+            "directorySyncRequired": directory_sync_required,
+        })))
+    })
+    .await
+    .map_err(|e| providers::error(crate::blocking::config_error(e)))?
+}
+
 pub(crate) fn ensure_enrollment(
     store: &local_agent_core::Store,
     manager: &local_agent_core::providers::ProviderManager,
@@ -535,4 +617,5 @@ pub(crate) fn routes() -> crate::routes::Routes {
             "/api/model-service-connections",
             axum::routing::post(connect),
         )
+        .route("/api/model-service-rebind", axum::routing::post(rebind))
 }

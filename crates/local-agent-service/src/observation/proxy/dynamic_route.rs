@@ -42,7 +42,12 @@ pub(super) async fn resolve_dynamic_route(
     let mut fallback_notice = None;
     let requested = ingress.parsed["model"].as_str().unwrap_or("");
     let alias = context.service.as_ref().map_or_else(
-        || (requested == local_agent_core::routing::ALIAS).then(|| requested.to_owned()),
+        || {
+            local_agent_core::model_services::slot_alias_for_client_model(
+                &context.binding.agent_id,
+                requested,
+            )
+        },
         |service| service.alias_for_client_model(&context.binding.agent_id, requested),
     );
     let Some(alias) = alias else {

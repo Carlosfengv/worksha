@@ -288,7 +288,34 @@ try {
   assert.equal(seen.length, before);
   assert.equal((await request([{ role: "user", content: "x".repeat(160000) }], "ses_contextspecified", `local-agent-model-${models[1].id}`)).model, "b");
   assert(Object.entries(files).every(([a, p]) => hash(p) === installedHashes[a]));
-  await api("/api/dynamic-routes", { operationId: randomUUID(), bindingId: transactions.opencode.routing.id, expectedGeneration: "1", providerId: sources[0].id, expectedProviderRevision: 1, model: "a" }, 400);
+  const detachPreview = await api("/api/dynamic-routes", { operationId: randomUUID(), bindingId: transactions.opencode.routing.id, expectedGeneration: "1", providerId: sources[0].id, expectedProviderRevision: 1, model: "a" });
+  assert.equal(detachPreview.detachedServiceId, service.id);
+  await api(`/api/dynamic-routes/${detachPreview.id}`, { action: "cancel" });
+  const hotTarget = await api("/api/model-services", {
+    ...draft,
+    id: randomUUID(),
+    name: "Hot Rebind Target",
+    defaultModelId: models[1].id,
+    models: [{ ...models[1], name: "Hot B" }],
+  }, 200, "PUT");
+  const rebindToHot = await api("/api/model-service-rebind", {
+    bindingId: transactions.opencode.routing.id,
+    expectedGeneration: "1",
+    serviceId: hotTarget.id,
+    expectedServiceRevision: hotTarget.revision,
+  });
+  assert.equal(rebindToHot.hotSwitched, true);
+  assert.equal(hash(files.opencode), installedHashes.opencode, "Hot rebind must not modify native config");
+  assert.equal((await request(first, "ses_hot_rebind")).model, "b");
+  const rebindBack = await api("/api/model-service-rebind", {
+    bindingId: transactions.opencode.routing.id,
+    expectedGeneration: rebindToHot.binding.generation,
+    serviceId: service.id,
+    expectedServiceRevision: service.revision,
+  });
+  assert.equal(rebindBack.hotSwitched, true);
+  assert.equal(hash(files.opencode), installedHashes.opencode);
+  await api(`/api/model-services/${hotTarget.id}/delete`, { expectedRevision: hotTarget.revision });
   const extra = { ...models[0], id: randomUUID(), name: "Added" };
   service = await api("/api/model-services", { ...draft, revision: 2, defaultModelId: models[1].id, models: [...models, extra] }, 200, "PUT");
   await request(first, "ses_notsynced", `local-agent-model-${extra.id}`, 400);

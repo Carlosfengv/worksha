@@ -118,10 +118,10 @@ fn client_protocol(agent: &str) -> &'static str {
 }
 pub async fn connect(State(state): State<AppState>, Json(draft): Json<BindingDraft>) -> ApiResult {
     crate::blocking::run(move || {
-        if !["claude", "opencode"].contains(&draft.agent_id.as_str()) {
+        if !CONNECTION_AGENTS.contains(&draft.agent_id.as_str()) {
             return Err(providers::error(ConfigError::new(
                 "unsupported",
-                "动态接入当前支持 Claude Code CLI 与 OpenCode",
+                "动态接入当前支持 Claude Code、OpenCode 与 Codex",
             )));
         }
         providers::require_supported(&draft.agent_id).map_err(providers::error)?;
@@ -204,7 +204,7 @@ pub struct Draft {
     pub expected_provider_revision: u64,
     pub model: String,
 }
-fn attached(
+pub(crate) fn attached(
     state: &AppState,
     m: &local_agent_core::providers::ProviderManager,
     b: &Binding,
@@ -275,16 +275,6 @@ pub async fn prepare(State(state): State<AppState>, Json(d): Json<Draft>) -> Api
             .dynamic_binding(&d.binding_id)
             .map_err(providers::error)?
             .ok_or_else(|| providers::error(unavailable()))?;
-        if store
-            .model_service_attachment(&b.id)
-            .map_err(providers::error)?
-            .is_some()
-        {
-            return Err(providers::error(ConfigError::new(
-                "service_managed",
-                "此入口由模型服务管理，请修改服务的默认模型",
-            )));
-        }
         attached(&state, &m, &b).map_err(providers::error)?;
         let p = store
             .providers()
@@ -517,9 +507,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
             None
         };
         let service = readers.read(unavailable, |store| store.model_service_attachment(&b.id))?;
-        if service.is_none()
-            && !plugin_active
-            && !["claude", "opencode"].contains(&b.agent_id.as_str())
+        if service.is_none() && !plugin_active && !CONNECTION_AGENTS.contains(&b.agent_id.as_str())
         {
             return Err(unavailable());
         }
@@ -557,8 +545,15 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
         )
             .into_response();
     }
-    if codex_catalog && let Some(service) = &service {
-        return Json(super::codex_catalog::service_catalog(service)).into_response();
+    if codex_catalog {
+        if let Some(service) = &service {
+            return Json(super::codex_catalog::service_catalog(service)).into_response();
+        }
+        return Json(super::codex_catalog::catalog(
+            &b.target.provider,
+            &[routing::ALIAS.into()],
+        ))
+        .into_response();
     }
     if let Some(query) = query {
         let entries = service.as_ref().map(|s| s.catalog()).unwrap_or_else(|| {

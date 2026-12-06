@@ -375,10 +375,23 @@ fn prepare_owned_route(
     rendered: &Provider,
     route: Routing,
 ) -> Result<Transaction, ConfigError> {
-    let catalog = (draft.agent_id == "codex" && !route.models.is_empty()).then(|| {
+    let codex_models: Vec<String> = if draft.agent_id == "codex" {
+        if !route.models.is_empty() {
+            route.models.clone()
+        } else if rendered.id.starts_with("dynamic-")
+            && rendered.model == local_agent_core::routing::ALIAS
+        {
+            vec![local_agent_core::routing::ALIAS.into()]
+        } else {
+            vec![]
+        }
+    } else {
+        vec![]
+    };
+    let catalog = (!codex_models.is_empty()).then(|| {
         let mut selected = source.clone();
         selected.model.clone_from(&rendered.model);
-        crate::gateway::capabilities::codex_catalog(&selected, &route.models)
+        crate::gateway::capabilities::codex_catalog(&selected, &codex_models)
             .to_string()
             .into_bytes()
     });

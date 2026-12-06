@@ -135,6 +135,7 @@ pub fn run() {
             commands::model_services::save_model_service,
             commands::model_services::delete_model_service,
             commands::model_services::prepare_model_service_connection,
+            commands::model_services::rebind_model_service,
             commands::providers::query_provider_usage,
             commands::providers::discover_provider_imports,
             commands::providers::import_native_provider,

@@ -24,6 +24,31 @@ pub fn client_model_id(agent: &str, alias: &str) -> String {
     }
 }
 
+pub fn is_managed_model_alias(alias: &str) -> bool {
+    alias
+        .strip_prefix(MODEL_ALIAS_PREFIX)
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id))
+}
+
+pub fn slot_alias_for_client_model(agent: &str, model: &str) -> Option<String> {
+    let expected_default = client_model_id(agent, crate::routing::ALIAS);
+    if model == expected_default || model == crate::routing::ALIAS {
+        return Some(crate::routing::ALIAS.to_owned());
+    }
+    if is_managed_model_alias(model) {
+        return Some(crate::routing::ALIAS.to_owned());
+    }
+    if agent == "claude-desktop" {
+        let prefix = client_model_id(agent, MODEL_ALIAS_PREFIX);
+        if let Some(id) = model.strip_prefix(&prefix)
+            && uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
+        {
+            return Some(crate::routing::ALIAS.to_owned());
+        }
+    }
+    None
+}
+
 fn error(_: impl std::fmt::Display) -> ConfigError {
     ConfigError::new(
         "service_unavailable",
@@ -47,6 +72,16 @@ pub(crate) fn initialize(db: &Connection) -> Result<(), ConfigError> {
         .map_err(error)?;
     if !columns.iter().any(|c| c == "service_selection") {
         db.execute_batch("ALTER TABLE gateway_route_leases ADD COLUMN service_selection TEXT CHECK(service_selection IS NULL OR json_valid(service_selection));").map_err(error)?;
+    }
+    let binding_columns = db
+        .prepare("PRAGMA table_info(model_service_bindings)")
+        .map_err(error)?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    if !binding_columns.iter().any(|c| c == "catalog_mode") {
+        db.execute_batch("ALTER TABLE model_service_bindings ADD COLUMN catalog_mode TEXT NOT NULL DEFAULT 'full' CHECK(catalog_mode IN ('full','single_alias'));").map_err(error)?;
     }
     Ok(())
 }
@@ -175,12 +210,17 @@ pub struct ModelService {
     #[serde(default)]
     pub routing_policy: RoutingPolicy,
 }
+fn default_catalog_mode() -> String {
+    "full".into()
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceAttachment {
     pub binding_id: String,
     pub service_id: String,
     pub installed: ModelService,
+    #[serde(default = "default_catalog_mode")]
+    pub catalog_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_endpoint: Option<String>,
     #[serde(skip)]
@@ -270,17 +310,24 @@ pub(crate) fn attachment(
 ) -> Result<Option<ServiceAttachment>, ConfigError> {
     let raw = db
         .query_row(
-            "SELECT service,version FROM model_service_bindings WHERE binding=?1",
+            "SELECT service,version,catalog_mode FROM model_service_bindings WHERE binding=?1",
             [binding],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(error)?;
-    raw.map(|(service_id, id)| {
+    raw.map(|(service_id, id, catalog_mode)| {
         Ok(ServiceAttachment {
             binding_id: binding.into(),
             service_id,
             installed: version(db, &id)?,
+            catalog_mode,
             previous_endpoint: None,
             previous_codex_endpoints: Vec::new(),
         })
@@ -298,7 +345,7 @@ pub(crate) fn attach_binding(
     }
     if db
         .execute(
-            "INSERT INTO model_service_bindings VALUES(?1,?2,?3)",
+            "INSERT INTO model_service_bindings(binding,service,version,catalog_mode) VALUES(?1,?2,?3,'full')",
             params![binding, service.id, service.version_id],
         )
         .map_err(error)?
@@ -316,7 +363,14 @@ pub(crate) fn attach_binding(
     Ok(saved)
 }
 impl ServiceAttachment {
+    pub fn is_single_alias(&self) -> bool {
+        self.catalog_mode == "single_alias"
+    }
+
     pub fn alias_for_client_model(&self, agent: &str, model: &str) -> Option<String> {
+        if self.is_single_alias() {
+            return slot_alias_for_client_model(agent, model);
+        }
         if agent != "claude-desktop" {
             return self.accepts(model).then(|| model.into());
         }
@@ -326,7 +380,8 @@ impl ServiceAttachment {
     }
 
     pub fn accepts(&self, alias: &str) -> bool {
-        alias == crate::routing::ALIAS || self.installed_model(alias).is_some()
+        alias == crate::routing::ALIAS
+            || (!self.is_single_alias() && self.installed_model(alias).is_some())
     }
 
     fn installed_model(&self, alias: &str) -> Option<&ServiceModel> {
@@ -334,18 +389,22 @@ impl ServiceAttachment {
         self.installed.models.iter().find(|model| model.id == id)
     }
     pub fn catalog(&self) -> Vec<(String, String, Capabilities)> {
-        std::iter::once((
+        let default_entry = (
             crate::routing::ALIAS.into(),
             format!("{} · 默认", self.installed.name),
             Capabilities::common(&self.installed.models),
-        ))
-        .chain(
-            self.installed
-                .models
-                .iter()
-                .map(|m| (m.alias(), m.name.clone(), m.capabilities.clone())),
-        )
-        .collect()
+        );
+        if self.is_single_alias() {
+            return vec![default_entry];
+        }
+        std::iter::once(default_entry)
+            .chain(
+                self.installed
+                    .models
+                    .iter()
+                    .map(|m| (m.alias(), m.name.clone(), m.capabilities.clone())),
+            )
+            .collect()
     }
     pub fn resolve(
         &self,
@@ -356,6 +415,12 @@ impl ServiceAttachment {
         let installed = if alias == crate::routing::ALIAS {
             None
         } else {
+            if self.is_single_alias() {
+                return fail(
+                    "invalid_model",
+                    "当前固定入口使用默认单别名模式；请使用默认模型或同步多模型目录",
+                );
+            }
             Some(self.installed_model(alias).ok_or_else(|| {
                 ConfigError::new(
                     "invalid_model",
@@ -364,21 +429,21 @@ impl ServiceAttachment {
             })?)
         };
         let service = current(db, &self.service_id)?;
-        let replaced = follow_removed_default
-            && installed.is_some_and(|old| {
-                old.id == self.installed.default_model_id
-                    && service.models.iter().all(|model| model.id != old.id)
-            });
+        let cross_service = self.service_id != self.installed.id;
+        let replaced = installed.is_some_and(|old| {
+            (cross_service || (follow_removed_default && old.id == self.installed.default_model_id))
+                && service.models.iter().all(|model| model.id != old.id)
+        });
         let (id, required, mode) = match installed {
             Some(old) if replaced => (
                 &service.default_model_id,
-                old.capabilities.clone(),
+                Some(old.capabilities.clone()),
                 "default",
             ),
-            Some(old) => (&old.id, old.capabilities.clone(), "specified"),
+            Some(old) => (&old.id, Some(old.capabilities.clone()), "specified"),
             None => (
                 &service.default_model_id,
-                Capabilities::common(&self.installed.models),
+                (!self.is_single_alias()).then(|| Capabilities::common(&self.installed.models)),
                 "default",
             ),
         };
@@ -393,12 +458,17 @@ impl ServiceAttachment {
                     "此模型已从服务目录移除，请同步目录或选择默认",
                 )
             })?;
-        if !model.capabilities.covers(&required) {
-            return fail(
-                "catalog_sync_required",
-                "目标能力低于客户端已声明范围，请先同步模型目录；未降级或截断历史",
-            );
-        }
+        let effective_capabilities = if let Some(required) = required {
+            if !model.capabilities.covers(&required) {
+                return fail(
+                    "catalog_sync_required",
+                    "目标能力低于客户端已声明范围，请先同步模型目录；未降级或截断历史",
+                );
+            }
+            required
+        } else {
+            model.capabilities.clone()
+        };
         let selection = ServiceSelection {
             service_id: service.id.clone(),
             service_version_id: service.version_id.clone(),
@@ -420,7 +490,7 @@ impl ServiceAttachment {
             nested_scope: None,
             budget: None,
             mode: mode.into(),
-            capabilities: required,
+            capabilities: effective_capabilities,
         };
         Ok((service, model, selection))
     }
@@ -649,6 +719,58 @@ impl Store {
         let attachment = attach_binding(&tx, binding, service)?;
         tx.commit().map_err(error)?;
         Ok(attachment)
+    }
+    pub fn rebind_model_service(
+        &self,
+        binding_id: &str,
+        expected_generation: &str,
+        service: &ModelService,
+    ) -> Result<(ServiceAttachment, crate::routing::Binding), ConfigError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(error)?;
+        let expected = serde_json::to_string(service).map_err(error)?;
+        if serde_json::to_string(&current(&tx, &service.id)?).map_err(error)? != expected {
+            return fail("conflict", "模型服务已更新，请重新读取后再切换");
+        }
+        let default_model = service
+            .models
+            .iter()
+            .find(|m| m.id == service.default_model_id)
+            .ok_or_else(|| ConfigError::new("invalid_service", "模型服务默认模型无效"))?;
+        if let Some(existing) = attachment(&tx, binding_id)? {
+            if !existing.is_single_alias() {
+                let required = Capabilities::common(&existing.installed.models);
+                if !default_model.capabilities.covers(&required) {
+                    return fail(
+                        "catalog_sync_required",
+                        "目标服务的默认模型能力低于客户端当前已声明范围，请同步模型目录并重启",
+                    );
+                }
+            }
+            tx.execute(
+                "UPDATE model_service_bindings SET service=?2 WHERE binding=?1",
+                params![binding_id, service.id],
+            )
+            .map_err(error)?;
+        } else {
+            tx.execute(
+                "INSERT INTO model_service_bindings(binding,service,version,catalog_mode) VALUES(?1,?2,?3,'single_alias')",
+                params![binding_id, service.id, service.version_id],
+            )
+            .map_err(error)?;
+        }
+        let binding = crate::routing::rebind_target_in_tx(
+            &tx,
+            binding_id,
+            expected_generation,
+            &default_model.provider,
+        )?;
+        let saved = attachment(&tx, binding_id)?.ok_or_else(|| error("missing attachment"))?;
+        tx.commit().map_err(error)?;
+        Ok((saved, binding))
     }
     pub fn model_service_attachment(
         &self,

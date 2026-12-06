@@ -170,8 +170,15 @@ pub fn render(
             "Claude 桌面通过本机兼容模型映射接入第三方模型，请先准备本机路由",
         );
     }
-    d["inferenceModels"] =
-        json!([{"name":"claude-sonnet-5","labelOverride":format!("{} · {}",p.name,p.model)}]);
+    if p.id.starts_with("dynamic-") && p.model == crate::routing::ALIAS {
+        d["inferenceModels"] = json!([{
+            "name": crate::model_services::client_model_id("claude-desktop", crate::routing::ALIAS),
+            "labelOverride": format!("{} · 默认", p.name)
+        }]);
+    } else {
+        d["inferenceModels"] =
+            json!([{"name":"claude-sonnet-5","labelOverride":format!("{} · {}",p.name,p.model)}]);
+    }
     d["inferenceModelPricingEnabled"] = json!(false);
     let mut bytes = serde_json::to_vec_pretty(&d)
         .map_err(|_| ConfigError::new("invalid_config", "无法生成客户端配置"))?;

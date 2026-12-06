@@ -1183,6 +1183,7 @@ impl Store {
             binding_id: binding.into(),
             service_id: id.into(),
             installed: service.clone(),
+            catalog_mode: "full".into(),
             previous_endpoint: None,
             previous_codex_endpoints: Vec::new(),
         };
