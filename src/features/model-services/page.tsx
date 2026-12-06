@@ -1,6 +1,6 @@
 import { ModelLatencyButton } from "@/features/providers/components/model-latency";
 import { ExternalRoutingPolicy } from "./components/external-routing-policy";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useServiceWrite } from "./hooks/use-service-write";
 import { ServiceWriteFeedback } from "./components/service-write-feedback";
 import { ModelServiceOperationRecovery } from "./components/operation-recovery";
@@ -47,7 +47,8 @@ import { IamResourceDetail } from "@/features/iam/resource-detail";
 import { GatewayMembers } from "@/features/iam/gateway-members";
 import { ServiceCandidates } from "./components/service-candidates";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
-import { modelServiceHref, providerSetupHref } from "./navigation";
+import { modelServiceHref } from "./navigation";
+import { ProviderEditor } from "@/features/providers/components/provider-editor";
 import {
   ServiceEditor,
   type ServiceEditorDraftState,
@@ -222,37 +223,65 @@ const columns: ColumnDef<Row>[] = [
   },
 ];
 
+function newProviderDraft(): Provider {
+  return {
+    id: `custom-${crypto.randomUUID()}`,
+    name: "",
+    vendor: "custom",
+    endpoint: "",
+    protocol: "responses",
+    model: "",
+    models: [],
+    credentialRef: null,
+    credentialLabel: null,
+    category: "custom",
+    configured: false,
+    revision: 0,
+  };
+}
+
 export function ModelServicesPage({
   providers,
   selectedId,
+  selectedTab,
   cloneFrom,
-  canOpenGateway,
   canUseIam,
   canConfigureProviders = true,
   providersLoaded = true,
   providerStoreId,
   modelSelection,
+  lanGateway,
+  refreshSnapshot,
 }: {
   providers: Provider[];
   selectedId?: string;
+  selectedTab?: string;
   cloneFrom?: string;
-  canOpenGateway?: boolean;
   canUseIam?: boolean;
   canConfigureProviders?: boolean;
   providersLoaded?: boolean;
   providerStoreId?: string;
   modelSelection?: ProviderModelSelection;
+  lanGateway?: ReactNode;
+  refreshSnapshot?: () => Promise<void>;
 }) {
   const Plus = useIcon("plus");
   const Refresh = useIcon("rotate-ccw");
-  const Arrow = useIcon("arrow-right");
   const catalog = useSharedRead(modelServicesResource);
   const iam = useIam();
   const member = iam.status?.account?.role === "member";
   const showIamTab = canUseIam ?? Boolean(iam.status?.enabled);
   const workspace = useWorkspaceNavigation();
   const draftState = useRef<ServiceEditorDraftState | null>(null);
-  const [view, setView] = useState("services");
+  const view =
+    selectedTab === "lan" && lanGateway
+      ? "lan"
+      : selectedTab === "iam" && showIamTab
+        ? "iam"
+        : selectedTab === "routing"
+          ? "routing"
+          : "services";
+  const [providerDraft, setProviderDraft] = useState<Provider | null>(null);
   const services = catalog.data?.services;
   const hasCandidates =
     Boolean(services?.length) ||
@@ -299,6 +328,9 @@ export function ModelServicesPage({
   useEffect(() => {
     if (title) setTitle(title);
   }, [setTitle, title]);
+  useEffect(() => {
+    if (!selectedId) draftState.current = null;
+  }, [selectedId]);
   const [removing, setRemoving] = useState<ModelService | null>(null);
   const removingStore = useRef<string | undefined>(undefined);
   const deletion = useServiceWrite(() => {
@@ -404,85 +436,82 @@ export function ModelServicesPage({
       { pin: true, title: "新建模型服务" },
     );
 
+  const activeView =
+    (view === "routing" && !policyStore) ||
+    (view === "iam" && !showIamTab) ||
+    (view === "lan" && !lanGateway)
+      ? "services"
+      : view;
+
   return (
     <Tabs
-      value={
-        (view === "routing" && !policyStore) || (view === "iam" && !showIamTab)
-          ? "services"
-          : view
-      }
-      onValueChange={setView}
+      value={activeView}
+      onValueChange={(value) => workspace.open(`#/model-services?tab=${value}`)}
       variant="segment"
       color="default"
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       {!selectedId && (
         <PageContentHeader className="justify-start gap-x-3 px-3.5 py-1.5">
-          <PageTitle>模型服务与网关</PageTitle>
+          <PageTitle>路由与网关</PageTitle>
           <div className="order-last min-w-0 basis-full lg:order-none lg:basis-auto">
             <TabsList
-              aria-label="模型服务工作区"
+              aria-label="路由与网关工作区"
               className="m-0 max-w-full rounded-lg bg-surface-raised p-0.5"
             >
-              <TabItem value="services" label="高可用模型服务" />
-              {showIamTab && <TabItem value="iam" label="IAM 成员网关" />}
+              <TabItem value="services" label="路由组" />
+              {lanGateway && <TabItem value="lan" label="常驻与局域网" />}
+              {showIamTab && <TabItem value="iam" label="团队授权" />}
               {policyStore && <TabItem value="routing" label="外部路由策略" />}
             </TabsList>
           </div>
-          <PageActions>
-            {canOpenGateway && (
-              <Button variant="ghost" size="sm" trailingIcon={Arrow} asChild>
-                <a href="#/lan-gateway">常驻网关</a>
-              </Button>
-            )}
-            <Button
-              variant="tertiary"
-              size="sm"
-              iconOnly
-              aria-label="重新读取"
-              title="重新读取"
-              loading={catalog.loading}
-              onClick={catalog.reload}
-            >
-              <Refresh aria-hidden="true" />
-            </Button>
-            {needsProvider ? (
+          {activeView !== "lan" && (
+            <PageActions>
               <Button
+                variant="tertiary"
                 size="sm"
-                leadingIcon={Plus}
-                disabled={!!catalog.error}
-                onClick={() =>
-                  workspace.open(
-                    canConfigureProviders
-                      ? providerSetupHref()
-                      : "#/plugins?scene=connections",
-                    {
-                      pin: true,
-                      title: canConfigureProviders ? "添加供应商" : undefined,
-                    },
-                  )
-                }
+                iconOnly
+                aria-label="重新读取"
+                title="重新读取"
+                loading={catalog.loading}
+                onClick={catalog.reload}
               >
-                {canConfigureProviders
-                  ? "添加供应商"
-                  : "在插件中心启用可用模型"}
+                <Refresh aria-hidden="true" />
               </Button>
-            ) : (
-              <Button
-                size="sm"
-                leadingIcon={Plus}
-                onClick={() => openDraft()}
-                disabled={!!catalog.error || !catalog.data || !hasCandidates}
-              >
-                新建模型服务
-              </Button>
-            )}
-          </PageActions>
+              {needsProvider ? (
+                <Button
+                  size="sm"
+                  leadingIcon={Plus}
+                  disabled={!!catalog.error}
+                  onClick={() => {
+                    if (canConfigureProviders) {
+                      setProviderDraft(newProviderDraft());
+                    } else {
+                      workspace.open("#/plugins?scene=connections");
+                    }
+                  }}
+                >
+                  {canConfigureProviders
+                    ? "添加供应商"
+                    : "在插件中心启用模型与供应商"}
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  leadingIcon={Plus}
+                  onClick={() => openDraft()}
+                  disabled={!!catalog.error || !catalog.data || !hasCandidates}
+                >
+                  新建路由组
+                </Button>
+              )}
+            </PageActions>
+          )}
         </PageContentHeader>
       )}
       <PageBody className="relative max-w-none space-y-3.5 p-3.5">
-        <ModelServiceOperationRecovery />
-        {catalog.error && (
+        {activeView !== "lan" && <ModelServiceOperationRecovery />}
+        {activeView !== "lan" && catalog.error && (
           <Alert status="danger" role="alert">
             <AlertTitle>模型服务读取失败</AlertTitle>
             <AlertDescription>
@@ -496,6 +525,11 @@ export function ModelServicesPage({
             <TabPanel value="services" className="space-y-3">
               {list}
             </TabPanel>
+            {lanGateway && (
+              <TabPanel value="lan" className="space-y-3">
+                {lanGateway}
+              </TabPanel>
+            )}
             {showIamTab && (
               <TabPanel value="iam">
                 <GatewayMembers />
@@ -569,11 +603,7 @@ export function ModelServicesPage({
                 services={services}
                 onConfigureProvider={
                   canConfigureProviders
-                    ? () =>
-                        workspace.open(providerSetupHref(selectedId), {
-                          pin: true,
-                          title: "添加供应商",
-                        })
+                    ? () => setProviderDraft(newProviderDraft())
                     : undefined
                 }
                 originStoreId={policyStore}
@@ -659,6 +689,18 @@ export function ModelServicesPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {providerDraft && (
+        <ProviderEditor
+          key={providerDraft.id}
+          provider={providerDraft}
+          storeId={providerStoreId}
+          onClose={() => setProviderDraft(null)}
+          onSaved={async () => {
+            await Promise.all([refreshSnapshot?.(), catalog.invalidate()]);
+            setProviderDraft(null);
+          }}
+        />
+      )}
     </Tabs>
   );
 }

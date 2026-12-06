@@ -20,12 +20,7 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -158,16 +153,6 @@ const memberColumns: ColumnDef<MemberRow>[] = [
     cell: ({ row }) => (
       <span className="block max-w-44 break-words font-mono text-label text-fg-muted">
         {row.original.child ? "子服务" : row.original.model || "待选择"}
-      </span>
-    ),
-  },
-  {
-    id: "context",
-    header: "上下文 / 输出",
-    cell: ({ row }) => (
-      <span className="font-mono text-label tabular-nums">
-        {row.original.capabilities.contextWindow.toLocaleString()} /{" "}
-        {row.original.capabilities.maxOutputTokens.toLocaleString()}
       </span>
     ),
   },
@@ -456,9 +441,21 @@ export function ServiceEditor({
   };
 
   const memberPriority = rows.find((r) => r.id === member?.id)?.priority;
+  const hasAdvancedPolicy = Boolean(
+    draft.routingPolicy?.enabled ||
+    draft.routingPolicy?.rules?.length ||
+    draft.routingPolicy?.accountPools?.length ||
+    draft.routingPolicy?.intentClassifier?.modelId ||
+    draft.models.some((item) => item.child),
+  );
+  const [memberAdvancedOpen, setMemberAdvancedOpen] = useState(
+    Boolean(service),
+  );
+  const [policyAdvancedOpen, setPolicyAdvancedOpen] =
+    useState(hasAdvancedPolicy);
 
   return (
-    <section className="space-y-4" aria-label="模型服务编辑器">
+    <section className="max-w-4xl space-y-4" aria-label="模型服务编辑器">
       <div className="space-y-4 rounded-xl border border-border bg-surface-floating p-4 shadow-xs">
         <ServiceWriteFeedback operation={operation} />
         <FieldGroup className="grid gap-4 md:grid-cols-2">
@@ -475,7 +472,7 @@ export function ServiceEditor({
               }
             />
           </Field>
-          {!!draft.models.length && (
+          {draft.models.length > 0 && (
             <Field>
               <FieldLabel>服务默认模型</FieldLabel>
               <Select
@@ -498,444 +495,449 @@ export function ServiceEditor({
                   ))}
                 </SelectContent>
               </Select>
-              <FieldDescription>
-                “默认”入口采用组内共同能力范围。首位为默认首选，其他成员按顺序候补；增删条目或改变能力需同步
-                Agent 目录。
-              </FieldDescription>
             </Field>
           )}
         </FieldGroup>
       </div>
 
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <section
-          className="min-w-0 space-y-4 rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
-          aria-label="候选链"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h3 className="text-body font-semibold text-fg-default">
-                服务模型
-              </h3>
-              <Badge size="sm">{draft.models.length} 个成员</Badge>
-            </div>
-            <div className="flex flex-wrap gap-2">
+      <section
+        className="min-w-0 space-y-4 rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
+        aria-label="候选链"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-body font-semibold text-fg-default">
+              候选模型链
+            </h3>
+            <Badge size="sm">{draft.models.length} 个成员</Badge>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={locked || draft.models.length >= 32 || !firstSource}
+              onClick={() => add()}
+            >
+              添加模型
+            </Button>
+            {children.length > 0 && (
               <Button
-                variant="secondary"
+                variant="tertiary"
                 size="sm"
-                disabled={locked || draft.models.length >= 32 || !firstSource}
-                onClick={() => add()}
-              >
-                添加模型
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={
-                  locked || draft.models.length >= 32 || !children.length
-                }
+                disabled={locked || draft.models.length >= 32}
                 onClick={() => add(true)}
               >
                 添加子服务
               </Button>
-            </div>
+            )}
           </div>
+        </div>
 
-          {!firstSource && !children.length && (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-body text-fg-muted">
-                添加供应商并启用模型后，即可继续编辑此服务。
-              </p>
-              {onConfigureProvider && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={locked}
-                  onClick={onConfigureProvider}
-                >
-                  添加供应商
-                </Button>
+        {!firstSource && !children.length && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-body text-fg-muted">
+              请先添加供应商并启用模型。
+            </p>
+            {onConfigureProvider && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={locked}
+                onClick={onConfigureProvider}
+              >
+                添加供应商
+              </Button>
+            )}
+          </div>
+        )}
+
+        <DataTable
+          table={table}
+          showPagination={false}
+          aria-label="模型服务成员"
+          role="region"
+          emptyMessage="点击「添加模型」加入候选链。"
+          onRowActivate={(row) => {
+            if (!busy) setSelected(row.original.id);
+          }}
+          activeRowId={selected}
+        />
+
+        {member && (
+          <section
+            className="space-y-3.5 rounded-xl border border-border-subtle bg-surface-base p-4"
+            aria-label="编辑服务模型"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
+              <span className="text-label font-semibold text-fg-default">
+                {member.name || "新建成员"}
+                {memberPriority ? ` · 优先级 #${memberPriority}` : ""}
+              </span>
+              {member.id === draft.defaultModelId && (
+                <Badge size="sm" status="info">
+                  默认首选
+                </Badge>
               )}
             </div>
-          )}
 
-          <DataTable
-            table={table}
-            showPagination={false}
-            aria-label="模型服务成员"
-            role="region"
-            emptyMessage="添加一个模型或已发布的子服务。"
-            onRowActivate={(row) => {
-              if (!busy) setSelected(row.original.id);
-            }}
-            activeRowId={selected}
-          />
-
-          {member && (
-            <section
-              className="space-y-4 rounded-xl border border-border-subtle bg-surface-base p-4"
-              aria-label="编辑服务模型"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2.5">
-                <span className="text-label font-semibold text-fg-default">
-                  编辑成员参数
-                  {memberPriority ? ` · 优先级 #${memberPriority}` : ""}
-                </span>
-                {member.id === draft.defaultModelId && (
-                  <Badge size="sm" status="info">
-                    默认首选
-                  </Badge>
-                )}
-              </div>
-
-              <FieldGroup className="space-y-3.5">
+            <FieldGroup className="space-y-3.5">
+              {child ? (
                 <Field>
-                  <FieldLabel htmlFor="service-model-name">显示名称</FieldLabel>
-                  <Input
-                    id="service-model-name"
-                    value={member.name}
+                  <FieldLabel>子服务版本</FieldLabel>
+                  <Combobox<string>
+                    items={pinned ? [child.versionId, ...versions] : versions}
+                    value={child.versionId || null}
+                    itemToStringLabel={childLabel}
+                    onValueChange={(version) => {
+                      const next = children.find(
+                        (item) => item.versionId === version,
+                      );
+                      if (!next || version === child.versionId) return;
+                      update({
+                        name: member.name || next.name,
+                        child: {
+                          serviceId: next.id,
+                          versionId: next.versionId,
+                        },
+                        capabilities: commonCapabilities(next),
+                      });
+                    }}
                     disabled={locked}
-                    maxLength={80}
-                    onChange={(e) => update({ name: e.target.value })}
-                  />
+                  >
+                    <ComboboxInput
+                      aria-label="子服务版本"
+                      placeholder="搜索已发布的服务"
+                    />
+                    <ComboboxContent>
+                      <ComboboxEmpty>没有匹配的已发布服务</ComboboxEmpty>
+                      <ComboboxList>
+                        {(version) => (
+                          <ComboboxItem key={version} value={version}>
+                            {childLabel(version)}
+                          </ComboboxItem>
+                        )}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
                 </Field>
-
-                {child ? (
+              ) : (
+                <div className="grid gap-3.5 md:grid-cols-2">
                   <Field>
-                    <FieldLabel>子服务版本</FieldLabel>
+                    <FieldLabel>Provider 来源</FieldLabel>
                     <Combobox<string>
-                      items={pinned ? [child.versionId, ...versions] : versions}
-                      value={child.versionId || null}
-                      itemToStringLabel={childLabel}
-                      onValueChange={(version) => {
-                        const next = children.find(
-                          (item) => item.versionId === version,
-                        );
-                        if (!next || version === child.versionId) return;
-                        update({
-                          name: member.name || next.name,
-                          child: {
-                            serviceId: next.id,
-                            versionId: next.versionId,
-                          },
-                          capabilities: commonCapabilities(next),
-                        });
+                      items={sources.map((p) => p.id)}
+                      value={member.providerId}
+                      onValueChange={(value) => {
+                        if (value && value !== member.providerId) {
+                          setPool();
+                          update({ providerId: value, model: "" });
+                        }
                       }}
+                      itemToStringLabel={(id) =>
+                        sources.find((p) => p.id === id)?.name ?? id
+                      }
                       disabled={locked}
                     >
                       <ComboboxInput
-                        aria-label="子服务版本"
-                        placeholder="搜索已发布的服务"
+                        aria-label="Provider 来源"
+                        placeholder="搜索供应商"
                       />
                       <ComboboxContent>
-                        <ComboboxEmpty>没有匹配的已发布服务</ComboboxEmpty>
+                        <ComboboxEmpty>没有已配置来源</ComboboxEmpty>
                         <ComboboxList>
-                          {(version) => (
-                            <ComboboxItem key={version} value={version}>
-                              {childLabel(version)}
+                          {(id) => (
+                            <ComboboxItem key={id} value={id}>
+                              {sources.find((p) => p.id === id)?.name ?? id}
                             </ComboboxItem>
                           )}
                         </ComboboxList>
                       </ComboboxContent>
                     </Combobox>
-                    <FieldDescription>
-                      此条目固定到所选版本。子服务更新后，可在这里选择新版并重新发布。
-                    </FieldDescription>
-                  </Field>
-                ) : (
-                  <div className="grid gap-3.5 md:grid-cols-2">
-                    <Field>
-                      <FieldLabel>Provider 来源</FieldLabel>
-                      <Combobox<string>
-                        items={sources.map((p) => p.id)}
-                        value={member.providerId}
-                        onValueChange={(value) => {
-                          if (value && value !== member.providerId) {
-                            setPool();
-                            update({ providerId: value, model: "" });
-                          }
-                        }}
-                        itemToStringLabel={(id) =>
-                          sources.find((p) => p.id === id)?.name ?? id
-                        }
-                        disabled={locked}
-                      >
-                        <ComboboxInput
-                          aria-label="Provider 来源"
-                          placeholder="搜索 Provider"
-                        />
-                        <ComboboxContent>
-                          <ComboboxEmpty>没有已配置来源</ComboboxEmpty>
-                          <ComboboxList>
-                            {(id) => (
-                              <ComboboxItem key={id} value={id}>
-                                {sources.find((p) => p.id === id)?.name ?? id}
-                              </ComboboxItem>
-                            )}
-                          </ComboboxList>
-                        </ComboboxContent>
-                      </Combobox>
-                    </Field>
-                    <Field>
-                      <FieldLabel>来源模型</FieldLabel>
-                      <Combobox<string>
-                        items={models}
-                        value={member.model || null}
-                        onValueChange={(value) => {
-                          if (value)
-                            update({
-                              model: value,
-                              name: member.name || value,
-                            });
-                        }}
-                        disabled={locked || !source}
-                      >
-                        <ComboboxInput
-                          aria-label="来源模型"
-                          placeholder="搜索已启用模型"
-                        />
-                        <ComboboxContent>
-                          <ComboboxEmpty>
-                            请先在 Provider 中启用模型
-                          </ComboboxEmpty>
-                          <ComboboxList>
-                            {(id) => (
-                              <ComboboxItem key={id} value={id}>
-                                {id}
-                              </ComboboxItem>
-                            )}
-                          </ComboboxList>
-                        </ComboboxContent>
-                      </Combobox>
-                    </Field>
-                  </div>
-                )}
-
-                {source &&
-                  (draft.routingPolicy?.enabled ||
-                    draft.routingPolicy?.accountPools?.some(
-                      (p) => p.modelId === member.id,
-                    )) && (
-                    <AccountPoolPicker
-                      modelId={member.id}
-                      providerId={source.id}
-                      storeId={origin}
-                      pool={draft.routingPolicy?.accountPools?.find(
-                        (p) => p.modelId === member.id,
-                      )}
-                      onChange={setPool}
-                      disabled={locked}
-                    />
-                  )}
-
-                <div className="grid gap-3.5 md:grid-cols-2">
-                  <Field>
-                    <FieldLabel htmlFor="service-context">
-                      上下文窗口（Token）
-                    </FieldLabel>
-                    <Input
-                      id="service-context"
-                      type="number"
-                      min={2048}
-                      max={2000000}
-                      value={member.capabilities.contextWindow}
-                      disabled={locked || !!child}
-                      onChange={(e) =>
-                        update({
-                          capabilities: {
-                            ...member.capabilities,
-                            contextWindow: Number(e.target.value),
-                          },
-                        })
-                      }
-                    />
                   </Field>
                   <Field>
-                    <FieldLabel htmlFor="service-output">
-                      最大输出（Token）
-                    </FieldLabel>
-                    <Input
-                      id="service-output"
-                      type="number"
-                      min={16}
-                      max={65536}
-                      value={member.capabilities.maxOutputTokens}
-                      disabled={locked || !!child}
-                      onChange={(e) =>
-                        update({
-                          capabilities: {
-                            ...member.capabilities,
-                            maxOutputTokens: Number(e.target.value),
-                          },
-                        })
-                      }
-                    />
+                    <FieldLabel>来源模型</FieldLabel>
+                    <Combobox<string>
+                      items={models}
+                      value={member.model || null}
+                      onValueChange={(value) => {
+                        if (value)
+                          update({
+                            model: value,
+                            name: member.name || value,
+                          });
+                      }}
+                      disabled={locked || !source}
+                    >
+                      <ComboboxInput
+                        aria-label="来源模型"
+                        placeholder="搜索已启用模型"
+                      />
+                      <ComboboxContent>
+                        <ComboboxEmpty>请先在供应商中启用模型</ComboboxEmpty>
+                        <ComboboxList>
+                          {(id) => (
+                            <ComboboxItem key={id} value={id}>
+                              {id}
+                            </ComboboxItem>
+                          )}
+                        </ComboboxList>
+                      </ComboboxContent>
+                    </Combobox>
                   </Field>
                 </div>
+              )}
 
-                <Switch
-                  label="支持标准工具调用"
-                  checked={member.capabilities.tools}
-                  disabled={locked || !!child}
-                  onCheckedChange={(tools) =>
-                    update({ capabilities: { ...member.capabilities, tools } })
-                  }
-                />
-
-                {draft.routingPolicy?.enabled && (
-                  <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-floating p-3">
-                    <Switch
-                      label="参与路由候选"
-                      checked={
-                        !draft.routingPolicy.disabledModels.includes(member.id)
-                      }
+              <details
+                className="rounded-lg border border-border-subtle px-3 py-2"
+                open={memberAdvancedOpen || Boolean(child)}
+                onToggle={(event) =>
+                  setMemberAdvancedOpen(event.currentTarget.open)
+                }
+              >
+                <summary className="cursor-pointer text-label font-medium text-fg-muted">
+                  别名、能力参数与限流（默认自动沿用模型名）
+                </summary>
+                <div className="mt-3 space-y-3.5">
+                  <Field>
+                    <FieldLabel htmlFor="service-model-name">
+                      显示名称
+                    </FieldLabel>
+                    <Input
+                      id="service-model-name"
+                      value={member.name}
                       disabled={locked}
-                      onCheckedChange={(enabled) =>
-                        setDraft((d) => {
-                          const p = d.routingPolicy ?? defaultRoutingPolicy();
-                          return {
-                            ...d,
-                            routingPolicy: {
-                              ...p,
-                              disabledModels: enabled
-                                ? p.disabledModels.filter(
-                                    (id) => id !== member.id,
-                                  )
-                                : [
-                                    ...new Set([
-                                      ...p.disabledModels,
-                                      member.id,
-                                    ]),
-                                  ],
-                            },
-                          };
-                        })
-                      }
+                      maxLength={80}
+                      placeholder="留空自动使用模型 ID"
+                      onChange={(e) => update({ name: e.target.value })}
                     />
-                    <div className="grid gap-3 md:grid-cols-2">
-                      {(
-                        [
-                          [
-                            "maxConcurrent",
-                            child ? "子服务最大并发" : "来源模型最大并发",
-                          ],
-                          [
-                            "requestsPerMinute",
-                            child
-                              ? "子服务每分钟请求数"
-                              : "来源模型每分钟请求数",
-                          ],
-                        ] as const
-                      ).map(([key, label]) => (
-                        <Field key={key}>
-                          <FieldLabel htmlFor={`limit-${key}`}>
-                            {label}
-                          </FieldLabel>
-                          <Input
-                            id={`limit-${key}`}
-                            type="number"
-                            min={0}
-                            max={key === "maxConcurrent" ? 1024 : 1000000}
-                            disabled={locked}
-                            value={
-                              draft.routingPolicy?.limits.find(
-                                (l) => l.modelId === member.id,
-                              )?.[key] ?? 0
-                            }
-                            onChange={(e) =>
-                              setDraft((d) => {
-                                const p =
-                                  d.routingPolicy ?? defaultRoutingPolicy();
-                                const limit = p.limits.find(
-                                  (l) => l.modelId === member.id,
-                                ) ?? {
-                                  modelId: member.id,
-                                  maxConcurrent: 0,
-                                  requestsPerMinute: 0,
-                                };
-                                return {
-                                  ...d,
-                                  routingPolicy: {
-                                    ...p,
-                                    limits: [
-                                      ...p.limits.filter(
-                                        (l) => l.modelId !== member.id,
-                                      ),
-                                      {
-                                        ...limit,
-                                        [key]: Number(e.target.value),
-                                      },
-                                    ],
-                                  },
-                                };
-                              })
-                            }
-                          />
-                          <FieldDescription>
-                            {child
-                              ? "0 表示不限额。此条目下的所有模型共享这项限制。"
-                              : "0 表示不设置本机额度。同一来源模型共享计数。"}
-                          </FieldDescription>
-                        </Field>
-                      ))}
-                    </div>
+                  </Field>
+
+                  {source &&
+                    (draft.routingPolicy?.enabled ||
+                      draft.routingPolicy?.accountPools?.some(
+                        (p) => p.modelId === member.id,
+                      )) && (
+                      <AccountPoolPicker
+                        modelId={member.id}
+                        providerId={source.id}
+                        storeId={origin}
+                        pool={draft.routingPolicy?.accountPools?.find(
+                          (p) => p.modelId === member.id,
+                        )}
+                        onChange={setPool}
+                        disabled={locked}
+                      />
+                    )}
+
+                  <div className="grid gap-3.5 md:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="service-context">
+                        上下文窗口（Token）
+                      </FieldLabel>
+                      <Input
+                        id="service-context"
+                        type="number"
+                        min={2048}
+                        max={2000000}
+                        value={member.capabilities.contextWindow}
+                        disabled={locked || !!child}
+                        onChange={(e) =>
+                          update({
+                            capabilities: {
+                              ...member.capabilities,
+                              contextWindow: Number(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="service-output">
+                        最大输出（Token）
+                      </FieldLabel>
+                      <Input
+                        id="service-output"
+                        type="number"
+                        min={16}
+                        max={65536}
+                        value={member.capabilities.maxOutputTokens}
+                        disabled={locked || !!child}
+                        onChange={(e) =>
+                          update({
+                            capabilities: {
+                              ...member.capabilities,
+                              maxOutputTokens: Number(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                    </Field>
                   </div>
-                )}
 
-                {source &&
-                  /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(
-                    source.endpoint,
-                  ) && (
-                    <Button
-                      variant="tertiary"
-                      size="sm"
-                      disabled={locked}
-                      onClick={() =>
-                        update({
-                          capabilities: {
-                            ...member.capabilities,
-                            contextWindow: 1000000,
-                          },
-                        })
-                      }
-                    >
-                      使用 DeepSeek 官方 1M 上下文参考
-                    </Button>
+                  <Switch
+                    label="支持标准工具调用"
+                    checked={member.capabilities.tools}
+                    disabled={locked || !!child}
+                    onCheckedChange={(tools) =>
+                      update({
+                        capabilities: { ...member.capabilities, tools },
+                      })
+                    }
+                  />
+
+                  {draft.routingPolicy?.enabled && (
+                    <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-floating p-3">
+                      <Switch
+                        label="参与路由候选"
+                        checked={
+                          !draft.routingPolicy.disabledModels.includes(
+                            member.id,
+                          )
+                        }
+                        disabled={locked}
+                        onCheckedChange={(enabled) =>
+                          setDraft((d) => {
+                            const p = d.routingPolicy ?? defaultRoutingPolicy();
+                            return {
+                              ...d,
+                              routingPolicy: {
+                                ...p,
+                                disabledModels: enabled
+                                  ? p.disabledModels.filter(
+                                      (id) => id !== member.id,
+                                    )
+                                  : [
+                                      ...new Set([
+                                        ...p.disabledModels,
+                                        member.id,
+                                      ]),
+                                    ],
+                              },
+                            };
+                          })
+                        }
+                      />
+                      <div className="grid gap-3 md:grid-cols-2">
+                        {(
+                          [
+                            [
+                              "maxConcurrent",
+                              child ? "子服务最大并发" : "来源模型最大并发",
+                            ],
+                            [
+                              "requestsPerMinute",
+                              child
+                                ? "子服务每分钟请求数"
+                                : "来源模型每分钟请求数",
+                            ],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <Field key={key}>
+                            <FieldLabel htmlFor={`limit-${key}`}>
+                              {label}
+                            </FieldLabel>
+                            <Input
+                              id={`limit-${key}`}
+                              type="number"
+                              min={0}
+                              max={key === "maxConcurrent" ? 1024 : 1000000}
+                              disabled={locked}
+                              value={
+                                draft.routingPolicy?.limits.find(
+                                  (l) => l.modelId === member.id,
+                                )?.[key] ?? 0
+                              }
+                              onChange={(e) =>
+                                setDraft((d) => {
+                                  const p =
+                                    d.routingPolicy ?? defaultRoutingPolicy();
+                                  const limit = p.limits.find(
+                                    (l) => l.modelId === member.id,
+                                  ) ?? {
+                                    modelId: member.id,
+                                    maxConcurrent: 0,
+                                    requestsPerMinute: 0,
+                                  };
+                                  return {
+                                    ...d,
+                                    routingPolicy: {
+                                      ...p,
+                                      limits: [
+                                        ...p.limits.filter(
+                                          (l) => l.modelId !== member.id,
+                                        ),
+                                        {
+                                          ...limit,
+                                          [key]: Number(e.target.value),
+                                        },
+                                      ],
+                                    },
+                                  };
+                                })
+                              }
+                            />
+                          </Field>
+                        ))}
+                      </div>
+                    </div>
                   )}
 
-                <p className="text-label text-fg-muted">
-                  {child
-                    ? "此条目继承所选子服务版本的共同能力。子服务自行管理账号池和回退顺序。"
-                    : "能力与上限为服务维护者声明，请依据来源模型填写。模型服务发布文本与标准工具。客户端思考控制关闭。短请求验证只覆盖所选连接。"}
-                </p>
+                  {source &&
+                    /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(
+                      source.endpoint,
+                    ) && (
+                      <Button
+                        variant="tertiary"
+                        size="sm"
+                        disabled={locked}
+                        onClick={() =>
+                          update({
+                            capabilities: {
+                              ...member.capabilities,
+                              contextWindow: 1000000,
+                            },
+                          })
+                        }
+                      >
+                        使用 DeepSeek 官方 1M 上下文参考
+                      </Button>
+                    )}
 
-                {source?.vendor === "minimax-plan" &&
-                  ["MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"].includes(
-                    member.model,
-                  ) && (
-                    <p className="text-label text-fg-muted">
-                      Flash
-                      会运行内置推理并占用输出预算。客户端接收文本和工具调用。
-                    </p>
-                  )}
-              </FieldGroup>
-            </section>
-          )}
-        </section>
+                  {source?.vendor === "minimax-plan" &&
+                    [
+                      "MiniMax-M3.1-Flash",
+                      "MiniMax-M3.1-Flash-Preview",
+                    ].includes(member.model) && (
+                      <p className="text-label text-fg-muted">
+                        Flash 内置推理占用输出预算。
+                      </p>
+                    )}
+                </div>
+              </details>
+            </FieldGroup>
+          </section>
+        )}
+      </section>
 
-        <section className="min-w-0 space-y-4" aria-label="服务与路由">
-          <div className="rounded-xl border border-border bg-surface-floating p-4 shadow-xs">
-            <RoutingPolicySettings
-              value={draft.routingPolicy}
-              models={draft.models}
-              storeId={origin}
-              disabled={locked}
-              onChange={(routingPolicy) =>
-                setDraft((d) => ({ ...d, routingPolicy }))
-              }
-            />
-          </div>
-          <div className="rounded-xl border border-border bg-surface-floating p-4 shadow-xs">
+      <details
+        className="rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
+        open={policyAdvancedOpen || hasAdvancedPolicy}
+        onToggle={(event) => setPolicyAdvancedOpen(event.currentTarget.open)}
+      >
+        <summary className="cursor-pointer text-body font-medium text-fg-default">
+          高级路由策略与发布预览
+        </summary>
+        <section className="mt-4 min-w-0 space-y-4" aria-label="服务与路由">
+          <RoutingPolicySettings
+            value={draft.routingPolicy}
+            models={draft.models}
+            storeId={origin}
+            disabled={locked}
+            onChange={(routingPolicy) =>
+              setDraft((d) => ({ ...d, routingPolicy }))
+            }
+          />
+          <div className="border-t border-border-subtle pt-4">
             <PublicationReview
               draft={normalize(draft)}
               storeId={origin}
@@ -943,12 +945,11 @@ export function ServiceEditor({
             />
           </div>
         </section>
-      </div>
+      </details>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-floating px-4 py-3 shadow-xs">
         <p className="text-label text-fg-muted" role="status">
-          {progress ||
-            "来源或能力变化会发送短请求验证；仅调整策略时沿用已发布的来源快照。"}
+          {progress || ""}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="tertiary" disabled={busy} onClick={onClose}>

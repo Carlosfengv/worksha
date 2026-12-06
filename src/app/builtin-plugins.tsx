@@ -78,7 +78,7 @@ export const builtinPlugins: readonly UiPlugin[] = [
   createOverviewPlugin(OverviewPage),
   createAgentsPlugin(AgentsPage),
   createProvidersPlugin(ProvidersPage),
-  createModelServicesPlugin(ModelServicesPage),
+  createModelServicesPlugin(ModelServicesPage, GatewayPanel),
   createMcpPlugin(McpPage),
   createSessionsPlugin(SessionsPage),
   createRequestsPlugin(RequestsPage),
@@ -128,7 +128,7 @@ export const builtinPlugins: readonly UiPlugin[] = [
     pages: [
       {
         id: "lan-gateway",
-        label: "常驻网关与密钥",
+        label: "常驻与局域网",
         icon: "lock",
         render: ({ data, route }) => (
           <GatewayPanel

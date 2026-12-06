@@ -678,7 +678,7 @@ test("a refreshed smaller collection clamps the current page without hiding rema
   await expect(region.getByRole("row")).toHaveCount(4);
 });
 
-test("the app shell keeps header and document fixed while the page body scrolls; Home restores the sidebar", async ({
+test("the app shell keeps header, sidebar, and document fixed while the page body scrolls", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -701,8 +701,12 @@ test("the app shell keeps header and document fixed while the page body scrolls;
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expect(
     page.getByRole("link", { name: "总览", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Meta+b");
+  await expect(
+    page.getByRole("link", { name: "总览", exact: true }),
   ).toHaveCount(0);
-  await page.keyboard.press("Meta+1");
+  await page.keyboard.press("Meta+b");
   await expect(
     page.getByRole("link", { name: "总览", exact: true }),
   ).toBeVisible();
@@ -738,7 +742,7 @@ for (const [width, height] of [
         .getByRole("link", { name: "本机连接诊断与常驻网关", exact: true })
         .click();
       await expect(
-        page.getByRole("heading", { name: "待开放能力", exact: true }),
+        page.getByRole("heading", { name: "本地数据", exact: true }),
       ).toBeAttached();
       await page
         .getByRole("button", { name: "最近诊断记录", exact: true })

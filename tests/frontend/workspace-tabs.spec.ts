@@ -1,9 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 const start = "/tests/frontend/tables.html?mode=workspace#/requests?range=all";
-const tabSelector = "[data-workspace-tab]";
 
-test("a session row previews in the reader and its title opens a workspace tab", async ({
+test("a session row previews in the reader and its title opens the session detail directly", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -17,15 +16,17 @@ test("a session row previews in the reader and its title opens a workspace tab",
   await row.click({ position: { x: 16, y: 18 } });
   await expect(row).toHaveAttribute("aria-selected", "true");
   await expect(page).toHaveURL(/#\/sessions$/);
-  await expect(page.locator(tabSelector)).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "检视栏", exact: true }),
   ).toHaveAttribute("aria-pressed", "false");
   await title.click();
-  await expect(page.locator(tabSelector)).toHaveAttribute(
-    "data-workspace-tab",
-    "session:claude:a",
-  );
+  await expect(page).toHaveURL(/#\/sessions\/claude%3Aa/);
+  await expect(
+    page.getByRole("complementary", { name: "应用导航" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "资源位置" }),
+  ).toContainText("修复登录");
 });
 
 test("closing the session reader exposes the prototype columns in order", async ({
@@ -242,66 +243,52 @@ test("narrow log detail closes to the same selected and focused row", async ({
   await expect(row).toBeFocused();
 });
 
-test("reuses the preview and preserves Home scroll, bounds, and filters", async ({
+test("single-stack navigation opens details immediately, keeps the sidebar visible, and restores collection filters", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(start);
   const layout = page.locator("[data-workspace-layout]");
   const bound = await layout.boundingBox();
-  const preview = page.locator(tabSelector);
   for (const id of ["req-1", "req-2", "req-3"]) {
     await page.locator(`[data-request-id="${id}"]`).click();
-    await expect(preview).toHaveCount(1);
-    await expect(preview).toHaveAttribute(
-      "data-workspace-tab",
-      `request:${id}`,
-    );
+    await expect(page).toHaveURL(new RegExp(`requests/${id}`));
     await expect(
       page.getByRole("complementary", { name: "应用导航" }),
-    ).toHaveCount(0);
+    ).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "资源位置" }),
+    ).toContainText(id);
     expect(await layout.boundingBox()).toEqual(bound);
     await page
-      .getByRole("button", { name: /返回|← 请求与调用日志/ })
+      .getByRole("button", { name: /← 请求与调用日志/ })
       .first()
       .click();
     await expect(page).toHaveURL(/range=all/);
   }
-  await page.locator('[data-request-id="req-4"]').dblclick();
-  await expect(
-    page.locator('[data-workspace-tab="request:req-4"]'),
-  ).toHaveAttribute("data-pinned", "true");
-  await page.keyboard.press("Meta+1");
-  const list = page.locator("[data-request-toolbar]").locator("..");
-  await list.evaluate((element) => {
-    element.scrollTop = 300;
-  });
-  const scroll = await list.evaluate((element) => element.scrollTop);
-  expect(scroll).toBeGreaterThan(0);
   await page.keyboard.press("Meta+k");
-  await page.getByPlaceholder("搜索页面、标签或插件入口…").fill("req-4");
+  await page.getByPlaceholder("搜索页面或插件入口…").fill("模型与供应商");
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/requests\/req-4/);
-  await page.keyboard.press("Meta+w");
-  await expect(
-    page.locator('[data-workspace-tab="request:req-4"]'),
-  ).toHaveCount(0);
-  await page.keyboard.press("Meta+1");
-  expect(await list.evaluate((element) => element.scrollTop)).toBe(scroll);
+  await expect(page).toHaveURL(/#\/providers\?tab=models/);
+  await page.getByRole("button", { name: "后退", exact: true }).click();
+  await expect(page).toHaveURL(/#\/requests\?range=all/);
 });
 
-test("long pinned tabs preserve a native drag region and pause hidden detail polling", async ({
+test("single-stack detail views preserve a native drag region and unmount prior details cleanly", async ({
   page,
 }) => {
   await page.goto(start);
-  for (let i = 1; i <= 10; i++) {
-    await page
-      .locator(`[data-request-id="req-${i}"]`)
-      .click({ modifiers: ["Meta"] });
-    await expect(page.locator(tabSelector)).toHaveCount(i);
-    if (i < 10)
-      await page.getByRole("button", { name: "Home", exact: true }).click();
-  }
+  await page.locator('[data-request-id="req-1"]').click();
+  await expect(page).toHaveURL(/requests\/req-1/);
+  await expect
+    .poll(() => page.evaluate(() => window.workspaceReads["req-1"] ?? 0))
+    .toBeGreaterThan(0);
+  const firstReads = await page.evaluate(() => window.workspaceReads["req-1"]);
+
+  await page.getByRole("button", { name: /← 请求与调用日志/ }).click();
+  await page.locator('[data-request-id="req-2"]').click();
+  await expect(page).toHaveURL(/requests\/req-2/);
+
   for (const width of [1280, 960]) {
     await page.setViewportSize({ width, height: 860 });
     expect(
@@ -309,40 +296,110 @@ test("long pinned tabs preserve a native drag region and pause hidden detail pol
     ).toBeGreaterThanOrEqual(64);
   }
   await expect
-    .poll(() => page.evaluate(() => window.workspaceReads["req-10"] ?? 0))
+    .poll(() => page.evaluate(() => window.workspaceReads["req-2"] ?? 0))
     .toBeGreaterThan(0);
-  const reads = await page.evaluate(() => ({ ...window.workspaceReads }));
-  await expect
-    .poll(() => page.evaluate(() => window.workspaceReads["req-10"]), {
-      timeout: 8_000,
-    })
-    .toBeGreaterThan(reads["req-10"]);
   expect(await page.evaluate(() => window.workspaceReads["req-1"])).toBe(
-    reads["req-1"],
+    firstReads,
   );
 });
 
-test("linked sessions open in a second pinned tab and keep the request", async ({
+test("linked sessions navigate directly and Back returns to the originating request", async ({
   page,
 }) => {
   await page.goto(start);
-  const request = page.locator('[data-workspace-tab="request:req-1"]');
   await page.locator('[data-request-id="req-1"]').click();
-  await expect(request).toHaveAttribute("data-pinned", "false");
-  await page.getByRole("link", { name: "打开关联会话" }).click();
-  const session = page.locator(
-    '[data-workspace-tab="session:workspace-linked-session"]',
-  );
-  await expect(session).toHaveAttribute("data-pinned", "true");
-  await expect(page).toHaveURL(/sessions\/workspace-linked-session/);
-  await expect(page.locator(tabSelector)).toHaveCount(2);
-  await request.click();
   await expect(page).toHaveURL(/requests\/req-1/);
-  await session.click();
+  await page.getByRole("link", { name: "打开关联会话" }).click();
+  await expect(page).toHaveURL(/sessions\/workspace-linked-session/);
+  await page.getByRole("button", { name: "后退", exact: true }).click();
+  await expect(page).toHaveURL(/requests\/req-1/);
+  await page.getByRole("button", { name: "前进", exact: true }).click();
   await expect(page).toHaveURL(/sessions\/workspace-linked-session/);
 });
 
-test("publishes the selected provider model and protects referenced connections", async ({
+test("the standalone LAN gateway opens when model-services is disabled", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/tables.html?mode=workspace&disabledBuiltin=builtin.model-services#/settings?tab=connection",
+  );
+  await page.getByRole("link", { name: "路由与网关 · 常驻与局域网" }).click();
+  await expect(
+    page.getByRole("region", { name: "常驻网关与密钥", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "供给与连接", exact: true })
+    .getByRole("link", { name: "常驻与局域网", exact: true })
+    .click();
+  await expect(page).toHaveURL(/#\/lan-gateway$/);
+  await expect(
+    page.getByRole("region", { name: "常驻网关与密钥", exact: true }),
+  ).toBeVisible();
+});
+
+test("the default call log shares view links and omits disabled MCP navigation", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/tables.html?mode=workspace&disabledBuiltin=builtin.mcp#/requests?tab=calls",
+  );
+  const views = page.getByRole("navigation", {
+    name: "请求与调用视图",
+    exact: true,
+  });
+  await expect(
+    views.getByRole("link", { name: "会话调用", exact: true }),
+  ).toBeVisible();
+  await expect(
+    views.getByRole("link", { name: "MCP 工具目录", exact: true }),
+  ).toHaveCount(0);
+  await views.getByRole("link", { name: "趋势与热力图", exact: true }).click();
+  await expect(page).toHaveURL(/tab=trends/);
+  await expect(
+    views.getByRole("link", { name: "模型请求", exact: true }),
+  ).toBeVisible();
+});
+
+test("supplier connection filters survive navigation and the add form guards its draft", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/tables.html?mode=workspace&providerLifecycle#/providers?tab=connections",
+  );
+  const source = page.getByRole("combobox", {
+    name: "连接来源筛选",
+    exact: true,
+  });
+  await source.click();
+  await page
+    .getByRole("option", { name: "API 与本机推理", exact: true })
+    .click();
+  await expect(page).toHaveURL(/connectionKind=api/);
+  const settings = page.getByRole("link", { name: "系统设置", exact: true });
+  await settings.click();
+  await page.getByRole("button", { name: "后退", exact: true }).click();
+  await expect(source).toHaveText("API 与本机推理");
+
+  await page.getByRole("button", { name: "添加供应商", exact: true }).click();
+  const wizard = page.getByRole("region", { name: "添加模型供应商" });
+  await wizard.getByRole("combobox", { name: "供应商", exact: true }).click();
+  await page.getByRole("option", { name: "Ollama", exact: true }).click();
+  const name = wizard.getByRole("textbox", { name: "连接名称（可选）" });
+  await name.fill("需要保护的草稿");
+  await settings.click();
+  const confirmation = page.getByRole("dialog", {
+    name: "当前页面含有未保存修改",
+  });
+  await confirmation.getByRole("button", { name: "继续编辑" }).click();
+  await expect(name).toHaveValue("需要保护的草稿");
+  await settings.click();
+  await confirmation.getByRole("button", { name: "放弃未保存修改" }).click();
+  await page.getByRole("button", { name: "后退", exact: true }).click();
+  await expect(wizard).toHaveCount(0);
+  await expect(source).toHaveText("API 与本机推理");
+});
+
+test("saves a provider directly without auto-creating a hidden model service and protects referenced connections", async ({
   page,
 }) => {
   await page.goto(
@@ -365,17 +422,21 @@ test("publishes the selected provider model and protects referenced connections"
   await wizard
     .getByRole("textbox", { name: "连接名称（可选）" })
     .fill("验收供应商");
-  await wizard.getByRole("button", { name: "下一步" }).click();
-  await wizard.getByRole("button", { name: "继续并获取模型" }).click();
+  await wizard.getByRole("button", { name: "获取模型", exact: true }).click();
   await wizard.getByRole("combobox", { name: "默认模型" }).click();
   await page.getByRole("option", { name: /Test Alternate/ }).click();
-  await wizard
-    .getByRole("checkbox", { name: "同时生成同名默认模型服务" })
-    .check();
-  await wizard.getByRole("button", { name: "保存并前往绑定 Agent" }).click();
-  await expect(page).toHaveURL(/#\/agents\/opencode-cli\?tab=connection/);
+  await expect(
+    wizard.getByRole("checkbox", { name: "同时生成同名默认模型服务" }),
+  ).toHaveCount(0);
+  await wizard.getByRole("button", { name: "保存供应商" }).click();
+  await expect(page).toHaveURL(/#\/providers\/custom-.*tab=models/);
+  await expect(
+    page.getByRole("button", { name: "分配给 Agent", exact: true }),
+  ).toBeVisible();
 
-  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await page
+    .getByRole("button", { name: "← 模型与供应商", exact: true })
+    .click();
   await page.setViewportSize({ width: 720, height: 560 });
   const search = page.getByRole("textbox", { name: "搜索模型或供应商" });
   await search.fill("test-alternate");
@@ -397,40 +458,27 @@ test("publishes the selected provider model and protects referenced connections"
   );
   const model = page.getByRole("row", { name: /test-alternate/ });
   await expect(model).toContainText("默认模型");
-  await model.getByRole("switch", { name: "启用模型 test-alternate" }).click();
-  await expect(
-    page.getByText("停用模型影响下游服务", { exact: true }),
-  ).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "← 模型与供应商", exact: true })
+    .click();
+  await page.getByRole("tab", { name: "供应商连接", exact: true }).click();
+  await page.getByRole("link", { name: "独立供应商", exact: true }).click();
   const remove = page.getByRole("button", { name: "删除供应商", exact: true });
   await remove.click();
   const guard = page.getByRole("dialog", { name: "删除供应商" });
-  await expect(guard).toContainText("供应商仍被下游引用");
-  await expect(guard).toContainText("验收供应商");
-  await expect(guard.getByRole("button", { name: "确认删除" })).toBeDisabled();
-  await guard.getByRole("button", { name: "取消" }).click();
-
-  await page.getByRole("button", { name: "Home", exact: true }).click();
-  await expect(search).toHaveValue("test-alternate");
-  await page.getByRole("tab", { name: "连接与账号", exact: true }).click();
-  await page.getByRole("link", { name: "独立供应商", exact: true }).click();
-  const standalone = page.locator('[data-workspace-tab="provider:fixture-0"]');
-  await expect(standalone).toBeVisible();
-  await remove.click();
   await guard.getByRole("button", { name: "确认删除" }).click();
-  await expect(standalone).toHaveCount(0);
-  await expect(page).toHaveURL(/#\/providers$/);
+  await expect(page).toHaveURL(/#\/providers/);
   await expect(
     page.getByRole("link", { name: "独立供应商", exact: true }),
   ).toHaveCount(0);
 });
 
-test("model service edits are promoted and every close path protects the draft", async ({
+test("model service edits are protected by the route unsaved-changes guard across every exit path", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/model-services.html");
   await page.getByRole("link", { name: "编程服务", exact: true }).click();
-  const tab = page.locator('[data-workspace-tab^="service:"]');
-  await expect(tab).toHaveAttribute("data-pinned", "false");
   const name = page.getByRole("textbox", { name: "服务名称", exact: true });
   await name.fill("编程服务待发布");
   await page.getByRole("button", { name: "Flash", exact: true }).click();
@@ -439,31 +487,21 @@ test("model service edits are promoted and every close path protects the draft",
     exact: true,
   });
   await expect(modelName).toHaveValue("Flash");
-  await expect(tab).toHaveAttribute("data-pinned", "true");
-  const guard = page.getByRole("dialog", { name: "标签含有未保存修改" });
-  await page
-    .getByRole("button", { name: "关闭标签 编程服务", exact: true })
-    .click();
-  await expect(guard).toBeVisible();
-  await guard.getByRole("button", { name: "继续编辑" }).click();
-  await page.keyboard.press("Meta+w");
+  const guard = page.getByRole("dialog", { name: "当前页面含有未保存修改" });
+
+  await page.getByRole("button", { name: "← 路由与网关", exact: true }).click();
   await expect(guard).toBeVisible();
   await guard.getByRole("button", { name: "继续编辑" }).click();
   await expect(name).toHaveValue("编程服务待发布");
-  await page.getByRole("button", { name: "Home", exact: true }).click();
-  await page.getByRole("button", { name: "新建模型服务", exact: true }).click();
-  await page.getByRole("button", { name: "标签操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: /关闭其他动态标签/ }).click();
+
+  await page.getByRole("link", { name: /^插件中心/ }).click();
   await expect(guard).toBeVisible();
   await guard.getByRole("button", { name: "继续编辑" }).click();
-  await tab.getByRole("button", { name: /有未发布变更 编程服务/ }).click();
-  await expect(name).toHaveValue("编程服务待发布");
   await expect(modelName).toHaveValue("Flash");
-  await page.getByRole("button", { name: "标签操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: /关闭全部动态标签/ }).click();
+
+  await page.getByRole("button", { name: "← 路由与网关", exact: true }).click();
   await expect(guard).toBeVisible();
   await guard.getByRole("button", { name: "放弃未保存修改" }).click();
-  await expect(tab).toHaveCount(0);
   await expect(
     page.getByRole("link", { name: "编程服务", exact: true }),
   ).toBeVisible();

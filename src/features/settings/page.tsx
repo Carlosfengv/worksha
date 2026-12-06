@@ -15,7 +15,6 @@ import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { SettingsPreferences } from "./components/settings-preferences";
 import type { ReactNode } from "react";
 import {
-  PageActions,
   PageBody,
   PageContentHeader,
   PageTitle,
@@ -68,12 +67,6 @@ function SettingsForm({ data }: { data: Snapshot }) {
             </DetailListValue>
           </DetailListItem>
         </DetailList>
-      </section>
-      <section className="space-y-3">
-        <h2 className="text-title font-medium">待开放能力</h2>
-        <p className="text-body text-fg-muted">
-          会话清理与恢复尚未开放，当前不会移动或删除原始会话。重置券直接兑换尚未开放；账户中已有的官方入口仍可使用，结果以服务商为准。
-        </p>
       </section>
     </div>
   );
@@ -147,17 +140,6 @@ export function SettingsPage({
     <>
       <PageContentHeader className="px-4 py-2">
         <PageTitle className="text-title font-medium">系统设置</PageTitle>
-        {data?.settingsRevision !== undefined && (
-          <PageActions>
-            <span className="text-label text-fg-subtle tabular-nums">
-              乐观锁回执{" "}
-              <strong className="font-mono text-fg-default">
-                {data.settingsWriteProtocol?.storeId ?? "归属未知"} · rev#
-                {data.settingsRevision}
-              </strong>
-            </span>
-          </PageActions>
-        )}
       </PageContentHeader>
       <NavMenu
         aria-label="系统设置分区"
@@ -213,11 +195,11 @@ export function SettingsPage({
                 refresh={refresh}
               />
             </div>
+            <RequestCapturePreferences />
           </>
         )}
         {current === "storage" && (
           <>
-            <RequestCapturePreferences />
             <SqliteStorage storage={data?.sqliteStorage} />
             <h2 className="text-title font-medium">
               留存到期干跑预览
@@ -230,17 +212,6 @@ export function SettingsPage({
               revision={data?.settingsRevision}
               days={data?.settings.retentionDays}
             />
-            <section className="space-y-2">
-              <h2 className="text-title font-medium">
-                路由配置归档 (Route Archive)
-              </h2>
-              <p className="text-label text-fg-muted">
-                脱敏模型服务拓扑与策略绑定快照待接入。
-              </p>
-              <Button size="sm" variant="secondary" disabled>
-                导出快照
-              </Button>
-            </section>
             {data?.settingsWriteProtocol?.storeId && (
               <RouteArchive
                 key={data.settingsWriteProtocol.storeId}
@@ -249,31 +220,11 @@ export function SettingsPage({
             )}
           </>
         )}
-        {current === "iam" && (
-          <>
-            <DetailList>
-              <DetailListItem>
-                <DetailListLabel>当前设备 IAM 供给连接</DetailListLabel>
-                <DetailListValue>
-                  {accountSettings ? "在账号管理中查看" : "待接入"}
-                </DetailListValue>
-              </DetailListItem>
-              <DetailListItem>
-                <DetailListLabel>
-                  Owner 成员账号与模型服务授权管理
-                </DetailListLabel>
-                <DetailListValue>
-                  {accountSettings ? "按登录账号权限提供" : "待接入"}
-                </DetailListValue>
-              </DetailListItem>
-            </DetailList>
-            {accountSettings}
-          </>
-        )}
+        {current === "iam" && accountSettings}
         {current === "connection" && (
           <>
             <Button asChild size="sm" variant="tertiary" trailingIcon={Arrow}>
-              <a href="#/lan-gateway">常驻网关与密钥</a>
+              <a href="#/gateway?tab=lan">路由与网关 · 常驻与局域网</a>
             </Button>
             <BackendConnection />
             {data ? (

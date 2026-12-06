@@ -133,11 +133,11 @@ test("list titles and primary actions align at minimum width", async ({
   const bounds = [];
   for (const { route, title, action } of [
     { route: "mcp", title: "MCP 工具目录", action: "重新读取 MCP 配置" },
-    { route: "providers", title: "可用模型", action: "添加供应商" },
+    { route: "providers", title: "模型与供应商", action: "添加供应商" },
     {
       route: "model-services",
-      title: "模型服务与网关",
-      action: "新建模型服务",
+      title: "路由与网关",
+      action: "新建路由组",
     },
     { route: "agents", title: "本机 Agents", action: "重新读取配置" },
   ]) {
@@ -157,7 +157,7 @@ test("list titles and primary actions align at minimum width", async ({
     expect(actionBox!.x).toBeGreaterThan(titleBox!.x);
     expect(Math.abs(actionBox!.y - titleBox!.y)).toBeLessThan(12);
     if (route === "model-services") {
-      const tabs = page.getByRole("tablist", { name: "模型服务工作区" });
+      const tabs = page.getByRole("tablist", { name: "路由与网关工作区" });
       await expect(tabs).toBeInViewport();
       const tabBox = await tabs.boundingBox();
       expect(tabBox!.y).toBeGreaterThan(actionBox!.y + actionBox!.height);
