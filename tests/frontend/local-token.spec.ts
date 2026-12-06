@@ -45,6 +45,9 @@ for (const purpose of [
     const after = await snapshot(page);
     expect(after.recovery.hints).toHaveLength(0);
     expect(after.preview?.id).toBe(before.identity.operationId);
+    expect(after.preview?.removedProviderGroups).toBe(
+      purpose === "model_service" ? 1 : undefined,
+    );
     expect(
       after.calls.filter((call) => call.name.startsWith("prepare_")),
     ).toHaveLength(1);

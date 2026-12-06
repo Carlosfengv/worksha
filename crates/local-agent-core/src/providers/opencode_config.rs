@@ -1,10 +1,14 @@
-use super::{ConfigError, fail, files};
+use super::{ConfigError, fail, files, local_gateway_endpoint};
 use jsonc_parser::{
     JsonValue, ParseOptions,
     cst::{CstInputValue, CstObject, CstRootNode},
 };
 use serde_json::{Map, Value};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs, io,
+    path::Path,
+};
 use zeroize::Zeroize;
 
 const JSONC: ParseOptions = ParseOptions {
@@ -21,6 +25,22 @@ const JSONC: ParseOptions = ParseOptions {
 };
 const ENABLED: &str = "enabled_providers";
 const DISABLED: &str = "disabled_providers";
+const MODEL_OVERRIDES: [&str; 6] = ["agent", "agents", "mode", "modes", "command", "commands"];
+const MAX_OVERRIDE_ENTRIES: usize = 512;
+pub(super) const DIALECTS: [(&str, &str, &str); 2] = [
+    ("provider", "npm", "options"),
+    ("providers", "package", "settings"),
+];
+pub(super) const FILES: [&str; 3] = ["config.json", "opencode.json", "opencode.jsonc"];
+
+pub(super) fn managed_group(name: &str) -> bool {
+    name.strip_prefix("local_agent_")
+        .is_some_and(|tail| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(super) fn managed_package(value: &Value, field: &str) -> bool {
+    value == "@ai-sdk/anthropic" || (field == "package" && value == "aisdk:@ai-sdk/anthropic")
+}
 
 fn invalid() -> ConfigError {
     ConfigError::new(
@@ -134,27 +154,226 @@ fn provider_list(document: &Value, field: &str) -> Result<Option<Vec<String>>, C
         .transpose()
 }
 
-fn route_allowlist(
+fn lower_configs(path: &Path) -> impl DoubleEndedIterator<Item = &'static str> {
+    let end = FILES
+        .iter()
+        .position(|name| path.file_name().is_some_and(|file| file == *name))
+        .unwrap_or_default();
+    FILES[..end].iter().copied()
+}
+
+pub(super) fn provider_ids(document: &Value) -> BTreeSet<&str> {
+    DIALECTS
+        .iter()
+        .filter_map(|(field, _, _)| document[*field].as_object())
+        .flat_map(|providers| providers.keys().map(String::as_str))
+        .collect()
+}
+
+pub(super) fn group_settings<'a>(document: &'a Value, group: &str) -> (&'a Value, &'a Value) {
+    if let Some(provider) = document["providers"].get(group).filter(|p| p.is_object()) {
+        (provider, &provider["settings"])
+    } else {
+        let provider = &document["provider"][group];
+        (provider, &provider["options"])
+    }
+}
+
+fn model_group(value: &Value) -> Option<&str> {
+    value.as_str()?.split_once('/').map(|(group, _)| group)
+}
+
+fn explicitly_uses(document: &Value, group: &str) -> bool {
+    MODEL_OVERRIDES
+        .iter()
+        .filter_map(|field| document[*field].as_object())
+        .flat_map(|entries| entries.values())
+        .any(|entry| model_group(&entry["model"]) == Some(group))
+}
+
+fn referenced_file_groups<'a>(
+    path: &Path,
+    groups: &BTreeSet<&'a str>,
+) -> Result<BTreeSet<&'a str>, ConfigError> {
+    let unreadable = || ConfigError::new("conflict", "无法核对 OpenCode 的模型覆盖文件");
+    let root = path.parent().ok_or_else(unreadable)?;
+    let mut pending: Vec<_> = MODEL_OVERRIDES
+        .iter()
+        .map(|directory| root.join(directory))
+        .collect();
+    let mut referenced = BTreeSet::new();
+    let mut seen = 0;
+    while let Some(directory) = pending.pop() {
+        files::checked_path(&directory).map_err(|_| unreadable())?;
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unreadable()),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|_| unreadable())?;
+            let kind = entry.file_type().map_err(|_| unreadable())?;
+            seen += 1;
+            if seen > MAX_OVERRIDE_ENTRIES || kind.is_symlink() {
+                return Err(unreadable());
+            }
+            if kind.is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "md") {
+                continue;
+            }
+            let file = files::read(&path).map_err(|_| unreadable())?;
+            let Some(bytes) = file.bytes else { continue };
+            let text = source(&bytes).map_err(|_| unreadable())?;
+            let mut lines = text.trim_start_matches('\u{feff}').lines();
+            if lines.next().is_none_or(|line| line.trim() != "---") {
+                continue;
+            }
+            // A delimiter inside a YAML block scalar does not end the metadata.
+            for line in lines.map(str::trim_end).take_while(|line| *line != "---") {
+                // Encoded characters and line continuations can hide provider IDs.
+                if line.ends_with('\\')
+                    || ["\\x", "\\u", "\\U"]
+                        .into_iter()
+                        .any(|escape| line.contains(escape))
+                {
+                    return Err(unreadable());
+                }
+                // A quoted value can escape the model separator.
+                for &group in groups {
+                    if line.contains(group) {
+                        referenced.insert(group);
+                    }
+                }
+            }
+        }
+    }
+    Ok(referenced)
+}
+
+fn removed_groups<'a>(before: &'a Value, after: &Value) -> BTreeSet<&'a str> {
+    let remaining = provider_ids(after);
+    provider_ids(before)
+        .into_iter()
+        .filter(|group| !remaining.contains(group))
+        .collect()
+}
+
+pub(super) fn prune_routes(
     path: &Path,
     before: Option<&[u8]>,
+    after: &mut Vec<u8>,
+    mut owns: impl FnMut(&str, &str, &str) -> bool,
+) -> Result<usize, ConfigError> {
+    let old = parse(before)?;
+    let next = parse(Some(after))?;
+    let active = model_group(&next["model"]).ok_or_else(invalid)?;
+    let small = model_group(&next["small_model"]);
+    let mut is_owned = |value: &Value, group, sdk, settings: &str| {
+        let settings = &value[settings];
+        matches!(
+            (settings["baseURL"].as_str().and_then(local_gateway_endpoint), settings["apiKey"].as_str()),
+            (Some((_, id)), Some(key)) if managed_package(&value[sdk], sdk)
+                && owns(group, &id, key)
+        )
+    };
+    // A native v2 definition takes precedence over the route written in v1 format.
+    let replace_native = if let Some(value) = old["providers"].get(active) {
+        if !is_owned(value, active, "package", "settings") {
+            return fail("conflict", "OpenCode 已有同名供应商，无法确认归属");
+        }
+        true
+    } else {
+        false
+    };
+    let mut retired = BTreeSet::new();
+    for group in provider_ids(&old) {
+        if !managed_group(group)
+            || group == active
+            || small == Some(group)
+            || explicitly_uses(&next, group)
+        {
+            continue;
+        }
+        let definitions = DIALECTS.into_iter().filter_map(|(field, sdk, settings)| {
+            old[field].get(group).map(|value| (value, sdk, settings))
+        });
+        if definitions
+            .into_iter()
+            .all(|(value, sdk, settings)| is_owned(value, group, sdk, settings))
+        {
+            retired.insert(group);
+        }
+    }
+    if retired.is_empty() && !replace_native {
+        return Ok(0);
+    }
+    if !retired.is_empty() {
+        for file in lower_configs(path) {
+            let layer = parse(files::read(&path.with_file_name(file))?.bytes.as_deref())?;
+            let defined = provider_ids(&layer);
+            retired.retain(|group| !defined.contains(group) && !explicitly_uses(&layer, group));
+        }
+    }
+    if !retired.is_empty() {
+        match referenced_file_groups(path, &retired) {
+            Ok(referenced) => retired.retain(|group| !referenced.contains(group)),
+            Err(_) => retired.clear(),
+        }
+    }
+    if !retired.is_empty() || replace_native {
+        update(after, |document| {
+            for (field, _, _) in DIALECTS {
+                if let Some(providers) = document.get_mut(field).and_then(Value::as_object_mut) {
+                    providers.retain(|group, _| !retired.contains(group.as_str()));
+                }
+            }
+            if replace_native {
+                document["providers"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(active);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(retired.len())
+}
+
+fn route_allowlist(
+    path: &Path,
+    target: &Value,
     next: &Value,
 ) -> Result<Option<Value>, ConfigError> {
-    let target = parse(before)?;
-    let mut enabled = provider_list(&target, ENABLED)?;
-    let mut disabled = provider_list(&target, DISABLED)?;
+    let group = model_group(&next["model"]).ok_or_else(invalid)?;
+    let removed = removed_groups(target, next);
+    let replaces_native =
+        target["providers"].get(group).is_some() && next["providers"].get(group).is_none();
+    let mut enabled = provider_list(target, ENABLED)?;
+    let mut disabled = provider_list(target, DISABLED)?;
     // OpenCode merges user configs in ascending priority. These lists replace
     // lower-priority values, so look up each field independently.
-    let lower_files: &[&str] = if path.extension().is_some_and(|ext| ext == "jsonc") {
-        &["opencode.json", "config.json"]
-    } else {
-        &["config.json"]
-    };
-    for file in lower_files {
-        if enabled.is_some() && disabled.is_some() {
+    for file in lower_configs(path).rev() {
+        if !replaces_native && removed.is_empty() && enabled.is_some() && disabled.is_some() {
             break;
         }
         let snapshot = files::read(&path.with_file_name(file))?;
         let lower = parse(snapshot.bytes.as_deref())?;
+        if replaces_native || !removed.is_empty() {
+            let defined = provider_ids(&lower);
+            if replaces_native && defined.contains(group) {
+                return fail("conflict", "OpenCode 的低优先级配置也定义了当前供应商");
+            }
+            if removed
+                .iter()
+                .any(|group| defined.contains(group) || explicitly_uses(&lower, group))
+            {
+                return fail("conflict", "OpenCode 中旧分组的引用已改变，请重新预览");
+            }
+        }
         if enabled.is_none() {
             enabled = provider_list(&lower, ENABLED)?;
         }
@@ -162,10 +381,6 @@ fn route_allowlist(
             disabled = provider_list(&lower, DISABLED)?;
         }
     }
-    let (group, _) = next["model"]
-        .as_str()
-        .and_then(|model| model.split_once('/'))
-        .ok_or_else(invalid)?;
     if disabled.is_some_and(|list| list.iter().any(|id| id == group)) {
         return fail(
             "conflict",
@@ -173,6 +388,7 @@ fn route_allowlist(
         );
     }
     Ok(enabled.map(|mut list| {
+        list.retain(|id| !removed.contains(id.as_str()));
         if !list.iter().any(|id| id == group) {
             list.push(group.to_owned());
         }
@@ -185,8 +401,9 @@ pub(super) fn preserve_route_allowlist(
     before: Option<&[u8]>,
     after: &mut Vec<u8>,
 ) -> Result<(), ConfigError> {
+    let before = parse(before)?;
     let next = parse(Some(after))?;
-    let allowlist = route_allowlist(path, before, &next)?;
+    let allowlist = route_allowlist(path, &before, &next)?;
     if let Some(list) = allowlist.filter(|list| next.get(ENABLED) != Some(list)) {
         update(after, |doc| {
             doc[ENABLED] = list;
@@ -201,8 +418,16 @@ pub(super) fn check_route_allowlist(
     before: Option<&[u8]>,
     after: &[u8],
 ) -> Result<(), ConfigError> {
+    let before = parse(before)?;
     let next = parse(Some(after))?;
-    if next.get(ENABLED) != route_allowlist(path, before, &next)?.as_ref() {
+    let removed = removed_groups(&before, &next);
+    if !removed.is_empty() && !referenced_file_groups(path, &removed)?.is_empty() {
+        return fail(
+            "conflict",
+            "OpenCode 的模型覆盖文件引用了待清理分组，请重新预览",
+        );
+    }
+    if next.get(ENABLED) != route_allowlist(path, &before, &next)?.as_ref() {
         return fail(
             "conflict",
             "OpenCode 的生效白名单已改变，未写入配置；请重新预览",
@@ -243,9 +468,17 @@ fn patch(object: &CstObject, old: &Map<String, Value>, next: &Map<String, Value>
             prop.array_value(),
             previous.and_then(Value::as_array),
             value.as_array(),
-        ) && let Some(added) = next.strip_prefix(old.as_slice())
+        ) && (key == ENABLED || next.starts_with(old))
         {
-            for value in added {
+            let mut retained = 0;
+            for (node, previous) in child.elements().into_iter().zip(old) {
+                if next.get(retained) == Some(previous) {
+                    retained += 1;
+                } else {
+                    node.remove();
+                }
+            }
+            for value in &next[retained..] {
                 child.append(input(value));
             }
         } else {

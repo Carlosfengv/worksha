@@ -200,6 +200,7 @@ export interface ProviderTransaction {
   backupPath: string;
   restoreOf: string | null;
   error: string | null;
+  removedProviderGroups?: number;
   activation?: {
     state: "deferred" | "awaiting_restart" | "launch_requested";
     updatedAt: string;

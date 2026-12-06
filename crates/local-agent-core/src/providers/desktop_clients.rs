@@ -78,20 +78,19 @@ pub fn inspect(home: &Path, agent: &str) -> NativeConfig {
             parse(read.bytes.as_deref())?
         };
         if agent == "opencode" {
-            if let Some(groups) = d["provider"].as_object() {
-                for provider in groups.values() {
-                    if let Some(endpoint) = provider["options"]["baseURL"]
-                        .as_str()
-                        .and_then(|raw| super::config::routing_endpoint(raw).ok())
-                    {
-                        result.catalog_endpoints.push(endpoint);
-                    }
+            for group in opencode_config::provider_ids(&d) {
+                let (_, settings) = opencode_config::group_settings(&d, group);
+                if let Some(endpoint) = settings["baseURL"]
+                    .as_str()
+                    .and_then(|raw| super::config::routing_endpoint(raw).ok())
+                {
+                    result.catalog_endpoints.push(endpoint);
                 }
             }
             result.model = d["model"].as_str().map(|s| sanitize_label(s, 250));
             if let Some((group, _)) = d["model"].as_str().and_then(|s| s.split_once('/')) {
-                let p = &d["provider"][group];
-                result.endpoint = p["options"]["baseURL"]
+                let (p, settings) = opencode_config::group_settings(&d, group);
+                result.endpoint = settings["baseURL"]
                     .as_str()
                     .map(super::config::routing_endpoint)
                     .transpose()?;
@@ -99,7 +98,7 @@ pub fn inspect(home: &Path, agent: &str) -> NativeConfig {
                     .as_str()
                     .map(|s| sanitize_label(s, 160))
                     .unwrap_or_else(|| sanitize_label(group, 160));
-                if p["options"]["apiKey"].is_string() {
+                if settings["apiKey"].is_string() {
                     result.credential = "原生配置中存在凭据 · 不展示".into();
                 }
             }

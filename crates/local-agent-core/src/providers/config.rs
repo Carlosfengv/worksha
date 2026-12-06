@@ -1,6 +1,9 @@
 //! Trusted native format contributions. The host owns all mutation and recovery.
 mod formats;
 pub(super) use formats::iam_client_model;
+pub(super) use formats::{
+    check_codex_provider_profiles, preserve_service_selection, prune_codex_providers,
+};
 mod planner;
 use super::{ConfigError, fail};
 use crate::{
@@ -289,15 +292,6 @@ pub fn render(
 pub(crate) fn stopped() -> ConfigError {
     ConfigError::new("plugin_disabled", "配置适配器已停止；待应用事务仍保留")
 }
-pub(super) fn preserve_service_selection(
-    agent: &str,
-    before: Option<&[u8]>,
-    after: &mut Vec<u8>,
-    catalog: &crate::model_services::ServiceAttachment,
-) -> Result<(), ConfigError> {
-    formats::preserve_service_selection(agent, before, after, catalog)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

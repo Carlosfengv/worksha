@@ -162,6 +162,7 @@ impl ProviderManager {
                 restore_of: None,
                 error: None,
                 routing: None,
+                removed_provider_groups: None,
                 activation: None,
             },
             Plan {

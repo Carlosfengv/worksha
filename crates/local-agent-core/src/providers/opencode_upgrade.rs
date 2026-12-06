@@ -1,17 +1,11 @@
-use super::{ConfigError, ProviderManager, files, opencode_config};
+use super::{ConfigError, ProviderManager, files, local_gateway_endpoint, opencode_config};
+use opencode_config::{DIALECTS, FILES, managed_group, managed_package};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
-use url::Url;
 use zeroize::Zeroizing;
-
-const DIALECTS: [(&str, &str, &str); 2] = [
-    ("provider", "npm", "options"),
-    ("providers", "package", "settings"),
-];
-const FILES: [&str; 3] = ["config.json", "opencode.json", "opencode.jsonc"];
 
 struct Layer {
     path: PathBuf,
@@ -75,11 +69,11 @@ fn managed_routes(layers: &[Layer]) -> Vec<ManagedRoute<'_>> {
                 .filter(|group| managed_group(group))
                 .collect();
             groups.into_iter().filter_map(move |group| {
-                if effective(layers, &[providers, group, sdk])?.1 != "@ai-sdk/anthropic" {
+                if !managed_package(effective(layers, &[providers, group, sdk])?.1, sdk) {
                     return None;
                 }
                 let (url_layer, url) = effective(layers, &[providers, group, settings, "baseURL"])?;
-                let (port, id) = route_endpoint(url.as_str()?)?;
+                let (port, id) = local_gateway_endpoint(url.as_str()?)?;
                 let key = effective(layers, &[providers, group, settings, "apiKey"])
                     .and_then(|(layer, value)| Some((layer, value.as_str()?)));
                 Some(ManagedRoute {
@@ -214,31 +208,6 @@ impl ProviderManager {
         }
         Ok(result)
     }
-}
-
-fn managed_group(name: &str) -> bool {
-    name.strip_prefix("local_agent_")
-        .is_some_and(|tail| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-fn route_endpoint(raw: &str) -> Option<(u16, String)> {
-    let url = Url::parse(raw).ok()?;
-    if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    let id = url
-        .path()
-        .trim_end_matches('/')
-        .strip_prefix("/gateway/")?
-        .strip_suffix("/v1")?;
-    let id = uuid::Uuid::parse_str(id).ok()?.to_string();
-    Some((url.port()?, id))
 }
 
 pub(crate) fn configured_route_ids(home: &Path, port: u16) -> Result<Vec<String>, ConfigError> {

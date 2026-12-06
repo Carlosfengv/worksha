@@ -37,7 +37,11 @@ import {
   providerVendor,
 } from "@/features/providers/catalog";
 import { NativeProviderImport } from "@/features/providers/components/native-provider-import";
-import { ConfigDetails, stateName } from "./provider-config-details";
+import {
+  ConfigCleanupNotice,
+  ConfigDetails,
+  stateName,
+} from "./provider-config-details";
 import { DynamicRouteControl } from "./dynamic-route-control";
 import { LocalTokenRecovery } from "./local-token-recovery";
 import {
@@ -915,6 +919,7 @@ export function ProviderConfigControl({
               ? "请先保存该客户端所有窗口中的任务。确认后将请求整个桌面客户端正常退出，检查相关进程已退出，再写入配置并重新打开。客户端拒绝退出、仍有 CLI 或状态未知时会停止，不会强制结束进程。"
               : "请先保存任务，在原终端退出 CLI；确认应用后，在原项目目录按原方式重新启动，以保留工作目录和启动参数。"}
           </p>
+          {restart ? <ConfigCleanupNotice transaction={restart} /> : null}
           {restart && verificationControl(restart)}
           {feedback && restart && feedback.transactionId === restart.id && (
             <Alert

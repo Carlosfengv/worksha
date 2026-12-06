@@ -19,6 +19,7 @@ import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { providersApi } from "@/features/providers/api";
 import { providerStatusResource } from "@/features/providers/queries";
 import { LocalTokenRecovery } from "@/features/providers/components/local-token-recovery";
+import { ConfigCleanupNotice } from "@/features/providers/components/provider-config-details";
 import {
   captureLocalTokenSource,
   requireLocalTokenSource,
@@ -139,6 +140,9 @@ export function IamAgentBinding({
               </DetailListItem>
             )}
           </DetailList>
+          {transaction ? (
+            <ConfigCleanupNotice transaction={transaction} />
+          ) : null}
           {!isOpenCode && !service.capabilities.tools && (
             <p className="text-label text-fg-muted">
               此服务仅支持文本。请使用 <code>--tools ""</code> 启动 Claude

@@ -968,6 +968,163 @@ fn opencode_keeps_other_groups_uses_local_auth_and_restores_exactly() {
 }
 
 #[test]
+fn opencode_removes_only_owned_unreferenced_groups_on_apply() {
+    let f = fixture();
+    let base = config(&f, "opencode", b"{}");
+    let path = base.with_extension("jsonc");
+    fs::write(&path, b"// User settings\n{}\n").unwrap();
+    let prepare_for = |id: &str| {
+        let mut provider = p(&f, "messages");
+        provider.id = id.into();
+        let route_id = uuid::Uuid::new_v4().to_string();
+        provider.endpoint = format!("http://127.0.0.1:12345/gateway/{route_id}");
+        let preview = f
+            .manager
+            .prepare_routed(
+                BindingDraft {
+                    operation: None,
+                    agent_id: "opencode".into(),
+                    expected_revision: config::inspect(&f.home, "opencode").revision.unwrap(),
+                    provider_id: Some(provider.id.clone()),
+                    expected_provider_revision: Some(provider.revision),
+                    model: None,
+                },
+                Some(&provider),
+                Some((
+                    &provider,
+                    Routing {
+                        id: route_id,
+                        client_protocol: "messages".into(),
+                        upstream_protocol: "messages".into(),
+                        local_endpoint: provider.endpoint.clone(),
+                        models: vec![],
+                    },
+                )),
+            )
+            .unwrap();
+        (provider, preview)
+    };
+    let (old, first) = prepare_for("old");
+    f.manager.apply(&first.id, Some(&old), true).unwrap();
+    let old_group = desktop_clients::opencode_group("old");
+    let (pinned, next) = prepare_for("pinned");
+    assert_eq!(next.removed_provider_groups, Some(1));
+    f.manager.apply(&next.id, Some(&pinned), true).unwrap();
+    let pinned_group = desktop_clients::opencode_group("pinned");
+
+    let saved =
+        opencode_config::parse(f.manager.plan(&first.id).unwrap().after.as_deref()).unwrap();
+    let old_settings = &saved["provider"][&old_group]["options"];
+    let unrelated = "local_agent_aabbccddeeff0011";
+    let mut original = opencode_config::parse(Some(&fs::read(&path).unwrap())).unwrap();
+    original["providers"] = serde_json::json!({
+        (old_group.clone()): {"package":"aisdk:@ai-sdk/anthropic", "settings":old_settings, "models":{"old-model":{}}},
+        (unrelated): {"package":"aisdk:@ai-sdk/anthropic", "settings":old_settings}
+    });
+    original["enabled_providers"] =
+        serde_json::json!(["personal", old_group, pinned_group, unrelated]);
+    original["agents"] =
+        serde_json::json!({"chat": {"model": format!("{pinned_group}/fixture-model")}});
+    let bytes = format!(
+        "// User settings\n{}\n",
+        serde_json::to_string_pretty(&original).unwrap()
+    );
+    fs::write(&path, &bytes).unwrap();
+
+    let (latest, preview) = prepare_for("latest");
+    assert_eq!(preview.removed_provider_groups, Some(1));
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    fs::write(
+        &base,
+        serde_json::to_vec(&serde_json::json!({
+            "command":{"review":{"model": format!("{old_group}/old-model")}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        f.manager
+            .apply(&preview.id, Some(&latest), true)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    fs::write(&base, b"{}").unwrap();
+    let command = base.with_file_name("commands").join("team/review.md");
+    fs::create_dir_all(command.parent().unwrap()).unwrap();
+    fs::write(
+        &command,
+        format!("---\ndescription: |\n  Review this change.\n  ---\nmodel: \"{old_group}/old-model#high\"\n---\n"),
+    )
+    .unwrap();
+    let conflict = f
+        .manager
+        .apply(&preview.id, Some(&latest), true)
+        .unwrap_err();
+    assert_eq!(conflict.code, "conflict");
+    assert!(conflict.message.contains("模型覆盖文件"));
+    f.manager.cancel(&preview.id).unwrap();
+    let (_, protected) = prepare_for("latest");
+    assert!(protected.removed_provider_groups.is_none());
+    f.manager.cancel(&protected.id).unwrap();
+    fs::remove_file(command).unwrap();
+    let (latest, preview) = prepare_for("latest");
+    f.manager.apply(&preview.id, Some(&latest), true).unwrap();
+    let applied = fs::read(&path).unwrap();
+    assert!(applied.starts_with(b"// User settings\n"));
+    let document = opencode_config::parse(Some(&applied)).unwrap();
+    let group = desktop_clients::opencode_group("latest");
+    assert_eq!(document["model"], format!("{group}/fixture-model"));
+    assert_eq!(document["providers"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        document["providers"][unrelated],
+        original["providers"][unrelated]
+    );
+    assert_eq!(
+        document["provider"][&pinned_group],
+        original["provider"][&pinned_group]
+    );
+    assert_eq!(document["agents"], original["agents"]);
+    assert_eq!(
+        document["enabled_providers"],
+        serde_json::json!(["personal", pinned_group, unrelated, group])
+    );
+
+    let restore = f.manager.prepare_restore(&preview.id).unwrap();
+    f.manager.apply(&restore.id, None, true).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+
+    // The selected provider can keep its ID while changing formats.
+    let mut migrated = original;
+    let active = migrated["provider"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&pinned_group)
+        .unwrap();
+    migrated["providers"][&pinned_group] = serde_json::json!({
+        "package": "aisdk:@ai-sdk/anthropic",
+        "settings": active["options"],
+        "models": active["models"],
+    });
+    let migrated = serde_json::to_vec(&migrated).unwrap();
+    fs::write(&path, &migrated).unwrap();
+    let (same, preview) = prepare_for("pinned");
+    fs::write(
+        &base,
+        serde_json::to_vec(&serde_json::json!({
+            "providers": {(pinned_group): {"package": "aisdk:@ai-sdk/anthropic"}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let conflict = f.manager.apply(&preview.id, Some(&same), true).unwrap_err();
+    assert_eq!(conflict.code, "conflict");
+    assert!(conflict.message.contains("也定义了当前供应商"));
+    assert_eq!(fs::read(&path).unwrap(), migrated);
+}
+
+#[test]
 fn opencode_inherits_allowlist_from_json_and_restores_only_the_overlay() {
     let f = fixture();
     let original_base = br#"{"enabled_providers":["old","other"],"keep":true}"#;

@@ -83,6 +83,7 @@ const transaction: Decoder<ProviderTransaction> = shape({
   backupPath: text(),
   restoreOf: nullable(text()),
   error: nullable(text()),
+  removedProviderGroups: optional(count),
   activation: optional(
     nullable(
       shape({

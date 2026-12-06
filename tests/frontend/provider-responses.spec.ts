@@ -141,6 +141,17 @@ test("unverifiable mutation replies retain the unknown-outcome classification", 
     });
   }
 });
+test("configuration previews expose a validated cleanup count", () => {
+  const preview = { ...responseTransaction, removedProviderGroups: 2 };
+  expect(providerTransaction(preview).removedProviderGroups).toBe(2);
+  expect(
+    providerStatus({ ...responseStatus, transactions: [preview] })
+      .transactions[0].removedProviderGroups,
+  ).toBe(2);
+  expect(() =>
+    providerTransaction({ ...preview, removedProviderGroups: -1 }),
+  ).toThrow(/回复无法核查/);
+});
 test("draft rules retain custom URLs, manual catalogs and disabled-model selection across modes", () => {
   let state = providerEditorDraft({
     ...responseProvider,

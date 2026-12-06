@@ -388,6 +388,7 @@ export function localTokenPreview(
       "restoreOf",
       "error",
       "routing",
+      "removedProviderGroups",
       "activation",
     ]) ||
     value.id !== identity.operationId ||
@@ -413,6 +414,10 @@ export function localTokenPreview(
     !text(value.backupPath, 16384) ||
     value.restoreOf !== null ||
     (value.error !== null && !text(value.error, 4000)) ||
+    (value.removedProviderGroups !== undefined &&
+      (typeof value.removedProviderGroups !== "number" ||
+        !Number.isSafeInteger(value.removedProviderGroups) ||
+        value.removedProviderGroups < 0)) ||
     (value.model != null && !text(value.model, 800))
   )
     throw failure();

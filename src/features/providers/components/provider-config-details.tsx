@@ -4,7 +4,10 @@ import {
   DetailListLabel,
   DetailListValue,
 } from "@/components/ui/detail-list";
-import type { NativeConfig } from "@/features/providers/types";
+import type {
+  NativeConfig,
+  ProviderTransaction,
+} from "@/features/providers/types";
 
 export const stateName: Record<string, string> = {
   pending: "待重启后生效",
@@ -13,6 +16,21 @@ export const stateName: Record<string, string> = {
   cancelled: "已撤销",
   conflict: "配置冲突",
 };
+
+export function ConfigCleanupNotice({
+  transaction,
+}: {
+  transaction: ProviderTransaction;
+}) {
+  const count = transaction.removedProviderGroups;
+  if (!count || transaction.state !== "pending") return null;
+  return (
+    <p className="text-label text-fg-muted">
+      应用时会移除 {count} 个旧的 Worksha
+      模型分组。使用这些分组的会话续聊时可能需要重新选择模型。
+    </p>
+  );
+}
 
 export function ConfigDetails({ config }: { config: NativeConfig }) {
   return (

@@ -117,6 +117,8 @@ pub struct Transaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<Routing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_provider_groups: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation: Option<Activation>,
 }
 
@@ -774,6 +776,53 @@ impl ProviderManager {
         }
         Ok(())
     }
+    fn applied_route_plans<'a>(
+        &'a self,
+        journal: &'a Journal,
+        agent: &'a str,
+        matches: impl Fn(&Routing) -> bool + 'a,
+    ) -> impl Iterator<Item = Plan> + 'a {
+        journal.transactions.iter().rev().filter_map(move |t| {
+            (t.agent_id == agent
+                && t.state == "applied"
+                && t.routing.as_ref().is_some_and(&matches))
+            .then(|| self.plan(&t.id).ok())
+            .flatten()
+        })
+    }
+    fn owns_opencode_group(&self, journal: &Journal, group: &str, route: &str, key: &str) -> bool {
+        self.applied_route_plans(journal, "opencode", |routing| routing.id == route)
+            .any(|plan| {
+                opencode_config::parse(plan.after.as_deref()).is_ok_and(|document| {
+                    document["model"]
+                        .as_str()
+                        .and_then(|model| model.split_once('/'))
+                        .is_some_and(|(installed, _)| installed == group)
+                        && document["provider"][group]["options"]["apiKey"].as_str() == Some(key)
+                })
+            })
+    }
+    fn owns_codex_group(
+        &self,
+        journal: &Journal,
+        group: &str,
+        route: &str,
+        provider: &toml_edit::Item,
+    ) -> bool {
+        self.applied_route_plans(journal, "codex", |routing| routing.id == route)
+            .any(|plan| {
+                config::parse_toml(plan.after.as_deref()).is_ok_and(|document| {
+                    document
+                        .get("model_provider")
+                        .and_then(toml_edit::Item::as_str)
+                        == Some(group)
+                        && document
+                            .get("model_providers")
+                            .and_then(|providers| providers.get(group))
+                            .is_some_and(|installed| installed.to_string() == provider.to_string())
+                })
+            })
+    }
     fn prepare_catalog(
         &self,
         draft: BindingDraft,
@@ -916,11 +965,29 @@ impl ProviderManager {
                     .ok_or_else(|| ConfigError::new("invalid_provider", "模型服务缺少本机入口"))?,
                 catalog,
             )?;
+            let previous_codex_group = if draft.agent_id == "codex" {
+                let previous_routes: std::collections::HashSet<_> = catalog
+                    .previous_codex_endpoints
+                    .iter()
+                    .filter_map(|endpoint| local_gateway_endpoint(endpoint))
+                    .map(|(_, route)| route)
+                    .collect();
+                self.applied_route_plans(&j, "codex", |routing| {
+                    previous_routes.contains(&routing.id)
+                })
+                .find_map(|plan| {
+                    let document = config::parse_toml(plan.after.as_deref()).ok()?;
+                    Some(document.get("model_provider")?.as_str()?.to_owned())
+                })
+            } else {
+                None
+            };
             config::preserve_service_selection(
                 &draft.agent_id,
                 before.bytes.as_deref(),
                 &mut after,
                 catalog,
+                previous_codex_group.as_deref(),
             )?;
         }
         if let Some(capabilities) = iam_client {
@@ -928,9 +995,24 @@ impl ProviderManager {
                 .ok_or_else(|| ConfigError::new("invalid_provider", "成员服务缺少本机入口"))?;
             config::iam_client_model(&draft.agent_id, &mut after, provider, capabilities)?;
         }
-        if draft.agent_id == "opencode" {
+        let removed_provider_groups = if draft.agent_id == "opencode" {
+            let removed = opencode_config::prune_routes(
+                &path,
+                before.bytes.as_deref(),
+                &mut after,
+                |group, route, key| self.owns_opencode_group(&j, group, route, key),
+            )?;
             opencode_config::preserve_route_allowlist(&path, before.bytes.as_deref(), &mut after)?;
-        }
+            (removed > 0).then_some(removed)
+        } else if draft.agent_id == "codex" {
+            let removed =
+                config::prune_codex_providers(&path, &mut after, |group, route, provider| {
+                    self.owns_codex_group(&j, group, route, provider)
+                })?;
+            (removed > 0).then_some(removed)
+        } else {
+            None
+        };
         if draft.agent_id == "codex" && (codex_catalog.is_some() || catalog.is_some()) {
             let bytes = codex_catalog
                 .filter(|b| !b.is_empty() && b.len() as u64 <= files::LIMIT)
@@ -974,6 +1056,7 @@ impl ProviderManager {
             restore_of: None,
             error: None,
             routing: routed.map(|(_, route)| route),
+            removed_provider_groups,
             activation: None,
         };
         planning_lease
@@ -1036,6 +1119,7 @@ impl ProviderManager {
             restore_of: Some(id.into()),
             error: None,
             routing: None,
+            removed_provider_groups: None,
             activation: None,
         };
         self.add(
@@ -1134,19 +1218,26 @@ impl ProviderManager {
                         "配置被其他程序修改，请撤销后重新预览；未重启 Agent",
                     );
                 }
-                Self::check_opencode_route(t, &plan, &path)?;
+                Self::check_route_profiles(t, &plan, &path)?;
             }
             "applied" => self.check_target(t)?,
             _ => return fail("conflict", "此事务已结束，请重新读取"),
         }
         Ok(t.clone())
     }
-    fn check_opencode_route(t: &Transaction, plan: &Plan, path: &Path) -> Result<(), ConfigError> {
+    fn check_route_profiles(t: &Transaction, plan: &Plan, path: &Path) -> Result<(), ConfigError> {
         if t.agent_id == "opencode"
             && t.restore_of.is_none()
             && let Some(after) = plan.after.as_deref()
         {
             opencode_config::check_route_allowlist(path, plan.before.as_deref(), after)?;
+        }
+        if t.agent_id == "codex" && t.restore_of.is_none() {
+            config::check_codex_provider_profiles(
+                path,
+                plan.before.as_deref(),
+                plan.after.as_deref(),
+            )?;
         }
         Ok(())
     }
@@ -1218,7 +1309,7 @@ impl ProviderManager {
             self.check_codex_catalog(p.after.as_deref())?;
         }
         check_idle()?;
-        Self::check_opencode_route(t, &p, &path)?;
+        Self::check_route_profiles(t, &p, &path)?;
         j.transactions[index].state = "applying".into();
         j.transactions[index].activation = (!claude_statusline).then(|| Activation {
             state: "awaiting_restart".into(),
@@ -1243,6 +1334,25 @@ pub fn is_loopback_url(url: &url::Url) -> bool {
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         _ => false,
     }
+}
+
+fn local_gateway_endpoint(raw: &str) -> Option<(u16, String)> {
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let id = url
+        .path()
+        .trim_end_matches('/')
+        .strip_prefix("/gateway/")?
+        .strip_suffix("/v1")?;
+    Some((url.port()?, uuid::Uuid::parse_str(id).ok()?.to_string()))
 }
 
 pub fn allows_credentialless_provider(url: &url::Url, vendor: &str) -> bool {

@@ -2,17 +2,21 @@ use super::super::{ConfigError, fail, files, opencode_config};
 use crate::{Provider, sessions::sanitize_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use toml_edit::{DocumentMut, Item, Table, value};
 
-pub(super) fn preserve_service_selection(
+pub(in crate::providers) fn preserve_service_selection(
     agent: &str,
     before: Option<&[u8]>,
     after: &mut Vec<u8>,
     catalog: &crate::model_services::ServiceAttachment,
+    previous_codex_group: Option<&str>,
 ) -> Result<(), ConfigError> {
     if agent == "codex" {
-        return preserve_codex_service(before, after, catalog);
+        return preserve_codex_service(before, after, catalog, previous_codex_group);
     }
     let Some(endpoint) = &catalog.previous_endpoint else {
         return Ok(());
@@ -51,7 +55,8 @@ fn preserve_opencode_service(
     let Some((old_group, old_alias)) = old["model"].as_str().and_then(|m| m.split_once('/')) else {
         return Ok(());
     };
-    if old["provider"][old_group]["options"]["baseURL"].as_str() != Some(endpoint) {
+    let (_, settings) = opencode_config::group_settings(&old, old_group);
+    if settings["baseURL"].as_str() != Some(endpoint) {
         return fail("conflict", "原分组入口已改变，未覆盖模型选择");
     }
     opencode_config::update(after, |next| {
@@ -91,25 +96,24 @@ fn preserve_codex_service(
     before: Option<&[u8]>,
     after: &mut Vec<u8>,
     catalog: &crate::model_services::ServiceAttachment,
+    previous_group: Option<&str>,
 ) -> Result<(), ConfigError> {
     let Some(before) = before else { return Ok(()) };
     if catalog.previous_codex_endpoints.is_empty() && catalog.previous_endpoint.is_none() {
         return Ok(());
     }
     let old = parse_toml(Some(before))?;
-    let Some(providers) = old.get("model_providers").and_then(Item::as_table) else {
-        return Ok(());
-    };
+    let providers = old.get("model_providers").and_then(Item::as_table);
     let active = old.get("model_provider").and_then(Item::as_str);
     let retained = catalog
         .previous_endpoint
         .iter()
         .chain(&catalog.previous_codex_endpoints)
         .find_map(|endpoint| {
+            let providers = providers?;
             let matches = |id: &str, provider: &Item| {
-                id.strip_prefix("local_agent_").is_some_and(|digest| {
-                    digest.len() == 24 && digest.bytes().all(|b| b.is_ascii_hexdigit())
-                }) && provider.get("base_url").and_then(Item::as_str) == Some(endpoint.as_str())
+                codex_managed_group(id)
+                    && provider.get("base_url").and_then(Item::as_str) == Some(endpoint.as_str())
             };
             active
                 .filter(|id| {
@@ -122,6 +126,9 @@ fn preserve_codex_service(
                         .iter()
                         .find_map(|(id, provider)| matches(id, provider).then_some(id))
                 })
+        })
+        .or_else(|| {
+            previous_group.filter(|group| providers.is_none_or(|p| !p.contains_key(group)))
         });
     let Some(retained) = retained else {
         return Ok(());
@@ -150,6 +157,117 @@ fn preserve_codex_service(
         next["model"] = value(alias);
     }
     *after = next.to_string().into_bytes();
+    Ok(())
+}
+
+fn codex_managed_group(id: &str) -> bool {
+    id.strip_prefix("local_agent_")
+        .is_some_and(|digest| digest.len() == 24 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(in crate::providers) fn prune_codex_providers(
+    path: &Path,
+    after: &mut Vec<u8>,
+    mut owns: impl FnMut(&str, &str, &Item) -> bool,
+) -> Result<usize, ConfigError> {
+    let mut document = parse_toml(Some(after))?;
+    let active = document.get("model_provider").and_then(Item::as_str);
+    let pinned: BTreeSet<_> = document
+        .get("profiles")
+        .and_then(Item::as_table_like)
+        .into_iter()
+        .flat_map(|profiles| profiles.iter())
+        .filter_map(|(_, profile)| profile.get("model_provider").and_then(Item::as_str))
+        .collect();
+    let Some(providers) = document.get("model_providers").and_then(Item::as_table) else {
+        return Ok(0);
+    };
+    let mut retired: Vec<_> = providers
+        .iter()
+        .filter(|(id, _)| codex_managed_group(id) && Some(*id) != active && !pinned.contains(id))
+        .filter_map(|(id, provider)| {
+            let (_, route) = provider
+                .get("base_url")
+                .and_then(Item::as_str)
+                .and_then(super::super::local_gateway_endpoint)?;
+            owns(id, &route, provider).then(|| id.to_owned())
+        })
+        .collect();
+    if !retired.is_empty() {
+        let Ok(profiles) = codex_profile_providers(path) else {
+            return Ok(0);
+        };
+        retired.retain(|id| !profiles.contains(id));
+    }
+    if !retired.is_empty() {
+        let providers = document["model_providers"].as_table_mut().unwrap();
+        for id in &retired {
+            providers.remove(id);
+        }
+        *after = document.to_string().into_bytes();
+    }
+    Ok(retired.len())
+}
+
+fn codex_profile_providers(path: &Path) -> Result<BTreeSet<String>, ConfigError> {
+    let unreadable = || ConfigError::new("conflict", "无法核对 Codex 的配置 Profile");
+    let dir = path.parent().ok_or_else(unreadable)?;
+    let mut selected = BTreeSet::new();
+    for entry in std::fs::read_dir(dir).map_err(|_| unreadable())? {
+        let entry = entry.map_err(|_| unreadable())?;
+        let filename = entry.file_name();
+        let Some(name) = filename
+            .to_str()
+            .and_then(|name| name.strip_suffix(".config.toml"))
+        else {
+            continue;
+        };
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            continue;
+        }
+        let profile = parse_toml(files::read(&entry.path())?.bytes.as_deref())?;
+        if let Some(id) = profile.get("model_provider").and_then(Item::as_str) {
+            selected.insert(id.to_owned());
+        }
+        if let Some(providers) = profile.get("model_providers").and_then(Item::as_table_like) {
+            selected.extend(providers.iter().map(|(id, _)| id.to_owned()));
+        }
+    }
+    Ok(selected)
+}
+
+pub(in crate::providers) fn check_codex_provider_profiles(
+    path: &Path,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+) -> Result<(), ConfigError> {
+    let old = parse_toml(before)?;
+    let next = parse_toml(after)?;
+    let Some(previous) = old.get("model_providers").and_then(Item::as_table) else {
+        return Ok(());
+    };
+    let current = next.get("model_providers").and_then(Item::as_table);
+    let mut removed = previous
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| {
+            codex_managed_group(id) && current.is_none_or(|providers| !providers.contains_key(id))
+        })
+        .peekable();
+    if removed.peek().is_none() {
+        return Ok(());
+    }
+    let referenced = codex_profile_providers(path)?;
+    if removed.any(|id| referenced.contains(id)) {
+        return fail(
+            "conflict",
+            "Codex 的 Profile 引用了待清理的供应商，请重新预览",
+        );
+    }
     Ok(())
 }
 

@@ -300,11 +300,52 @@ try {
   const synced=readOpenCodeFixture(); assert.equal(synced.model.split("/")[0],group); assert.equal(synced.small_model,opencode.small_model); assert(synced.provider[synced.small_model.split("/")[0]]); assert.deepEqual(Object.keys(synced.provider).sort(),Object.keys(opencode.provider).sort());
   assert.deepEqual(synced.enabled_providers, opencode.enabled_providers);
   const undoSync = await api(`/api/provider-switches/${sync.id}/restore`, {}); await api(`/api/provider-switches/${undoSync.id}/apply`, {}); assert.equal(hash(files.opencode), installedHashes.opencode);
+
+  const alternate = await api("/api/model-services", {
+    ...draft,
+    id: randomUUID(),
+    name: "Alternate",
+    models: [{ ...models[0], name: "Alternate model" }],
+  }, 200, "PUT");
+  const prepareService = async (agentId, target) => {
+    const config = (await api("/api/provider-status")).configs.find(c => c.agentId === agentId);
+    return api("/api/model-service-connections", {
+      agentId, expectedRevision: config.revision, serviceId: target.id, expectedServiceRevision: target.revision,
+    });
+  };
+  for (const agent of ["opencode", "claude", "claude-desktop"]) {
+    const preview = await prepareService(agent, alternate);
+    assert.equal(hash(files[agent]), installedHashes[agent], "Preview keeps installed configuration");
+    assert.equal(preview.removedProviderGroups, agent === "opencode" ? 1 : undefined);
+    await api(`/api/provider-switches/${preview.id}/apply`, {});
+    if (agent === "opencode") {
+      const config = readOpenCodeFixture();
+      const active = config.model.split("/")[0];
+      assert.deepEqual(Object.keys(config.provider).sort(), [active, "untouched"].sort());
+      assert.deepEqual(config.enabled_providers, ["untouched", "inherited", active]);
+      assert.deepEqual(Object.values(config.provider[active].models).map(model => model.name).sort(),
+        ["Alternate · 默认", "Alternate model"].sort());
+      assert.equal(readFileSync(opencodeBasePath, "utf8"), opencodeBase);
+      const old = (await api("/api/model-services")).attachments.find(a => a.bindingId === transactions.opencode.routing.id);
+      assert.equal(old.referenced, false);
+    } else {
+      const config = JSON.parse(readFileSync(files[agent], "utf8"));
+      const labels = agent === "claude"
+        ? config.modelPicker.options.map(model => model.label)
+        : config.inferenceModels.map(model => model.labelOverride);
+      assert.deepEqual(labels, ["Alternate · 默认", "Alternate model"]);
+    }
+    const restore = await api(`/api/provider-switches/${preview.id}/restore`, {});
+    await api(`/api/provider-switches/${restore.id}/apply`, {});
+    assert.equal(hash(files[agent]), installedHashes[agent]);
+  }
+
   const codexProviderId = () => readFileSync(files.codex, "utf8").match(/^model_provider = "([^"]+)"/m)[1];
+  const codexProviderIds = () => [...readFileSync(files.codex, "utf8")
+    .matchAll(/^\[model_providers\.(local_agent_[\da-f]+)\]$/gm)].map(match => match[1]);
   const installedCodexId = codexProviderId();
   const applyCodexService = async (target) => {
-    const config = (await api("/api/provider-status")).configs.find(c => c.agentId === "codex");
-    const preview = await api("/api/model-service-connections", { agentId: "codex", expectedRevision: config.revision, serviceId: target.id, expectedServiceRevision: target.revision });
+    const preview = await prepareService("codex", target);
     await api(`/api/provider-switches/${preview.id}/apply`, {});
     return preview;
   };
@@ -312,11 +353,31 @@ try {
   assert.notEqual(codexSync.routing.id, transactions.codex.routing.id);
   assert.equal(codexProviderId(), installedCodexId, "Codex sessions keep the same provider ID across a catalog sync");
   assert(readFileSync(files.codex, "utf8").includes(`base_url = "${codexSync.routing.localEndpoint}"`));
-  const alternate = await api("/api/model-services", { ...draft, id: randomUUID(), name: "Alternate" }, 200, "PUT");
+  const profile = path.join(home, ".codex", "kept.config.toml");
+  const profileCleanupPreview = await prepareService("codex", alternate);
+  assert.equal(profileCleanupPreview.removedProviderGroups, 1);
+  // Older journal writers can omit display-only fields.
+  const switchJournalPath = path.join(directory, "app/provider-configs/journal.json");
+  const switchJournal = JSON.parse(readFileSync(switchJournalPath, "utf8"));
+  delete switchJournal.transactions.find(t => t.id === profileCleanupPreview.id).removedProviderGroups;
+  writeFileSync(switchJournalPath, JSON.stringify(switchJournal));
+  writeFileSync(profile, `model_provider = "${installedCodexId}"\n`, { mode: 0o600 });
+  assert.equal((await api(`/api/provider-switches/${profileCleanupPreview.id}/apply`, {}, 409)).code, "conflict");
+  await api(`/api/provider-switches/${profileCleanupPreview.id}/cancel`, {});
+  writeFileSync(profile, `[model_providers.${installedCodexId}]\nname = "Profile override"\n`);
+  const pinnedSwitch = await applyCodexService(alternate);
+  assert.equal(pinnedSwitch.removedProviderGroups, undefined);
+  assert(codexProviderIds().includes(installedCodexId));
+  const undoPinned = await api(`/api/provider-switches/${pinnedSwitch.id}/restore`, {});
+  await api(`/api/provider-switches/${undoPinned.id}/apply`, {});
+  rmSync(profile);
+
   const alternateSwitch = await applyCodexService(alternate);
   assert.notEqual(codexProviderId(), installedCodexId, "Different model services retain separate provider identities");
+  assert.deepEqual(codexProviderIds(), [codexProviderId()]);
   const returnSwitch = await applyCodexService(service);
   assert.equal(codexProviderId(), installedCodexId, "Returning to a model service restores its prior provider ID");
+  assert.deepEqual(codexProviderIds(), [installedCodexId]);
   for (const transaction of [returnSwitch, alternateSwitch, codexSync]) {
     const restore = await api(`/api/provider-switches/${transaction.id}/restore`, {});
     await api(`/api/provider-switches/${restore.id}/apply`, {});

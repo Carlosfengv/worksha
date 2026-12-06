@@ -84,6 +84,9 @@ function makePreview() {
     backupPath: "/fixture/backup.sealed",
     restoreOf: null,
     error: null,
+    ...(operation.request.purpose === "model_service"
+      ? { removedProviderGroups: 1 }
+      : {}),
     localTokenOperation: source.identity,
     routing: {
       id: operation.ownerId,

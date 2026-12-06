@@ -32,6 +32,7 @@ import {
 import { LocalTokenRecovery } from "@/features/providers/components/local-token-recovery";
 import { NativeProviderImport } from "@/features/providers/components/native-provider-import";
 import { ProviderConfigControl } from "@/features/providers/components/provider-config-control";
+import { ConfigCleanupNotice } from "@/features/providers/components/provider-config-details";
 import {
   captureLocalTokenSource,
   LocalTokenPreparationError,
@@ -507,6 +508,9 @@ export function AgentServiceControl({
                 )}
               </DetailList>
             )}
+            {transaction ? (
+              <ConfigCleanupNotice transaction={transaction} />
+            ) : null}
             <p role="status" className="text-label text-fg-muted">
               {progress ||
                 (!transaction
