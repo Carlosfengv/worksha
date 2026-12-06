@@ -193,6 +193,38 @@ async fn ollama_responses_deliver_text_and_tools_after_reasoning_to_messages() {
         adapter.feed(private.as_bytes()).await.err(),
         Some("思考增量尚不能跨协议转换")
     );
+
+    // When thinking is disabled across protocols (e.g. local Strata/Qwen responses -> messages),
+    // suppress_response_reasoning(true) forwards reasoning.effort=none for local responses servers
+    // and filters reasoning deltas cleanly without mutating non-local requests.
+    let mut local_p = p.clone();
+    local_p.category = "local".into();
+    let mut hidden = Native::new(&local_p, "messages", Tools::default(), true, true)
+        .suppress_response_reasoning(true);
+    let Opened::Json(opened_local) = hidden.open(request("messages", true)).await.unwrap() else {
+        panic!("expected json");
+    };
+    assert_eq!(opened_local["reasoning"], json!({"effort": "none"}));
+    hidden.start_stream(upstream, client).unwrap();
+    let reasoning_text = event(json!({
+        "type": "response.reasoning_text.delta",
+        "output_index": 0,
+        "item_id": "rs_1",
+        "delta": "private-thought"
+    }));
+    let hidden_first = hidden
+        .feed(format!("{private}{reasoning_text}").as_bytes())
+        .await
+        .unwrap();
+    assert!(hidden_first.chunks.is_empty() && !hidden_first.complete);
+    let hidden_out = hidden.feed(stream.as_bytes()).await.unwrap();
+    assert!(hidden_out.complete);
+    assert_eq!(hidden.end_status(), "success");
+    let hidden_events = String::from_utf8(hidden_out.chunks.concat()).unwrap();
+    assert!(hidden_events.contains("你好"));
+    assert!(!hidden_events.contains("private-sample"));
+    assert!(!hidden_events.contains("private-thought"));
+    hidden.finish().await.unwrap();
 }
 
 fn normalized(parts: Vec<Vec<u8>>, id: &str, earliest: i64) -> Vec<String> {

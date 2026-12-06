@@ -205,3 +205,42 @@ fn upstream_diagnostics_are_fixed_categories_and_never_echo_secrets() {
     }
     assert!(upstream_rejection(b"not-json-secret-fixture").contains("上游拒绝跨协议请求"));
 }
+
+#[test]
+fn conflict_and_uncertain_responses_disable_client_auto_retry() {
+    let conflict = crate::observation::policy::rejection(
+        axum::http::StatusCode::CONFLICT,
+        "原请求尚未确认，未重复发送",
+    );
+    assert_eq!(conflict.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        conflict
+            .headers()
+            .get("x-should-retry")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
+
+    let route = route_conflict(&local_agent_core::providers::ConfigError::new(
+        "route_turn_superseded",
+        "路由已切换",
+    ));
+    assert_eq!(route.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        route
+            .headers()
+            .get("x-should-retry")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
+
+    let uncertain = uncertain_response("上游流转换失败");
+    assert_eq!(uncertain.status(), axum::http::StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        uncertain
+            .headers()
+            .get("x-should-retry")
+            .and_then(|v| v.to_str().ok()),
+        Some("false")
+    );
+}

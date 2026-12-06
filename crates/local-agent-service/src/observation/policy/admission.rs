@@ -219,6 +219,11 @@ pub(in crate::observation) fn rejection(status: StatusCode, message: &str) -> Re
     if status == StatusCode::TOO_MANY_REQUESTS {
         r.headers_mut()
             .insert("retry-after", axum::http::HeaderValue::from_static("30"));
+    } else if status == StatusCode::CONFLICT {
+        r.headers_mut().insert(
+            "x-should-retry",
+            axum::http::HeaderValue::from_static("false"),
+        );
     }
     r
 }

@@ -98,19 +98,28 @@ fn reject(status: StatusCode, message: &str) -> Response {
 }
 
 pub(super) fn route_conflict(error: &ConfigError) -> Response {
-    (
+    let mut response = (
         StatusCode::CONFLICT,
         axum::Json(serde_json::json!({
             "error":{"type":"local_observation_error","message":error.message,"code":error.code}
         })),
     )
-        .into_response()
+        .into_response();
+    response.headers_mut().insert(
+        "x-should-retry",
+        axum::http::HeaderValue::from_static("false"),
+    );
+    response
 }
 
 pub(super) fn uncertain_response(message: &str) -> Response {
     let mut response = super::policy::rejection(
         StatusCode::BAD_GATEWAY,
         &format!("{message}，上游结果未确认"),
+    );
+    response.headers_mut().insert(
+        "x-should-retry",
+        axum::http::HeaderValue::from_static("false"),
     );
     response.extensions_mut().insert(UncertainSend);
     response

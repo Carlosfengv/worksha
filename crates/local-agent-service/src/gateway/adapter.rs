@@ -17,6 +17,7 @@ pub(crate) struct Native {
     tools: Tools,
     tool_calls_allowed: bool,
     hide_intrinsic_reasoning: bool,
+    suppress_response_reasoning: bool,
     managed: bool,
     opened: bool,
     finished: bool,
@@ -41,6 +42,7 @@ impl Native {
             tools,
             tool_calls_allowed,
             hide_intrinsic_reasoning: false,
+            suppress_response_reasoning: false,
             managed,
             opened: false,
             finished: false,
@@ -56,6 +58,10 @@ impl Native {
         self.hide_intrinsic_reasoning = hide;
         self
     }
+    pub(crate) fn suppress_response_reasoning(mut self, suppress: bool) -> Self {
+        self.suppress_response_reasoning = suppress;
+        self
+    }
     pub(crate) fn response_model(mut self, model: Option<String>) -> Self {
         self.response_model = model;
         self
@@ -63,6 +69,7 @@ impl Native {
     fn hide_response_reasoning(&self) -> bool {
         // Ollama summaries lack the provider signature used by Messages thinking blocks.
         self.hide_intrinsic_reasoning
+            || self.suppress_response_reasoning
             || (self.managed
                 && protocol::ollama_responses_for_messages(&self.source, &self.provider))
     }
@@ -160,6 +167,19 @@ impl ProtocolAdapter for Native {
         };
         if self.hide_intrinsic_reasoning {
             protocol::use_intrinsic_reasoning(&self.provider.protocol, &mut request);
+        } else if self.managed && self.suppress_response_reasoning {
+            if self.provider.protocol == "responses"
+                && (self.provider.category == "local"
+                    || protocol::ollama_responses_for_messages(&self.source, &self.provider))
+                && request.get("reasoning").is_none()
+            {
+                request["reasoning"] = serde_json::json!({"effort": "none"});
+            } else if self.provider.protocol == "chat-completions"
+                && (self.provider.vendor == "ollama" || self.provider.id == "ollama")
+                && request.get("reasoning_effort").is_none()
+            {
+                request["reasoning_effort"] = serde_json::json!("none");
+            }
         }
         self.streamed = input.stream;
         self.opened = true;

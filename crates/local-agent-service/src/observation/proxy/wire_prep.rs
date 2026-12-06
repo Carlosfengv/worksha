@@ -48,9 +48,23 @@ pub(super) async fn prepare_wire(
             .and_then(|route| route.service.as_ref())
             .is_none_or(|service| service.capabilities.tools);
     let codex_client = ingress.agent == "codex";
+    let messages_thinking_off = binding.client_protocol == "messages"
+        && binding.provider.protocol != "messages"
+        && match ingress.parsed.get("thinking") {
+            Some(thinking) if !thinking.is_null() => thinking["type"].as_str() == Some("disabled"),
+            _ => binding.provider.protocol == "responses" && binding.provider.category == "local",
+        };
+    let thinking_disabled = ingress.classifier.is_some()
+        || routing
+            .and_then(|route| route.service.as_ref())
+            .is_some_and(|service| !service.capabilities.thinking)
+        || messages_thinking_off;
     let hide_intrinsic_reasoning = (ingress.classifier.is_some()
         || routing.is_some_and(|route| route.service.is_some()))
         && local_agent_core::providers::subscription::intrinsic_reasoning(&binding.provider);
+    let suppress_response_reasoning = binding.client_protocol != binding.provider.protocol
+        && thinking_disabled
+        && crate::gateway::deepseek::scope(&binding.provider).is_none();
     // Decode text-only replies even on the same protocol: a client can still
     // have tools registered, so unexpected upstream tool calls must not reach it.
     let public_model = ingress
@@ -97,6 +111,7 @@ pub(super) async fn prepare_wire(
         binding.managed,
     )
     .hide_intrinsic_reasoning(hide_intrinsic_reasoning)
+    .suppress_response_reasoning(suppress_response_reasoning)
     .response_model(public_model);
     let parsed_value = match native_protocol
         .open(Open {

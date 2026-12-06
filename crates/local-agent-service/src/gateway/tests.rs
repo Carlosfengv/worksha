@@ -134,6 +134,18 @@ fn ollama_responses_respects_messages_thinking_controls() {
     body["thinking"]["type"] = json!("disabled");
     let converted = protocol::provider_request("messages", &provider, &body).unwrap();
     assert!(converted.get("reasoning").is_none());
+
+    provider.category = "local".into();
+    let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+    assert_eq!(converted["reasoning"], json!({"effort":"none"}));
+
+    body["thinking"] = json!({"type":"adaptive"});
+    let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+    assert_eq!(converted["reasoning"], json!({"effort":"low"}));
+
+    body.as_object_mut().unwrap().remove("thinking");
+    let converted = protocol::provider_request("messages", &provider, &body).unwrap();
+    assert!(converted.get("reasoning").is_none());
 }
 
 #[test]
@@ -492,6 +504,8 @@ fn namespace_and_freeform_tools_roundtrip_without_losing_names_or_input() {
     assert_eq!(converted["tools"].as_array().unwrap().len(), 2);
     let custom = prepared["input"][0]["name"].as_str().unwrap().to_string();
     let function = prepared["input"][2]["name"].as_str().unwrap().to_string();
+    assert_eq!(custom, "apply_patch");
+    assert!(function.starts_with("la_"));
     assert_eq!(converted["tools"][0]["function"]["name"], function);
     let restored = tools
         .response_item(
@@ -518,6 +532,175 @@ fn namespace_and_freeform_tools_roundtrip_without_losing_names_or_input() {
     assert!(result.contains("custom_tool_call"));
     assert!(result.contains("apply_patch"));
     assert!(result.contains("patch\\n你"));
+}
+
+#[test]
+fn portable_tool_names_pass_through_and_non_portable_names_alias_safely() {
+    let long_name = "a".repeat(65);
+    let reserved_like = format!("la_{}", "0".repeat(32));
+    let body = json!({
+        "model": "chat",
+        "max_tokens": 128,
+        "tools": [
+            {"name": "browser_tabs_open", "description": "open tab", "input_schema": {"type": "object"}},
+            {"name": "shell", "description": "run command", "input_schema": {"type": "object"}},
+            {"name": "mcp.server/read", "description": "dotted tool", "input_schema": {"type": "object"}},
+            {"name": long_name, "description": "over 64 chars", "input_schema": {"type": "object"}},
+            {"name": reserved_like, "description": "looks like alias", "input_schema": {"type": "object"}},
+            {"name": "1tool", "description": "leading digit", "input_schema": {"type": "object"}},
+            {"name": "-flag", "description": "leading hyphen", "input_schema": {"type": "object"}}
+        ],
+        "messages": [
+            {"role": "user", "content": "run"},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "call-1", "name": "browser_tabs_open", "input": {}},
+                {"type": "tool_use", "id": "call-2", "name": "mcp.server/read", "input": {}}
+            ]}
+        ],
+        "tool_choice": {"type": "tool", "name": "shell"}
+    });
+    let (tools, prepared) = super::tools::Tools::prepare("messages", &body).unwrap();
+    assert_eq!(prepared["tools"][0]["name"], "browser_tabs_open");
+    assert_eq!(prepared["tools"][1]["name"], "shell");
+    let dotted_alias = prepared["tools"][2]["name"].as_str().unwrap();
+    let long_alias = prepared["tools"][3]["name"].as_str().unwrap();
+    let reserved_alias = prepared["tools"][4]["name"].as_str().unwrap();
+    let digit_alias = prepared["tools"][5]["name"].as_str().unwrap();
+    let hyphen_alias = prepared["tools"][6]["name"].as_str().unwrap();
+    assert!(dotted_alias.starts_with("la_"));
+    assert!(long_alias.starts_with("la_"));
+    assert!(reserved_alias.starts_with("la_"));
+    assert!(digit_alias.starts_with("la_"));
+    assert!(hyphen_alias.starts_with("la_"));
+    assert_ne!(reserved_alias, reserved_like);
+    assert_eq!(
+        prepared["messages"][1]["content"][0]["name"],
+        "browser_tabs_open"
+    );
+    assert_eq!(prepared["messages"][1]["content"][1]["name"], dotted_alias);
+    assert_eq!(prepared["tool_choice"]["name"], "shell");
+
+    let restored = tools
+        .restore(
+            "messages",
+            json!({
+                "content": [
+                    {"type": "tool_use", "id": "c1", "name": "browser_tabs_open", "input": {}},
+                    {"type": "tool_use", "id": "c2", "name": dotted_alias, "input": {}},
+                    {"type": "tool_use", "id": "c3", "name": long_alias, "input": {}},
+                    {"type": "tool_use", "id": "c4", "name": reserved_alias, "input": {}}
+                ]
+            }),
+        )
+        .unwrap();
+    assert_eq!(restored["content"][0]["name"], "browser_tabs_open");
+    assert_eq!(restored["content"][1]["name"], "mcp.server/read");
+    assert_eq!(restored["content"][2]["name"], long_name);
+    assert_eq!(restored["content"][3]["name"], reserved_like);
+
+    let collision = json!({
+        "tools": [
+            {"type": "namespace", "name": "functions", "tools": [{"type": "function", "name": "shell", "parameters": {"type": "object"}}]},
+            {"type": "function", "name": "shell", "parameters": {"type": "object"}}
+        ],
+        "input": []
+    });
+    let (ns_tools, ns_prepared) = super::tools::Tools::prepare("responses", &collision).unwrap();
+    let namespaced = ns_prepared["tools"][0]["name"].as_str().unwrap();
+    let top_level = ns_prepared["tools"][1]["name"].as_str().unwrap();
+    assert!(namespaced.starts_with("la_"));
+    assert_eq!(top_level, "shell");
+    assert_ne!(namespaced, top_level);
+    let restored_ns = ns_tools
+        .response_item(
+            json!({"type": "function_call", "name": namespaced, "call_id": "1", "arguments": "{}"}),
+        )
+        .unwrap();
+    assert_eq!(restored_ns["namespace"], "functions");
+    assert_eq!(restored_ns["name"], "shell");
+    let restored_top = ns_tools
+        .response_item(
+            json!({"type": "function_call", "name": top_level, "call_id": "2", "arguments": "{}"}),
+        )
+        .unwrap();
+    assert!(restored_top.get("namespace").is_none());
+    assert_eq!(restored_top["name"], "shell");
+
+    let conflict = json!({
+        "tools": [
+            {"type": "function", "name": "apply_patch", "parameters": {"type": "object"}},
+            {"type": "custom", "name": "apply_patch", "description": "patch"}
+        ],
+        "input": []
+    });
+    assert_eq!(
+        super::tools::Tools::prepare("responses", &conflict).err(),
+        Some("同名工具类型发生冲突")
+    );
+
+    let chat_body = json!({
+        "model": "chat",
+        "messages": [
+            {"role": "user", "content": "run"},
+            {"role": "assistant", "content": null, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "shell", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "mcp.server/read", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            {"role": "tool", "tool_call_id": "c2", "content": "ok"}
+        ],
+        "tools": [
+            {"type": "function", "function": {"name": "shell", "parameters": {"type": "object"}}},
+            {"type": "function", "function": {"name": "mcp.server/read", "parameters": {"type": "object"}}}
+        ],
+        "tool_choice": {"type": "function", "function": {"name": "mcp.server/read"}}
+    });
+    let (chat_tools, chat_prepared) =
+        super::tools::Tools::prepare("chat-completions", &chat_body).unwrap();
+    assert_eq!(chat_prepared["tools"][0]["function"]["name"], "shell");
+    let chat_dotted = chat_prepared["tools"][1]["function"]["name"]
+        .as_str()
+        .unwrap();
+    assert!(chat_dotted.starts_with("la_"));
+    assert_eq!(
+        chat_prepared["tool_choice"]["function"]["name"],
+        chat_dotted
+    );
+    let as_responses =
+        protocol::request("chat-completions", "responses", &chat_prepared, "m").unwrap();
+    assert_eq!(
+        as_responses["tool_choice"],
+        json!({"type": "function", "name": chat_dotted})
+    );
+    let mut chat_auto = chat_prepared.clone();
+    chat_auto["tool_choice"] = json!("auto");
+    let as_responses_auto =
+        protocol::request("chat-completions", "responses", &chat_auto, "m").unwrap();
+    assert_eq!(as_responses_auto["tool_choice"], json!("auto"));
+    let restored_chat = chat_tools
+        .restore(
+            "chat-completions",
+            json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {"id": "c3", "type": "function", "function": {"name": "shell", "arguments": "{}"}},
+                            {"id": "c4", "type": "function", "function": {"name": chat_dotted, "arguments": "{}"}}
+                        ]
+                    }
+                }]
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        restored_chat["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "shell"
+    );
+    assert_eq!(
+        restored_chat["choices"][0]["message"]["tool_calls"][1]["function"]["name"],
+        "mcp.server/read"
+    );
 }
 
 #[tokio::test]

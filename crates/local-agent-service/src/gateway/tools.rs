@@ -12,20 +12,42 @@ struct Identity {
     namespace: Option<String>,
     custom: bool,
 }
+fn is_reserved_alias(name: &str) -> bool {
+    name.strip_prefix("la_").is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn is_portable_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && !is_reserved_alias(name)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+}
+
 impl Tools {
     fn register(&mut self, name: &str, namespace: Option<&str>, custom: bool) -> Result<String> {
         if name.is_empty() || name.len() > 200 || namespace.is_some_and(|s| s.len() > 200) {
             return Err("工具名称无效");
         }
-        let key = format!("{}:{name}", namespace.unwrap_or(""));
-        let alias = format!(
-            "la_{}",
-            &local_agent_core::providers::files::hash(key.as_bytes())[..32]
-        );
-        if let Some(old) = self.identities.get(&alias)
-            && old.custom != custom
-        {
-            return Err("同名工具类型发生冲突");
+        let alias = if namespace.is_none() && is_portable_name(name) {
+            name.to_string()
+        } else {
+            let key = format!("{}:{name}", namespace.unwrap_or(""));
+            format!(
+                "la_{}",
+                &local_agent_core::providers::files::hash(key.as_bytes())[..32]
+            )
+        };
+        if let Some(old) = self.identities.get(&alias) {
+            if old.name != name || old.namespace.as_deref() != namespace || old.custom != custom {
+                return Err("同名工具类型发生冲突");
+            }
+            return Ok(alias);
         }
         self.identities.insert(
             alias.clone(),
@@ -132,6 +154,42 @@ impl Tools {
                 )?;
                 v["tool_choice"] = json!({"type":"function","name":alias});
             }
+        } else if source == "chat-completions" {
+            for tool in v
+                .get_mut("tools")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if tool["type"] != "function" {
+                    return Err("本机 Chat Completions 仅支持标准函数工具");
+                }
+                tool["function"]["name"] = json!(registry.register(
+                    tool["function"]["name"].as_str().ok_or("工具名称缺失")?,
+                    None,
+                    false
+                )?);
+            }
+            for msg in v["messages"].as_array_mut().into_iter().flatten() {
+                for call in msg["tool_calls"].as_array_mut().into_iter().flatten() {
+                    call["function"]["name"] = json!(registry.register(
+                        call["function"]["name"].as_str().ok_or("工具名称缺失")?,
+                        None,
+                        false
+                    )?);
+                }
+            }
+            if v["tool_choice"]["type"] == "function" {
+                v["tool_choice"]["function"]["name"] = json!(
+                    registry.register(
+                        v["tool_choice"]["function"]["name"]
+                            .as_str()
+                            .ok_or("工具选择名称缺失")?,
+                        None,
+                        false
+                    )?
+                );
+            }
         } else {
             for tool in v
                 .get_mut("tools")
@@ -213,6 +271,17 @@ impl Tools {
             for item in response["output"].as_array_mut().into_iter().flatten() {
                 if item["type"] == "function_call" {
                     *item = self.response_item(item.clone())?;
+                }
+            }
+        } else if protocol == "chat-completions" {
+            for choice in response["choices"].as_array_mut().into_iter().flatten() {
+                for call in choice["message"]["tool_calls"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                {
+                    call["function"]["name"] =
+                        json!(self.name(call["function"]["name"].as_str().ok_or("工具名称缺失")?));
                 }
             }
         } else {

@@ -3,7 +3,7 @@ pub(crate) mod budget;
 pub(crate) mod capabilities;
 pub(crate) mod chat;
 pub(crate) mod codex_catalog;
-mod deepseek;
+pub(crate) mod deepseek;
 #[cfg(test)]
 mod deepseek_tests;
 pub(crate) mod dynamic;

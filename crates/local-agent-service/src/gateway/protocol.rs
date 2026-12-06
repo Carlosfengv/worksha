@@ -137,9 +137,16 @@ pub fn provider_request(
         out["reasoning_effort"] = json!("none");
         return Ok(out);
     }
-    if ollama_responses_for_messages(source, provider) {
+    if ollama_responses_for_messages(source, provider)
+        || (source == "messages"
+            && provider.protocol == "responses"
+            && provider.category == "local"
+            && v["thinking"]["type"] == "disabled")
+    {
         let mut out = request(source, &provider.protocol, v, &provider.model)?;
-        // OpenCode can omit disabled thinking; Ollama treats missing effort as its default.
+        // OpenCode can omit disabled thinking for Ollama; local Responses servers
+        // (Ollama, Strata, etc.) treat missing effort as their default, so forward
+        // disabled thinking explicitly as reasoning.effort=none.
         if out.get("reasoning").is_none() {
             out["reasoning"] = json!({"effort":"none"});
         }
@@ -497,12 +504,26 @@ fn request_with_reasoning(
             );
         }
         if let Some(choice) = choice {
-            out["tool_choice"] = match choice["type"].as_str() {
-                Some("auto") => json!("auto"),
-                Some("any") => json!("required"),
-                Some("none") => json!("none"),
-                Some("tool") => json!({"type":"function","name":choice["name"]}),
-                _ => return Err("工具选择方式不可转换"),
+            out["tool_choice"] = if let Some(mode) = choice.as_str() {
+                match mode {
+                    "auto" | "required" | "none" => json!(mode),
+                    _ => return Err("工具选择方式不可转换"),
+                }
+            } else {
+                match choice["type"].as_str() {
+                    Some("auto") => json!("auto"),
+                    Some("any") => json!("required"),
+                    Some("none") => json!("none"),
+                    Some("tool") => json!({"type":"function","name":choice["name"]}),
+                    Some("function") => {
+                        let name = choice
+                            .get("name")
+                            .filter(|v| !v.is_null())
+                            .unwrap_or(&choice["function"]["name"]);
+                        json!({"type":"function","name":string(name)?})
+                    }
+                    _ => return Err("工具选择方式不可转换"),
+                }
             };
         }
         if let Some(effort) = reasoning {
