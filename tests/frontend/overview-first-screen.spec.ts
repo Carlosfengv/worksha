@@ -45,9 +45,10 @@ test("overview puts trends and live model activity alongside the four-column tas
   await expect(failure).toHaveAttribute("href", "#/requests/recent-failed");
   await expect(attention).toContainText("HTTP 429");
   await failure.press("Enter");
+  await expect(page).toHaveURL(/#\/requests\/recent-failed$/);
   await expect(
-    page.locator('[data-workspace-tab="request:recent-failed"]'),
-  ).toHaveAttribute("data-pinned", "false");
+    page.getByRole("navigation", { name: "资源位置" }),
+  ).toContainText("recent-failed");
   await page.getByRole("button", { name: "← 请求与调用日志" }).click();
   await expect(page).toHaveURL(/#\/requests\?tab=calls$/);
   await expect(

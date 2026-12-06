@@ -8,6 +8,8 @@ export interface McpPageProps {
   initialModel?: string;
   initialProject?: string;
   refreshToken?: string | number;
+  canReadRequests?: boolean;
+  canReadSessions?: boolean;
 }
 
 export function createMcpPlugin(
@@ -25,7 +27,7 @@ export function createMcpPlugin(
         ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
-        render: ({ data, route, pageRefresh }) => (
+        render: ({ data, route, pageRefresh, featureAvailable }) => (
           <McpPage
             selectedId={route.objectId}
             initialAgent={route.agent}
@@ -33,6 +35,8 @@ export function createMcpPlugin(
             initialModel={route.model}
             initialProject={route.project}
             refreshToken={`${pageRefresh}:${JSON.stringify(data?.hiddenProjects ?? [])}`}
+            canReadRequests={featureAvailable("requests")}
+            canReadSessions={featureAvailable("sessions")}
           />
         ),
       },

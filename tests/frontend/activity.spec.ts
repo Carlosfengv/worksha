@@ -25,7 +25,9 @@ test("activity links navigate to the associated Session with mouse and keyboard"
     page.getByRole("heading", { name: "修复登录", exact: true }),
   ).toBeVisible();
   await expect(popover).toBeHidden();
-  await page.getByRole("button", { name: "Home", exact: true }).hover();
+  await page
+    .getByRole("button", { name: "← 会话与任务流", exact: true })
+    .hover();
   await page.goBack();
   await openAgentHistory(page);
   await expect(trigger).toHaveAttribute("aria-expanded", "false");

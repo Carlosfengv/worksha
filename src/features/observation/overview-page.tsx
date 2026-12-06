@@ -93,7 +93,20 @@ export function OverviewPage({
   const [metric, setMetric] = useState<OverviewQuery["metric"]>("calls");
   const [dimension, setDimension] =
     useState<OverviewQuery["dimension"]>("model");
-  const [source, setSource] = useState<OverviewQuery["source"]>("unified");
+  const [sourceOverride, setSourceOverride] = useState<{
+    scope: OverviewLinkScope;
+    value: OverviewQuery["source"];
+  } | null>(null);
+  const defaultSource: OverviewQuery["source"] =
+    linkScope === "gateway"
+      ? "gateway"
+      : linkScope === "native"
+        ? "native"
+        : "unified";
+  const source =
+    sourceOverride?.scope === linkScope ? sourceOverride.value : defaultSource;
+  const setSource = (value: OverviewQuery["source"]) =>
+    setSourceOverride({ scope: linkScope, value });
   const [hoveredAgent, setHoveredAgent] = useState<string | null>(null);
   const [drawerAgentId, setDrawerAgentId] = useState<string | null>(null);
   const iam = useIam();
@@ -419,10 +432,6 @@ export function OverviewPage({
                         ? "未知"
                         : providerCosts(today.data?.summary?.cost, true)}
                     </dd>
-                  </div>
-                  <div className="flex flex-wrap items-baseline gap-x-2">
-                    <dt className="text-fg-muted">今日订阅费用</dt>
-                    <dd title="原生调用记录缺少可核对的订阅计量归属">未知</dd>
                   </div>
                 </dl>
 

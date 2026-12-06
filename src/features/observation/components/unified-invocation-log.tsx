@@ -19,11 +19,6 @@ import {
   PageContentHeader,
   PageTitle,
 } from "@/components/ui/page-layout";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { MobileDrawer } from "@/components/ui/mobile-drawer";
 import {
   Select,
@@ -374,7 +369,6 @@ export function UnifiedInvocationLog({
 }) {
   const { agentNames, agentProducts } = useAgentDirectory();
   const Search = useIcon("search");
-  const More = useIcon("ellipsis");
   const Close = useIcon("x");
   const [agentFilter, setAgentFilter] = useState(agent ?? "all");
   const [projectFilter, setProjectFilter] = useState<string | null>(
@@ -754,7 +748,7 @@ export function UnifiedInvocationLog({
     >
       <PageContentHeader className="gap-x-3 px-3.5 py-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-          <PageTitle>{embedded ? "调用记录" : "请求与调用日志"}</PageTitle>
+          {embedded && <PageTitle>调用记录</PageTitle>}
           <Tabs
             value={kind}
             onValueChange={(value) => setKind(value as typeof kind)}
@@ -807,33 +801,6 @@ export function UnifiedInvocationLog({
             >
               {showInspector ? "收起详情栏" : "展开详情栏"}
             </Button>
-          )}
-          {!embedded && (
-            <Popover>
-              <PopoverTrigger
-                render={
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    iconOnly
-                    aria-label="其他日志视图"
-                  >
-                    <More aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <PopoverContent className="flex flex-col items-start gap-1">
-                <Button variant="ghost" size="sm" asChild>
-                  <a href="#/requests?range=all">模型请求对账</a>
-                </Button>
-                <Button variant="ghost" size="sm" asChild>
-                  <a href="#/mcp">MCP 工具目录</a>
-                </Button>
-                <Button variant="ghost" size="sm" asChild>
-                  <a href="#/requests?tab=trends">趋势与热力图</a>
-                </Button>
-              </PopoverContent>
-            </Popover>
           )}
         </PageActions>
       </PageContentHeader>

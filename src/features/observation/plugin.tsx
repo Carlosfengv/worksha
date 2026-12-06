@@ -1,6 +1,7 @@
 import type { UiPlugin } from "@/app/plugin-registry";
 import type { Page, Snapshot } from "@/app/types";
 import type { ComponentType } from "react";
+import { requestDetailReturnHref } from "./request-display";
 
 export interface OverviewPageProps {
   data: Snapshot | null;
@@ -13,6 +14,7 @@ export interface RequestsPageProps {
   selectedId?: string;
   routeSearch?: string;
   canReadSessionCalls?: boolean;
+  canReadMcp?: boolean;
 }
 
 export function createOverviewPlugin(
@@ -58,11 +60,15 @@ export function createRequestsPlugin(
         ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
+        defaultSearch: "tab=calls",
+        collectionReturnHref: (_route, routeSearch) =>
+          requestDetailReturnHref(routeSearch),
         render: ({ route, routeSearch, featureAvailable }) => (
           <RequestsPage
             selectedId={route.objectId}
             routeSearch={routeSearch}
             canReadSessionCalls={featureAvailable("sessions")}
+            canReadMcp={featureAvailable("mcp")}
           />
         ),
       },
