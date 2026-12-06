@@ -10,8 +10,11 @@ import { iamApi } from "@/features/iam/api";
 import type { ClientConnection } from "@/features/iam/types";
 import { pluginsApi } from "@/features/plugins/api";
 import type { Snapshot } from "@/app/types";
+import { agentProducts } from "@/shared/types/agent";
 import type {
+  NativeConfig,
   Provider,
+  ProviderTransaction,
   ProviderUsage,
   ProviderUsageTotals,
 } from "@/features/providers/types";
@@ -41,7 +44,7 @@ const provider: Provider = {
   configured: true,
   model: "shared",
   models: ["shared", "disabled"],
-  disabledModels: ["disabled"],
+  disabledModels: mode === "binding-preview" ? [] : ["disabled"],
   credentialRef: null,
   credentialLabel: null,
   revision: 1,
@@ -100,9 +103,52 @@ declare global {
     providerModelsFixture: InventoryFixture;
   }
 }
+const nativeConfig: NativeConfig = {
+  agentId: "opencode",
+  path: "/tmp/ui-fixture/opencode.json",
+  state: "ready",
+  revision: "fixture-config",
+  mode: "native",
+  endpoint: null,
+  model: null,
+  providerName: "原生配置",
+  credential: "未配置",
+  error: null,
+  warnings: [],
+};
+let pendingAssignment: ProviderTransaction | null =
+  mode === "binding-preview"
+    ? {
+        id: "fixture-provider-assignment",
+        agentId: "opencode",
+        state: "pending",
+        createdAt: new Date().toISOString(),
+        appliedAt: null,
+        before: nativeConfig,
+        targetName: "既有待应用目标",
+        provider: other,
+        model: other.model,
+        backupPath: "/tmp/ui-fixture/before.sealed",
+        restoreOf: null,
+        error: null,
+      }
+    : null;
+if (mode === "binding-preview") {
+  providersApi.providerSwitchAction = async (id, action) => {
+    if (
+      !pendingAssignment ||
+      id !== pendingAssignment.id ||
+      action !== "cancel"
+    )
+      throw Error("Unexpected fixture transaction");
+    const result = { ...pendingAssignment, state: "cancelled" };
+    pendingAssignment = null;
+    return result;
+  };
+}
 providersApi.providerStatus = async () => ({
-  configs: [],
-  transactions: [],
+  configs: mode === "binding-preview" ? [nativeConfig] : [],
+  transactions: pendingAssignment ? [pendingAssignment] : [],
   verifications: [],
   runtimes: [],
   backupProtection: "fixture",
@@ -320,7 +366,17 @@ const data: Snapshot = {
   version: "fixture",
   databasePath: "temporary",
   gatewayStatus: "ready",
-  agents: [],
+  agents:
+    mode === "binding-preview"
+      ? agentProducts
+          .filter((product) => product.id === "opencode-cli")
+          .map((product) => ({
+            ...product,
+            found: true,
+            connected: false,
+            location: null,
+          }))
+      : [],
   providers: mode === "empty" ? [] : [provider, other],
   settings: { captureContent: false, retentionDays: 30 },
   sessionSources: [],
@@ -363,7 +419,12 @@ function Harness() {
     <IconProvider>
       <main className="min-w-0 p-4">
         <Activity mode={id ? "hidden" : "visible"}>
-          <ProvidersPage data={snapshot} refresh={async () => undefined} />
+          <ProvidersPage
+            data={snapshot}
+            selectedTab={new URLSearchParams(search).get("tab") ?? undefined}
+            routeSearch={search}
+            refresh={async () => undefined}
+          />
         </Activity>
         {id && (
           <ProvidersPage

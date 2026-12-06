@@ -236,6 +236,7 @@ export function ProviderModelInventory({
             </h3>
             <ProviderModelChannels
               channels={channels}
+              providers={providers}
               status={status}
               agents={agents}
               connections={connections}

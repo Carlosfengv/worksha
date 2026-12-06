@@ -1,4 +1,6 @@
+import { AgentBindControl } from "./agent-bind-control";
 import { ModelLatencyButton } from "./model-latency";
+import type { AgentDiscovery } from "@/shared/types/agent";
 import {
   Dialog,
   DialogContent,
@@ -164,6 +166,8 @@ const modelColumns: ColumnDef<ModelRow>[] = [
 
 export function ProviderDetail({
   provider,
+  providers,
+  agents = [],
   initialTab = "overview",
   initialModel,
   status,
@@ -177,6 +181,8 @@ export function ProviderDetail({
   storeId,
 }: {
   provider: Provider;
+  providers?: Provider[];
+  agents?: readonly AgentDiscovery[];
   initialTab?: string;
   initialModel?: string;
   status: ProviderStatus | null;
@@ -459,14 +465,25 @@ export function ProviderDetail({
             配置连接
           </Button>
           {provider.configured && available.has(provider.model) && (
-            <ModelLatencyButton
-              name={provider.name}
-              scope={{
-                kind: "provider",
-                id: provider.id,
-                model: provider.model,
-              }}
-            />
+            <>
+              <AgentBindControl
+                provider={provider}
+                model={provider.model}
+                providers={providers ?? [provider]}
+                status={status}
+                agents={agents}
+                storeId={storeId}
+                triggerLabel="分配给 Agent"
+              />
+              <ModelLatencyButton
+                name={provider.name}
+                scope={{
+                  kind: "provider",
+                  id: provider.id,
+                  model: provider.model,
+                }}
+              />
+            </>
           )}
           <Button
             variant="neutral"

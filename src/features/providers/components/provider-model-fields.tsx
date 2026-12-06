@@ -1,4 +1,4 @@
-import { useMemo, type Dispatch } from "react";
+import { useId, useMemo, type Dispatch } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -116,6 +116,10 @@ export function ProviderModelFields({
   saving,
   canReadModels,
   fetchModels,
+  probing = false,
+  probeVerified = false,
+  canProbe = false,
+  onProbe,
 }: {
   state: ProviderEditorDraft;
   guided?: boolean;
@@ -128,9 +132,15 @@ export function ProviderModelFields({
   saving: boolean;
   canReadModels: boolean;
   fetchModels: () => Promise<void>;
+  probing?: boolean;
+  probeVerified?: boolean;
+  canProbe?: boolean;
+  onProbe?: () => void;
 }) {
   const { provider: draft, manualModel, advanced, catalog } = state;
   const automatic = state.mode === "automatic";
+  const probeDescriptionId = useId();
+
   return (
     <>
       {automatic &&
@@ -143,11 +153,8 @@ export function ProviderModelFields({
               onChange={(e) =>
                 dispatch({ type: "model", value: e.target.value })
               }
-              placeholder="目录无法读取时，填写服务商给出的模型 ID"
+              placeholder="目录无法读取时填写模型 ID"
             />
-            <FieldDescription>
-              留空时从目录选择可调用模型，连接方式仍会自动识别。
-            </FieldDescription>
           </Field>
         ) : (
           <Button
@@ -159,25 +166,36 @@ export function ProviderModelFields({
             指定默认模型（可选）
           </Button>
         ))}
+
       {!automatic && (
-        <div className="space-y-3.5">
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              variant="neutral"
+              variant="secondary"
               size="sm"
+              loading={fetching}
               disabled={!canReadModels}
               onClick={() => void fetchModels()}
             >
-              {fetching
-                ? "正在获取模型…"
-                : guided && activeCatalog
-                  ? "刷新目录"
-                  : "获取模型"}
+              {fetching ? "正在获取模型…" : "获取模型"}
             </Button>
+            {guided && onProbe && (
+              <Button
+                type="button"
+                variant="tertiary"
+                size="sm"
+                loading={probing}
+                disabled={!canProbe || !draft.model.trim()}
+                aria-describedby={probeDescriptionId}
+                onClick={onProbe}
+              >
+                测试连接
+              </Button>
+            )}
             <Button
               type="button"
-              variant="tertiary"
+              variant="ghost"
               size="sm"
               disabled={fetching || saving}
               onClick={() =>
@@ -186,71 +204,60 @@ export function ProviderModelFields({
             >
               {manualModel ? "从目录选择" : "手动输入模型 ID"}
             </Button>
+            {probeVerified && (
+              <Badge status="success" role="status">
+                连接已验证
+              </Badge>
+            )}
           </div>
-          {guided && activeCatalog && activeCatalog.models.length > 0 && (
-            <CatalogModelChoices
-              key={activeCatalog.fetchedAt}
-              catalog={activeCatalog}
-              draft={state}
-              dispatch={dispatch}
-            />
+          {guided && onProbe && (
+            <p id={probeDescriptionId} className="text-label text-fg-muted">
+              测试连接会发送一次最多输出 16 Token 的短请求，可能产生 API 费用。
+            </p>
           )}
 
           <Field>
             <FieldLabel>默认模型</FieldLabel>
-            {!manualModel && (
-              <>
-                <Combobox<string>
-                  items={[...modelOptions.keys()]}
-                  value={draft.model || null}
-                  required
-                  limit={200}
-                  itemToStringLabel={(id) =>
-                    modelOptions.get(id) === id
-                      ? id
-                      : `${modelOptions.get(id)} · ${id}`
+            {!manualModel ? (
+              <Combobox<string>
+                items={[...modelOptions.keys()]}
+                value={draft.model || null}
+                required
+                limit={200}
+                itemToStringLabel={(id) =>
+                  modelOptions.get(id) === id
+                    ? id
+                    : `${modelOptions.get(id)} · ${id}`
+                }
+                onValueChange={(model) => {
+                  if (model && modelOptions.has(model))
+                    dispatch({ type: "select-model", value: model });
+                }}
+              >
+                <ComboboxInput
+                  aria-label="默认模型"
+                  placeholder={
+                    modelOptions.size
+                      ? "搜索或选择默认模型"
+                      : "点击「获取模型」或切换到手动输入"
                   }
-                  onValueChange={(model) => {
-                    if (model && modelOptions.has(model))
-                      dispatch({ type: "select-model", value: model });
-                  }}
-                >
-                  <ComboboxInput
-                    aria-label="默认模型"
-                    placeholder={
-                      modelOptions.size
-                        ? "搜索模型名称或 ID"
-                        : "先获取模型，再搜索选择"
-                    }
-                    triggerAriaLabel="展开模型目录"
-                  />
-                  <ComboboxContent>
-                    <ComboboxEmpty>
-                      没有匹配的模型，可切换到手动输入。
-                    </ComboboxEmpty>
-                    <ComboboxList>
-                      {(id: string) => (
-                        <ComboboxItem key={id} value={id}>
-                          {modelOptions.get(id) === id
-                            ? id
-                            : `${modelOptions.get(id)} · ${id}`}
-                          {draft.disabledModels?.includes(id)
-                            ? " · 已停用"
-                            : ""}
-                        </ComboboxItem>
-                      )}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
-                <FieldDescription>
-                  {modelOptions.size}{" "}
-                  {guided
-                    ? "个可选模型。"
-                    : "个已登记模型。选择停用模型为默认值时会同时启用。"}
-                </FieldDescription>
-              </>
-            )}
-            {manualModel && (
+                  triggerAriaLabel="展开模型目录"
+                />
+                <ComboboxContent>
+                  <ComboboxEmpty>没有匹配的模型，可手动输入。</ComboboxEmpty>
+                  <ComboboxList>
+                    {(id: string) => (
+                      <ComboboxItem key={id} value={id}>
+                        {modelOptions.get(id) === id
+                          ? id
+                          : `${modelOptions.get(id)} · ${id}`}
+                        {draft.disabledModels?.includes(id) ? " · 已停用" : ""}
+                      </ComboboxItem>
+                    )}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            ) : (
               <Input
                 required
                 maxLength={200}
@@ -258,44 +265,67 @@ export function ProviderModelFields({
                 onChange={(e) =>
                   dispatch({ type: "model", value: e.target.value })
                 }
-                placeholder="服务商提供的模型 ID"
+                placeholder="输入服务商提供的模型 ID"
               />
             )}
-            <FieldDescription>
-              仅获取目录。调用权限需单独验证。
-              {activeCatalog &&
-                ` 已获取 ${activeCatalog.models.length} 个模型 · ${date(activeCatalog.fetchedAt)}。`}
-              {activeCatalog?.truncated &&
-                "目录较大，仅加载部分模型；仍可手动补充。"}
-              {activeCatalog?.models.length === 0 &&
-                "服务商返回空目录；已有模型保留，可手动填写。"}
-            </FieldDescription>
+            {(activeCatalog || modelOptions.size > 0) && (
+              <FieldDescription>
+                {activeCatalog
+                  ? activeCatalog.models.length === 0
+                    ? "服务商返回空目录，请手动输入模型 ID。"
+                    : `已获取 ${activeCatalog.models.length} 个模型（${date(activeCatalog.fetchedAt)}）${activeCatalog.truncated ? "，目录较大仅加载部分" : ""}。`
+                  : `当前共 ${modelOptions.size} 个可选模型。`}
+              </FieldDescription>
+            )}
             {modelError && (
               <Alert status="warning">
                 <AlertTitle>未能获取模型</AlertTitle>
-                <AlertDescription>
-                  {modelError} 已有模型保持不变，可重试或手动输入。
-                </AlertDescription>
+                <AlertDescription>{modelError}</AlertDescription>
               </Alert>
             )}
           </Field>
 
-          {(advanced || guided) && (
-            <Field>
-              <FieldLabel>补充模型目录</FieldLabel>
-              <Input
-                maxLength={400000}
-                value={catalog}
-                onChange={(e) =>
-                  dispatch({ type: "catalog", value: e.target.value })
-                }
-                placeholder="多个模型 ID 用逗号分隔"
-              />
-              <FieldDescription>
-                可手动补充模型
-                ID。保存时合并已获取目录，更改默认模型会保留其他可选模型。
-              </FieldDescription>
-            </Field>
+          {guided ? (
+            <details className="rounded-lg border border-border-subtle px-3 py-2">
+              <summary className="cursor-pointer text-label font-medium text-fg-muted">
+                自定义启用范围与补充模型（默认启用全部已获取模型）
+              </summary>
+              <div className="mt-3 space-y-3">
+                {activeCatalog && activeCatalog.models.length > 0 && (
+                  <CatalogModelChoices
+                    key={activeCatalog.fetchedAt}
+                    catalog={activeCatalog}
+                    draft={state}
+                    dispatch={dispatch}
+                  />
+                )}
+                <Field>
+                  <FieldLabel>补充模型目录</FieldLabel>
+                  <Input
+                    maxLength={400000}
+                    value={catalog}
+                    onChange={(e) =>
+                      dispatch({ type: "catalog", value: e.target.value })
+                    }
+                    placeholder="多个模型 ID 用逗号分隔"
+                  />
+                </Field>
+              </div>
+            </details>
+          ) : (
+            advanced && (
+              <Field>
+                <FieldLabel>补充模型目录</FieldLabel>
+                <Input
+                  maxLength={400000}
+                  value={catalog}
+                  onChange={(e) =>
+                    dispatch({ type: "catalog", value: e.target.value })
+                  }
+                  placeholder="多个模型 ID 用逗号分隔"
+                />
+              </Field>
+            )
           )}
         </div>
       )}

@@ -5,7 +5,7 @@ async function openHistory(page: import("@playwright/test").Page, url: string) {
   await page.goto(url);
   await page
     .getByRole("tab", {
-      name: url.endsWith("/providers") ? "额度与账单" : "调用与用量",
+      name: url.endsWith("/providers") ? "额度与费用" : "调用与用量",
       exact: true,
     })
     .click();

@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { useEffect, useState } from "react";
 import { IconProvider } from "@/lib/icon-context";
 import { accountsApi } from "@/features/accounts/api";
 import { providersApi } from "@/features/providers/api";
@@ -431,15 +432,30 @@ const data: Snapshot = {
   sessionSources: [],
   observationBindings: [],
 };
-createRoot(document.getElementById("root")!).render(
-  <IconProvider>
-    <main className="min-w-0 p-4">
-      <ProvidersPage
-        data={data}
-        refresh={async () => undefined}
-        selectedId={params.has("detail") ? provider.id : undefined}
-        selectedTab={params.has("detail") ? undefined : "quotas"}
-      />
-    </main>
-  </IconProvider>,
-);
+function Harness() {
+  const [hash, setHash] = useState(location.hash);
+  useEffect(() => {
+    const update = () => setHash(location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  const routeSearch = hash.split("?")[1] ?? "";
+  const selectedId = params.has("detail") ? provider.id : undefined;
+  const selectedTab =
+    new URLSearchParams(routeSearch).get("tab") ??
+    (selectedId ? undefined : "quotas");
+  return (
+    <IconProvider>
+      <main className="min-w-0 p-4">
+        <ProvidersPage
+          data={data}
+          refresh={async () => undefined}
+          selectedId={selectedId}
+          selectedTab={selectedTab}
+          routeSearch={routeSearch}
+        />
+      </main>
+    </IconProvider>
+  );
+}
+createRoot(document.getElementById("root")!).render(<Harness />);

@@ -134,7 +134,7 @@ test("Provider list shows every account's core statistics before selection with 
 }) => {
   await page.goto("/tests/frontend/provider-overview.html");
   await expect(
-    page.getByRole("tab", { name: "额度与账单", exact: true }),
+    page.getByRole("tab", { name: "额度与费用", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
   const list = page.getByLabel("Provider 与计费账户概览", { exact: true });
   const api = list.getByRole("row").filter({ hasText: "MyDeepSeek" });
@@ -291,7 +291,7 @@ test("directory and usage errors preserve prior values and unknown forecasts; ov
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
-  await page.getByRole("tab", { name: "连接与账号", exact: true }).click();
+  await page.getByRole("tab", { name: "供应商连接", exact: true }).click();
   const connections = page.getByRole("region", {
     name: "供应商连接",
     exact: true,
@@ -301,14 +301,20 @@ test("directory and usage errors preserve prior values and unknown forecasts; ov
     connections.getByRole("row").filter({ hasText: "MyDeepSeek" }),
   ).toHaveCount(1);
   await expect(
-    page.getByRole("tab", { name: "额度与账单", exact: true }),
+    page.getByRole("tab", { name: "额度与费用", exact: true }),
   ).toBeVisible();
-  await page.getByRole("tab", { name: "团队网关", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "团队网关连接", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "连接来源筛选", exact: true })
+    .click();
+  await page.getByRole("option", { name: "团队网关", exact: true }).click();
   await expect(
     page.getByRole("tab", { name: "供应商连接", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("tab", { name: "额度与账单", exact: true }),
+    page.getByRole("tab", { name: "额度与费用", exact: true }),
   ).toBeVisible();
 });
 
@@ -385,7 +391,7 @@ test("add provider stays in the page header across views in a small window", asy
   await page.setViewportSize({ width: 720, height: 560 });
   await page.goto("/tests/frontend/provider-overview.html");
   const add = page.getByRole("button", { name: "添加供应商", exact: true });
-  await page.getByRole("tab", { name: "连接与账号", exact: true }).click();
+  await page.getByRole("tab", { name: "供应商连接", exact: true }).click();
   await expect(add).toBeInViewport();
   await page.getByRole("tab", { name: "模型目录", exact: true }).click();
   await expect(add).toBeInViewport();

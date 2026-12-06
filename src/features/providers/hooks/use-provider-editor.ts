@@ -24,8 +24,7 @@ export interface ProviderEditorProps {
   provider: Provider;
   storeId?: string;
   onClose: () => void;
-  onSaved: (provider: Provider, createDefaultService: boolean) => Promise<void>;
-  canCreateDefaultService?: boolean;
+  onSaved: (provider: Provider) => Promise<void>;
 }
 
 export function useProviderEditor({
@@ -91,11 +90,10 @@ export function useProviderEditor({
   const current = (source: CatalogContext | null) =>
     context.isCurrent(source) && source?.storeId === originStoreId;
   const sourceUnavailable = !originStoreId || originStoreId !== storeId;
-  const [createDefaultService, setCreateDefaultService] = useState(false);
   const reloadSaved = async (saved: Provider) => {
     const source = context.capture();
     try {
-      await onSaved(saved, createDefaultService && !provider.configured);
+      await onSaved(saved);
     } catch (reason) {
       if (current(source))
         setViewError(`保存已确认，列表暂未刷新：${message(reason)}`);
@@ -235,8 +233,17 @@ export function useProviderEditor({
       catalogKey(pending),
       sourceGeneration,
     );
-    if (published && current(source) && catalogSource.current(sourceGeneration))
+    if (
+      published &&
+      current(source) &&
+      catalogSource.current(sourceGeneration)
+    ) {
       dispatch({ type: "manual-model", value: false });
+      const fetched = catalogCache.get();
+      if (!draft.model.trim() && fetched && fetched.models.length > 0) {
+        dispatch({ type: "select-model", value: fetched.models[0].id });
+      }
+    }
   };
   const savePrepared = async (source: CatalogContext) => {
     // Re-evaluate disclosure after the asynchronous preparation boundary, not
@@ -374,8 +381,6 @@ export function useProviderEditor({
   };
   const busy = saving || fetching || probing || credentials.busy;
   return {
-    createDefaultService,
-    setCreateDefaultService,
     form,
     dispatch,
     catalogSource,

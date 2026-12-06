@@ -9,11 +9,46 @@ function fact(channel: Locator, label: string) {
   return channel.locator("dl > div").filter({ hasText: label }).locator("dd");
 }
 
+test("assigning a supplier resumes an existing preview without embedding history", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/provider-model-inventory.html?mode=binding-preview#/providers/a?tab=models",
+  );
+  const assign = page.getByRole("button", {
+    name: "分配给 Agent",
+    exact: true,
+  });
+  await assign.click();
+  await page.getByRole("button", { name: "OpenCode CLI", exact: true }).click();
+  const pending = page.getByRole("dialog", {
+    name: "重启 Agent 并生效",
+    exact: true,
+  });
+  await expect(pending).toContainText("既有待应用目标");
+  await expect(
+    page.getByRole("region", { name: "配置切换与备份记录" }),
+  ).toHaveCount(0);
+  await pending
+    .getByRole("button", { name: "撤销待应用", exact: true })
+    .click();
+  await expect(pending).toHaveCount(0);
+  await expect(page.getByText("已撤销待应用切换")).toBeVisible();
+  await assign.click();
+  await page.getByRole("button", { name: "OpenCode CLI", exact: true }).click();
+  const draft = page.getByRole("dialog", { name: /^切换 OpenCode.* 的模型$/ });
+  await expect(draft).toBeVisible();
+  await draft
+    .getByRole("button", { name: "管理启用模型", exact: true })
+    .click();
+  await expect(draft).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/providers\/a\?tab=models$/);
+});
+
 test("IAM Client 登录、读取额度、处理远端失效和断开", async ({ page }) => {
   await page.goto("/tests/frontend/provider-model-inventory.html");
   await page.setViewportSize({ width: 720, height: 840 });
-  await page.getByRole("tab", { name: "连接与账号" }).click();
-  await page.getByRole("tab", { name: "团队网关" }).click();
+  await page.getByRole("tab", { name: "供应商连接" }).click();
   const form = page.getByRole("form", { name: "登录 IAM 网关" });
   const host = form.getByLabel("Host 地址");
   const username = form.getByLabel("成员登录名");
@@ -334,7 +369,7 @@ test("source and provider filters retain unknown permission state and narrow lay
 }) => {
   await page.setViewportSize({ width: 720, height: 700 });
   await page.goto("/tests/frontend/provider-model-inventory.html");
-  await page.getByRole("tab", { name: "连接与账号", exact: true }).focus();
+  await page.getByRole("tab", { name: "供应商连接", exact: true }).focus();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Enter");
   await expect(

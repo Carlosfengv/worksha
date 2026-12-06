@@ -1,19 +1,12 @@
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { accountsResource } from "@/features/accounts/queries";
 import type { BillingAccount } from "@/features/accounts/types";
 import { modelServiceDraftHref } from "@/features/model-services/navigation";
 import { date } from "@/features/sessions/display";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation";
-import { modelConnectionTargets } from "@/features/agents/connection-targets";
 import type { AgentConnections, AgentDiscovery } from "@/shared/types/agent";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { protocolName, verificationName } from "../display";
@@ -24,13 +17,14 @@ import {
   modelVerification,
   type InventoryRow,
 } from "../model-inventory";
-import { providerBindingHref, providerModelsHref } from "../navigation";
+import { providerModelsHref } from "../navigation";
 import {
   dynamicBindingFor,
   type Provider,
   type ProviderStatus,
 } from "../types";
 import { providerCosts, providerTokens } from "../usage-display";
+import { AgentBindControl } from "./agent-bind-control";
 import { ModelLatencyButton } from "./model-latency";
 import { ProviderModelEvidence } from "./provider-model-evidence";
 import { ProviderModelObservations } from "./provider-model-observations";
@@ -217,6 +211,7 @@ function ChannelFacts({ row, quota }: { row: InventoryRow; quota: string }) {
 
 export function ProviderModelChannels({
   channels,
+  providers,
   status,
   agents,
   connections,
@@ -226,6 +221,7 @@ export function ProviderModelChannels({
   usageControls,
 }: {
   channels: InventoryRow[];
+  providers: Provider[];
   status?: ProviderStatus | null;
   agents: readonly AgentDiscovery[];
   connections?: AgentConnections;
@@ -236,17 +232,6 @@ export function ProviderModelChannels({
 }) {
   const workspace = useWorkspaceNavigation();
   const accounts = useSharedRead(accountsResource);
-  const nativeAgents =
-    status?.configs.flatMap((config) =>
-      config.revision &&
-      !config.error &&
-      status.runtimes.every(
-        (runtime) => runtime.agentId !== config.agentId || runtime.supported,
-      )
-        ? [config.agentId]
-        : [],
-    ) ?? [];
-  const targets = modelConnectionTargets(agents, nativeAgents);
 
   return (
     <div className="space-y-3">
@@ -334,35 +319,16 @@ export function ProviderModelChannels({
                         : "启用模型"}
                   </a>
                 </Button>
-                {selection && targets.length > 0 && (
-                  <Popover>
-                    <PopoverTrigger
-                      render={<Button variant="secondary" size="sm" />}
-                    >
-                      用于 Agent
-                    </PopoverTrigger>
-                    <PopoverContent align="end" className="w-60">
-                      <PopoverTitle>选择本机 Agent</PopoverTitle>
-                      <div className="mt-2 flex flex-col items-stretch gap-1">
-                        {targets.map((agent) => (
-                          <Button
-                            asChild
-                            key={agent.id}
-                            variant="tertiary"
-                            size="sm"
-                          >
-                            <a
-                              href={providerBindingHref(agent.id, selection)}
-                              data-workspace-resource
-                              data-workspace-title={agent.name}
-                            >
-                              {agent.name}
-                            </a>
-                          </Button>
-                        ))}
-                      </div>
-                    </PopoverContent>
-                  </Popover>
+                {enabled && (
+                  <AgentBindControl
+                    provider={provider}
+                    model={model.id}
+                    providers={providers}
+                    status={status}
+                    agents={agents}
+                    storeId={storeId}
+                    triggerLabel="用于 Agent"
+                  />
                 )}
                 {selection && canCreateService && (
                   <Button
@@ -374,7 +340,7 @@ export function ProviderModelChannels({
                       })
                     }
                   >
-                    新建模型服务
+                    新建路由组
                   </Button>
                 )}
                 {enabled && onVerify && (

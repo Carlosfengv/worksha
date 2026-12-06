@@ -51,7 +51,7 @@ import {
   type LocalTokenSource,
 } from "../local-token-operation";
 import { useLocalTokenError } from "../hooks/use-local-token-error";
-import { providerConnectionsHref } from "../navigation";
+import { providerConnectionsHref, providerModelsHref } from "../navigation";
 import { dynamicBindingFor, type DynamicChange } from "../types";
 import type {
   NativeConfig,
@@ -65,6 +65,7 @@ import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { providerStatusResource } from "../queries";
 import { useEffect, useState, type ReactNode } from "react";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
+import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation";
 
 export function AgentProviderSettings({
   agentId,
@@ -144,6 +145,7 @@ export function ProviderConfigControl({
   onlyAgent,
   agentProductId,
   showConfigurationPreview = false,
+  dialogOnly = false,
   renderPicker,
 }: {
   status: ProviderStatus;
@@ -153,6 +155,7 @@ export function ProviderConfigControl({
   onlyAgent?: string;
   agentProductId: AgentProductId;
   showConfigurationPreview?: boolean;
+  dialogOnly?: boolean;
   renderPicker?: (
     openSwitch: (
       config: NativeConfig,
@@ -163,6 +166,7 @@ export function ProviderConfigControl({
   ) => ReactNode;
 }) {
   const { configAgentName: agentName } = useAgentDirectory();
+  const { open } = useWorkspaceNavigation();
   const [draft, setDraft] = useState<NativeConfig | null>(null);
   const [tokenSource, setTokenSource] = useState<LocalTokenSource | null>(null);
   useEffect(
@@ -502,11 +506,13 @@ export function ProviderConfigControl({
             ),
         );
   const verified = nativeSelection || (!!chosen && modelsToVerify.length === 0);
-  const transactions = status.transactions.filter((t) =>
-    renderPicker
-      ? t.agentId === onlyAgent
-      : !onlyAgent || t.agentId === onlyAgent,
-  );
+  const transactions = dialogOnly
+    ? []
+    : status.transactions.filter((t) =>
+        renderPicker
+          ? t.agentId === onlyAgent
+          : !onlyAgent || t.agentId === onlyAgent,
+      );
   const openSwitch = (
     config: NativeConfig,
     providerId: string,
@@ -516,6 +522,23 @@ export function ProviderConfigControl({
   ) => {
     if (busy || checking) return;
     setNotice(null);
+    if (dialogOnly) {
+      const pending = status.transactions.find(
+        (item) => item.agentId === config.agentId && item.state === "pending",
+      );
+      if (pending) {
+        setDraft(null);
+        setRestart(pending);
+        setError(null);
+        setFeedback({
+          transactionId: pending.id,
+          status: "warning",
+          title: "已有待应用切换",
+          message: "可以继续应用下方显示的目标，或撤销后重新选择。",
+        });
+        return;
+      }
+    }
     const provider = providers.find(
       (item) => item.id === providerId && item.configured,
     );
@@ -540,9 +563,13 @@ export function ProviderConfigControl({
     setModel(selectedModel ?? available[0] ?? "");
     setError(null);
   };
+  const openFromDraft = (href: string) => {
+    setDraft(null);
+    open(href);
+  };
   return (
     <section className="space-y-4" aria-label="Agent 原生配置与切换">
-      {!draft && !restart && (
+      {!dialogOnly && !draft && !restart && (
         <LocalTokenRecovery
           protocol={status.localTokenProtocol}
           agentId={onlyAgent}
@@ -557,24 +584,31 @@ export function ProviderConfigControl({
           openSwitch(config, id, false, true, selectedModel),
         !!busy,
       )}
-      <DynamicRouteControl
-        status={status}
-        config={status.configs.find((c) => c.agentId === onlyAgent)}
-        preview={dynamicPreview}
-        setPreview={setDynamicPreview}
-        reload={reload}
-      />
-      {notice && (
+      {!dialogOnly && (
+        <DynamicRouteControl
+          status={status}
+          config={status.configs.find((c) => c.agentId === onlyAgent)}
+          preview={dynamicPreview}
+          setPreview={setDynamicPreview}
+          reload={reload}
+        />
+      )}
+      {!dialogOnly && notice && (
         <Alert>
           <AlertTitle>配置事务</AlertTitle>
           <AlertDescription>{notice}</AlertDescription>
         </Alert>
       )}
-      {error && !draft && (
+      {!dialogOnly && error && !draft && (
         <Alert status="danger">
           <AlertTitle>操作未完成</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
+      )}
+      {dialogOnly && !restart && feedback && (
+        <span role="status" className="text-label text-fg-muted">
+          {feedback.title}
+        </span>
       )}
       {!renderPicker && (
         <div className={onlyAgent ? "space-y-4" : "grid gap-4 lg:grid-cols-2"}>
@@ -899,26 +933,26 @@ export function ProviderConfigControl({
           <DialogHeader>
             <DialogTitle>重启 Agent 并生效</DialogTitle>
             <DialogDescription>
-              {restart?.targetName}。
-              {!!restart?.routing?.models?.length &&
-                `同一 Provider 分组包含 ${restart.routing.models.length} 个模型：${restart.routing.models.join("、")}。`}
-              原配置已加密备份；配置写入后需要重新启动 Agent。
+              目标：{restart?.targetName}（原配置已加密备份）。
+              {desktopRestart
+                ? "确认后将安全退出并重启客户端（不会强制结束进程）。"
+                : "请先在终端退出 CLI，应用配置后在原项目目录重新启动。"}
             </DialogDescription>
           </DialogHeader>
+          {restart?.routing?.models && restart.routing.models.length > 1 && (
+            <p className="text-label text-fg-muted">
+              同一 Provider 分组包含 {restart.routing.models.length} 个模型：
+              {restart.routing.models.join("、")}。
+            </p>
+          )}
           {restart?.agentId === "codex" && (
             <Alert status="warning">
               <AlertTitle>同时影响 Codex CLI 与桌面端</AlertTitle>
               <AlertDescription>
-                两端共用配置，请先保存两端任务并退出
-                CLI。自动操作只请求桌面端正常退出。
+                两端共用配置，请先退出 CLI；自动操作仅重启桌面端。
               </AlertDescription>
             </Alert>
           )}
-          <p className="text-body text-fg-muted">
-            {desktopRestart
-              ? "请先保存该客户端所有窗口中的任务。确认后将请求整个桌面客户端正常退出，检查相关进程已退出，再写入配置并重新打开。客户端拒绝退出、仍有 CLI 或状态未知时会停止，不会强制结束进程。"
-              : "请先保存任务，在原终端退出 CLI；确认应用后，在原项目目录按原方式重新启动，以保留工作目录和启动参数。"}
-          </p>
           {restart ? <ConfigCleanupNotice transaction={restart} /> : null}
           {restart && verificationControl(restart)}
           {feedback && restart && feedback.transactionId === restart.id && (
@@ -931,6 +965,15 @@ export function ProviderConfigControl({
             </Alert>
           )}
           <DialogFooter className="flex-wrap">
+            {dialogOnly && restart?.state === "pending" && (
+              <Button
+                variant="tertiary"
+                disabled={!!busy}
+                onClick={() => void act(restart.id, "cancel")}
+              >
+                撤销待应用
+              </Button>
+            )}
             <Button
               variant="tertiary"
               disabled={!!busy}
@@ -986,21 +1029,15 @@ export function ProviderConfigControl({
         >
           <DialogHeader>
             <DialogTitle>
-              切换 {draft ? agentName(draft.agentId) : "Agent"} 的 Provider
+              切换 {draft ? agentName(draft.agentId) : "Agent"} 的模型
             </DialogTitle>
             <DialogDescription>
               {usingDynamic && dynamicBinding
-                ? "日常切换只更新上游路由，不改写 Agent 配置。工具循环保留原目标，历史兼容时下一轮使用新目标。"
+                ? "热更新上游模型路由，无需改写配置或重启。"
                 : enrollDynamic
-                  ? "首次接入固定入口会生成原配置加密备份，并需要重新加载 Agent；之后日常切换只更新路由。Claude 已受管档位、OpenCode 主模型与小模型共同使用动态槽位。"
-                  : "影响当前用户级配置。预览会创建加密备份，应用时再次检查文件与服务商版本。"}
+                  ? "首次接入会加密备份原配置并重启一次，之后可随时热切模型。"
+                  : "切换前自动加密备份当前配置。"}
             </DialogDescription>
-            {draft?.agentId === "codex" && (
-              <p className="text-body text-fg-muted">
-                影响范围：Codex CLI 和 Codex
-                桌面端。两端共用配置，应用和恢复都会修改同一文件；已有会话和历史用量不会重新归属。
-              </p>
-            )}
           </DialogHeader>
           {draft && (
             <div className="space-y-4">
@@ -1013,7 +1050,14 @@ export function ProviderConfigControl({
                   reload();
                 }}
               />
-              {!draft.error && <ConfigDetails config={draft} />}
+              {draft.agentId === "codex" && (
+                <Alert status="warning">
+                  <AlertTitle>Codex CLI 和 Codex 桌面端共用配置</AlertTitle>
+                  <AlertDescription>
+                    应用和恢复会同时修改同一配置文件，应用前需退出两端。
+                  </AlertDescription>
+                </Alert>
+              )}
               {error && (
                 <Alert status="danger">
                   <AlertTitle>未生成预览</AlertTitle>
@@ -1040,7 +1084,7 @@ export function ProviderConfigControl({
                   >
                     <SelectTrigger
                       aria-label="目标 Provider"
-                      placeholder="选择已配置的 Provider 或官方登录"
+                      placeholder="选择供应商或官方登录"
                     />
                     <SelectContent>
                       {draft.agentId !== "opencode" &&
@@ -1057,19 +1101,15 @@ export function ProviderConfigControl({
                             {p.name !== providerCatalog[providerVendor(p)]?.name
                               ? ` · ${p.name}`
                               : ""}{" "}
-                            · {availableProviderModelIds(p).length} 个已启用模型
+                            · {availableProviderModelIds(p).length} 个模型
                           </SelectItem>
                         ))}
                     </SelectContent>
                   </Select>
-                  <FieldDescription>
-                    官方 API、第三方及本地连接均从已保存的服务商中选择。
-                  </FieldDescription>
                 </Field>
                 {!providers.some((p) => p.configured) && (
                   <p className="text-body text-fg-muted">
-                    尚无已配置的供应商连接。可先在 Providers 保存
-                    Endpoint、模型和凭据，再回到此处切换。
+                    尚无已配置的供应商，请先在「模型与供应商」中添加。
                   </p>
                 )}
                 {chosen && (
@@ -1097,7 +1137,7 @@ export function ProviderConfigControl({
                       >
                         <ComboboxInput
                           aria-label="目标模型"
-                          placeholder="搜索已启用的模型 ID"
+                          placeholder="搜索已启用的模型"
                           triggerAriaLabel="展开可用模型"
                         />
                         <ComboboxContent>
@@ -1106,157 +1146,98 @@ export function ProviderConfigControl({
                             {(id: string) => (
                               <ComboboxItem key={id} value={id}>
                                 {id}
-                                {id === chosen.model ? " · Provider 默认" : ""}
+                                {id === chosen.model ? " · 默认" : ""}
                               </ComboboxItem>
                             )}
                           </ComboboxList>
                         </ComboboxContent>
                       </Combobox>
-                      <FieldDescription>
-                        {modelIds.length
-                          ? `已启用 ${modelIds.length} 个模型。输入 ID 搜索，每次最多显示 200 项；当前选择在筛选时保留。`
-                          : "此连接没有已启用模型，请先到供应商详情启用模型。"}
-                        {!usingDynamic &&
-                        ["opencode", "claude-desktop", "codex"].includes(
-                          draft.agentId,
-                        )
-                          ? "选择分组默认值，全部已启用模型将同时发布；不改变 Provider 默认模型。"
-                          : "仅用于本次 Agent 切换，不改变 Provider 默认模型。"}
-                      </FieldDescription>
+                      {!modelIds.length && (
+                        <FieldDescription>
+                          此连接没有已启用模型，请先在供应商详情中启用。
+                        </FieldDescription>
+                      )}
                     </Field>
-                    <p className="break-all font-mono text-label text-fg-muted">
-                      {chosen.endpoint} · {model || "未选择模型"} · 凭据：
-                      {chosen.credentialLabel ?? "本地无鉴权"}
-                    </p>
-                    <div>
-                      <Button
-                        variant="tertiary"
-                        size="sm"
-                        disabled={!!busy}
-                        onClick={() => {
-                          setDraft(null);
-                          window.location.hash = `/providers/${encodeURIComponent(chosen.id)}`;
-                        }}
-                      >
-                        管理供应商可用模型
-                      </Button>
+                    <div className="flex flex-wrap items-center gap-2 text-label text-fg-muted">
+                      <span className="break-all font-mono">
+                        {chosen.endpoint}
+                      </span>
+                      {converted && !usingDynamic && (
+                        <Badge size="sm" status="info">
+                          自动转换协议（
+                          {draft.agentId === "codex"
+                            ? "Responses"
+                            : "Messages"}{" "}
+                          → {chosen.protocol}）
+                        </Badge>
+                      )}
                     </div>
                   </>
                 )}
               </FieldGroup>
-              {chosen && draft.agentId === "claude" && !usingDynamic && (
-                <p className="text-label text-fg-muted">
-                  Claude 主模型、后台模型档位及子 Agent
-                  默认模型统一使用所选模型。经本地网关采集 TTFT
-                  和文本速度；同协议保留原始请求。调用时保持 Local Agent 运行。
-                </p>
-              )}
-              {draft.agentId === "opencode" && !usingDynamic && (
-                <p className="text-label text-fg-muted">
-                  按连接名称生成 Local Agent 分组，逐个验证并发布此 Provider
-                  全部已启用模型；应用后可在 OpenCode 直接切换，无需逐个回到 App
-                  应用。目录或启用状态变更后需重新应用以同步分组。保留其他分组。OpenCode
-                  可能记住先前的模型选择；重启后请在会话模型菜单确认。上游密钥保存在钥匙串，客户端仅保存本机网关令牌；调用时保持
-                  Local Agent 运行。
-                </p>
-              )}
-              {draft.agentId === "claude-desktop" && (
-                <p className="text-label text-fg-muted">
-                  一次发布此 Provider 全部已启用模型，按连接名称连续显示“供应商
-                  · 模型”，可在 Claude 桌面菜单直接切换，无需逐个回到 App 应用。
-                  当前客户端使用独立兼容模型
-                  ID，标签和调用记录显示真实供应商及模型；最多支持 200
-                  个模型。目录或启用状态变更后需重新应用同步。 仅更新当前本机
-                  Profile，不修改 CLI 或组织策略；原 Profile
-                  自动加密备份，凭据通过钥匙串助手读取。使用时保持 Local Agent
-                  运行。
-                </p>
-              )}
-              {draft.agentId === "codex" && (
-                <Alert status="warning">
-                  <AlertTitle>Codex CLI 与桌面端共享模型目录</AlertTitle>
-                  <AlertDescription>
-                    一次发布此 Provider 全部已启用模型，菜单按“供应商 ·
-                    模型”显示。
-                    两端共用用户配置、默认模型和加密备份，应用前需退出两端；重启后可在会话中直接选择已发布模型，无需回
-                    App 重新应用。
-                    会话选择可覆盖共享默认值，项目或启动参数也可能覆盖用户配置。
-                    目录变更后需重新应用。此连接支持文本、
-                    {chosen?.vendor === "deepseek" &&
-                    chosen.protocol === "chat-completions"
-                      ? "DeepSeek 思考模式"
-                      : "非思考模式"}
-                    及标准工具。 使用时保持 Local Agent 运行。
-                  </AlertDescription>
-                </Alert>
-              )}
-              {converted && !usingDynamic && (
-                <Alert>
-                  <AlertTitle>自动转换协议</AlertTitle>
-                  <AlertDescription>
-                    {draft.agentId === "codex" ? "Responses" : "Messages"} →{" "}
-                    {chosen?.protocol}
-                    。本机网关负责转换请求和流式响应，无需修改供应商配置。使用时保持桌面
-                    App
-                    运行。支持文本、图片输入、标准函数与命名空间工具；自由格式工具通过
-                    input 字符串封装，语法约束由 Agent
-                    检查。原生托管工具与其他服务商的思考签名不跨协议重放。
-                    {chosen?.vendor === "deepseek" &&
-                      chosen.protocol === "chat-completions" &&
-                      "DeepSeek 支持思考模式与工具调用，思考内容可在当前连接中继续回传。"}
-                  </AlertDescription>
-                </Alert>
-              )}
               {!verified && chosen && (
-                <Alert>
-                  <AlertTitle>
-                    切换前需要验证 {modelsToVerify.length} 个模型
-                  </AlertTitle>
-                  <AlertDescription>
-                    <p>
-                      待验证：{modelsToVerify.slice(0, 8).join("、")}
-                      {modelsToVerify.length > 8
-                        ? ` 等 ${modelsToVerify.length} 个模型`
-                        : ""}
-                      。
-                    </p>
-                    <p>
-                      确认后会分别发出最多 16 个输出 Token
-                      的短请求，可能产生费用。验证成功后生成预览。
-                    </p>
-                  </AlertDescription>
-                </Alert>
-              )}
-              {chosen && publishesCatalog && modelIds.length > 1 && (
-                <div className="space-y-2 text-label text-fg-muted">
+                <div className="space-y-1.5 text-label text-fg-muted">
                   <p>
-                    此固定入口发布 Provider
-                    的全部已启用模型。只使用当前模型时，可在 Provider
-                    中停用其他模型，或创建一个只包含当前模型的模型服务。
+                    切换前需要验证 {modelsToVerify.length} 个模型（待验证：
+                    {modelsToVerify.slice(0, 4).join("、")}
+                    {modelsToVerify.length > 4 ? " 等" : ""}
+                    。），将发送短请求并可能产生费用。
                   </p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button asChild variant="tertiary" size="sm">
-                      <a
-                        href={`#/providers/${encodeURIComponent(chosen.id)}?tab=models`}
-                        onClick={() => setDraft(null)}
+                  {publishesCatalog && modelIds.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button
+                        variant="link"
+                        size="sm"
+                        disabled={!!busy}
+                        onClick={() =>
+                          openFromDraft(providerModelsHref(chosen.id))
+                        }
                       >
                         管理启用模型
-                      </a>
-                    </Button>
-                    <Button asChild variant="tertiary" size="sm">
-                      <a href="#/model-services" onClick={() => setDraft(null)}>
+                      </Button>
+                      <Button
+                        variant="link"
+                        size="sm"
+                        disabled={!!busy}
+                        onClick={() => openFromDraft("#/model-services")}
+                      >
                         打开模型服务
-                      </a>
-                    </Button>
-                  </div>
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
-              {(!dynamicBinding || selection === "native") && (
-                <p className="text-label text-fg-subtle">
-                  应用前需关闭相关
-                  Agent，防止原生配置热重载影响进行中的工具循环。已有登录保留，由
-                  Agent 在下次启动时确认。
-                </p>
+              {!draft.error && (
+                <details className="rounded-lg border border-border-subtle px-3 py-2">
+                  <summary className="cursor-pointer text-label font-medium text-fg-muted">
+                    查看当前配置与影响详情
+                  </summary>
+                  <div className="mt-2.5 space-y-2.5 text-label text-fg-muted">
+                    <ConfigDetails config={draft} />
+                    {chosen && publishesCatalog && modelIds.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>
+                          此固定入口会同步该供应商全部 {modelIds.length}{" "}
+                          个已启用模型。
+                        </span>
+                        <Button
+                          variant="link"
+                          size="sm"
+                          disabled={!!busy}
+                          onClick={() =>
+                            openFromDraft(providerModelsHref(chosen.id))
+                          }
+                        >
+                          管理启用模型
+                        </Button>
+                      </div>
+                    )}
+                    <p>
+                      上游密钥留在钥匙串，客户端仅保存本机网关令牌；调用时保持
+                      Local Agent 运行。
+                    </p>
+                  </div>
+                </details>
               )}
               {verificationProgress && (
                 <p role="status" className="text-body text-fg-muted">

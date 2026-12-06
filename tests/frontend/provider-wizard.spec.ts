@@ -1,52 +1,54 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./provider-auto-connect-harness";
 
-test("guided provider onboarding probes before saving and offers a directory and manual models together", async ({
+test("guided provider onboarding reads models on one screen, optionally probes, and supports custom scope", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/provider-auto-connect.html?guided");
   const wizard = page.getByRole("region", { name: "添加模型供应商" });
-  await expect(wizard.getByRole("button", { name: "下一步" })).toBeDisabled();
+  await expect(
+    wizard.getByRole("button", { name: "保存供应商" }),
+  ).toBeDisabled();
   await wizard.getByRole("combobox", { name: "供应商", exact: true }).click();
   await page.getByRole("option", { name: "DeepSeek", exact: true }).click();
   await wizard.getByRole("button", { name: "高级设置", exact: true }).click();
   await expect(
     wizard.getByRole("combobox", { name: "接口协议" }),
   ).toBeVisible();
-  await wizard.getByRole("button", { name: "下一步" }).click();
-  await expect(
-    wizard.getByRole("button", { name: "继续并获取模型" }),
-  ).toBeDisabled();
   await wizard
     .getByRole("textbox", { name: "API Key", exact: true })
     .fill("fixture-key");
-  await wizard
-    .getByRole("textbox", { name: "探活模型 ID" })
-    .fill("fixture-chat");
-  await wizard.getByRole("button", { name: "验证连接", exact: true }).click();
-  await expect(wizard.getByText("短请求验证通过")).toBeVisible();
+
+  await wizard.getByRole("button", { name: "获取模型", exact: true }).click();
+  await expect(wizard.getByRole("combobox", { name: "默认模型" })).toHaveValue(
+    /Fixture Chat/,
+  );
+
+  await wizard.getByRole("button", { name: "测试连接", exact: true }).click();
+  await expect(wizard.getByText("连接已验证")).toBeVisible();
   expect(
     await page.evaluate(() => ({
       models: window.autoConnectFixture.draftProbes.map((item) => item.model),
       saved: window.autoConnectFixture.saved,
       reads: window.autoConnectFixture.modelRequests.length,
     })),
-  ).toEqual({ models: ["fixture-chat"], saved: 0, reads: 0 });
+  ).toEqual({ models: ["fixture-chat"], saved: 0, reads: 1 });
 
-  await wizard.getByRole("button", { name: "继续并获取模型" }).click();
-  await expect(wizard.getByRole("button", { name: "刷新目录" })).toBeVisible();
   await wizard.getByRole("combobox", { name: "默认模型" }).click();
   await page.getByRole("option", { name: /Fixture Reasoner/ }).click();
+  await wizard
+    .getByText("自定义启用范围与补充模型（默认启用全部已获取模型）", {
+      exact: true,
+    })
+    .click();
   await wizard.getByRole("checkbox", { name: "加入 fixture-chat" }).uncheck();
   await wizard
     .getByRole("textbox", { name: "补充模型目录" })
     .fill("extra-model, another-model");
-  const defaultService = wizard.getByRole("checkbox", {
-    name: "同时生成同名默认模型服务",
-  });
-  await expect(defaultService).not.toBeChecked();
-  await defaultService.check();
-  await wizard.getByRole("button", { name: "保存并前往绑定 Agent" }).click();
+  await expect(
+    wizard.getByRole("checkbox", { name: "同时生成同名默认模型服务" }),
+  ).toHaveCount(0);
+  await wizard.getByRole("button", { name: "保存供应商" }).click();
   await expect(wizard).toHaveCount(0);
   const result = await page.evaluate(() => ({
     provider: window.autoConnectFixture.manualSaves[0],
@@ -62,7 +64,7 @@ test("guided provider onboarding probes before saving and offers a directory and
     ]),
   );
   expect(result.provider.models).not.toContain("fixture-chat");
-  expect(result.createService).toBe(true);
+  expect(result.createService).toBe(false);
   expect(result.credentialWrites).toBe(1);
 });
 
@@ -78,16 +80,19 @@ test("a LAN Ollama provider reads and saves its models without an API key", asyn
   await wizard
     .getByRole("textbox", { name: "服务地址", exact: true })
     .fill(endpoint);
-  await wizard.getByRole("button", { name: "下一步" }).click();
   await expect(wizard.getByRole("textbox", { name: "API Key" })).toHaveValue(
     "",
   );
-  const continueButton = wizard.getByRole("button", { name: "继续并获取模型" });
-  await expect(continueButton).toBeEnabled();
-  await continueButton.click();
-  await wizard.getByRole("combobox", { name: "默认模型" }).click();
-  await page.getByRole("option", { name: /Fixture Chat/ }).click();
-  await wizard.getByRole("button", { name: "保存并管理模型" }).click();
+  const fetchButton = wizard.getByRole("button", {
+    name: "获取模型",
+    exact: true,
+  });
+  await expect(fetchButton).toBeEnabled();
+  await fetchButton.click();
+  await expect(wizard.getByRole("combobox", { name: "默认模型" })).toHaveValue(
+    /Fixture Chat/,
+  );
+  await wizard.getByRole("button", { name: "保存供应商" }).click();
   await expect(wizard).toHaveCount(0);
   const result = await page.evaluate(() => ({
     requests: window.autoConnectFixture.modelRequests,
@@ -116,18 +121,14 @@ test("empty directory offers a manual default and a save without publishing a mo
   const wizard = page.getByRole("region", { name: "添加模型供应商" });
   await wizard.getByRole("combobox", { name: "供应商", exact: true }).click();
   await page.getByRole("option", { name: "DeepSeek", exact: true }).click();
-  await wizard.getByRole("button", { name: "下一步" }).click();
   await wizard
     .getByRole("textbox", { name: "API Key", exact: true })
     .fill("fixture-key");
-  await wizard.getByRole("button", { name: "继续并获取模型" }).click();
+  await wizard.getByRole("button", { name: "获取模型", exact: true }).click();
   await expect(wizard.getByText(/服务商返回空目录/)).toBeVisible();
   await wizard.getByRole("button", { name: "手动输入模型 ID" }).click();
   await wizard.getByRole("textbox", { name: "默认模型" }).fill("custom-model");
-  await wizard
-    .getByRole("checkbox", { name: "同时生成同名默认模型服务" })
-    .uncheck();
-  await wizard.getByRole("button", { name: "保存并管理模型" }).click();
+  await wizard.getByRole("button", { name: "保存供应商" }).click();
   await expect(wizard).toHaveCount(0);
   expect(
     await page.evaluate(() => ({

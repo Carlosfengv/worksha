@@ -387,11 +387,10 @@ function Harness() {
           provider={provider}
           storeId={storeId}
           guidedCreation={guided}
-          canCreateDefaultService={guided}
           onClose={() => setOpen(false)}
-          onSaved={async (_provider, makeDefaultService) => {
+          onSaved={async () => {
             fixture.saved++;
-            fixture.makeDefaultService = makeDefaultService;
+            fixture.makeDefaultService = false;
             if (mode === "operation-refresh-error" && fixture.saved === 1)
               throw new Error("合成列表刷新失败");
             setOpen(false);

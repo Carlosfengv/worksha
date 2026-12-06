@@ -9,7 +9,7 @@ export interface ProvidersPageProps {
   selectedId?: string;
   selectedTab?: string;
   routeSearch?: string;
-  canCreateDefaultService?: boolean;
+  canCreateRoutingGroup?: boolean;
 }
 
 export function createProvidersPlugin(
@@ -21,12 +21,13 @@ export function createProvidersPlugin(
     pages: [
       {
         id: "providers",
-        label: "可用模型",
+        label: "模型与供应商",
         icon: "doc-surfaces",
         footer: false,
         ownsBody: false,
         refreshInHeader: false,
         resetScrollOnObject: true,
+        defaultSearch: "tab=models",
         describeResourceTab: (id, data) =>
           id === "_new"
             ? "添加供应商"
@@ -44,7 +45,7 @@ export function createProvidersPlugin(
             selectedId={route.objectId}
             selectedTab={route.tab}
             routeSearch={routeSearch}
-            canCreateDefaultService={featureAvailable("model-services")}
+            canCreateRoutingGroup={featureAvailable("model-services")}
           />
         ),
       },
