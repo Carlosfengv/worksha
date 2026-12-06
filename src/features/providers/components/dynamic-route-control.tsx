@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { providersApi } from "../api";
 import {
+  activeGatewaySlotFor,
   dynamicBindingFor,
   type DynamicChange,
   type NativeConfig,
@@ -23,12 +24,14 @@ export function DynamicRouteControl({
   preview,
   setPreview,
   reload,
+  dialogOnly = false,
 }: {
   status: ProviderStatus;
   config: NativeConfig | undefined;
   preview: DynamicChange | null;
   setPreview: (value: DynamicChange | null) => void;
   reload: () => void;
+  dialogOnly?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,8 +41,9 @@ export function DynamicRouteControl({
     null,
   );
   const binding = config ? dynamicBindingFor(status, config) : undefined;
+  const slot = config ? activeGatewaySlotFor(status, config) : undefined;
   const changes =
-    status.dynamicChanges?.filter((c) => c.bindingId === binding?.id) ?? [];
+    status.dynamicChanges?.filter((c) => c.bindingId === slot?.id) ?? [];
   const pending = preview ?? changes.find((c) => c.state === "pending") ?? null;
   const last = changes.find((c) => c.state === "applied");
   const open = !!pending && pending.id !== dismissed;
@@ -81,11 +85,12 @@ export function DynamicRouteControl({
       setBusy(false);
       reload();
       window.dispatchEvent(new Event("provider-status-changed"));
+      window.dispatchEvent(new Event("model-services-changed"));
     }
   };
   return (
     <>
-      {binding && (
+      {!dialogOnly && binding && (
         <Alert>
           <AlertTitle>已连接固定动态入口</AlertTitle>
           <AlertDescription>
@@ -129,12 +134,12 @@ export function DynamicRouteControl({
           </AlertDescription>
         </Alert>
       )}
-      {notice && (
+      {!dialogOnly && notice && (
         <p role="status" className="text-body text-fg-muted">
           {notice}
         </p>
       )}
-      {error && !open && (
+      {!dialogOnly && error && !open && (
         <Alert status="danger">
           <AlertTitle>动态操作未完成</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
@@ -157,6 +162,9 @@ export function DynamicRouteControl({
               → {pending?.target.name} · {pending?.target.model}。固定入口和
               Agent
               配置不变；新会话或可确认且历史兼容的下一轮使用目标。现有工具循环继续原路由。
+              {pending?.detachedServiceId
+                ? " 将从当前模型服务热切换为单模型直连，无需重启 Agent。"
+                : ""}
             </DialogDescription>
           </DialogHeader>
           {error && (

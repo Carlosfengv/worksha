@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -10,7 +11,12 @@ import { modelConnectionTargets } from "@/features/agents/connection-targets";
 import type { AgentDiscovery, AgentProductId } from "@/shared/types/agent";
 import { providerBindingHref } from "../navigation";
 import { providerStatusResource } from "../queries";
-import type { NativeConfig, Provider, ProviderStatus } from "../types";
+import {
+  activeGatewaySlotFor,
+  type NativeConfig,
+  type Provider,
+  type ProviderStatus,
+} from "../types";
 import { ProviderConfigControl } from "./provider-config-control";
 
 function AutoSwitchTrigger({
@@ -105,11 +111,15 @@ export function AgentBindControl({
           <div className="mt-2 flex flex-col items-stretch gap-1">
             {targets.map(({ agent, nativeConfig }) => {
               if (nativeConfig) {
+                const hasSlot = status
+                  ? Boolean(activeGatewaySlotFor(status, nativeConfig))
+                  : false;
                 return (
                   <Button
                     key={agent.id}
                     variant="tertiary"
                     size="sm"
+                    className={hasSlot ? "justify-between" : undefined}
                     onClick={() => {
                       setOpen(false);
                       setBinding((prev) => ({
@@ -119,7 +129,12 @@ export function AgentBindControl({
                       }));
                     }}
                   >
-                    {agent.name}
+                    <span className="truncate">{agent.name}</span>
+                    {hasSlot && (
+                      <Badge size="sm" status="success">
+                        免重启
+                      </Badge>
+                    )}
                   </Button>
                 );
               }

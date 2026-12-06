@@ -21,6 +21,7 @@ import type {
   ModelService,
   ModelServiceCatalog,
   ModelServiceDraft,
+  ModelServiceRebindResult,
   ServicePreview,
   ServicePreviewRequest,
 } from "./types";
@@ -101,6 +102,14 @@ export const modelServicesApi = {
     expectedRevision: number,
   ): Promise<{ deleted: boolean }> {
     return command("delete_model_service", { serviceId, expectedRevision });
+  },
+  rebind(input: {
+    bindingId: string;
+    expectedGeneration: string;
+    serviceId: string;
+    expectedServiceRevision: number;
+  }): Promise<ModelServiceRebindResult> {
+    return command("rebind_model_service", { input });
   },
   prepareConnection(
     input: {

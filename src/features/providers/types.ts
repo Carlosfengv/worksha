@@ -278,6 +278,7 @@ export interface DynamicChange {
   before: DynamicVersion;
   target: Provider;
   published: DynamicVersion | null;
+  detachedServiceId?: string;
   createdAt: string;
 }
 export function dynamicBindingFor(
@@ -287,6 +288,17 @@ export function dynamicBindingFor(
   return status.dynamicBindings?.find(
     (binding) =>
       !binding.modelService &&
+      binding.agentId === config.agentId &&
+      binding.scope === config.path &&
+      config.endpoint === binding.localEndpoint,
+  );
+}
+export function activeGatewaySlotFor(
+  status: ProviderStatus,
+  config: NativeConfig,
+) {
+  return status.dynamicBindings?.find(
+    (binding) =>
       binding.agentId === config.agentId &&
       binding.scope === config.path &&
       config.endpoint === binding.localEndpoint,

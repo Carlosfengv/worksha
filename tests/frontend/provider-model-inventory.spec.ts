@@ -38,9 +38,7 @@ test("assigning a supplier resumes an existing preview without embedding history
   await page.getByRole("button", { name: "OpenCode CLI", exact: true }).click();
   const draft = page.getByRole("dialog", { name: /^切换 OpenCode.* 的模型$/ });
   await expect(draft).toBeVisible();
-  await draft
-    .getByRole("button", { name: "管理启用模型", exact: true })
-    .click();
+  await draft.getByRole("link", { name: "管理启用模型", exact: true }).click();
   await expect(draft).toHaveCount(0);
   await expect(page).toHaveURL(/#\/providers\/a\?tab=models$/);
 });

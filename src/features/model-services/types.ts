@@ -124,11 +124,18 @@ export interface ServiceAttachment {
   bindingId: string;
   serviceId: string;
   installed: ModelService;
+  catalogMode?: "full" | "single_alias";
   agentId: string;
   localEndpoint: string;
   attached: boolean;
   referenced: boolean;
   configurationUnknown: boolean;
+  directorySyncRequired: boolean;
+}
+export interface ModelServiceRebindResult {
+  binding: import("@/features/providers/types").DynamicBinding;
+  attachment: ServiceAttachment;
+  hotSwitched: boolean;
   directorySyncRequired: boolean;
 }
 export type ServicePreviewEntry =

@@ -27,7 +27,10 @@ import {
   serviceDraft,
   type ModelService,
 } from "@/features/model-services/types";
-import { verifyServiceModels } from "@/features/model-services/verification";
+import {
+  probeServiceModels,
+  type ServiceVerificationSummary,
+} from "@/features/model-services/verification";
 import { pluginUploadsApi } from "@/features/plugins/api";
 import { providersApi } from "@/features/providers/api";
 import { availableProviderModelIds } from "@/features/providers/catalog";
@@ -111,6 +114,8 @@ export function PluginAgentConnection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [progress, setProgress] = useState("");
+  const [serviceVerification, setServiceVerification] =
+    useState<ServiceVerificationSummary | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const inFlight = useRef(false);
   const authorized = status.data?.state === "authorized" ? status.data : null;
@@ -144,6 +149,7 @@ export function PluginAgentConnection({
     setFlow(next);
     setError(null);
     setNotice(null);
+    setServiceVerification(null);
   }
 
   async function run(task: () => Promise<void>) {
@@ -303,7 +309,8 @@ export function PluginAgentConnection({
         });
         setFlow({ ...flow, review });
       } else {
-        await verifyServiceModels(
+        setServiceVerification(null);
+        const summary = await probeServiceModels(
           serviceDraft(choice.service),
           providers,
           setProgress,
@@ -324,6 +331,7 @@ export function PluginAgentConnection({
                   model,
                 ),
         );
+        setServiceVerification(summary);
         const review = await agentConnectionApi.preview(agent.id, {
           kind: "service",
           id: choice.service.id,
@@ -639,6 +647,27 @@ export function PluginAgentConnection({
             <p className="text-label text-fg-muted break-words">
               模型 {flow.review.models.join("、")}
             </p>
+          )}
+          {serviceVerification && serviceVerification.warnings.length > 0 && (
+            <Alert status="warning" role="status">
+              <AlertTitle>
+                {serviceVerification.passed === 0
+                  ? "模型可用性验证均未通过（已继续接入）"
+                  : `部分模型未通过可用性验证（${serviceVerification.passed}/${serviceVerification.total} 可用，已继续接入）`}
+              </AlertTitle>
+              <AlertDescription className="space-y-1">
+                <ul className="list-disc space-y-0.5 pl-4 text-label">
+                  {serviceVerification.warnings.map((warning) => (
+                    <li key={`${warning.modelId}:${warning.modelName}`}>
+                      {warning.modelName}：{warning.message}
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-label text-fg-muted">
+                  已保留接入流程，运行期会按路由策略自动处理或回退。
+                </p>
+              </AlertDescription>
+            </Alert>
           )}
           {progress && <p role="status">{progress}</p>}
           {error && (

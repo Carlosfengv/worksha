@@ -30,6 +30,7 @@ import {
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { providersApi } from "@/features/providers/api";
 import {
   availableProviderModelIds,
@@ -52,7 +53,7 @@ import {
 } from "../local-token-operation";
 import { useLocalTokenError } from "../hooks/use-local-token-error";
 import { providerConnectionsHref, providerModelsHref } from "../navigation";
-import { dynamicBindingFor, type DynamicChange } from "../types";
+import { activeGatewaySlotFor, type DynamicChange } from "../types";
 import type {
   NativeConfig,
   Provider,
@@ -478,7 +479,7 @@ export function ProviderConfigControl({
   };
   const chosen = providers.find((p) => p.id === selection && p.configured);
   const dynamicBinding =
-    draft && !fixedSelection ? dynamicBindingFor(status, draft) : undefined;
+    draft && !fixedSelection ? activeGatewaySlotFor(status, draft) : undefined;
   const usingDynamic =
     selection !== "native" && (!!dynamicBinding || enrollDynamic);
   const modelIds = chosen ? availableProviderModelIds(chosen) : [];
@@ -581,18 +582,23 @@ export function ProviderConfigControl({
       )}
       {renderPicker?.(
         (config, id, selectedModel) =>
-          openSwitch(config, id, false, true, selectedModel),
+          openSwitch(
+            config,
+            id,
+            false,
+            !activeGatewaySlotFor(status, config),
+            selectedModel,
+          ),
         !!busy,
       )}
-      {!dialogOnly && (
-        <DynamicRouteControl
-          status={status}
-          config={status.configs.find((c) => c.agentId === onlyAgent)}
-          preview={dynamicPreview}
-          setPreview={setDynamicPreview}
-          reload={reload}
-        />
-      )}
+      <DynamicRouteControl
+        dialogOnly={dialogOnly}
+        status={status}
+        config={status.configs.find((c) => c.agentId === onlyAgent)}
+        preview={dynamicPreview}
+        setPreview={setDynamicPreview}
+        reload={reload}
+      />
       {!dialogOnly && notice && (
         <Alert>
           <AlertTitle>配置事务</AlertTitle>
@@ -640,7 +646,7 @@ export function ProviderConfigControl({
                   </div>
                   {!config.error && <ConfigDetails config={config} />}
                   {currentRoute?.provider &&
-                    !dynamicBindingFor(status, config) && (
+                    !activeGatewaySlotFor(status, config) && (
                       <p className="text-body text-fg-muted">
                         当前路由：{currentRoute.provider.name} ·{" "}
                         {currentRoute.routing?.models?.length
@@ -677,7 +683,7 @@ export function ProviderConfigControl({
                       </span>
                     </Button>
                     {["claude", "opencode"].includes(config.agentId) &&
-                      !dynamicBindingFor(status, config) && (
+                      !activeGatewaySlotFor(status, config) && (
                         <Button
                           variant="tertiary"
                           size="sm"
@@ -1172,6 +1178,20 @@ export function ProviderConfigControl({
                         </Badge>
                       )}
                     </div>
+                    {!dynamicBinding &&
+                      [
+                        "claude",
+                        "opencode",
+                        "claude-desktop",
+                        "codex",
+                      ].includes(draft.agentId) && (
+                        <Switch
+                          label="启用免重启固定入口（首次重启一次，后续换模型/服务免重启）"
+                          checked={enrollDynamic}
+                          disabled={!!busy}
+                          onCheckedChange={setEnrollDynamic}
+                        />
+                      )}
                   </>
                 )}
               </FieldGroup>
@@ -1185,23 +1205,21 @@ export function ProviderConfigControl({
                   </p>
                   {publishesCatalog && modelIds.length > 1 && (
                     <div className="flex flex-wrap items-center gap-3">
-                      <Button
-                        variant="link"
-                        size="sm"
-                        disabled={!!busy}
-                        onClick={() =>
-                          openFromDraft(providerModelsHref(chosen.id))
-                        }
-                      >
-                        管理启用模型
+                      <Button asChild variant="link" size="sm">
+                        <a
+                          href={providerModelsHref(chosen.id)}
+                          onClick={() => setDraft(null)}
+                        >
+                          管理启用模型
+                        </a>
                       </Button>
-                      <Button
-                        variant="link"
-                        size="sm"
-                        disabled={!!busy}
-                        onClick={() => openFromDraft("#/model-services")}
-                      >
-                        打开模型服务
+                      <Button asChild variant="link" size="sm">
+                        <a
+                          href="#/model-services"
+                          onClick={() => setDraft(null)}
+                        >
+                          打开模型服务
+                        </a>
                       </Button>
                     </div>
                   )}

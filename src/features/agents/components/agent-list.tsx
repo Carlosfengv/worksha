@@ -31,7 +31,7 @@ import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { providerStatusResource } from "@/features/providers/queries";
 import { modelServicesResource } from "@/features/model-services/queries";
 import { fullPluginDirectoryResource } from "@/features/plugins/queries";
-import type { AgentDiscovery } from "@/shared/types/agent";
+import type { AgentDiscovery, AgentProductId } from "@/shared/types/agent";
 import type { Status as SourcePackage } from "../../../../contracts/plugins/sources/types";
 import { sourceStatus } from "../source-status";
 import { PluginAgentConnection } from "./plugin-agent-connection";
@@ -222,6 +222,7 @@ const columns: ColumnDef<AgentRow>[] = [
             <AgentServiceControl
               compact
               agentId={item.agent.configId}
+              agentProductId={item.agent.id as AgentProductId}
               name={item.agent.name}
               providers={item.data.providers}
               status={item.status}
