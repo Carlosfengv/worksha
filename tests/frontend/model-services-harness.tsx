@@ -115,6 +115,8 @@ declare global {
       routingProjectVisible: boolean;
       revokeRoutingProject: () => void;
       failApply: boolean;
+      failRebindSyncRequired: boolean;
+      failVerifyModels: string[];
       previewQuota: string;
       previewRecovery: UpstreamRecoveryState | null;
       processes: number;
@@ -145,6 +147,8 @@ const fixture = (window.modelServiceFixture = {
     invalidateCapabilityAccess();
   },
   failApply: false,
+  failRebindSyncRequired: false,
+  failVerifyModels: [] as string[],
   previewQuota: "recovering",
   previewRecovery: null as UpstreamRecoveryState | null,
   processes: params.has("running") ? 2 : 0,
@@ -458,13 +462,19 @@ const verifyFixture = async (
     });
   const needsAccount =
     params.has("require-account") && id === "source-Alpha" && !hasAccount;
+  const forcedFail = !!model && fixture.failVerifyModels.includes(model);
+  const failed = needsAccount || forcedFail;
   const result = {
     providerId: id,
     model,
     fingerprint: "fixture",
-    state: needsAccount ? ("failed" as const) : ("verified" as const),
+    state: failed ? ("failed" as const) : ("verified" as const),
     checkedAt: new Date().toISOString(),
-    message: needsAccount ? "测试来源要求使用已发布的账号" : "短请求验证通过",
+    message: needsAccount
+      ? "测试来源要求使用已发布的账号"
+      : forcedFail
+        ? "上游暂时不可达（503）"
+        : "短请求验证通过",
   };
   verifications.set(`${id}:${model}`, result);
   return result;
@@ -599,6 +609,27 @@ providersApi.providerStatus = async (): Promise<ProviderStatus> => ({
     pending: [],
   },
   configs: [{ ...config }],
+  dynamicBindings: params.has("slot")
+    ? [
+        {
+          id: "slot-1",
+          agentId: original.agentId,
+          scope: original.path,
+          localEndpoint:
+            config.endpoint ?? "http://127.0.0.1:9/gateway/slot-1/v1",
+          modelService: true,
+          credentialRef: "00000000-0000-4000-8000-000000000099",
+          generation: "1",
+          target: {
+            id: "v-1",
+            bindingId: "slot-1",
+            provider: sources[0],
+            createdAt: "2026-10-26T00:00:00Z",
+          },
+          createdAt: "2026-10-26T00:00:00Z",
+        },
+      ]
+    : [],
   transactions: structuredClone(fixture.transactions),
   backupProtection: "fixture",
   runtimes: [
@@ -659,6 +690,94 @@ providersApi.providerSwitchAction = async (id, action) => {
   }
   return structuredClone(t);
 };
+modelServicesApi.rebind = async (input) => {
+  fixture.actions.push("rebind");
+  if (fixture.failRebindSyncRequired) {
+    fixture.failRebindSyncRequired = false;
+    throw new DesktopError({
+      code: "catalog_sync_required",
+      message:
+        "目标服务的默认模型能力低于客户端当前已声明范围，请同步模型目录并重启",
+    });
+  }
+  const target = fixture.catalog.services.find(
+    (s) => s.id === input.serviceId,
+  )!;
+  const attachment = {
+    bindingId: input.bindingId,
+    serviceId: target.id,
+    installed: fixture.catalog.attachments[0]?.installed ?? target,
+    catalogMode:
+      fixture.catalog.attachments[0]?.catalogMode ?? ("full" as const),
+    agentId: agent,
+    localEndpoint: config.endpoint!,
+    attached: true,
+    referenced: true,
+    configurationUnknown: false,
+    directorySyncRequired: true,
+  };
+  fixture.catalog.attachments = [attachment];
+  return {
+    binding: {
+      id: input.bindingId,
+      agentId: agent,
+      scope: config.path,
+      localEndpoint: config.endpoint!,
+      modelService: true,
+      credentialRef: "00000000-0000-4000-8000-000000000099",
+      generation: String(Number(input.expectedGeneration) + 1),
+      target: {
+        id: "v-2",
+        bindingId: input.bindingId,
+        provider: target.models[0].provider,
+        createdAt: "2026-10-26T00:01:00Z",
+      },
+      createdAt: "2026-10-26T00:00:00Z",
+    },
+    attachment,
+    hotSwitched: true,
+    directorySyncRequired: true,
+  };
+};
+if (params.has("slot")) {
+  const secondService: ModelService = {
+    id: "fixture-service-two",
+    versionId: "fixture-version-two",
+    revision: 1,
+    name: "极速服务",
+    defaultModelId: "model-fast",
+    publishedAt: "2026-10-26T00:05:00Z",
+    routingPolicy: defaultRoutingPolicy(),
+    models: [
+      {
+        id: "model-fast",
+        name: "Fast",
+        provider: sources[1],
+        capabilities: defaultCapabilities(),
+      },
+    ],
+  };
+  fixture.catalog.services.push(secondService);
+  Object.assign(config, {
+    revision: "installed",
+    model: "local-agent-default",
+    endpoint: "http://127.0.0.1:9/gateway/slot-1/v1",
+  });
+  fixture.catalog.attachments = [
+    {
+      bindingId: "slot-1",
+      serviceId: service.id,
+      installed: service,
+      catalogMode: "full",
+      agentId: agent,
+      localEndpoint: config.endpoint!,
+      attached: true,
+      referenced: true,
+      configurationUnknown: false,
+      directorySyncRequired: false,
+    },
+  ];
+}
 if (params.has("pending")) {
   await modelServicesApi.prepareConnection({
     agentId: agent,

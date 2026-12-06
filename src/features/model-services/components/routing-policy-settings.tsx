@@ -44,11 +44,12 @@ export function RoutingPolicySettings({
       </div>
 
       {policy.enabled && (
-        <>
-          <div className="space-y-2.5 rounded-lg border border-border-subtle bg-surface-base p-3.5">
-            <p className="text-label font-semibold text-fg-default">
-              故障与限流自动切换条件
-            </p>
+        <details className="rounded-lg border border-border-subtle bg-surface-base p-3.5">
+          <summary className="cursor-pointer text-label font-medium text-fg-default">
+            回退触发条件与超时参数（默认已配置：最多 {policy.maxAttempts} 次 ·
+            等待 {policy.deadlineSeconds}s · 冷却 {policy.cooldownSeconds}s）
+          </summary>
+          <div className="mt-3 space-y-3.5">
             <div className="grid gap-2.5 sm:grid-cols-2">
               <Switch
                 label="上游临时故障时回退"
@@ -85,36 +86,36 @@ export function RoutingPolicySettings({
                 />
               )}
             </div>
+
+            <FieldGroup className="grid gap-3 sm:grid-cols-3">
+              {(
+                [
+                  ["maxAttempts", "最多尝试候选", 1, 5],
+                  ["deadlineSeconds", "总等待时间（秒）", 5, 300],
+                  ["cooldownSeconds", "默认冷却（秒）", 1, 3600],
+                ] as const
+              ).map(([key, label, min, max]) => (
+                <Field key={key}>
+                  <FieldLabel htmlFor={`policy-${key}`}>{label}</FieldLabel>
+                  <Input
+                    id={`policy-${key}`}
+                    type="number"
+                    min={min}
+                    max={max}
+                    value={policy[key]}
+                    disabled={disabled}
+                    onChange={(e) => update({ [key]: Number(e.target.value) })}
+                  />
+                </Field>
+              ))}
+            </FieldGroup>
+
+            <p className="text-label text-fg-muted">
+              仅在模型输出提交前回退；工具续调、签名历史和已开始的回复保留原目标。429
+              优先遵守上游冷却时间，同一凭据共享冷却状态。
+            </p>
           </div>
-
-          <FieldGroup className="grid gap-3 sm:grid-cols-3">
-            {(
-              [
-                ["maxAttempts", "最多尝试候选", 1, 5],
-                ["deadlineSeconds", "总等待时间（秒）", 5, 300],
-                ["cooldownSeconds", "默认冷却（秒）", 1, 3600],
-              ] as const
-            ).map(([key, label, min, max]) => (
-              <Field key={key}>
-                <FieldLabel htmlFor={`policy-${key}`}>{label}</FieldLabel>
-                <Input
-                  id={`policy-${key}`}
-                  type="number"
-                  min={min}
-                  max={max}
-                  value={policy[key]}
-                  disabled={disabled}
-                  onChange={(e) => update({ [key]: Number(e.target.value) })}
-                />
-              </Field>
-            ))}
-          </FieldGroup>
-
-          <p className="text-label text-fg-muted">
-            仅在模型输出提交前回退；工具续调、签名历史和已开始的回复保留原目标。429
-            优先遵守上游冷却时间，同一凭据共享冷却状态。
-          </p>
-        </>
+        </details>
       )}
 
       {(policy.enabled || policy.intentClassifier) && (

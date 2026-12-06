@@ -481,12 +481,18 @@ test("model service edits are protected by the route unsaved-changes guard acros
   await page.getByRole("link", { name: "编程服务", exact: true }).click();
   const name = page.getByRole("textbox", { name: "服务名称", exact: true });
   await name.fill("编程服务待发布");
-  await page.getByRole("button", { name: "Flash", exact: true }).click();
-  const modelName = page.getByRole("textbox", {
+  await page.getByRole("button", { name: "配置 Flash", exact: true }).click();
+  const memberDialog = page
+    .getByRole("dialog")
+    .filter({ hasText: "调整显示名称" });
+  const modelName = memberDialog.getByRole("textbox", {
     name: "显示名称",
     exact: true,
   });
   await expect(modelName).toHaveValue("Flash");
+  await modelName.fill("Flash 极速");
+  await memberDialog.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(memberDialog).toHaveCount(0);
   const guard = page.getByRole("dialog", { name: "当前页面含有未保存修改" });
 
   await page.getByRole("button", { name: "← 路由与网关", exact: true }).click();
@@ -497,7 +503,9 @@ test("model service edits are protected by the route unsaved-changes guard acros
   await page.getByRole("link", { name: /^插件中心/ }).click();
   await expect(guard).toBeVisible();
   await guard.getByRole("button", { name: "继续编辑" }).click();
-  await expect(modelName).toHaveValue("Flash");
+  await expect(
+    page.getByRole("button", { name: "配置 Flash 极速", exact: true }),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "← 路由与网关", exact: true }).click();
   await expect(guard).toBeVisible();

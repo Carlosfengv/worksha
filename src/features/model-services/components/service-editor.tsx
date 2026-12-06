@@ -11,23 +11,9 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-} from "@/components/ui/combobox";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { availableProviderModelIds } from "@/features/providers/catalog";
 import type { Provider } from "@/features/providers/types";
@@ -35,7 +21,6 @@ import { EntityMark } from "@/shared/ui/entity-mark";
 import { useServiceWrite } from "../hooks/use-service-write";
 import { ServiceWriteFeedback } from "./service-write-feedback";
 import {
-  commonCapabilities,
   defaultCapabilities,
   defaultRoutingPolicy,
   serviceDraft,
@@ -47,7 +32,11 @@ import { RoutingPolicySettings } from "./routing-policy-settings";
 import { classifierReady } from "./intent-classifier-settings";
 import { routeRuleReady } from "./route-rules-editor";
 import { verifyServiceModels } from "../verification";
-import { AccountPoolPicker } from "./account-pool-picker";
+import { MemberConfigDialog } from "./member-config-dialog";
+import {
+  ModelPickerDialog,
+  type SelectedServiceModel,
+} from "./model-picker-dialog";
 import { PublicationReview } from "./publication-review";
 
 type Member = ModelServiceDraft["models"][number];
@@ -83,13 +72,16 @@ const normalize = (d: ModelServiceDraft): ModelServiceDraft => ({
 
 type MemberRow = Member & {
   priority: number;
+  providerLabel: string;
   routeEnabled: boolean;
+  fallbackActive: boolean;
   canUp: boolean;
   canDown: boolean;
   move: (delta: number) => void;
+  makePrimary: () => void;
   isDefault: boolean;
   disabled: boolean;
-  edit: () => void;
+  configure: () => void;
   remove: () => void;
 };
 
@@ -101,13 +93,46 @@ const memberColumns: ColumnDef<MemberRow>[] = [
       <div className="flex flex-wrap items-center gap-1 text-label">
         <span className="font-mono font-medium text-fg-muted tabular-nums">
           #{row.original.priority}
-          {row.original.routeEnabled ? "" : " · 停用"}
         </span>
+        <Badge
+          size="sm"
+          status={
+            !row.original.routeEnabled
+              ? "neutral"
+              : row.original.isDefault
+                ? "info"
+                : "neutral"
+          }
+        >
+          {!row.original.routeEnabled
+            ? "停用"
+            : row.original.isDefault
+              ? "主力"
+              : row.original.fallbackActive
+                ? "备用"
+                : "候选"}
+        </Badge>
+        {!row.original.isDefault && (
+          <Button
+            variant="tertiary"
+            size="xs"
+            disabled={row.original.disabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              row.original.makePrimary();
+            }}
+          >
+            设为主力
+          </Button>
+        )}
         <Button
           variant="tertiary"
           size="xs"
           disabled={row.original.disabled || !row.original.canUp}
-          onClick={() => row.original.move(-1)}
+          onClick={(event) => {
+            event.stopPropagation();
+            row.original.move(-1);
+          }}
           aria-label={`提高 ${row.original.name || "未命名模型"} 优先级`}
         >
           上移
@@ -116,7 +141,10 @@ const memberColumns: ColumnDef<MemberRow>[] = [
           variant="tertiary"
           size="xs"
           disabled={row.original.disabled || !row.original.canDown}
-          onClick={() => row.original.move(1)}
+          onClick={(event) => {
+            event.stopPropagation();
+            row.original.move(1);
+          }}
           aria-label={`降低 ${row.original.name || "未命名模型"} 优先级`}
         >
           下移
@@ -127,32 +155,37 @@ const memberColumns: ColumnDef<MemberRow>[] = [
   {
     id: "name",
     header: "模型",
-    cell: ({ row }) => (
-      <div className="flex items-center gap-1.5">
-        <EntityMark
-          kind="model"
-          name={row.original.model || row.original.name}
-          size={14}
-        />
-        <Button
-          variant="link"
-          size="sm"
-          className="h-auto px-0"
-          disabled={row.original.disabled}
-          onClick={row.original.edit}
-        >
-          {row.original.name || "未命名模型"}
-          {row.original.isDefault ? " · 默认" : ""}
-        </Button>
-      </div>
-    ),
+    cell: ({ row }) => {
+      const displayName = row.original.name || row.original.model || "待选择";
+      const showId =
+        !row.original.child &&
+        row.original.model &&
+        row.original.model !== displayName;
+      return (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <EntityMark
+            kind="model"
+            name={row.original.model || row.original.name}
+            size={14}
+          />
+          <span className="truncate font-medium text-fg-default">
+            {displayName}
+          </span>
+          {showId && (
+            <span className="truncate font-mono text-label text-fg-subtle">
+              {row.original.model}
+            </span>
+          )}
+        </div>
+      );
+    },
   },
   {
     id: "source",
-    header: "来源",
+    header: "供应商",
     cell: ({ row }) => (
-      <span className="block max-w-44 break-words font-mono text-label text-fg-muted">
-        {row.original.child ? "子服务" : row.original.model || "待选择"}
+      <span className="block max-w-44 truncate text-label text-fg-muted">
+        {row.original.providerLabel}
       </span>
     ),
   },
@@ -160,14 +193,30 @@ const memberColumns: ColumnDef<MemberRow>[] = [
     id: "actions",
     header: "操作",
     cell: ({ row }) => (
-      <Button
-        variant="tertiary"
-        size="xs"
-        disabled={row.original.disabled}
-        onClick={row.original.remove}
-      >
-        移除<span className="sr-only"> {row.original.name}</span>
-      </Button>
+      <div className="flex items-center gap-1">
+        <Button
+          variant="tertiary"
+          size="xs"
+          disabled={row.original.disabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            row.original.configure();
+          }}
+        >
+          配置<span className="sr-only"> {row.original.name}</span>
+        </Button>
+        <Button
+          variant="tertiary"
+          size="xs"
+          disabled={row.original.disabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            row.original.remove();
+          }}
+        >
+          移除<span className="sr-only"> {row.original.name}</span>
+        </Button>
+      </div>
     ),
   },
 ];
@@ -231,6 +280,8 @@ export function ServiceEditor({
   const origin = initial.storeId;
   const [draft, setDraft] = useState(initial.draft);
   const [selected, setSelected] = useState(initial.selectedModelId);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
   const baseline = useRef(initial.baseline);
   const dirty = JSON.stringify(draft) !== JSON.stringify(baseline.current);
 
@@ -258,23 +309,12 @@ export function ServiceEditor({
   });
   const { busy, progress } = operation;
   const locked = busy || operation.uncertain;
-  const member = draft.models.find((m) => m.id === selected);
+  const member = draft.models.find((m) => m.id === selected) ?? null;
   const children = services.filter((child) => child.id !== draft.id);
-  const child = member?.child;
-  const versions = children.map((service) => service.versionId);
-  const pinned = child?.versionId && !versions.includes(child.versionId);
-  const childLabel = (version: string) => {
-    const option = children.find((item) => item.versionId === version);
-    if (option) return `${option.name} · 第 ${option.revision} 版`;
-    const service = children.find((item) => item.id === child?.serviceId);
-    return `${service?.name ?? "子服务"} · 已固定的历史版本`;
-  };
-  const source = providers.find((p) => p.id === member?.providerId);
   const sources = providers.filter((p) => p.configured);
   const firstSource = sources.find(
     (provider) => availableProviderModelIds(provider).length > 0,
   );
-  const models = source ? availableProviderModelIds(source) : [];
   const setPool = (pool?: AccountPool) =>
     setDraft((d) => {
       const policy = d.routingPolicy ?? defaultRoutingPolicy();
@@ -298,17 +338,42 @@ export function ServiceEditor({
         m.id === selected ? { ...m, ...change } : m,
       ),
     }));
+  const policy = draft.routingPolicy ?? defaultRoutingPolicy();
+  const fallbackLocked =
+    locked ||
+    Boolean(policy.accountPools?.length) ||
+    draft.models.some((m) => m.child);
+
   const rows = useMemo(
     () =>
       orderedIds(draft).map((id, index) => {
-        const m = draft.models.find((m) => m.id === id)!;
+        const m = draft.models.find((item) => item.id === id)!;
+        const providerName = m.child
+          ? "子路由组"
+          : (providers.find((p) => p.id === m.providerId)?.name ?? "待选择");
         return {
           ...m,
+          providerLabel: providerName,
           isDefault: m.id === draft.defaultModelId,
           priority: index + 1,
           routeEnabled: !draft.routingPolicy?.disabledModels.includes(m.id),
+          fallbackActive: Boolean(
+            draft.routingPolicy?.enabled && draft.models.length > 1,
+          ),
           canUp: index > 0,
           canDown: index < draft.models.length - 1,
+          makePrimary: () =>
+            setDraft((d) => {
+              const order = [m.id, ...orderedIds(d).filter((x) => x !== m.id)];
+              return normalize({
+                ...d,
+                defaultModelId: m.id,
+                routingPolicy: {
+                  ...(d.routingPolicy ?? defaultRoutingPolicy()),
+                  order,
+                },
+              });
+            }),
           move: (delta: number) =>
             setDraft((d) => {
               const order = orderedIds(d);
@@ -324,8 +389,11 @@ export function ServiceEditor({
               };
             }),
           disabled: locked,
-          edit: () => setSelected(m.id),
-          remove: () =>
+          configure: () => {
+            setSelected(m.id);
+            setConfigOpen(true);
+          },
+          remove: () => {
             setDraft((d) =>
               normalize({
                 ...d,
@@ -335,10 +403,12 @@ export function ServiceEditor({
                     : d.defaultModelId,
                 models: d.models.filter((other) => other.id !== m.id),
               }),
-            ),
+            );
+            if (selected === m.id) setConfigOpen(false);
+          },
         };
       }),
-    [draft, locked],
+    [draft, locked, providers, selected],
   );
   const { table } = useDataTable({
     data: rows,
@@ -349,30 +419,55 @@ export function ServiceEditor({
     enableHiding: false,
     enableRowSelection: false,
   });
-  const add = (nested = false) => {
-    const provider = firstSource;
+  const addModels = (items: SelectedServiceModel[]) => {
+    if (items.length === 0) return;
+    const entries = items.map((item) => ({
+      id: crypto.randomUUID(),
+      name: item.model,
+      providerId: item.providerId,
+      model: item.model,
+      capabilities: defaultCapabilities(),
+    }));
+    setDraft((d) => {
+      const nextModels = [...d.models, ...entries];
+      const basePolicy = d.routingPolicy ?? defaultRoutingPolicy();
+      const autoEnableFallback =
+        d.models.length <= 1 && nextModels.length >= 2 && !basePolicy.enabled;
+      return normalize({
+        ...d,
+        defaultModelId: d.defaultModelId || entries[0].id,
+        routingPolicy: autoEnableFallback
+          ? { ...basePolicy, enabled: true }
+          : basePolicy,
+        models: nextModels,
+      });
+    });
+    setSelected(entries[entries.length - 1].id);
+  };
+  const addChild = () => {
     const id = crypto.randomUUID();
     setDraft((d) => ({
       ...d,
       defaultModelId: d.defaultModelId || id,
-      routingPolicy: nested
-        ? { ...(d.routingPolicy ?? defaultRoutingPolicy()), enabled: true }
-        : d.routingPolicy,
+      routingPolicy: {
+        ...(d.routingPolicy ?? defaultRoutingPolicy()),
+        enabled: true,
+      },
       models: [
         ...d.models,
         {
           id,
           name: "",
-          providerId: nested ? "" : (provider?.id ?? ""),
+          providerId: "",
           model: "",
-          ...(nested ? { child: { serviceId: "", versionId: "" } } : {}),
+          child: { serviceId: "", versionId: "" },
           capabilities: defaultCapabilities(),
         },
       ],
     }));
     setSelected(id);
+    setConfigOpen(true);
   };
-  const policy = draft.routingPolicy ?? defaultRoutingPolicy();
   const validPolicy =
     (policy.enabled || !draft.models.some((m) => m.child)) &&
     Number.isInteger(policy.maxAttempts) &&
@@ -441,24 +536,20 @@ export function ServiceEditor({
   };
 
   const memberPriority = rows.find((r) => r.id === member?.id)?.priority;
-  const hasAdvancedPolicy = Boolean(
-    draft.routingPolicy?.enabled ||
+  const hasAdvancedRules = Boolean(
     draft.routingPolicy?.rules?.length ||
     draft.routingPolicy?.accountPools?.length ||
     draft.routingPolicy?.intentClassifier?.modelId ||
     draft.models.some((item) => item.child),
   );
-  const [memberAdvancedOpen, setMemberAdvancedOpen] = useState(
-    Boolean(service),
-  );
   const [policyAdvancedOpen, setPolicyAdvancedOpen] =
-    useState(hasAdvancedPolicy);
+    useState(hasAdvancedRules);
 
   return (
     <section className="max-w-4xl space-y-4" aria-label="模型服务编辑器">
       <div className="space-y-4 rounded-xl border border-border bg-surface-floating p-4 shadow-xs">
         <ServiceWriteFeedback operation={operation} />
-        <FieldGroup className="grid gap-4 md:grid-cols-2">
+        <FieldGroup>
           <Field>
             <FieldLabel htmlFor="service-name">服务名称</FieldLabel>
             <Input
@@ -472,36 +563,11 @@ export function ServiceEditor({
               }
             />
           </Field>
-          {draft.models.length > 0 && (
-            <Field>
-              <FieldLabel>服务默认模型</FieldLabel>
-              <Select
-                value={draft.defaultModelId}
-                onValueChange={(value) => {
-                  if (value)
-                    setDraft((d) => normalize({ ...d, defaultModelId: value }));
-                }}
-                disabled={locked}
-              >
-                <SelectTrigger
-                  aria-label="服务默认模型"
-                  placeholder="选择默认模型"
-                />
-                <SelectContent>
-                  {draft.models.map((m) => (
-                    <SelectItem key={m.id} value={m.id}>
-                      {m.name || "未命名模型"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
         </FieldGroup>
       </div>
 
       <section
-        className="min-w-0 space-y-4 rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
+        className="min-w-0 space-y-3.5 rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
         aria-label="候选链"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -509,14 +575,14 @@ export function ServiceEditor({
             <h3 className="text-body font-semibold text-fg-default">
               候选模型链
             </h3>
-            <Badge size="sm">{draft.models.length} 个成员</Badge>
+            <Badge size="sm">{draft.models.length} 个模型</Badge>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
               size="sm"
               disabled={locked || draft.models.length >= 32 || !firstSource}
-              onClick={() => add()}
+              onClick={() => setPickerOpen(true)}
             >
               添加模型
             </Button>
@@ -525,13 +591,35 @@ export function ServiceEditor({
                 variant="tertiary"
                 size="sm"
                 disabled={locked || draft.models.length >= 32}
-                onClick={() => add(true)}
+                onClick={addChild}
               >
                 添加子服务
               </Button>
             )}
           </div>
         </div>
+
+        {draft.models.length >= 2 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-base px-3 py-2">
+            <Switch
+              label="主力异常时自动切换下一候选"
+              checked={policy.enabled}
+              disabled={fallbackLocked}
+              onCheckedChange={(enabled) =>
+                setDraft((d) => ({
+                  ...d,
+                  routingPolicy: {
+                    ...(d.routingPolicy ?? defaultRoutingPolicy()),
+                    enabled,
+                  },
+                }))
+              }
+            />
+            <span className="text-label text-fg-muted">
+              按 #1 → #2 顺序自动回退，工具续调保持原路由
+            </span>
+          </div>
+        )}
 
         {!firstSource && !children.length && (
           <div className="flex flex-wrap items-center gap-2">
@@ -551,377 +639,55 @@ export function ServiceEditor({
           </div>
         )}
 
+        <ModelPickerDialog
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          providers={providers}
+          existing={draft.models
+            .filter((item) => !item.child && item.providerId && item.model)
+            .map((item) => ({
+              providerId: item.providerId,
+              model: item.model,
+            }))}
+          currentCount={draft.models.length}
+          onAdd={addModels}
+        />
+
         <DataTable
           table={table}
           showPagination={false}
           aria-label="模型服务成员"
           role="region"
-          emptyMessage="点击「添加模型」加入候选链。"
+          emptyMessage="点击「添加模型」勾选加入主力与备用模型。"
           onRowActivate={(row) => {
-            if (!busy) setSelected(row.original.id);
+            if (!busy) {
+              setSelected(row.original.id);
+              setConfigOpen(true);
+            }
           }}
           activeRowId={selected}
         />
 
-        {member && (
-          <section
-            className="space-y-3.5 rounded-xl border border-border-subtle bg-surface-base p-4"
-            aria-label="编辑服务模型"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
-              <span className="text-label font-semibold text-fg-default">
-                {member.name || "新建成员"}
-                {memberPriority ? ` · 优先级 #${memberPriority}` : ""}
-              </span>
-              {member.id === draft.defaultModelId && (
-                <Badge size="sm" status="info">
-                  默认首选
-                </Badge>
-              )}
-            </div>
-
-            <FieldGroup className="space-y-3.5">
-              {child ? (
-                <Field>
-                  <FieldLabel>子服务版本</FieldLabel>
-                  <Combobox<string>
-                    items={pinned ? [child.versionId, ...versions] : versions}
-                    value={child.versionId || null}
-                    itemToStringLabel={childLabel}
-                    onValueChange={(version) => {
-                      const next = children.find(
-                        (item) => item.versionId === version,
-                      );
-                      if (!next || version === child.versionId) return;
-                      update({
-                        name: member.name || next.name,
-                        child: {
-                          serviceId: next.id,
-                          versionId: next.versionId,
-                        },
-                        capabilities: commonCapabilities(next),
-                      });
-                    }}
-                    disabled={locked}
-                  >
-                    <ComboboxInput
-                      aria-label="子服务版本"
-                      placeholder="搜索已发布的服务"
-                    />
-                    <ComboboxContent>
-                      <ComboboxEmpty>没有匹配的已发布服务</ComboboxEmpty>
-                      <ComboboxList>
-                        {(version) => (
-                          <ComboboxItem key={version} value={version}>
-                            {childLabel(version)}
-                          </ComboboxItem>
-                        )}
-                      </ComboboxList>
-                    </ComboboxContent>
-                  </Combobox>
-                </Field>
-              ) : (
-                <div className="grid gap-3.5 md:grid-cols-2">
-                  <Field>
-                    <FieldLabel>Provider 来源</FieldLabel>
-                    <Combobox<string>
-                      items={sources.map((p) => p.id)}
-                      value={member.providerId}
-                      onValueChange={(value) => {
-                        if (value && value !== member.providerId) {
-                          setPool();
-                          update({ providerId: value, model: "" });
-                        }
-                      }}
-                      itemToStringLabel={(id) =>
-                        sources.find((p) => p.id === id)?.name ?? id
-                      }
-                      disabled={locked}
-                    >
-                      <ComboboxInput
-                        aria-label="Provider 来源"
-                        placeholder="搜索供应商"
-                      />
-                      <ComboboxContent>
-                        <ComboboxEmpty>没有已配置来源</ComboboxEmpty>
-                        <ComboboxList>
-                          {(id) => (
-                            <ComboboxItem key={id} value={id}>
-                              {sources.find((p) => p.id === id)?.name ?? id}
-                            </ComboboxItem>
-                          )}
-                        </ComboboxList>
-                      </ComboboxContent>
-                    </Combobox>
-                  </Field>
-                  <Field>
-                    <FieldLabel>来源模型</FieldLabel>
-                    <Combobox<string>
-                      items={models}
-                      value={member.model || null}
-                      onValueChange={(value) => {
-                        if (value)
-                          update({
-                            model: value,
-                            name: member.name || value,
-                          });
-                      }}
-                      disabled={locked || !source}
-                    >
-                      <ComboboxInput
-                        aria-label="来源模型"
-                        placeholder="搜索已启用模型"
-                      />
-                      <ComboboxContent>
-                        <ComboboxEmpty>请先在供应商中启用模型</ComboboxEmpty>
-                        <ComboboxList>
-                          {(id) => (
-                            <ComboboxItem key={id} value={id}>
-                              {id}
-                            </ComboboxItem>
-                          )}
-                        </ComboboxList>
-                      </ComboboxContent>
-                    </Combobox>
-                  </Field>
-                </div>
-              )}
-
-              <details
-                className="rounded-lg border border-border-subtle px-3 py-2"
-                open={memberAdvancedOpen || Boolean(child)}
-                onToggle={(event) =>
-                  setMemberAdvancedOpen(event.currentTarget.open)
-                }
-              >
-                <summary className="cursor-pointer text-label font-medium text-fg-muted">
-                  别名、能力参数与限流（默认自动沿用模型名）
-                </summary>
-                <div className="mt-3 space-y-3.5">
-                  <Field>
-                    <FieldLabel htmlFor="service-model-name">
-                      显示名称
-                    </FieldLabel>
-                    <Input
-                      id="service-model-name"
-                      value={member.name}
-                      disabled={locked}
-                      maxLength={80}
-                      placeholder="留空自动使用模型 ID"
-                      onChange={(e) => update({ name: e.target.value })}
-                    />
-                  </Field>
-
-                  {source &&
-                    (draft.routingPolicy?.enabled ||
-                      draft.routingPolicy?.accountPools?.some(
-                        (p) => p.modelId === member.id,
-                      )) && (
-                      <AccountPoolPicker
-                        modelId={member.id}
-                        providerId={source.id}
-                        storeId={origin}
-                        pool={draft.routingPolicy?.accountPools?.find(
-                          (p) => p.modelId === member.id,
-                        )}
-                        onChange={setPool}
-                        disabled={locked}
-                      />
-                    )}
-
-                  <div className="grid gap-3.5 md:grid-cols-2">
-                    <Field>
-                      <FieldLabel htmlFor="service-context">
-                        上下文窗口（Token）
-                      </FieldLabel>
-                      <Input
-                        id="service-context"
-                        type="number"
-                        min={2048}
-                        max={2000000}
-                        value={member.capabilities.contextWindow}
-                        disabled={locked || !!child}
-                        onChange={(e) =>
-                          update({
-                            capabilities: {
-                              ...member.capabilities,
-                              contextWindow: Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor="service-output">
-                        最大输出（Token）
-                      </FieldLabel>
-                      <Input
-                        id="service-output"
-                        type="number"
-                        min={16}
-                        max={65536}
-                        value={member.capabilities.maxOutputTokens}
-                        disabled={locked || !!child}
-                        onChange={(e) =>
-                          update({
-                            capabilities: {
-                              ...member.capabilities,
-                              maxOutputTokens: Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </Field>
-                  </div>
-
-                  <Switch
-                    label="支持标准工具调用"
-                    checked={member.capabilities.tools}
-                    disabled={locked || !!child}
-                    onCheckedChange={(tools) =>
-                      update({
-                        capabilities: { ...member.capabilities, tools },
-                      })
-                    }
-                  />
-
-                  {draft.routingPolicy?.enabled && (
-                    <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-floating p-3">
-                      <Switch
-                        label="参与路由候选"
-                        checked={
-                          !draft.routingPolicy.disabledModels.includes(
-                            member.id,
-                          )
-                        }
-                        disabled={locked}
-                        onCheckedChange={(enabled) =>
-                          setDraft((d) => {
-                            const p = d.routingPolicy ?? defaultRoutingPolicy();
-                            return {
-                              ...d,
-                              routingPolicy: {
-                                ...p,
-                                disabledModels: enabled
-                                  ? p.disabledModels.filter(
-                                      (id) => id !== member.id,
-                                    )
-                                  : [
-                                      ...new Set([
-                                        ...p.disabledModels,
-                                        member.id,
-                                      ]),
-                                    ],
-                              },
-                            };
-                          })
-                        }
-                      />
-                      <div className="grid gap-3 md:grid-cols-2">
-                        {(
-                          [
-                            [
-                              "maxConcurrent",
-                              child ? "子服务最大并发" : "来源模型最大并发",
-                            ],
-                            [
-                              "requestsPerMinute",
-                              child
-                                ? "子服务每分钟请求数"
-                                : "来源模型每分钟请求数",
-                            ],
-                          ] as const
-                        ).map(([key, label]) => (
-                          <Field key={key}>
-                            <FieldLabel htmlFor={`limit-${key}`}>
-                              {label}
-                            </FieldLabel>
-                            <Input
-                              id={`limit-${key}`}
-                              type="number"
-                              min={0}
-                              max={key === "maxConcurrent" ? 1024 : 1000000}
-                              disabled={locked}
-                              value={
-                                draft.routingPolicy?.limits.find(
-                                  (l) => l.modelId === member.id,
-                                )?.[key] ?? 0
-                              }
-                              onChange={(e) =>
-                                setDraft((d) => {
-                                  const p =
-                                    d.routingPolicy ?? defaultRoutingPolicy();
-                                  const limit = p.limits.find(
-                                    (l) => l.modelId === member.id,
-                                  ) ?? {
-                                    modelId: member.id,
-                                    maxConcurrent: 0,
-                                    requestsPerMinute: 0,
-                                  };
-                                  return {
-                                    ...d,
-                                    routingPolicy: {
-                                      ...p,
-                                      limits: [
-                                        ...p.limits.filter(
-                                          (l) => l.modelId !== member.id,
-                                        ),
-                                        {
-                                          ...limit,
-                                          [key]: Number(e.target.value),
-                                        },
-                                      ],
-                                    },
-                                  };
-                                })
-                              }
-                            />
-                          </Field>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {source &&
-                    /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(
-                      source.endpoint,
-                    ) && (
-                      <Button
-                        variant="tertiary"
-                        size="sm"
-                        disabled={locked}
-                        onClick={() =>
-                          update({
-                            capabilities: {
-                              ...member.capabilities,
-                              contextWindow: 1000000,
-                            },
-                          })
-                        }
-                      >
-                        使用 DeepSeek 官方 1M 上下文参考
-                      </Button>
-                    )}
-
-                  {source?.vendor === "minimax-plan" &&
-                    [
-                      "MiniMax-M3.1-Flash",
-                      "MiniMax-M3.1-Flash-Preview",
-                    ].includes(member.model) && (
-                      <p className="text-label text-fg-muted">
-                        Flash 内置推理占用输出预算。
-                      </p>
-                    )}
-                </div>
-              </details>
-            </FieldGroup>
-          </section>
-        )}
+        <MemberConfigDialog
+          open={configOpen && !!member}
+          onOpenChange={setConfigOpen}
+          member={member}
+          priority={memberPriority}
+          isDefault={member?.id === draft.defaultModelId}
+          draft={draft}
+          providers={providers}
+          childrenServices={children}
+          originStoreId={origin}
+          locked={locked}
+          onUpdate={update}
+          onSetPool={setPool}
+          onUpdateDraft={setDraft}
+        />
       </section>
 
       <details
         className="rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
-        open={policyAdvancedOpen || hasAdvancedPolicy}
+        open={policyAdvancedOpen || hasAdvancedRules}
         onToggle={(event) => setPolicyAdvancedOpen(event.currentTarget.open)}
       >
         <summary className="cursor-pointer text-body font-medium text-fg-default">
@@ -949,7 +715,10 @@ export function ServiceEditor({
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-floating px-4 py-3 shadow-xs">
         <p className="text-label text-fg-muted" role="status">
-          {progress || ""}
+          {progress ||
+            (draft.revision > 0
+              ? `保存后将热更新已绑定的固定入口（rev#${draft.revision + 1}）`
+              : "保存后可直接分配给本机 Agent")}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="tertiary" disabled={busy} onClick={onClose}>
@@ -960,7 +729,7 @@ export function ServiceEditor({
             disabled={!valid || locked}
             onClick={() => void save()}
           >
-            发布新版本 rev#{draft.revision + 1}
+            保存并生效
           </Button>
         </div>
       </div>

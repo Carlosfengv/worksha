@@ -28,18 +28,39 @@ async function enableRoutingPolicy(page: Page) {
   if (!(await toggle.isVisible())) {
     await page.getByText("高级路由策略与发布预览", { exact: true }).click();
   }
-  await toggle.click();
+  if (!(await toggle.isChecked())) {
+    await toggle.click();
+  }
 }
 
-async function openMemberAdvanced(page: Page) {
-  const nameInput = page.getByRole("textbox", {
-    name: "显示名称",
-    exact: true,
+async function openFallbackParams(page: Page) {
+  const access = page.getByRole("switch", {
+    name: "上游明确拒绝凭据或模型权限时回退",
   });
-  if (!(await nameInput.isVisible())) {
+  if (!(await access.isVisible())) {
+    await page.getByText(/回退触发条件与超时参数/).click();
+  }
+}
+
+async function openMemberConfig(page: Page, name?: string) {
+  const dialog = page.getByRole("dialog").filter({ hasText: "调整显示名称" });
+  if (await dialog.isVisible()) return dialog;
+  if (name) {
     await page
-      .getByText("别名、能力参数与限流（默认自动沿用模型名）", { exact: true })
+      .getByRole("button", { name: `配置 ${name}`, exact: true })
       .click();
+  } else {
+    await page.getByRole("button", { name: /^配置/ }).first().click();
+  }
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function closeMemberConfig(page: Page) {
+  const dialog = page.getByRole("dialog").filter({ hasText: "调整显示名称" });
+  if (await dialog.isVisible()) {
+    await dialog.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
   }
 }
 
@@ -84,12 +105,13 @@ test("publishes explicit access fallback and restores it in the editor", async (
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
   await enableRoutingPolicy(page);
+  await openFallbackParams(page);
   const access = page.getByRole("switch", {
     name: "上游明确拒绝凭据或模型权限时回退",
   });
   await expect(access).not.toBeChecked();
   await access.click();
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(
     await page.evaluate(
@@ -99,11 +121,15 @@ test("publishes explicit access fallback and restores it in the editor", async (
     ),
   ).toBe(true);
   await openModelService(page);
+  await enableRoutingPolicy(page);
+  await openFallbackParams(page);
   await expect(access).toBeChecked();
   await access.click();
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await openModelService(page);
+  await enableRoutingPolicy(page);
+  await openFallbackParams(page);
   await expect(access).not.toBeChecked();
 });
 
@@ -114,20 +140,25 @@ test("publishes and reopens a child service pinned to its chosen version", async
   await page.getByRole("button", { name: /新建路由组/, exact: true }).click();
   await page.getByRole("textbox", { name: "服务名称" }).fill("父服务");
   await page.getByRole("button", { name: "添加子服务", exact: true }).click();
-  const publish = page.getByRole("button", { name: /^发布新版本 rev#/ });
-  await expect(publish).toBeDisabled();
-  const child = page.getByRole("combobox", { name: "子服务版本" });
+  const memberDialog = page
+    .getByRole("dialog")
+    .filter({ hasText: "调整显示名称" });
+  await expect(memberDialog).toBeVisible();
+  const child = memberDialog.getByRole("combobox", { name: "子服务版本" });
   await child.click();
   await page.getByRole("option", { name: "编程服务 · 第 1 版" }).click();
   await expect(
-    page.getByRole("spinbutton", { name: "上下文窗口（Token）" }),
+    memberDialog.getByRole("spinbutton", { name: "上下文窗口（Token）" }),
   ).toBeDisabled();
+  await expect(
+    memberDialog.getByRole("combobox", { name: "添加上游账号" }),
+  ).toHaveCount(0);
+  await closeMemberConfig(page);
+  const publish = page.getByRole("button", { name: "保存并生效", exact: true });
+  await expect(publish).toBeEnabled();
   await expect(
     page.getByRole("switch", { name: "启用优先级与自动回退" }),
   ).toBeChecked();
-  await expect(
-    page.getByRole("combobox", { name: "添加上游账号" }),
-  ).toHaveCount(0);
   await publish.click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const saved = await page.evaluate(() => ({
@@ -142,7 +173,11 @@ test("publishes and reopens a child service pinned to its chosen version", async
     versionId: "70130e70-ef47-4cd7-9b01-2da76b6101d5",
   });
   await openModelService(page, "父服务");
-  await expect(child).toHaveValue("编程服务 · 第 1 版");
+  const reopened = await openMemberConfig(page);
+  await expect(
+    reopened.getByRole("combobox", { name: "子服务版本" }),
+  ).toHaveValue("编程服务 · 第 1 版");
+  await closeMemberConfig(page);
 });
 
 test("publishes an opted-in intent rule with a fixed classifier account", async ({
@@ -153,12 +188,14 @@ test("publishes an opted-in intent rule with a fixed classifier account", async 
   await enableRoutingPolicy(page);
   const classifier = page.getByRole("switch", { name: "启用意图分类" });
   await expect(classifier).not.toBeChecked();
-  await page.getByRole("combobox", { name: "添加上游账号" }).click();
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog.getByRole("combobox", { name: "添加上游账号" }).click();
   await page.getByRole("option", { name: "主账号", exact: true }).click();
+  await closeMemberConfig(page);
   await classifier.click();
   await page.getByRole("combobox", { name: "分类模型" }).click();
   await page.getByRole("option", { name: "Pro", exact: true }).click();
-  const publish = page.getByRole("button", { name: /^发布新版本 rev#/ });
+  const publish = page.getByRole("button", { name: "保存并生效", exact: true });
   await expect(publish).toBeDisabled();
   await page.getByRole("combobox", { name: "分类账号" }).click();
   await page.getByRole("option", { name: "主账号", exact: true }).click();
@@ -207,7 +244,7 @@ test("publishes ordered conditions and restores them in the editor", async ({
   await page.keyboard.insertText("OpenCode 工具");
   await page.getByRole("combobox", { name: "规则目标模型" }).click();
   await page.getByRole("option", { name: "Flash", exact: true }).click();
-  const publish = page.getByRole("button", { name: /^发布新版本 rev#/ });
+  const publish = page.getByRole("button", { name: "保存并生效", exact: true });
   await expect(publish).toBeDisabled();
   await page.getByRole("combobox", { name: "客户端条件" }).click();
   await expect(
@@ -273,7 +310,7 @@ test("selects and republishes a project available only to routing", async ({
   const project = page.getByRole("combobox", { name: "项目条件" });
   await project.fill("opencode-v2");
   await page.getByRole("option", { name: /OpenCode 2.x 项目/ }).click();
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(
     await page.evaluate(
@@ -297,27 +334,34 @@ test("publish upstream account order, weights and affinity", async ({
   await page.goto("/tests/frontend/model-services.html?upstream-accounts=1");
   await openModelService(page);
   await enableRoutingPolicy(page);
-  const picker = page.getByRole("combobox", { name: "添加上游账号" });
+  const memberDialog = await openMemberConfig(page, "Pro");
+  const picker = memberDialog.getByRole("combobox", { name: "添加上游账号" });
   await picker.click();
   await expect(page.getByRole("option", { name: "暂停账号" })).toHaveCount(0);
   await page.getByRole("option", { name: "主账号" }).click();
   await picker.click();
   await page.getByRole("option", { name: "备用账号" }).click();
-  await page.getByRole("button", { name: "上移 备用账号" }).click();
-  await page.getByRole("combobox", { name: "账号选择策略" }).click();
+  await memberDialog.getByRole("button", { name: "上移 备用账号" }).click();
+  await memberDialog.getByRole("combobox", { name: "账号选择策略" }).click();
   await page.getByRole("option", { name: "按权重分配" }).click();
-  const weight = page.getByRole("spinbutton", { name: "备用账号 权重" });
+  const weight = memberDialog.getByRole("spinbutton", {
+    name: "备用账号 权重",
+  });
   await weight.fill("0");
+  await closeMemberConfig(page);
   await expect(
-    page.getByRole("button", { name: /^发布新版本 rev#/ }),
+    page.getByRole("button", { name: "保存并生效", exact: true }),
   ).toBeDisabled();
-  await weight.fill("3");
-  await page.getByRole("combobox", { name: "同会话后续轮次" }).click();
+  const editWeight = await openMemberConfig(page, "Pro");
+  await editWeight.getByRole("spinbutton", { name: "备用账号 权重" }).fill("3");
+  await editWeight.getByRole("combobox", { name: "同会话后续轮次" }).click();
   await page.getByRole("option", { name: "优先沿用" }).click();
+  await closeMemberConfig(page);
+  await openFallbackParams(page);
   await expect(
     page.getByRole("switch", { name: "账号池耗尽后允许跨模型回退" }),
   ).not.toBeChecked();
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const state = await page.evaluate(() => ({
     actions: window.modelServiceFixture.actions,
@@ -341,13 +385,19 @@ test("publish upstream account order, weights and affinity", async ({
     weights: { "b8259fd0-66d1-493f-ac6f-12abc5437890": 3 },
   });
   await openModelService(page);
-  await page.getByRole("combobox", { name: "账号选择策略" }).click();
+  const reopenedDialog = await openMemberConfig(page, "Pro");
+  await reopenedDialog.getByRole("combobox", { name: "账号选择策略" }).click();
   await page
     .getByRole("option", { name: "优先用每小时剩余额度比例高的账号" })
     .click();
-  await expect(page.getByText(/额度排序当前使用 OpenRouter/)).toBeVisible();
-  await expect(page.getByText(/按到重置前的剩余时间折算/)).toBeVisible();
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await expect(
+    reopenedDialog.getByText(/额度排序当前使用 OpenRouter/),
+  ).toBeVisible();
+  await expect(
+    reopenedDialog.getByText(/按到重置前的剩余时间折算/),
+  ).toBeVisible();
+  await closeMemberConfig(page);
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const quotaPool = await page.evaluate(
     () =>
@@ -431,33 +481,48 @@ test("create a cross-provider model service and publish capability metadata", as
   await page.goto("/tests/frontend/model-services.html?empty=1");
   await expect(
     page.getByRole("region", { name: "模型服务列表" }),
-  ).toContainText("尚未创建模型服务");
+  ).toContainText("尚未创建路由组");
   await page.getByRole("button", { name: /新建路由组/ }).click();
   await page
     .getByRole("textbox", { name: "服务名称", exact: true })
     .fill("研发组");
   await page.getByRole("button", { name: "添加模型" }).click();
-  await openMemberAdvanced(page);
-  await page
-    .getByRole("textbox", { name: "显示名称", exact: true })
-    .fill("Pro");
-  await page.getByRole("combobox", { name: "来源模型", exact: true }).click();
-  await page.getByRole("option", { name: "a", exact: true }).click();
-  await page.getByRole("button", { name: "添加模型" }).click();
-  await openMemberAdvanced(page);
-  await page
+  const picker = page.getByRole("dialog", { name: "添加模型" });
+  await expect(picker).toBeVisible();
+  // Search and filter in the checkbox table dialog
+  await picker.getByRole("textbox", { name: "搜索可用模型" }).fill("Alpha");
+  await expect(
+    picker.getByRole("checkbox", { name: "选择 Alpha / a" }),
+  ).toBeVisible();
+  await expect(
+    picker.getByRole("checkbox", { name: "选择 Beta / b" }),
+  ).toHaveCount(0);
+  await picker.getByRole("checkbox", { name: "选择 Alpha / a" }).click();
+  await picker.getByRole("textbox", { name: "搜索可用模型" }).fill("");
+  await picker.getByRole("combobox", { name: "按供应商筛选" }).click();
+  await page.getByRole("option", { name: "Beta", exact: true }).click();
+  await picker.getByRole("checkbox", { name: "选择 Beta / b" }).click();
+  await picker.getByRole("button", { name: "添加已选（2）" }).click();
+  await expect(picker).toHaveCount(0);
+  // Adding 2+ models automatically enables primary->fallback routing
+  await expect(
+    page.getByRole("switch", { name: "主力异常时自动切换下一候选" }),
+  ).toBeChecked();
+  // Customize member 2 (Beta / b) and member 1 (Alpha / a) via on-demand dialog
+  const flashDialog = await openMemberConfig(page, "b");
+  await flashDialog
     .getByRole("textbox", { name: "显示名称", exact: true })
     .fill("Flash");
-  await page
-    .getByRole("combobox", { name: "Provider 来源", exact: true })
-    .fill("Beta");
-  await page.getByRole("option", { name: "Beta", exact: true }).click();
-  await page.getByRole("combobox", { name: "来源模型", exact: true }).click();
-  await page.getByRole("option", { name: "b", exact: true }).click();
-  await page
+  await flashDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("96000");
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await closeMemberConfig(page);
+  const proDialog = await openMemberConfig(page, "a");
+  await proDialog
+    .getByRole("textbox", { name: "显示名称", exact: true })
+    .fill("Pro");
+  await closeMemberConfig(page);
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     page.getByRole("navigation", { name: "资源位置" }),
@@ -466,15 +531,15 @@ test("create a cross-provider model service and publish capability metadata", as
   await page.getByRole("button", { name: "← 路由与网关", exact: true }).click();
   const candidate = page.getByRole("region", { name: "研发组", exact: true });
   await expect(candidate.getByRole("columnheader")).toHaveText([
-    "候选上游成员",
-    "归属模型",
-    "健康与配额余量",
-    "当前调度角色",
+    "优先级与来源",
+    "模型",
+    "角色与状态",
   ]);
-  await page.getByText("服务配置摘要", { exact: true }).click();
-  const row = page.getByRole("row").filter({ hasText: "研发组" });
-  await expect(row).toContainText("2 个 Provider");
-  await expect(row).toContainText("Pro · Flash");
+  await expect(candidate).toContainText("主备自动回退");
+  await expect(candidate).toContainText("Alpha");
+  await expect(candidate).toContainText("Beta");
+  await expect(candidate).toContainText("Pro");
+  await expect(candidate).toContainText("Flash");
   const saved = await page.evaluate(
     () => window.modelServiceFixture.catalog.services[0],
   );
@@ -544,6 +609,7 @@ test("publication preview shows account status and invalidates edited scope", as
   await page.getByRole("option", { name: "默认入口 · 未命中规则" }).click();
   await expect(preview).toContainText("跨模型回退未开启");
 
+  await openFallbackParams(page);
   await page
     .getByRole("switch", { name: "账号池耗尽后允许跨模型回退" })
     .click();
@@ -578,7 +644,7 @@ test("publish conflicts preserve the editor and deleting an attached service sta
   await page.evaluate(() => {
     window.modelServiceFixture.failSave = true;
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(editor(page)).toContainText("模型服务已被修改");
   await expect(
     page.getByRole("textbox", { name: "服务名称", exact: true }),
@@ -603,7 +669,7 @@ test("publish conflicts preserve the editor and deleting an attached service sta
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     page.getByRole("region", { name: "模型服务列表" }),
-  ).toContainText("尚未创建模型服务");
+  ).toContainText("尚未创建路由组");
 });
 
 test("native enrollment blocks running clients, preserves dismissed previews, and restores through a preview", async ({
@@ -666,11 +732,8 @@ test("small window keeps model fields and publish actions reachable and recovers
   await page.setViewportSize({ width: 720, height: 560 });
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
-  await page
-    .getByRole("combobox", { name: "服务默认模型", exact: true })
-    .click();
-  await page.getByRole("option", { name: "Flash", exact: true }).press("Enter");
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "设为主力", exact: true }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(
     await page.evaluate(
@@ -715,9 +778,8 @@ test("unreadable installed configurations keep their unknown connection state", 
     });
   });
   await page.getByRole("button", { name: "重新读取", exact: true }).click();
-  await page.getByText("服务配置摘要", { exact: true }).click();
   await expect(
-    page.getByRole("row").filter({ hasText: "编程服务" }),
+    page.getByRole("region", { name: "编程服务", exact: true }),
   ).toContainText("有配置未知");
 });
 
@@ -731,11 +793,16 @@ test("routing priority and per-model limits publish without rewriting the model 
     .getByRole("button", { name: "提高 Flash 优先级", exact: true })
     .click();
   await expect(
-    page.getByRole("combobox", { name: "服务默认模型", exact: true }),
-  ).toContainText("Flash");
+    page.getByRole("row").filter({ hasText: "Flash" }),
+  ).toContainText("主力");
+  await openFallbackParams(page);
   await page.getByRole("spinbutton", { name: "最多尝试候选" }).fill("2");
-  await page.getByRole("spinbutton", { name: "来源模型最大并发" }).fill("3");
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
+    .getByRole("spinbutton", { name: "来源模型最大并发" })
+    .fill("3");
+  await closeMemberConfig(page);
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const saved = await page.evaluate(
     () => window.modelServiceFixture.catalog.services[0],
@@ -884,21 +951,23 @@ test("lost publish reply stays uncertain, locks the draft and queries the origin
 }) => {
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
+  await closeMemberConfig(page);
   await page.evaluate(() => {
     window.modelServiceFixture.loseCommitReply = true;
     window.modelServiceFixture.failOperationRead = true;
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   const dialog = editor(page);
   await expect(dialog).toContainText("原操作结果尚未确认");
   await expect(
-    dialog.getByRole("button", { name: /^发布新版本 rev#/ }),
+    dialog.getByRole("button", { name: "保存并生效", exact: true }),
   ).toBeDisabled();
   await expect(
-    dialog.getByRole("spinbutton", { name: "上下文窗口（Token）" }),
+    dialog.getByRole("button", { name: "配置 Pro", exact: true }),
   ).toBeDisabled();
   expect(await dialog.getByText("未发布", { exact: true }).count()).toBe(0);
   expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
@@ -919,8 +988,9 @@ test("lost publish reply stays uncertain, locks the draft and queries the origin
   await dialog
     .getByRole("button", { name: "查询原操作结果", exact: true })
     .click();
+  await expect(dialog).toContainText("rev#3");
   await expect(
-    dialog.getByRole("button", { name: /^发布新版本 rev#3/ }),
+    dialog.getByRole("button", { name: "保存并生效", exact: true }),
   ).toBeEnabled();
   expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
     ["verify:source-Alpha:a", "save"],
@@ -932,14 +1002,16 @@ test("reload retains the frozen request, performs no write on mount and retries 
 }) => {
   await page.goto("/tests/frontend/model-services.html?write-recovery=1");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
+  await closeMemberConfig(page);
   await page.evaluate(() => {
     window.modelServiceFixture.dropBeforeCommit = true;
     window.modelServiceFixture.failOperationRead = true;
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(editor(page)).toContainText("原操作结果尚未确认");
   const id = await page.evaluate(
     () => window.modelServiceFixture.operationAttempts[0],
@@ -1010,10 +1082,12 @@ test("an old backend is detected before model verification or a legacy write", a
 }) => {
   await page.goto("/tests/frontend/model-services.html?legacy-write=1");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await closeMemberConfig(page);
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(editor(page)).toContainText("当前后台不支持模型服务结果核查");
   expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
     [],
@@ -1028,13 +1102,15 @@ test("a pending operation added during verification prevents a second submission
 }) => {
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
+  await closeMemberConfig(page);
   await page.evaluate(() => {
     window.modelServiceFixture.holdVerification = true;
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => window.modelServiceFixture.actions.length))
     .toBe(1);
@@ -1068,9 +1144,11 @@ test("publishing requires the original request to survive local storage readback
 }) => {
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
+  await closeMemberConfig(page);
   await page.evaluate(() => {
     const save = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
@@ -1078,7 +1156,7 @@ test("publishing requires the original request to survive local storage readback
         save.call(this, key, value);
     };
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(editor(page)).toContainText("原请求未能完整保存");
   expect(
     await page.evaluate(() => window.modelServiceFixture.operationAttempts),
@@ -1090,14 +1168,16 @@ test("confirming an original receipt preserves recovery metadata changed during 
 }) => {
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
+  await closeMemberConfig(page);
   await page.evaluate(() => {
     window.modelServiceFixture.loseCommitReply = true;
     window.modelServiceFixture.failOperationRead = true;
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(editor(page)).toContainText("原操作结果尚未确认");
   const changed = await page.evaluate(() => {
     const [key, raw] = Object.entries(localStorage).find(([key]) =>
@@ -1125,17 +1205,20 @@ test("unmounting while verifying does not verify the next model or submit", asyn
 }) => {
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
-  await page
+  const proDialog = await openMemberConfig(page, "Pro");
+  await proDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
-  await page.getByRole("button", { name: "Flash", exact: true }).click();
-  await page
+  await closeMemberConfig(page);
+  const flashDialog = await openMemberConfig(page, "Flash");
+  await flashDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("128000");
+  await closeMemberConfig(page);
   await page.evaluate(() => {
     window.modelServiceFixture.holdVerification = true;
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => window.modelServiceFixture.actions.length))
     .toBe(1);
@@ -1157,14 +1240,16 @@ test("pending requests cannot be replayed into a different database and retain t
 }) => {
   await page.goto("/tests/frontend/model-services.html");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
+  await closeMemberConfig(page);
   await page.evaluate(() => {
     window.modelServiceFixture.dropBeforeCommit = true;
     window.modelServiceFixture.failOperationRead = true;
   });
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   const dialog = editor(page);
   await expect(dialog).toContainText("原操作结果尚未确认");
   await page.evaluate(() => {
@@ -1191,8 +1276,9 @@ test("pending requests cannot be replayed into a different database and retain t
   await dialog
     .getByRole("button", { name: "按原编号重试", exact: true })
     .click();
+  await expect(dialog).toContainText("rev#3");
   await expect(
-    dialog.getByRole("button", { name: /^发布新版本 rev#3/ }),
+    dialog.getByRole("button", { name: "保存并生效", exact: true }),
   ).toBeEnabled();
   const attempts = await page.evaluate(
     () => window.modelServiceFixture.operationAttempts,
@@ -1216,9 +1302,11 @@ for (const action of ["publish", "delete"] as const) {
       await page
         .getByRole("textbox", { name: "服务名称", exact: true })
         .fill("A库草稿");
-      await page
+      const memberDialog = await openMemberConfig(page, "Pro");
+      await memberDialog
         .getByRole("spinbutton", { name: "上下文窗口（Token）" })
         .fill("64000");
+      await closeMemberConfig(page);
     }
     await page.evaluate(() => {
       const catalog = window.modelServiceFixture.catalog;
@@ -1233,7 +1321,7 @@ for (const action of ["publish", "delete"] as const) {
       action === "publish" ? editor(page) : page.getByRole("dialog");
     await dialog
       .getByRole("button", {
-        name: action === "publish" ? /^发布新版本 rev#/ : "删除服务",
+        name: action === "publish" ? "保存并生效" : "删除服务",
         exact: true,
       })
       .click();
@@ -1267,7 +1355,7 @@ for (const action of ["publish", "delete"] as const) {
     ).toContainText("编程服务");
     await dialog
       .getByRole("button", {
-        name: action === "publish" ? /^发布新版本 rev#/ : "删除服务",
+        name: action === "publish" ? "保存并生效" : "删除服务",
         exact: true,
       })
       .click();
@@ -1306,7 +1394,7 @@ test("a dialog opened without a database identity cannot adopt one after a proto
     page.getByRole("navigation", { name: "资源位置" }),
   ).toContainText("新后台目录");
   const dialog = editor(page);
-  await dialog.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await dialog.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(dialog).toContainText("无法确认草稿所属后台");
   await expect(
     dialog.getByRole("textbox", { name: "服务名称", exact: true }),
@@ -1319,9 +1407,10 @@ test("a dialog opened without a database identity cannot adopt one after a proto
   ).toEqual([]);
   await closeChangedEditor(page);
   await openModelService(page, "新后台目录");
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
+  await expect(dialog).toContainText("rev#3");
   await expect(
-    dialog.getByRole("button", { name: /^发布新版本 rev#3/ }),
+    dialog.getByRole("button", { name: "保存并生效", exact: true }),
   ).toBeEnabled();
   expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
     ["save"],
@@ -1412,10 +1501,12 @@ test("unreadable recovery metadata remains visible and never triggers a verifica
     page.getByRole("region", { name: "模型服务操作核查" }),
   ).toContainText("操作恢复记录不可读取");
   await openModelService(page);
-  await page
+  const memberDialog = await openMemberConfig(page, "Pro");
+  await memberDialog
     .getByRole("spinbutton", { name: "上下文窗口（Token）" })
     .fill("64000");
-  await page.getByRole("button", { name: /^发布新版本 rev#/ }).click();
+  await closeMemberConfig(page);
+  await page.getByRole("button", { name: "保存并生效", exact: true }).click();
   await expect(editor(page)).toContainText("恢复记录不可读取");
   expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
     [],
@@ -1423,4 +1514,65 @@ test("unreadable recovery metadata remains visible and never triggers a verifica
   expect(
     await page.evaluate(() => window.modelServiceFixture.operationAttempts),
   ).toEqual([]);
+});
+
+test("hot-switches an attached gateway slot between model services without rewriting config", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/model-services.html?slot=1");
+  await openModelService(page, "极速服务");
+  await page.getByRole("button", { name: "分配给 Agent", exact: true }).click();
+  await expect(page.getByText("免重启", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /OpenCode/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("热切换模型服务（免重启）");
+  await dialog.getByRole("button", { name: "验证并热切换" }).click();
+  await expect(dialog).toContainText("已热切换模型服务（无需重启）");
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    ["verify:source-Beta:b", "rebind"],
+  );
+});
+
+test("falls back to directory sync when hot-switch rejects due to narrower capabilities", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/model-services.html?slot=1");
+  await page.evaluate(() => {
+    window.modelServiceFixture.failRebindSyncRequired = true;
+  });
+  await openModelService(page, "极速服务");
+  await page.getByRole("button", { name: "分配给 Agent", exact: true }).click();
+  await page.getByRole("button", { name: /OpenCode/ }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "验证并热切换" }).click();
+  const fallback = dialog.getByRole("button", {
+    name: "改用目录同步（需重启）",
+  });
+  await expect(fallback).toBeVisible();
+  await fallback.click();
+  await expect(
+    dialog.getByRole("button", { name: "验证并生成预览" }),
+  ).toBeVisible();
+});
+
+test("warns without blocking when a model fails verification during agent enrollment and hot-switch", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/model-services.html?agent=opencode");
+  await page.evaluate(() => {
+    window.modelServiceFixture.failVerifyModels = ["b"];
+  });
+  await page
+    .getByRole("combobox", { name: "OpenCode 模型连接", exact: true })
+    .click();
+  await page.getByRole("option", { name: "编程服务", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "验证并生成预览" }).click();
+  await expect(dialog).toContainText(
+    "部分模型未通过可用性验证（1/2 可用，已继续接入）",
+  );
+  await expect(dialog).toContainText("上游暂时不可达（503）");
+  await expect(
+    dialog.getByRole("button", { name: "写入配置", exact: true }),
+  ).toBeEnabled();
 });

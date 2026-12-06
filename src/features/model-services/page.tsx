@@ -4,19 +4,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useServiceWrite } from "./hooks/use-service-write";
 import { ServiceWriteFeedback } from "./components/service-write-feedback";
 import { ModelServiceOperationRecovery } from "./components/operation-recovery";
-import type { ColumnDef } from "@tanstack/react-table";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { DataTable, useDataTable } from "@/shared/ui/data-table";
-import {
-  InfoItem,
-  InfoItemContent,
-  InfoItemDescription,
-  InfoItemLeading,
-  InfoItemTitle,
-} from "@/components/ui/info-item";
-import { EntityMark } from "@/shared/ui/entity-mark";
 import {
   PageActions,
   PageBody,
@@ -46,6 +41,7 @@ import { useIam } from "@/features/iam/context";
 import { IamResourceDetail } from "@/features/iam/resource-detail";
 import { GatewayMembers } from "@/features/iam/gateway-members";
 import { ServiceCandidates } from "./components/service-candidates";
+import { ServiceBindControl } from "./components/service-bind-control";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { modelServiceHref } from "./navigation";
 import { ProviderEditor } from "@/features/providers/components/provider-editor";
@@ -54,7 +50,6 @@ import {
   type ServiceEditorDraftState,
 } from "./components/service-editor";
 import {
-  commonCapabilities,
   serviceDraft,
   defaultCapabilities,
   defaultRoutingPolicy,
@@ -62,13 +57,6 @@ import {
   type ModelService,
   type ModelServiceCatalog,
 } from "./types";
-
-type Row = {
-  service: ModelService;
-  connections: number;
-  routingStatus: string[];
-  configurationUnknown: boolean;
-};
 
 function routingStatus(
   service: ModelService,
@@ -85,143 +73,11 @@ function routingStatus(
     health?.filter((entry) => entry.serviceId === service.id) ?? [];
   for (const entry of entries) counts[entry.status.state]++;
   return [
-    counts.cooling ? `${counts.cooling} 个模型来源冷却中` : "",
-    counts.waitingForProbe
-      ? `${counts.waitingForProbe} 个模型来源待恢复探测`
-      : "",
-    counts.probing ? `${counts.probing} 个模型来源恢复探测中` : "",
-    counts.unknown || entries.length < service.models.length
-      ? "冷却状态未知"
-      : "",
+    counts.cooling ? `${counts.cooling} 个模型冷却中` : "",
+    counts.waitingForProbe ? `${counts.waitingForProbe} 个待恢复探测` : "",
+    counts.probing ? `${counts.probing} 个恢复探测中` : "",
   ].filter(Boolean);
 }
-
-const columns: ColumnDef<Row>[] = [
-  {
-    id: "service",
-    header: "模型服务",
-    size: 206,
-    cell: ({ row }) => {
-      const { service } = row.original;
-      const providers = new Set(
-        service.models.filter((m) => !m.child).map((m) => m.provider.id),
-      ).size;
-      const children = service.models.filter((m) => m.child).length;
-      const leadModel =
-        service.models.find((m) => m.id === service.defaultModelId)?.name ??
-        service.models[0]?.name ??
-        service.name;
-      return (
-        <InfoItem className="px-0 py-0">
-          <InfoItemLeading className="size-6 rounded-md bg-surface-raised">
-            <EntityMark kind="model" name={leadModel} size={16} />
-          </InfoItemLeading>
-          <InfoItemContent>
-            <InfoItemTitle>
-              <a
-                href={modelServiceHref(service.id)}
-                data-workspace-resource
-                data-workspace-title={service.name}
-                className="block max-w-56 truncate font-medium hover:underline"
-                title={service.name}
-              >
-                {service.name}
-              </a>
-            </InfoItemTitle>
-            <InfoItemDescription>
-              {[
-                `版本 ${service.revision}`,
-                providers ? `${providers} 个 Provider` : "",
-                children ? `${children} 个子服务` : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </InfoItemDescription>
-          </InfoItemContent>
-        </InfoItem>
-      );
-    },
-  },
-  {
-    id: "models",
-    header: "可选模型",
-    size: 220,
-    cell: ({ row }) => {
-      const names = row.original.service.models.map((m) => m.name).join(" · ");
-      return (
-        <span className="block max-w-52 truncate text-label" title={names}>
-          默认 · {names}
-        </span>
-      );
-    },
-  },
-  {
-    id: "default",
-    header: "默认目标",
-    size: 140,
-    cell: ({ row }) => {
-      const model =
-        row.original.service.models.find(
-          (m) => m.id === row.original.service.defaultModelId,
-        )?.name ?? "未知";
-      return (
-        <span className="block max-w-32 truncate text-body" title={model}>
-          {model}
-        </span>
-      );
-    },
-  },
-  {
-    id: "capabilities",
-    header: "默认入口能力",
-    size: 154,
-    cell: ({ row }) => {
-      const c = commonCapabilities(row.original.service);
-      return (
-        <div className="space-y-1 text-label">
-          <p>{c.contextWindow.toLocaleString()} Token 上下文</p>
-          <p className="text-fg-muted">
-            文本{c.tools ? " / 标准工具" : ""} · 思考控制关闭
-          </p>
-        </div>
-      );
-    },
-  },
-  {
-    id: "policy",
-    header: "路由策略",
-    size: 168,
-    cell: ({ row }) => {
-      const status = row.original.routingStatus.join(" · ") || "来源无冷却记录";
-      return (
-        <div className="max-w-40 space-y-0.5 text-label">
-          <Badge
-            size="sm"
-            status={row.original.routingStatus.length ? "warning" : "neutral"}
-          >
-            {row.original.service.routingPolicy?.enabled
-              ? "优先级与回退"
-              : "仅首选目标"}
-          </Badge>
-          <p className="truncate text-fg-muted" title={status}>
-            {status}
-          </p>
-        </div>
-      );
-    },
-  },
-  {
-    id: "connections",
-    header: "Agent 目录",
-    size: 130,
-    cell: ({ row }) => (
-      <Badge status={row.original.configurationUnknown ? "warning" : "neutral"}>
-        {row.original.connections} 个目录引用
-        {row.original.configurationUnknown ? " · 有配置未知" : ""}
-      </Badge>
-    ),
-  },
-];
 
 function newProviderDraft(): Provider {
   return {
@@ -332,37 +188,17 @@ export function ModelServicesPage({
     if (!selectedId) draftState.current = null;
   }, [selectedId]);
   const [removing, setRemoving] = useState<ModelService | null>(null);
+  const [justSavedId, setJustSavedId] = useState<string | null>(null);
   const removingStore = useRef<string | undefined>(undefined);
   const deletion = useServiceWrite(() => {
     setRemoving(null);
     workspace.close();
   });
   const { busy, reset: resetDeletion } = deletion;
-  const rows = useMemo(
-    () =>
-      (catalog.data?.services ?? []).map((service) => ({
-        service,
-        routingStatus: routingStatus(service, catalog.data?.routingHealth),
-        connections:
-          catalog.data?.attachments.filter(
-            (a) => a.serviceId === service.id && a.referenced,
-          ).length ?? 0,
-        configurationUnknown:
-          catalog.data?.attachments.some(
-            (a) => a.serviceId === service.id && a.configurationUnknown,
-          ) ?? false,
-      })),
+  const serviceList = useMemo(
+    () => catalog.data?.services ?? [],
     [catalog.data],
   );
-  const { table } = useDataTable({
-    data: rows,
-    columns,
-    getRowId: (row) => row.service.id,
-    manualPagination: true,
-    enableRowSelection: false,
-    enableSorting: false,
-    enableHiding: false,
-  });
   const attachments =
     catalog.data?.attachments.filter(
       (item) => item.serviceId === selectedId && item.referenced,
@@ -391,40 +227,31 @@ export function ModelServicesPage({
       <p role="status" className="text-body text-fg-muted">
         正在读取模型服务…
       </p>
-    ) : catalog.data && (!catalog.error || rows.length > 0) ? (
+    ) : catalog.data && (!catalog.error || serviceList.length > 0) ? (
       <div
         className="min-w-0 space-y-3"
         role="region"
         aria-label="模型服务列表"
       >
-        {rows.map(({ service }) => (
+        {serviceList.map((service) => (
           <ServiceCandidates
             key={service.id}
             service={service}
             health={catalog.error ? undefined : catalog.data?.routingHealth}
+            providers={providers}
+            catalog={catalog.data}
+            onReload={() => void catalog.invalidate()}
           />
         ))}
-        {rows.length > 0 ? (
-          <details className="space-y-2">
-            <summary className="cursor-pointer text-label text-fg-muted">
-              服务配置摘要
-            </summary>
-            <DataTable
-              table={table}
-              aria-label="服务配置摘要"
-              role="region"
-              showPagination={false}
-            />
-          </details>
-        ) : (
+        {serviceList.length === 0 && (
           <ConnectionEmpty
             compact
             icon="list-checks"
-            title="尚未创建模型服务"
+            title="尚未创建路由组"
             description={
               needsProvider
-                ? "添加一个供应商并启用模型后，即可创建服务。"
-                : undefined
+                ? "添加一个供应商并启用模型后，即可创建主备路由组。"
+                : "点击右上角「新建路由组」，勾选模型即可组成主备自动切换链。"
             }
           />
         )}
@@ -553,13 +380,26 @@ export function ModelServicesPage({
             <>
               {selected && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Badge>rev#{selected.revision}</Badge>
-                  <span className="text-label text-fg-muted">
-                    {routingStatus(selected, catalog.data?.routingHealth).join(
-                      " · ",
-                    )}
-                  </span>
                   <div className="flex flex-wrap items-center gap-2">
+                    <Badge status="neutral">rev#{selected.revision}</Badge>
+                    {routingStatus(selected, catalog.data?.routingHealth)
+                      .length > 0 && (
+                      <Badge status="warning">
+                        {routingStatus(
+                          selected,
+                          catalog.data?.routingHealth,
+                        ).join(" · ")}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ServiceBindControl
+                      service={selected}
+                      providers={providers}
+                      catalog={catalog.data}
+                      triggerVariant="primary"
+                      onReload={() => void catalog.invalidate()}
+                    />
                     <ModelLatencyButton
                       name={selected.name}
                       scope={{ kind: "service", id: selected.id }}
@@ -585,6 +425,27 @@ export function ModelServicesPage({
                   </div>
                 </div>
               )}
+              {selected &&
+                justSavedId === selected.id &&
+                attachments.length === 0 && (
+                  <Alert>
+                    <AlertTitle>路由组已保存</AlertTitle>
+                    <AlertDescription>
+                      现在可以直接将「{selected.name}」分配给本机
+                      Agent，固定入口支持免重启秒切。
+                    </AlertDescription>
+                    <AlertAction>
+                      <ServiceBindControl
+                        service={selected}
+                        providers={providers}
+                        catalog={catalog.data}
+                        triggerVariant="primary"
+                        triggerLabel="立即分配给 Agent"
+                        onReload={() => void catalog.invalidate()}
+                      />
+                    </AlertAction>
+                  </Alert>
+                )}
               {draftId && modelSelection && !initialModel && (
                 <Alert status="warning">
                   <AlertTitle>需要重新选择来源</AlertTitle>
@@ -610,6 +471,7 @@ export function ModelServicesPage({
                 onClose={() => workspace.dismiss(!!draftId && !cloneFrom)}
                 onDirtyChange={workspace.setDirty}
                 onSaved={(receipt) => {
+                  setJustSavedId(receipt.serviceId);
                   if (draftId) {
                     workspace.open(modelServiceHref(receipt.serviceId), {
                       pin: true,
