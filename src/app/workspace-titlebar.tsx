@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AppShellHeader } from "@/components/ui/app-shell";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -10,21 +18,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import {
-  DropdownContent,
-  DropdownMenu,
-  DropdownTrigger,
-} from "@/components/ui/dropdown";
 import { Kbd } from "@/components/ui/kbd";
-import { MenuItem } from "@/components/ui/menu-item";
-import {
-  NavItem,
-  NavItemAction,
-  NavItemContent,
-  NavItemLabel,
-  NavItemLeading,
-  NavItemTrigger,
-} from "@/components/ui/nav-item";
+import { NavItemLeading } from "@/components/ui/nav-item";
 import { SidebarAccountMenu } from "@/components/ui/sidebar-account-menu";
 import {
   TopNav,
@@ -35,10 +30,20 @@ import {
 import { useIamAction } from "@/features/iam/actions";
 import { useIam } from "@/features/iam/context";
 import { useIcon, type IconName } from "@/lib/icon-context";
-import { pageRegistry } from "./builtin-plugins";
-import type { WorkspaceTabs } from "./workspace-tabs";
 
-type Destination = { id: string; href: string; label: string; icon: IconName };
+export type NavDestination = {
+  id: string;
+  href: string;
+  label: string;
+  icon: IconName;
+};
+
+export interface TitlebarBreadcrumb {
+  ownerLabel: string;
+  title: string;
+  dirty?: boolean;
+  onBack: () => void;
+}
 
 export function IamAccountDock({
   open,
@@ -100,52 +105,51 @@ export function IamAccountDock({
   );
 }
 
+function isEditableElement(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        "input,textarea,select,[contenteditable]:not([contenteditable=false])",
+      ),
+    )
+  );
+}
+
 export function WorkspaceTitlebar({
-  workspace,
   extensions,
   destinations,
-  activate,
-  pin,
-  close,
   open,
   commandOpen,
   onCommandOpenChange,
   sidebarVisible = true,
   sidebarCollapsed = false,
-  canToggleSidebar = true,
   onToggleSidebar,
   canGoBack = false,
   canGoForward = false,
   onStepHistory,
   iamEnabled = false,
   currentSectionLabel,
+  breadcrumb,
 }: {
-  workspace: WorkspaceTabs;
-  extensions: readonly Destination[];
-  destinations: readonly Destination[];
-  activate: (key: string) => void;
-  pin: (key: string) => void;
-  close: (keys: string[], goHome?: boolean) => void;
+  extensions: readonly NavDestination[];
+  destinations: readonly NavDestination[];
   open: (href: string) => void;
   commandOpen?: boolean;
   onCommandOpenChange?: (open: boolean) => void;
   sidebarVisible?: boolean;
   sidebarCollapsed?: boolean;
-  canToggleSidebar?: boolean;
   onToggleSidebar?: () => void;
   canGoBack?: boolean;
   canGoForward?: boolean;
   onStepHistory?: (delta: -1 | 1) => void;
   iamEnabled?: boolean;
   currentSectionLabel?: string;
+  breadcrumb?: TitlebarBreadcrumb;
 }) {
-  const Home = useIcon("home");
   const SidebarIcon = useIcon("doc-sidebar");
   const BackIcon = useIcon("chevron-left");
   const ForwardIcon = useIcon("chevron-right");
-  const Pin = useIcon("pin");
-  const Close = useIcon("x");
-  const More = useIcon("ellipsis");
   const Search = useIcon("search");
   const [internalCommand, setInternalCommand] = useState(false);
   const command = commandOpen ?? internalCommand;
@@ -157,21 +161,6 @@ export function WorkspaceTitlebar({
     },
     [command, onCommandOpenChange],
   );
-  const activeElement = useRef<HTMLElement>(null);
-  const { activeTabKey } = workspace;
-  const tabs = workspace.tabs.map((tab) => ({
-    ...tab,
-    title:
-      extensions.find((entry) => entry.href === tab.routeHash)?.label ??
-      tab.title,
-  }));
-
-  useEffect(() => {
-    activeElement.current?.scrollIntoView({
-      block: "nearest",
-      inline: "nearest",
-    });
-  }, [activeTabKey]);
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
@@ -187,33 +176,38 @@ export function WorkspaceTitlebar({
       if (key === "k") {
         event.preventDefault();
         setCommand((visible) => !visible);
-      } else if (key === "b" && canToggleSidebar && onToggleSidebar) {
+      } else if (key === "b" && onToggleSidebar) {
         event.preventDefault();
         onToggleSidebar();
       } else if (key === "1") {
         event.preventDefault();
-        activate("home");
-      } else if (key === "w" && activeTabKey !== "home") {
-        if (
-          !event.metaKey &&
-          event.target instanceof Element &&
-          event.target.closest(
-            "input,textarea,select,[contenteditable]:not([contenteditable=false])",
-          )
-        )
-          return;
+        open("#/overview");
+      } else if (
+        key === "[" &&
+        canGoBack &&
+        onStepHistory &&
+        !isEditableElement(event.target)
+      ) {
         event.preventDefault();
-        close([activeTabKey]);
+        onStepHistory(-1);
+      } else if (
+        key === "]" &&
+        canGoForward &&
+        onStepHistory &&
+        !isEditableElement(event.target)
+      ) {
+        event.preventDefault();
+        onStepHistory(1);
       }
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [
-    activate,
-    activeTabKey,
-    canToggleSidebar,
-    close,
+    canGoBack,
+    canGoForward,
+    onStepHistory,
     onToggleSidebar,
+    open,
     setCommand,
   ]);
 
@@ -232,7 +226,7 @@ export function WorkspaceTitlebar({
         >
           <div data-tauri-drag-region className="h-full w-18 shrink-0" />
           <div className="flex items-center gap-0.5">
-            {canToggleSidebar && onToggleSidebar && (
+            {onToggleSidebar && (
               <Button
                 variant="ghost"
                 size="xs"
@@ -251,7 +245,7 @@ export function WorkspaceTitlebar({
                   size="xs"
                   iconOnly
                   aria-label="后退"
-                  title="后退"
+                  title="后退 (⌘[)"
                   disabled={!canGoBack}
                   onClick={() => onStepHistory(-1)}
                 >
@@ -262,7 +256,7 @@ export function WorkspaceTitlebar({
                   size="xs"
                   iconOnly
                   aria-label="前进"
-                  title="前进"
+                  title="前进 (⌘])"
                   disabled={!canGoForward}
                   onClick={() => onStepHistory(1)}
                 >
@@ -274,7 +268,39 @@ export function WorkspaceTitlebar({
         </TopNavBrand>
 
         <TopNavNavigation className="gap-1.5">
-          {tabs.length === 0 ? (
+          {breadcrumb ? (
+            <Breadcrumb aria-label="资源位置" className="min-w-0">
+              <BreadcrumbList className="flex-nowrap text-label">
+                <BreadcrumbItem className="shrink-0">
+                  <BreadcrumbLink
+                    render={
+                      <button
+                        type="button"
+                        className="cursor-pointer"
+                        onClick={breadcrumb.onBack}
+                      />
+                    }
+                  >
+                    ← {breadcrumb.ownerLabel}
+                  </BreadcrumbLink>
+                </BreadcrumbItem>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem className="min-w-0">
+                  <BreadcrumbPage className="flex min-w-0 items-center gap-1.5 truncate">
+                    {breadcrumb.dirty && (
+                      <span
+                        aria-label="有未保存变更"
+                        className="shrink-0 text-fg-warning"
+                      >
+                        ●
+                      </span>
+                    )}
+                    <span className="truncate">{breadcrumb.title}</span>
+                  </BreadcrumbPage>
+                </BreadcrumbItem>
+              </BreadcrumbList>
+            </Breadcrumb>
+          ) : (
             <div className="flex shrink-0 items-center gap-1.5 text-label">
               <span className="font-medium text-fg-muted">Local Agent</span>
               <span className="text-border">/</span>
@@ -282,125 +308,6 @@ export function WorkspaceTitlebar({
                 {currentSectionLabel ?? "总览"}
               </span>
             </div>
-          ) : (
-            <NavItem
-              value="home"
-              active={activeTabKey === "home"}
-              className="w-max shrink-0"
-            >
-              <NavItemTrigger
-                className="h-7 gap-1.5 px-2"
-                render={<button type="button" />}
-                onClick={() => activate("home")}
-                aria-label="Home"
-              >
-                <NavItemLeading>
-                  <Home size={14} />
-                </NavItemLeading>
-                <NavItemLabel>Home</NavItemLabel>
-                <Kbd className="max-lg:hidden">⌘1</Kbd>
-              </NavItemTrigger>
-            </NavItem>
-          )}
-          <nav
-            aria-label="工作区标签"
-            className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
-          >
-            {tabs.map((tab) => (
-              <NavItem
-                key={tab.tabKey}
-                value={tab.tabKey}
-                active={tab.tabKey === activeTabKey}
-                ref={tab.tabKey === activeTabKey ? activeElement : undefined}
-                data-workspace-tab={tab.tabKey}
-                data-pinned={tab.pinned}
-                className="w-max max-w-56 shrink-0"
-              >
-                <NavItemTrigger
-                  className="h-7"
-                  render={<button type="button" />}
-                  title={tab.title}
-                  onClick={() => activate(tab.tabKey)}
-                  onDoubleClick={() => pin(tab.tabKey)}
-                >
-                  {tab.dirty && (
-                    <span aria-label="有未发布变更" className="text-fg-warning">
-                      ●
-                    </span>
-                  )}
-                  <NavItemContent>
-                    <NavItemLabel className={tab.pinned ? undefined : "italic"}>
-                      {tab.title}
-                    </NavItemLabel>
-                  </NavItemContent>
-                </NavItemTrigger>
-                {!tab.pinned && (
-                  <NavItemAction
-                    title="固定标签"
-                    aria-label={`固定标签 ${tab.title}`}
-                    onClick={() => pin(tab.tabKey)}
-                  >
-                    <Pin aria-hidden="true" />
-                  </NavItemAction>
-                )}
-                <NavItemAction
-                  title="关闭标签"
-                  aria-label={`关闭标签 ${tab.title}`}
-                  onClick={() => close([tab.tabKey])}
-                >
-                  <Close aria-hidden="true" />
-                </NavItemAction>
-              </NavItem>
-            ))}
-          </nav>
-          {tabs.length > 0 && (
-            <DropdownMenu>
-              <DropdownTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    iconOnly
-                    aria-label="标签操作"
-                  >
-                    <More aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <DropdownContent>
-                {activeTabKey !== "home" && tabs.length > 1 && (
-                  <MenuItem
-                    index={0}
-                    label="关闭其他动态标签"
-                    onSelect={() =>
-                      close(
-                        tabs
-                          .filter(({ tabKey }) => tabKey !== activeTabKey)
-                          .map(({ tabKey }) => tabKey),
-                      )
-                    }
-                  />
-                )}
-                <MenuItem
-                  index={1}
-                  label="关闭全部动态标签并回 Home"
-                  onSelect={() =>
-                    close(
-                      tabs.map(({ tabKey }) => tabKey),
-                      true,
-                    )
-                  }
-                />
-                {tabs.map((tab, index) => (
-                  <MenuItem
-                    key={tab.tabKey}
-                    index={index + 2}
-                    label={tab.title}
-                    onSelect={() => activate(tab.tabKey)}
-                  />
-                ))}
-              </DropdownContent>
-            </DropdownMenu>
           )}
           <div
             data-tauri-drag-region
@@ -416,7 +323,7 @@ export function WorkspaceTitlebar({
                 variant="ghost"
                 size="xs"
                 leadingIcon={Search}
-                aria-label="搜索与切换标签"
+                aria-label="搜索与跳转"
                 onClick={() => setCommand(true)}
               >
                 <Kbd className="max-sm:hidden">⌘K</Kbd>
@@ -439,40 +346,27 @@ export function WorkspaceTitlebar({
         <DialogContent className="p-0">
           <DialogTitle className="sr-only">搜索或跳转</DialogTitle>
           <Command label="搜索或跳转">
-            <CommandInput autoFocus placeholder="搜索页面、标签或插件入口…" />
+            <CommandInput autoFocus placeholder="搜索页面或插件入口…" />
             <CommandList>
-              <CommandEmpty>没有匹配的页面或标签</CommandEmpty>
-              <CommandGroup heading="工作区">
-                <CommandTab
-                  id="home"
-                  title="Home"
-                  icon="home"
-                  onSelect={() => {
-                    activate("home");
-                    setCommand(false);
-                  }}
-                />
-                {tabs.map((tab) => (
-                  <CommandTab
-                    key={tab.tabKey}
-                    id={tab.tabKey}
-                    title={tab.title}
-                    page={tab.ownerPage}
+              <CommandEmpty>没有匹配的页面或入口</CommandEmpty>
+              <CommandGroup heading="页面导航">
+                {destinations.map((entry) => (
+                  <CommandDestination
+                    key={entry.id}
+                    id={entry.href}
+                    title={entry.label}
+                    icon={entry.icon}
                     onSelect={() => {
-                      activate(tab.tabKey);
+                      open(entry.href);
                       setCommand(false);
                     }}
                   />
                 ))}
               </CommandGroup>
-              <CommandGroup heading="跳转到">
-                {[...destinations, ...extensions]
-                  .filter(
-                    (entry) =>
-                      !tabs.some((tab) => tab.routeHash === entry.href),
-                  )
-                  .map((entry) => (
-                    <CommandTab
+              {extensions.length > 0 && (
+                <CommandGroup heading="扩展视图">
+                  {extensions.map((entry) => (
+                    <CommandDestination
                       key={entry.id}
                       id={entry.href}
                       title={entry.label}
@@ -483,7 +377,8 @@ export function WorkspaceTitlebar({
                       }}
                     />
                   ))}
-              </CommandGroup>
+                </CommandGroup>
+              )}
             </CommandList>
           </Command>
         </DialogContent>
@@ -492,21 +387,18 @@ export function WorkspaceTitlebar({
   );
 }
 
-function CommandTab({
+function CommandDestination({
   id,
   title,
-  page,
   icon,
   onSelect,
 }: {
   id: string;
   title: string;
-  page?: WorkspaceTabs["homePage"];
-  icon?: IconName;
+  icon: IconName;
   onSelect: () => void;
 }) {
-  const item = page ? pageRegistry.resolve(page) : undefined;
-  const Icon = useIcon(icon ?? item?.icon ?? "file-text");
+  const Icon = useIcon(icon);
   return (
     <CommandItem value={id} keywords={[title]} onSelect={onSelect}>
       <NavItemLeading>

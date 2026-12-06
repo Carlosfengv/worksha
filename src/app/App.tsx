@@ -1,5 +1,4 @@
 import {
-  Activity,
   Suspense,
   useCallback,
   useEffect,
@@ -18,20 +17,13 @@ import {
   builtinPluginResource,
   pluginDirectoryResource,
 } from "@/features/plugins/queries";
-import {
-  pluginNavigation,
-  resolvePluginView,
-} from "@/features/plugins/navigation";
+import { pluginNavigation } from "@/features/plugins/navigation";
 import {
   ExtensionSlotContext,
   platformEntry,
   usePlatformDirectory,
 } from "@/features/plugins/platform-directory";
 import { PlatformSlotContent } from "@/features/plugins/extension-slot";
-import {
-  requestDetailReturnHref,
-  requestsViewHref,
-} from "@/features/observation/request-display";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import type { AppRoute, PageContext } from "./plugin-registry";
 import { RenderBoundary, retryableLazy } from "./render-boundary";
@@ -47,14 +39,6 @@ import {
   AlertTitle,
 } from "@/components/ui/alert";
 import { AppShell, AppShellMain } from "@/components/ui/app-shell";
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -69,39 +53,36 @@ import { NavMenu } from "@/components/ui/nav-menu";
 import {
   PageBody,
   PageContent,
-  PageContentHeader,
   PageLayout,
   PageSidebar,
-  PageTitle,
 } from "@/components/ui/page-layout";
 import { IconProvider, useIcon } from "@/lib/icon-context";
 import { useAppTheme } from "@/shared/hooks/use-theme";
 import { WorkspaceNavigationContext } from "@/shared/hooks/use-workspace-navigation";
-import { IamAccountDock, WorkspaceTitlebar } from "./workspace-titlebar";
 import {
-  activeHash,
-  closeTabs,
-  homeHash,
-  homeSections,
-  initialWorkspace,
-  openHome,
-  pinTab,
-  pruneUnavailableTabs,
-  resourceTab,
-  setTabDirty,
-  type WorkspaceTabs,
-} from "./workspace-tabs";
-import "@/styles/app.css";
-
+  IamAccountDock,
+  WorkspaceTitlebar,
+  type TitlebarBreadcrumb,
+} from "./workspace-titlebar";
 import {
-  closeOnDelete,
+  collectionHash,
+  createHistory,
   defaultHash,
-  describeTab,
-  NavigationLink,
+  homeSections,
+  initialNavigation,
+  isDetailRoute,
+  navigateState,
+  normalizeHash,
+  pushHistory,
   queryString,
-  routeWorkspace,
-  type CloseRequest,
-} from "./workspace-navigation";
+  replaceHistory,
+  sectionForPage,
+  stepHistoryEntry,
+  type NavigationHistory,
+  type NavigationState,
+} from "./router";
+import { describeRoute, NavigationLink } from "./workspace-navigation";
+import "@/styles/app.css";
 
 const ExtensionsPage = retryableLazy(() =>
   import("@/features/plugins/page").then(({ ExtensionsPage }) => ({
@@ -117,20 +98,30 @@ const appVersionResource = createReadResource(() => appApi.version(), {
   interval: false,
 });
 
+type PendingNavigation =
+  | { kind: "href"; href: string; replace?: boolean; title?: string }
+  | { kind: "history"; delta: -1 | 1 };
+
 function Workspace() {
-  const [workspace, setWorkspace] = useState(() =>
-    routeWorkspace(initialWorkspace, window.location.hash || defaultHash),
+  const initialHash = normalizeHash(window.location.hash || defaultHash);
+  const [nav, setNav] = useState<NavigationState>(() =>
+    navigateState(
+      initialNavigation(initialHash),
+      initialHash,
+      pageRegistry.readRoute(initialHash),
+    ),
   );
-  const stateRef = useRef(workspace);
+  const navRef = useRef(nav);
+  const [history, setHistory] = useState<NavigationHistory>(() =>
+    createHistory(initialHash),
+  );
+  const historyRef = useRef(history);
+  const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const [pendingLeave, setPendingLeave] = useState<PendingNavigation | null>(
+    null,
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [navHistory, setNavHistory] = useState<{
-    entries: string[];
-    index: number;
-  }>(() => ({
-    entries: [window.location.hash || defaultHash],
-    index: 0,
-  }));
-  const steppingHistory = useRef(false);
   const [pageRefresh, setPageRefresh] = useState(0);
   const [commandOpen, setCommandOpen] = useState(false);
   const { isDark, setTheme } = useAppTheme();
@@ -138,11 +129,10 @@ function Workspace() {
   const RefreshIcon = useIcon("rotate-ccw");
   const SunIcon = useIcon("sun");
   const MoonIcon = useIcon("moon");
-  const [closeRequest, setCloseRequest] = useState<CloseRequest | null>(null);
-  const openDelay = useRef<number | undefined>(undefined);
   const returnLink = useRef<{ home: string; href: string } | undefined>(
     undefined,
   );
+
   const { data, error, loading, refresh } = useSnapshot();
   const { data: appVersion } = useSharedRead(
     appVersionResource,
@@ -186,14 +176,7 @@ function Workspace() {
     () => pluginNavigation(directory, platform),
     [directory, platform],
   );
-  const activeTab = workspace.tabs.find(
-    ({ tabKey }) => tabKey === workspace.activeTabKey,
-  );
-  const canToggleSidebar =
-    !activeTab ||
-    activeTab.kind === "plugins" ||
-    activeTab.ownerPage === "settings";
-  const showSidebar = canToggleSidebar && !sidebarCollapsed;
+
   const featureAvailable = useCallback(
     (page: Page) => {
       if (page === "plugins" || page === "settings") return true;
@@ -212,163 +195,196 @@ function Workspace() {
     },
     [builtin.data, builtin.error],
   );
-  const update = useCallback(
+
+  const updateDirty = useCallback((next: boolean) => {
+    dirtyRef.current = next;
+    setDirty(next);
+  }, []);
+
+  const commitHref = useCallback(
     (
-      transition: (state: WorkspaceTabs) => WorkspaceTabs,
-      historyMode: "push" | "replace" | "none" = "push",
+      href: string,
+      options?: { mode?: "push" | "replace" | "none"; title?: string },
     ) => {
-      const before = stateRef.current;
-      const next = transition(before);
-      if (next === before) return;
-      stateRef.current = next;
-      setWorkspace(next);
-      const hash = activeHash(next);
-      if (historyMode !== "none" && window.location.hash !== hash) {
-        if (historyMode === "replace") {
-          window.history.replaceState(null, "", hash);
-          setNavHistory((prev) => ({
-            entries: prev.entries.map((item, i) =>
-              i === prev.index ? hash : item,
-            ),
-            index: prev.index,
-          }));
-        } else {
-          window.history.pushState(null, "", hash);
-          if (!steppingHistory.current) {
-            setNavHistory((prev) => {
-              const sliced = prev.entries.slice(0, prev.index + 1);
-              if (sliced[sliced.length - 1] === hash) return prev;
-              const nextEntries = [...sliced, hash].slice(-48);
-              return { entries: nextEntries, index: nextEntries.length - 1 };
-            });
+      const normalized = normalizeHash(href);
+      const route = pageRegistry.readRoute(normalized);
+      const next = navigateState(
+        navRef.current,
+        normalized,
+        route,
+        options?.title,
+      );
+      if (next !== navRef.current) {
+        navRef.current = next;
+        setNav(next);
+      }
+      updateDirty(false);
+      const mode = options?.mode ?? "push";
+      if (mode !== "none") {
+        if (mode === "replace") {
+          if (window.location.hash !== normalized) {
+            window.history.replaceState(null, "", normalized);
           }
+          const nextHistory = replaceHistory(historyRef.current, normalized);
+          historyRef.current = nextHistory;
+          setHistory(nextHistory);
+        } else {
+          if (window.location.hash !== normalized) {
+            window.history.pushState(null, "", normalized);
+          }
+          const nextHistory = pushHistory(historyRef.current, normalized);
+          historyRef.current = nextHistory;
+          setHistory(nextHistory);
         }
       }
     },
-    [],
+    [updateDirty],
   );
-
-  const stepHistory = useCallback((delta: -1 | 1) => {
-    setNavHistory((prev) => {
-      const nextIndex = prev.index + delta;
-      const target = prev.entries[nextIndex];
-      if (!target) return prev;
-      steppingHistory.current = true;
-      try {
-        window.location.hash = target;
-      } finally {
-        window.setTimeout(() => {
-          steppingHistory.current = false;
-        }, 0);
-      }
-      return { ...prev, index: nextIndex };
-    });
-  }, []);
 
   const open = useCallback(
-    (href: string, options?: { pin?: boolean; title?: string }) => {
-      window.clearTimeout(openDelay.current);
-      const hash = href.startsWith("#") ? href : `#${href}`;
-      update((state) => routeWorkspace(state, hash, options));
+    (
+      href: string,
+      options?: { pin?: boolean; title?: string; replace?: boolean },
+    ) => {
+      const normalized = normalizeHash(href);
+      if (normalized === navRef.current.hash) return;
+      if (dirtyRef.current) {
+        setPendingLeave({
+          kind: "href",
+          href: normalized,
+          replace: options?.replace,
+          title: options?.title,
+        });
+        return;
+      }
+      commitHref(normalized, {
+        mode: options?.replace ? "replace" : "push",
+        title: options?.title,
+      });
     },
-    [update],
+    [commitHref],
   );
-  const activate = useCallback(
-    (key: string) => {
-      window.clearTimeout(openDelay.current);
-      update((state) =>
-        key === "home" || state.tabs.some((tab) => tab.tabKey === key)
-          ? { ...state, activeTabKey: key }
-          : state,
-      );
+
+  const executeStepHistory = useCallback(
+    (delta: -1 | 1) => {
+      const stepped = stepHistoryEntry(historyRef.current, delta);
+      if (!stepped.target) return;
+      historyRef.current = stepped.history;
+      setHistory(stepped.history);
+      if (window.location.hash !== stepped.target) {
+        window.history.replaceState(null, "", stepped.target);
+      }
+      commitHref(stepped.target, { mode: "none" });
     },
-    [update],
+    [commitHref],
   );
-  const requestClose = useCallback(
-    (keys: string[], goHome?: CloseRequest["goHome"]) => {
-      if (
-        stateRef.current.tabs.some(
-          (tab) => keys.includes(tab.tabKey) && tab.dirty,
-        )
-      ) {
-        setCloseRequest({ keys, goHome });
-      } else update((state) => closeTabs(state, keys, goHome));
+
+  const stepHistory = useCallback(
+    (delta: -1 | 1) => {
+      if (dirtyRef.current) {
+        setPendingLeave({ kind: "history", delta });
+        return;
+      }
+      executeStepHistory(delta);
     },
-    [update],
+    [executeStepHistory],
   );
 
   useEffect(() => {
     const sync = () => {
-      window.clearTimeout(openDelay.current);
-      const currentHash = window.location.hash || defaultHash;
-      if (!steppingHistory.current) {
-        setNavHistory((prev) => {
-          if (prev.entries[prev.index] === currentHash) return prev;
-          const sliced = prev.entries.slice(0, prev.index + 1);
-          const nextEntries = [...sliced, currentHash].slice(-48);
-          return { entries: nextEntries, index: nextEntries.length - 1 };
-        });
+      const currentHash = normalizeHash(window.location.hash || defaultHash);
+      if (currentHash === navRef.current.hash) return;
+      if (dirtyRef.current) {
+        window.history.replaceState(null, "", navRef.current.hash);
+        setPendingLeave({ kind: "href", href: currentHash });
+        return;
       }
-      update((state) => routeWorkspace(state, currentHash), "none");
+      const nextHistory = pushHistory(historyRef.current, currentHash);
+      historyRef.current = nextHistory;
+      setHistory(nextHistory);
+      commitHref(currentHash, { mode: "none" });
     };
     window.addEventListener("hashchange", sync);
-    return () => {
-      window.removeEventListener("hashchange", sync);
-      window.clearTimeout(openDelay.current);
-    };
-  }, [update]);
+    return () => window.removeEventListener("hashchange", sync);
+  }, [commitHref]);
+
   useEffect(() => {
     if (!builtin.data && !builtin.error) return;
     if (
       pageRegistry.readRoute(window.location.hash).defaultEntry &&
       !featureAvailable("overview")
     ) {
-      update((state) => routeWorkspace(state, "#/plugins"), "replace");
+      commitHref("#/plugins", { mode: "replace" });
     }
-    update(
-      (state) =>
-        pruneUnavailableTabs(state, (tab) => {
-          if (tab.kind !== "extension")
-            return builtin.error ? true : featureAvailable(tab.ownerPage);
-          const { extensionPlugin, extensionView } = pageRegistry.readRoute(
-            tab.routeHash,
-          );
-          return (
-            !directory ||
-            !!platformEntry(platform, extensionPlugin!, extensionView!) ||
-            (!platformCatalog.data &&
-              !platformCatalog.error &&
-              directory.items.some(
-                (item) =>
-                  item.manifest.id === extensionPlugin &&
-                  item.enabled &&
-                  item.manifest.capabilities.includes("ui.platform@1"),
-              )) ||
-            resolvePluginView(directory, extensionPlugin!, extensionView!)
-              .reason === "ready"
-          );
-        }),
-      "none",
-    );
-  }, [
-    builtin.data,
-    builtin.error,
-    directory,
-    platform,
-    platformCatalog.data,
-    platformCatalog.error,
-    featureAvailable,
-    update,
-  ]);
+  }, [builtin.data, builtin.error, commitHref, featureAvailable]);
 
-  const navigate = (page: Page) =>
-    open(page === "requests" ? "#/requests?tab=calls" : `#/${page}`);
-  const navigateFromLink = (event: MouseEvent, doubleClick = false) => {
+  const route = useMemo(() => {
+    const current = pageRegistry.readRoute(nav.hash);
+    if (
+      current.page === "model-services" &&
+      current.tab === "lan" &&
+      !current.objectId &&
+      !featureAvailable("model-services") &&
+      featureAvailable("lan-gateway")
+    ) {
+      return { ...current, page: "lan-gateway" as const };
+    }
+    return current;
+  }, [nav.hash, featureAvailable]);
+  const routeSearch = queryString(nav.hash);
+  const detailView = isDetailRoute(route);
+  const currentSection = sectionForPage(route.page);
+  const showSidebar = !sidebarCollapsed;
+
+  const navigate = useCallback(
+    (page: Page) => {
+      const target = pageRegistry.resolve(page);
+      open(collectionHash(navRef.current, page, target?.defaultSearch));
+    },
+    [open],
+  );
+
+  const backToCollection = useCallback(
+    (fallbackPage?: Page) => {
+      const current = pageRegistry.resolve(route.page);
+      const customReturn = current?.collectionReturnHref?.(route, routeSearch);
+      if (customReturn) {
+        open(customReturn);
+        return;
+      }
+      const targetPage =
+        fallbackPage ??
+        (route.extensionPlugin
+          ? extensionNavigation.find(
+              (item) =>
+                item.pluginId === route.extensionPlugin &&
+                item.viewId === route.extensionView,
+            )?.group === "supply"
+            ? "agents"
+            : "overview"
+          : route.page === "lan-gateway"
+            ? featureAvailable("model-services")
+              ? "model-services"
+              : "lan-gateway"
+            : route.page);
+      if (route.page === "lan-gateway" && targetPage === "model-services") {
+        open("#/gateway?tab=lan");
+        return;
+      }
+      const resolved = pageRegistry.resolve(targetPage);
+      open(collectionHash(navRef.current, targetPage, resolved?.defaultSearch));
+    },
+    [extensionNavigation, featureAvailable, open, route, routeSearch],
+  );
+
+  const navigateFromLink = (event: MouseEvent) => {
     if (
       event.defaultPrevented ||
       event.button !== 0 ||
       event.altKey ||
       event.shiftKey ||
+      event.metaKey ||
+      event.ctrlKey ||
       !(event.target instanceof Element)
     )
       return;
@@ -390,39 +406,56 @@ function Workspace() {
       link?.hasAttribute("download")
     )
       return;
-    const route = pageRegistry.readRoute(href);
-    if (route.defaultEntry || !resourceTab(route, href)) return;
+    const nextRoute = pageRegistry.readRoute(href);
     if (
-      !activeTab &&
+      !detailView &&
       event.detail === 0 &&
       link?.hasAttribute("data-workspace-resource")
     ) {
-      returnLink.current = { home: homeHash(workspace), href };
+      returnLink.current = { home: nav.hash, href: normalizeHash(href) };
     }
     event.preventDefault();
     event.stopPropagation();
-    const title = link?.dataset.workspaceTitle || describeTab(route, data);
-    const pin =
-      doubleClick ||
-      event.metaKey ||
-      event.ctrlKey ||
-      link?.hasAttribute("data-workspace-pin");
-    window.clearTimeout(openDelay.current);
-    if (pin || event.detail === 0 || !route.objectId)
-      open(href, { pin: pin || undefined, title });
-    else
-      openDelay.current = window.setTimeout(() => open(href, { title }), 250);
+    const title =
+      link?.dataset.workspaceTitle || describeRoute(nextRoute, data);
+    open(href, { title });
   };
 
-  const renderPage = (route: AppRoute, hash: string) => {
-    const current = pageRegistry.resolve(route.page);
-    const { extensionPlugin, extensionView } = route;
+  useLayoutEffect(() => {
+    const pending = returnLink.current;
+    if (detailView || !pending || pending.home !== nav.hash) return;
+    const frame = window.requestAnimationFrame(() => {
+      returnLink.current = undefined;
+      const link = [
+        ...document.querySelectorAll<HTMLAnchorElement>(
+          "a[data-workspace-resource]",
+        ),
+      ].find(
+        (element) =>
+          normalizeHash(element.getAttribute("href") ?? "") === pending.href &&
+          element.getClientRects().length > 0,
+      );
+      link?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [detailView, nav.hash]);
+
+  const setTitle = useCallback((title: string) => {
+    if (navRef.current.resourceTitle === title) return;
+    const next = { ...navRef.current, resourceTitle: title };
+    navRef.current = next;
+    setNav(next);
+  }, []);
+
+  const renderPage = (activeRoute: AppRoute, hash: string) => {
+    const current = pageRegistry.resolve(activeRoute.page);
+    const { extensionPlugin, extensionView } = activeRoute;
     const platformView =
       extensionPlugin && extensionView
         ? platformEntry(platform, extensionPlugin, extensionView)
         : undefined;
     const context: PageContext = {
-      route,
+      route: activeRoute,
       routeSearch: queryString(hash),
       data,
       refresh,
@@ -430,7 +463,6 @@ function Workspace() {
       pageRefresh,
       featureAvailable,
     };
-    const requestSearch = route.page === "requests" ? context.routeSearch : "";
     const content =
       platformView && extensionView ? (
         <PlatformSlotContent
@@ -455,9 +487,10 @@ function Workspace() {
           }}
           reloadDirectory={uploaded.invalidate}
         />
-      ) : !extensionPlugin && featureAvailable(route.page) ? (
+      ) : !extensionPlugin && featureAvailable(activeRoute.page) ? (
         current?.render(context)
       ) : undefined;
+
     return (
       <RenderBoundary resetKey={hash}>
         <Suspense
@@ -469,81 +502,7 @@ function Workspace() {
         >
           {content ? (
             !extensionPlugin && current?.ownsBody ? (
-              <>
-                {!route.objectId &&
-                  route.tab !== "calls" &&
-                  (route.page === "requests" || route.page === "mcp") && (
-                    <PageContentHeader className="justify-start gap-x-4 px-4 py-1.5">
-                      <PageTitle className="text-title font-medium">
-                        请求与调用日志
-                      </PageTitle>
-                      <NavMenu
-                        aria-label="请求与调用视图"
-                        orientation="horizontal"
-                        className="max-w-full overflow-x-auto"
-                      >
-                        {featureAvailable("requests") && (
-                          <>
-                            <NavigationLink
-                              item={{
-                                id: "records",
-                                label: "模型请求",
-                                href: requestsViewHref(
-                                  requestSearch,
-                                  "records",
-                                ),
-                              }}
-                              active={
-                                route.page === "requests" &&
-                                !["trends", "calls"].includes(route.tab ?? "")
-                              }
-                            />
-                            {featureAvailable("sessions") && (
-                              <NavigationLink
-                                item={{
-                                  id: "calls",
-                                  label: "会话调用",
-                                  href: requestsViewHref(
-                                    requestSearch,
-                                    "calls",
-                                  ),
-                                }}
-                                active={
-                                  route.page === "requests" &&
-                                  route.tab === "calls"
-                                }
-                              />
-                            )}
-                          </>
-                        )}
-                        {featureAvailable("mcp") && (
-                          <NavigationLink
-                            item={{
-                              id: "mcp",
-                              label: "MCP 工具目录",
-                              href: "#/mcp",
-                            }}
-                            active={route.page === "mcp"}
-                          />
-                        )}
-                        {featureAvailable("requests") && (
-                          <NavigationLink
-                            item={{
-                              id: "trends",
-                              label: "趋势与热力图",
-                              href: requestsViewHref(requestSearch, "trends"),
-                            }}
-                            active={
-                              route.page === "requests" &&
-                              route.tab === "trends"
-                            }
-                          />
-                        )}
-                      </NavMenu>
-                    </PageContentHeader>
-                  )}
-                {content}
-              </>
+              content
             ) : (
               <PageBody className="relative max-w-none p-4">{content}</PageBody>
             )
@@ -575,25 +534,6 @@ function Workspace() {
     );
   };
 
-  const collectionHash = homeHash(workspace);
-  useLayoutEffect(() => {
-    const pending = returnLink.current;
-    if (activeTab || !pending || pending.home !== collectionHash) return;
-    const frame = window.requestAnimationFrame(() => {
-      returnLink.current = undefined;
-      const link = [
-        ...document.querySelectorAll<HTMLAnchorElement>(
-          "a[data-workspace-resource]",
-        ),
-      ].find(
-        (element) =>
-          element.getAttribute("href") === pending.href &&
-          element.getClientRects().length > 0,
-      );
-      link?.focus({ preventScroll: true });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [activeTab, collectionHash]);
   const status =
     loading && !data
       ? "正在连接"
@@ -602,23 +542,24 @@ function Workspace() {
         : data
           ? "本地服务已连接"
           : "本地服务未连接";
+
   const homeNavigation = homeSections.map(([group, pages]) => ({
     group,
     items: pages.flatMap((page) => {
       const target =
-        page === "requests" && !featureAvailable("requests") ? "mcp" : page;
-      const item = pageRegistry.resolve(page);
+        page === "requests" && !featureAvailable("requests")
+          ? "mcp"
+          : page === "model-services" && !featureAvailable("model-services")
+            ? "lan-gateway"
+            : page;
+      const item = pageRegistry.resolve(target);
       if (!item || !featureAvailable(target)) return [];
       return [
         {
-          ...item,
-          href:
-            target === "requests"
-              ? "#/requests?tab=calls"
-              : page === "providers" &&
-                  workspace.sectionSearch.providers === undefined
-                ? "#/providers?tab=models"
-                : homeHash(workspace, target),
+          id: page,
+          label: item.label,
+          icon: item.icon,
+          href: collectionHash(nav, target, item.defaultSearch),
         },
       ];
     }),
@@ -626,6 +567,7 @@ function Workspace() {
       (item) => item.group === (group === "观测" ? "observation" : "supply"),
     ),
   }));
+
   const systemLinks = [
     {
       id: "plugins",
@@ -635,14 +577,66 @@ function Workspace() {
     },
     { id: "settings", label: "系统设置", icon: "settings", href: "#/settings" },
   ] as const;
+
   const activeBuiltinCount = builtin.data?.host.plugins.filter(
     (plugin) => plugin.runtimeActive,
   ).length;
   const totalBuiltinCount = builtin.data?.host.plugins.length;
   const iamEnabled = featureAvailable("iam");
-  const currentTitlebarLabel = activeTab
-    ? activeTab.title
-    : (pageRegistry.resolve(workspace.homeSection)?.label ?? "总览");
+
+  const activeExtension = route.extensionPlugin
+    ? extensionNavigation.find(
+        (item) =>
+          item.pluginId === route.extensionPlugin &&
+          item.viewId === route.extensionView,
+      )
+    : undefined;
+
+  const detailOwnerPage: Page = activeExtension
+    ? activeExtension.group === "supply"
+      ? "agents"
+      : "overview"
+    : route.page === "lan-gateway" && featureAvailable("model-services")
+      ? "model-services"
+      : route.page;
+
+  const detailTitle =
+    activeExtension?.label ??
+    nav.resourceTitle ??
+    describeRoute(route, data) ??
+    route.objectId ??
+    pageRegistry.resolve(route.page)?.label ??
+    "详情";
+
+  const breadcrumb: TitlebarBreadcrumb | undefined = detailView
+    ? {
+        ownerLabel: pageRegistry.resolve(detailOwnerPage)?.label ?? "返回",
+        title: detailTitle,
+        dirty,
+        onBack: () => backToCollection(),
+      }
+    : undefined;
+
+  const currentSectionLabel =
+    pageRegistry.resolve(
+      featureAvailable(currentSection) ? currentSection : route.page,
+    )?.label ?? "总览";
+
+  const navigationValue = useMemo(
+    () => ({
+      open,
+      close: (goHome = true) => {
+        updateDirty(false);
+        if (goHome) backToCollection();
+      },
+      dismiss: () => {
+        backToCollection();
+      },
+      setTitle,
+      setDirty: updateDirty,
+    }),
+    [backToCollection, open, setTitle, updateDirty],
+  );
 
   return (
     <AgentDirectoryProvider products={data?.agents}>
@@ -651,27 +645,23 @@ function Workspace() {
       >
         <AppShell layout="stacked" className="h-dvh overflow-hidden">
           <WorkspaceTitlebar
-            workspace={workspace}
             extensions={extensionNavigation}
             destinations={[
               ...homeNavigation.flatMap(({ items }) => items),
               ...systemLinks,
             ]}
-            activate={activate}
-            pin={(key) => update((state) => pinTab(state, key), "none")}
-            close={requestClose}
             open={open}
             commandOpen={commandOpen}
             onCommandOpenChange={setCommandOpen}
             sidebarVisible={showSidebar}
             sidebarCollapsed={sidebarCollapsed}
-            canToggleSidebar={canToggleSidebar}
             onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
-            canGoBack={navHistory.index > 0}
-            canGoForward={navHistory.index < navHistory.entries.length - 1}
+            canGoBack={history.index > 0}
+            canGoForward={history.index < history.entries.length - 1}
             onStepHistory={stepHistory}
             iamEnabled={iamEnabled}
-            currentSectionLabel={currentTitlebarLabel}
+            currentSectionLabel={currentSectionLabel}
+            breadcrumb={breadcrumb}
           />
           <AppShellMain className="flex min-h-0 flex-col overflow-hidden bg-surface-base px-2.5 pb-2.5">
             <PageLayout
@@ -691,12 +681,13 @@ function Workspace() {
                   width="220px"
                   aria-label="应用导航"
                   className="flex flex-col overflow-hidden rounded-none border-0 bg-transparent py-0.5 pr-2 max-lg:w-48 max-lg:border-0"
+                  onClickCapture={navigateFromLink}
                 >
                   <div className="mb-2 shrink-0">
                     <Button
                       variant="tertiary"
                       size="sm"
-                      aria-label="搜索与切换标签"
+                      aria-label="搜索或跳转"
                       leadingIcon={SearchIcon}
                       onClick={() => setCommandOpen(true)}
                       className="w-full justify-start bg-surface-floating"
@@ -719,7 +710,9 @@ function Workspace() {
                             </h2>
                             <NavMenu
                               activeValue={
-                                activeTab ? undefined : workspace.homeSection
+                                activeExtension
+                                  ? activeExtension.id
+                                  : currentSection
                               }
                               aria-label={group}
                             >
@@ -728,8 +721,8 @@ function Workspace() {
                                   key={item.id}
                                   item={item}
                                   active={
-                                    !activeTab &&
-                                    workspace.homeSection === item.id
+                                    !activeExtension &&
+                                    currentSection === item.id
                                   }
                                 />
                               ))}
@@ -737,7 +730,7 @@ function Workspace() {
                                 <NavigationLink
                                   key={item.id}
                                   item={item}
-                                  active={false}
+                                  active={activeExtension?.id === item.id}
                                 />
                               ))}
                             </NavMenu>
@@ -754,15 +747,12 @@ function Workspace() {
                     </p>
                   )}
                   <div className="mt-2 shrink-0 space-y-1.5 border-t border-border-subtle pt-2">
-                    <NavMenu
-                      aria-label="系统入口"
-                      activeValue={activeTab?.ownerPage}
-                    >
+                    <NavMenu aria-label="系统入口" activeValue={currentSection}>
                       {systemLinks.map((item) => (
                         <NavigationLink
                           key={item.id}
                           item={item}
-                          active={activeTab?.ownerPage === item.id}
+                          active={currentSection === item.id}
                           trailing={
                             item.id === "plugins" &&
                             activeBuiltinCount !== undefined &&
@@ -841,7 +831,6 @@ function Workspace() {
                 key="content"
                 className="workspace-stage shadow-floating-drop"
                 onClickCapture={navigateFromLink}
-                onDoubleClickCapture={(event) => navigateFromLink(event, true)}
               >
                 {data?.agentDirectoryError && (
                   <Alert status="warning">
@@ -874,163 +863,45 @@ function Workspace() {
                     </AlertAction>
                   </Alert>
                 )}
-                <Activity mode={activeTab ? "hidden" : "visible"}>
-                  <WorkspaceNavigationContext.Provider
-                    value={{
-                      open,
-                      close: () => undefined,
-                      dismiss: () => undefined,
-                      setDirty: () => undefined,
-                      setTitle: () => undefined,
-                    }}
-                  >
-                    {renderPage(
-                      pageRegistry.readRoute(collectionHash),
-                      collectionHash,
-                    )}
-                  </WorkspaceNavigationContext.Provider>
-                </Activity>
-                {workspace.tabs.map((tab) => {
-                  const route = pageRegistry.readRoute(tab.routeHash);
-                  const extension = route.extensionPlugin
-                    ? extensionNavigation.find(
-                        (item) =>
-                          item.pluginId === route.extensionPlugin &&
-                          item.viewId === route.extensionView,
-                      )
-                    : undefined;
-                  const routeName = describeTab(route, data);
-                  const ownerPage = extension
-                    ? extension.group === "supply"
-                      ? "agents"
-                      : "overview"
-                    : tab.ownerPage;
-                  const title =
-                    extension?.label ??
-                    (tab.title !== (route.objectId ?? route.page)
-                      ? tab.title
-                      : (routeName ?? tab.title));
-                  const back = () =>
-                    update((state) =>
-                      ownerPage === "requests" && state.homePage !== "requests"
-                        ? routeWorkspace(
-                            state,
-                            requestDetailReturnHref(queryString(tab.routeHash)),
-                          )
-                        : openHome(
-                            state,
-                            ["plugins", "settings", "iam"].includes(ownerPage)
-                              ? undefined
-                              : ownerPage,
-                          ),
-                    );
-                  return (
-                    <Activity
-                      key={tab.tabKey}
-                      mode={
-                        activeTab?.tabKey === tab.tabKey ? "visible" : "hidden"
-                      }
-                    >
-                      <WorkspaceNavigationContext.Provider
-                        value={{
-                          open,
-                          close: (goHome = true) =>
-                            update((state) =>
-                              goHome
-                                ? closeOnDelete(state, tab)
-                                : closeTabs(state, [tab.tabKey]),
-                            ),
-                          dismiss: (returnToCollection) =>
-                            requestClose(
-                              [tab.tabKey],
-                              returnToCollection ? ownerPage : undefined,
-                            ),
-                          setTitle: (title) =>
-                            update((state) => {
-                              if (
-                                state.tabs.find(
-                                  (item) => item.tabKey === tab.tabKey,
-                                )?.title === title
-                              )
-                                return state;
-                              return {
-                                ...state,
-                                tabs: state.tabs.map((item) =>
-                                  item.tabKey === tab.tabKey
-                                    ? { ...item, title }
-                                    : item,
-                                ),
-                              };
-                            }, "none"),
-                          setDirty: (dirty) =>
-                            update(
-                              (state) => setTabDirty(state, tab.tabKey, dirty),
-                              "none",
-                            ),
-                        }}
-                      >
-                        {tab.kind !== "plugins" &&
-                          tab.ownerPage !== "settings" && (
-                            <PageContentHeader className="px-4 py-2">
-                              <Breadcrumb aria-label="资源位置">
-                                <BreadcrumbList>
-                                  <BreadcrumbItem>
-                                    <BreadcrumbLink
-                                      render={
-                                        <button type="button" onClick={back} />
-                                      }
-                                    >
-                                      ←{" "}
-                                      {["plugins", "settings", "iam"].includes(
-                                        ownerPage,
-                                      )
-                                        ? "Home"
-                                        : pageRegistry.resolve(ownerPage)
-                                            ?.label}
-                                    </BreadcrumbLink>
-                                  </BreadcrumbItem>
-                                  <BreadcrumbSeparator />
-                                  <BreadcrumbItem>
-                                    <BreadcrumbPage>{title}</BreadcrumbPage>
-                                  </BreadcrumbItem>
-                                </BreadcrumbList>
-                              </Breadcrumb>
-                            </PageContentHeader>
-                          )}
-                        {renderPage(route, tab.routeHash)}
-                      </WorkspaceNavigationContext.Provider>
-                    </Activity>
-                  );
-                })}
+                <WorkspaceNavigationContext.Provider value={navigationValue}>
+                  {renderPage(route, nav.hash)}
+                </WorkspaceNavigationContext.Provider>
               </PageContent>
             </PageLayout>
           </AppShellMain>
           <Dialog
-            open={closeRequest !== null}
+            open={pendingLeave !== null}
             onOpenChange={(visible) => {
-              if (!visible) setCloseRequest(null);
+              if (!visible) setPendingLeave(null);
             }}
           >
             <DialogContent>
-              <DialogTitle>标签含有未保存修改</DialogTitle>
+              <DialogTitle>当前页面含有未保存修改</DialogTitle>
               <DialogDescription>
-                关闭标签将丢弃其中尚未发布的变更。
+                离开当前页面将丢弃尚未保存的修改。
               </DialogDescription>
               <DialogFooter>
                 <Button
                   variant="secondary"
-                  onClick={() => setCloseRequest(null)}
+                  onClick={() => setPendingLeave(null)}
                 >
                   继续编辑
                 </Button>
                 <Button
                   variant="destructive"
                   onClick={() => {
-                    if (!closeRequest) return;
-                    update((state) =>
-                      closeTabs(state, closeRequest.keys, closeRequest.goHome),
-                    );
-                    setCloseRequest(null);
+                    const action = pendingLeave;
+                    setPendingLeave(null);
+                    if (!action) return;
+                    updateDirty(false);
+                    if (action.kind === "history") {
+                      executeStepHistory(action.delta);
+                    } else {
+                      commitHref(action.href, {
+                        mode: action.replace ? "replace" : "push",
+                        title: action.title,
+                      });
+                    }
                   }}
                 >
                   放弃未保存修改

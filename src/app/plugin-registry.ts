@@ -39,10 +39,15 @@ export interface PageContribution {
   ownsBody?: boolean;
   refreshInHeader?: boolean;
   resetScrollOnObject?: boolean;
+  defaultSearch?: string;
   systemFeature?: SystemFeatureDetails;
   describeResourceTab?: (
     objectId: string,
     data: Snapshot | null,
+  ) => string | undefined;
+  collectionReturnHref?: (
+    route: AppRoute,
+    routeSearch: string,
   ) => string | undefined;
   render: (context: PageContext) => ReactNode;
 }
@@ -107,8 +112,57 @@ export function createUiRegistry(plugins: readonly UiPlugin[]) {
           /* Invalid deep links use the existing safe fallback. */
         }
       }
-      const [segment, rawId] = path.split("/");
-      const page = segment === "quotas" ? "providers" : segment;
+      const segments = path.split("/").filter(Boolean);
+      const [segment = "", rawId, rawSubId] = segments;
+      const params = new URLSearchParams(search);
+      const view = params.get("view");
+      const decodeSegment = (value?: string) => {
+        if (!value) return undefined;
+        try {
+          return decodeURIComponent(value);
+        } catch {
+          return undefined;
+        }
+      };
+
+      // Canonical route aliases for the unified supply layer:
+      // - #/models -> providers (tab=models)
+      // - #/models/providers/:id -> providers/:id
+      // - #/models/:modelId -> providers/_model::modelId
+      // - #/gateway -> model-services (tab=routes|lan|iam)
+      // - #/gateway/routes/:id -> model-services/:id
+      // - #/gateway/lan/:id -> lan-gateway/:id
+      let page = segment === "quotas" ? "providers" : segment;
+      let objectId = decodeSegment(rawId);
+      let tab =
+        segment === "quotas" ? "quotas" : (params.get("tab") ?? undefined);
+
+      if (segment === "models") {
+        page = "providers";
+        if (rawId === "providers") {
+          objectId = decodeSegment(rawSubId);
+        } else if (rawId) {
+          const decoded = decodeSegment(rawId);
+          objectId = decoded ? `_model:${decoded}` : undefined;
+        } else if (!tab) {
+          tab = "models";
+        }
+      } else if (segment === "gateway") {
+        if (rawId === "lan" && rawSubId) {
+          page = "lan-gateway";
+          objectId = decodeSegment(rawSubId);
+        } else if (rawId === "routes") {
+          page = "model-services";
+          objectId = decodeSegment(rawSubId);
+        } else {
+          page = "model-services";
+          objectId = decodeSegment(rawId);
+        }
+      } else if (segment === "lan-gateway" && !rawId) {
+        page = pages.has("model-services") ? "model-services" : "lan-gateway";
+        tab = "lan";
+      }
+
       if (page === "tasks" && !pages.has(page)) {
         return { page: "plugins", deferredPlugin: page };
       }
@@ -118,21 +172,13 @@ export function createUiRegistry(plugins: readonly UiPlugin[]) {
           defaultEntry: true,
         };
       }
-      const params = new URLSearchParams(search);
-      const view = params.get("view");
-      let objectId: string | undefined;
-      try {
-        objectId = rawId ? decodeURIComponent(rawId) : undefined;
-      } catch {
-        objectId = undefined;
-      }
       return {
         page: page as Page,
         objectId,
         agent: params.get("agent") ?? undefined,
         anchor: params.get("anchor") ?? undefined,
         from: params.get("from") ?? undefined,
-        tab: segment === "quotas" ? "quotas" : (params.get("tab") ?? undefined),
+        tab,
         days: params.get("days") ?? undefined,
         model: params.get("model") ?? undefined,
         project: params.get("project") ?? undefined,

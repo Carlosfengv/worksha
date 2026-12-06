@@ -70,8 +70,10 @@ test("uploaded views open in independent tabs and leave Home navigation when dis
   await expect(
     page.getByText("DeepSeek Harness 桌面端 · 2 个会话 · 38 Token"),
   ).toHaveCount(0);
-  await expect(link).not.toBeVisible();
-  await expect(page.locator("[data-workspace-tab]")).toHaveCount(1);
+  await expect(link).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "资源位置" }),
+  ).toContainText("Agent 会话报表");
   await page.evaluate(() => window.setNavigationFixtureEnabled(false));
   await expect(link).not.toBeVisible();
   await expect(

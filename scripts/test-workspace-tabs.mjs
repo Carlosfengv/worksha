@@ -1,53 +1,64 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  activeHash,
-  closeTabs,
-  initialWorkspace,
-  openHome,
-  openResource,
-  pinTab,
-  pruneUnavailableTabs,
-  resourceTab,
-  setTabDirty,
-} from "../src/app/workspace-tabs.ts";
+  collectionHash,
+  createHistory,
+  initialNavigation,
+  isDetailRoute,
+  navigateState,
+  normalizeHash,
+  pushHistory,
+  replaceHistory,
+  sectionForPage,
+  stepHistoryEntry,
+} from "../src/app/router.ts";
 
-const request = (id, search = "") =>
-  resourceTab({ page: "requests", objectId: id }, `#/requests/${id}${search}`);
+test("single-stack navigation tracks collection queries and clears detail titles on collection views", () => {
+  let state = initialNavigation("#/requests?range=7");
+  state = navigateState(state, "#/requests?range=7", { page: "requests" });
+  assert.equal(collectionHash(state, "requests", "tab=calls"), "#/requests?range=7");
+  assert.equal(collectionHash(state, "providers", "tab=models"), "#/providers?tab=models");
 
-test("one preview slot is reused and existing resources keep their index and use the latest anchor", () => {
-  let state = initialWorkspace;
-  for (let i = 0; i < 20; i += 1) {
-    state = openResource(state, request(String(i)));
-    assert.equal(state.tabs.length, 1);
-  }
-  state = pinTab(state, "request:19");
-  state = openResource(state, request("20"));
-  state = openResource(state, request("19", "?anchor=tool"));
-  assert.equal(activeHash(state), "#/requests/19?anchor=tool");
-  assert.deepEqual(state.tabs.map(({ pinned }) => pinned), [true, false]);
+  state = navigateState(
+    state,
+    "#/requests/req-1?range=7",
+    { page: "requests", objectId: "req-1" },
+    "#req-1",
+  );
+  assert.equal(state.resourceTitle, "#req-1");
+  assert.equal(isDetailRoute({ page: "requests", objectId: "req-1" }), true);
+  assert.equal(collectionHash(state, "requests", "tab=calls"), "#/requests?range=7");
+
+  state = navigateState(state, "#/sessions", { page: "sessions" });
+  assert.equal(state.resourceTitle, undefined);
 });
 
-test("closing selects the neighbor and Home restores its last collection query", () => {
-  let state = openHome(initialWorkspace, "requests", "range=7");
-  for (const id of ["a", "b", "c"]) state = openResource(state, request(id), true);
-  state = openResource(state, request("b"));
-  state = closeTabs(state, ["request:b"]);
-  assert.equal(state.activeTabKey, "request:c");
-  state = closeTabs(state, ["request:c"]);
-  assert.equal(state.activeTabKey, "request:a");
-  state = closeTabs(state, ["request:a"]);
-  assert.equal(activeHash(state), "#/requests?range=7");
+test("sectionForPage maps sub-pages to their unified sidebar sections", () => {
+  assert.equal(sectionForPage("mcp"), "requests");
+  assert.equal(sectionForPage("lan-gateway"), "model-services");
+  assert.equal(sectionForPage("iam"), "settings");
+  assert.equal(sectionForPage("providers"), "providers");
 });
 
-test("editing promotes a preview and capacity eviction preserves active and dirty tabs", () => {
-  let state = openResource(initialWorkspace, request("draft"));
-  state = setTabDirty(state, "request:draft", true);
-  assert.equal(state.tabs[0].pinned, true);
-  for (let i = 0; i < 12; i += 1) state = openResource(state, request(String(i)), true);
-  assert.equal(state.tabs.length, 12);
-  assert.equal(state.tabs[0].dirty, true);
-  assert.equal(state.tabs.some(({ objectId }) => objectId === "0"), false);
-  state = pruneUnavailableTabs(state, () => false);
-  assert.deepEqual(state.tabs.map(({ objectId }) => objectId), ["11"]);
+test("history stack supports push, replace, back, forward, and branch truncation", () => {
+  let history = createHistory("#/overview");
+  history = pushHistory(history, "#/agents");
+  history = pushHistory(history, "#/agents/claude");
+  assert.deepEqual(history.entries, ["#/overview", "#/agents", "#/agents/claude"]);
+  assert.equal(history.index, 2);
+
+  let step = stepHistoryEntry(history, -1);
+  assert.equal(step.target, "#/agents");
+  history = step.history;
+
+  history = pushHistory(history, "#/models");
+  assert.deepEqual(history.entries, ["#/overview", "#/agents", "#/models"]);
+  assert.equal(history.index, 2);
+
+  history = replaceHistory(history, "#/models?tab=connections");
+  assert.equal(history.entries[2], "#/models?tab=connections");
+
+  step = stepHistoryEntry(history, 1);
+  assert.equal(step.target, undefined);
+  assert.equal(normalizeHash("/gateway"), "#/gateway");
 });

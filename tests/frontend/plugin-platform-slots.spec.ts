@@ -57,7 +57,7 @@ test("插件入口归入现有分组并可搜索，工具栏保持紧凑", async
     .boundingBox())!;
   expect(sessions.y + sessions.height).toBeLessThanOrEqual(172);
   await page.keyboard.press("Meta+k");
-  await page.getByPlaceholder("搜索页面、标签或插件入口…").fill("测试任务看板");
+  await page.getByPlaceholder("搜索页面或插件入口…").fill("测试任务看板");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(board + "$"));
   const directoryCard = page.getByText("目录来源卡片", { exact: true });
@@ -105,12 +105,10 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
       .getByRole("region", { name: "完成", exact: true })
       .getByText("跨页卡片"),
   ).toBeVisible();
-  await page.getByRole("button", { name: /固定标签/ }).click();
   await page.evaluate((route) => {
     location.hash = route;
   }, archive);
   await expect(page.getByRole("heading", { name: "测试归档" })).toBeVisible();
-  await expect(page.locator("[data-workspace-tab]")).toHaveCount(4);
   await page.keyboard.press("Meta+1");
   const background = ["board", "session-slot", "project-slot", "archive"];
   const counts = () =>
@@ -132,8 +130,8 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
   ).toBeVisible();
   await page.getByRole("button", { name: "新建记录", exact: true }).click();
   await page.getByLabel("标题").fill("未保存草稿");
-  await page.keyboard.press("Meta+w");
-  const guard = page.getByRole("dialog", { name: "标签含有未保存修改" });
+  await page.keyboard.press("Meta+1");
+  const guard = page.getByRole("dialog", { name: "当前页面含有未保存修改" });
   await expect(guard).toBeVisible();
   await guard.getByRole("button", { name: "放弃未保存修改" }).click();
   await page.evaluate((hash) => {
@@ -151,9 +149,7 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
     location.hash = "#/plugins";
   });
   const toggle = page.getByRole("switch", { name: "启用 测试插件" });
-  await expect(page.locator('[data-workspace-tab^="extension:"]')).toHaveCount(
-    2,
-  );
+  await expect(page.getByRole("link", { name: "测试任务看板" })).toBeVisible();
   await expect(toggle).toBeChecked();
   await toggle.click();
   await page
@@ -163,18 +159,12 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
   await expect(toggle).not.toBeChecked();
   await page.keyboard.press("Meta+1");
   await expect(page.getByRole("link", { name: "测试任务看板" })).toHaveCount(0);
-  await expect(page.locator('[data-workspace-tab^="extension:"]')).toHaveCount(
-    0,
-  );
   await page.evaluate((hash) => {
     location.hash = hash;
   }, sessionHash);
   await expect(inspector).toBeVisible();
   await expect(inspector.getByText("跨页卡片", { exact: true })).toHaveCount(0);
-  await page
-    .getByRole("navigation", { name: "工作区标签" })
-    .getByRole("button", { name: "插件中心", exact: true })
-    .click();
+  await page.getByRole("link", { name: /^插件中心/ }).click();
   await expect(toggle).not.toBeChecked();
   await toggle.click();
   await page

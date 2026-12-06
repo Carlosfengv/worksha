@@ -16,14 +16,17 @@ import { checkedTableSnapshot, type TableFixtureContext } from "./context";
 export function installTableShell(context: TableFixtureContext) {
   const { sourceState } = context;
   const composition = new URLSearchParams(location.search).get("composition");
+  const disabledBuiltin = context.params.get("disabledBuiltin");
   builtinPluginsApi.catalog = async () => ({
     ...structuredClone(emptyBuiltinCatalog),
     host: {
       ...emptyBuiltinCatalog.host,
       plugins: builtinBusinessPlugins().map((plugin) => ({
         ...plugin,
-        desiredEnabled: composition !== "recovery",
-        runtimeActive: composition !== "recovery",
+        desiredEnabled:
+          composition !== "recovery" && plugin.id !== disabledBuiltin,
+        runtimeActive:
+          composition !== "recovery" && plugin.id !== disabledBuiltin,
       })),
     },
   });
