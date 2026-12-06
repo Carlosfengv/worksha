@@ -1,6 +1,11 @@
 use super::{Forward, LocalCapacity, forward, ingress::IngressData, reject, route_conflict};
 use crate::AppState;
-use axum::{body::Body, extract::Request, http::StatusCode, response::Response};
+use axum::{
+    body::Body,
+    extract::Request,
+    http::{HeaderValue, StatusCode},
+    response::Response,
+};
 use local_agent_core::{observation::ModelObservation, providers::ConfigError};
 use std::sync::Arc;
 
@@ -107,6 +112,8 @@ pub(super) async fn resolve_dynamic_route(
     let auxiliary_title = ingress.agent == "opencode"
         && turn.session.is_some()
         && crate::observation::dynamic_turn::opencode_auxiliary_title(&ingress.parsed);
+    let initial_user_message = ingress.agent == "opencode"
+        && crate::observation::dynamic_turn::opencode_initial_user_message(&ingress.parsed);
     let selection = if let Some(overridden) = ingress
         .parts
         .extensions
@@ -176,6 +183,7 @@ pub(super) async fn resolve_dynamic_route(
                     opencode_proof: history.as_ref().map(|h| &h.route),
                     model: model.as_deref(),
                     requested_output,
+                    initial_user_message,
                     auxiliary_title,
                 },
             );
@@ -226,6 +234,13 @@ pub(super) async fn resolve_dynamic_route(
             ) =>
         {
             return DynamicRouteOutcome::Respond(route_conflict(&error));
+        }
+        Ok(Err(error)) if error.code == "catalog_sync_required" => {
+            let mut response = reject(StatusCode::BAD_REQUEST, &error.message);
+            response
+                .headers_mut()
+                .insert("x-should-retry", HeaderValue::from_static("false"));
+            return DynamicRouteOutcome::Respond(response);
         }
         Ok(Err(error)) => {
             let status = if error.code == "invalid_output_limit" {

@@ -146,6 +146,7 @@ pub struct GatewayAdmission<'a, 'route> {
     pub opencode_proof: Option<&'route OpenCodeRouteProof>,
     pub model: Option<&'route str>,
     pub requested_output: Option<u64>,
+    pub initial_user_message: bool,
     pub auxiliary_title: bool,
 }
 
@@ -952,6 +953,7 @@ impl Store {
                 opencode_proof,
                 model,
                 requested_output,
+                initial_user_message: false,
                 auxiliary_title: false,
             },
         )
@@ -968,6 +970,7 @@ impl Store {
             opencode_proof,
             model,
             requested_output,
+            initial_user_message,
             auxiliary_title,
         } = admission;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
@@ -1241,7 +1244,11 @@ impl Store {
         let mut saved_reason = reason.as_str();
         let mut classifiable = false;
         if !pinned && let (Some(attachment), Some(model)) = (attachment, model) {
-            let (published, target, selection) = attachment.resolve(&tx, model)?;
+            let follow_removed_default = b.agent_id == "opencode"
+                && (auxiliary_title
+                    || (fresh && (reason == "new_user_turn" || initial_user_message)));
+            let (published, target, selection) =
+                attachment.resolve(&tx, model, follow_removed_default)?;
             if fresh && published.routing_policy.enabled {
                 classifiable = selection.mode == "default"
                     && (published.routing_policy.intent_classifier.is_some()

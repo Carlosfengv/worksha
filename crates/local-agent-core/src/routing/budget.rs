@@ -1186,7 +1186,7 @@ impl Store {
             previous_endpoint: None,
             previous_codex_endpoints: Vec::new(),
         };
-        let (_, target, mut selection) = attachment.resolve(&tx, super::ALIAS)?;
+        let (_, target, mut selection) = attachment.resolve(&tx, super::ALIAS, false)?;
         let version:Option<String>=tx.query_row(
             "SELECT route FROM model_service_targets WHERE binding=?1 AND version=?2 AND model=?3",
             params![binding,service.version_id,target.id],|row|row.get(0)

@@ -13,6 +13,12 @@ const OPENCODE_NAMESPACES: [Option<&str>; 4] = [
     Some("opencode-desktop"),
 ];
 
+pub(super) fn opencode_initial_user_message(body: &Value) -> bool {
+    body["messages"].as_array().is_some_and(
+        |messages| matches!(messages.as_slice(), [message] if message["role"] == "user"),
+    ) && !tool_history(body)
+}
+
 pub(super) fn opencode_auxiliary_title(body: &Value) -> bool {
     let system = &body["system"];
     let system = system.as_str().or_else(|| system[0]["text"].as_str());

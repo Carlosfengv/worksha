@@ -596,6 +596,7 @@ fn opencode_auxiliary_title_does_not_anchor_the_user_turn() {
                 opencode_proof: None,
                 model: None,
                 requested_output: None,
+                initial_user_message: false,
                 auxiliary_title: true,
             },
         )

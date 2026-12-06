@@ -607,11 +607,11 @@ pub(super) async fn execute(
         }
         if let Some(service) = &mut selected.service {
             service.attempt = tried;
-            service.fallback_reason = if budget_downgrade {
-                Some("budget_downgraded".into())
-            } else {
-                reason.clone()
-            };
+            if budget_downgrade {
+                service.fallback_reason = Some("budget_downgraded".into());
+            } else if let Some(reason) = &reason {
+                service.fallback_reason = Some(reason.clone());
+            }
             service.upstream_account_label = label;
         }
         let attempt = {

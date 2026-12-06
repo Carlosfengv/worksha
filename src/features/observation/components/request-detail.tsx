@@ -37,6 +37,7 @@ import { RequestInspection } from "./request-inspection";
 import { RequestRetryWaterfall } from "./request-retry-waterfall";
 
 const fallbackReasons: Record<string, string> = {
+  removed_default_model: "旧默认模型已移除，按当前默认入口选路",
   upstream_failure: "首选来源临时故障，已回退",
   upstream_credential_rejected: "上游拒绝首选账号的凭据，已回退",
   upstream_model_access_denied: "上游拒绝首选账号访问模型，已回退",

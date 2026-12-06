@@ -155,9 +155,11 @@ pub struct ServiceModel {
     pub child: Option<ChildServiceRef>,
     pub capabilities: Capabilities,
 }
+const MODEL_ALIAS_PREFIX: &str = "local-agent-model-";
+
 impl ServiceModel {
     pub fn alias(&self) -> String {
-        format!("local-agent-model-{}", self.id)
+        format!("{MODEL_ALIAS_PREFIX}{}", self.id)
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -324,7 +326,12 @@ impl ServiceAttachment {
     }
 
     pub fn accepts(&self, alias: &str) -> bool {
-        alias == crate::routing::ALIAS || self.installed.models.iter().any(|m| m.alias() == alias)
+        alias == crate::routing::ALIAS || self.installed_model(alias).is_some()
+    }
+
+    fn installed_model(&self, alias: &str) -> Option<&ServiceModel> {
+        let id = alias.strip_prefix(MODEL_ALIAS_PREFIX)?;
+        self.installed.models.iter().find(|model| model.id == id)
     }
     pub fn catalog(&self) -> Vec<(String, String, Capabilities)> {
         std::iter::once((
@@ -344,28 +351,36 @@ impl ServiceAttachment {
         &self,
         db: &Connection,
         alias: &str,
+        follow_removed_default: bool,
     ) -> Result<(ModelService, ServiceModel, ServiceSelection), ConfigError> {
-        if !self.accepts(alias) {
-            return fail(
-                "invalid_model",
-                "请选择此模型服务已注入的模型；新增目录需要重新同步客户端",
-            );
-        }
+        let installed = if alias == crate::routing::ALIAS {
+            None
+        } else {
+            Some(self.installed_model(alias).ok_or_else(|| {
+                ConfigError::new(
+                    "invalid_model",
+                    "请选择此模型服务已注入的模型；新增目录需要重新同步客户端",
+                )
+            })?)
+        };
         let service = current(db, &self.service_id)?;
-        let (id, required, mode) = if alias == crate::routing::ALIAS {
-            (
+        let replaced = follow_removed_default
+            && installed.is_some_and(|old| {
+                old.id == self.installed.default_model_id
+                    && service.models.iter().all(|model| model.id != old.id)
+            });
+        let (id, required, mode) = match installed {
+            Some(old) if replaced => (
+                &service.default_model_id,
+                old.capabilities.clone(),
+                "default",
+            ),
+            Some(old) => (&old.id, old.capabilities.clone(), "specified"),
+            None => (
                 &service.default_model_id,
                 Capabilities::common(&self.installed.models),
                 "default",
-            )
-        } else {
-            let installed = self
-                .installed
-                .models
-                .iter()
-                .find(|m| m.alias() == alias)
-                .ok_or_else(|| ConfigError::new("invalid_model", "未发布此模型"))?;
-            (&installed.id, installed.capabilities.clone(), "specified")
+            ),
         };
         let model = service
             .models
@@ -394,7 +409,7 @@ impl ServiceAttachment {
             preferred_model_id: Some(model.id.clone()),
             preferred_model_name: Some(model.name.clone()),
             attempt: 1,
-            fallback_reason: None,
+            fallback_reason: replaced.then(|| "removed_default_model".into()),
             upstream_account: None,
             upstream_account_label: None,
             account_selection_reason: None,

@@ -394,6 +394,121 @@ try {
   assert.equal(readOpenCodeFixture().enabled_providers, undefined);
   await api(`/api/model-services/${service.id}/delete`, { expectedRevision: service.revision });
   assert.equal((await api("/api/model-services")).services.length, 0);
+
+  const removedExplicit = { ...models[0], id: randomUUID(), name: "Removed explicit" };
+  const removalDraft = {
+    ...draft,
+    id: randomUUID(),
+    name: "Replace former default",
+    models: [...models, removedExplicit],
+  };
+  const beforeRemoval = await api("/api/model-services", removalDraft, 200, "PUT");
+  const removalConnection = await prepareService("opencode", beforeRemoval);
+  await api(`/api/provider-switches/${removalConnection.id}/apply`, {});
+  const beforeRemovalBytes = readFileSync(files.opencode);
+  const beforeRemovalConfig = readOpenCodeFixture();
+  const removalGroup = beforeRemovalConfig.model.split("/")[0];
+  const removalOptions = beforeRemovalConfig.provider[removalGroup].options;
+  const formerDefaultAlias = `local-agent-model-${models[0].id}`;
+  const removalRequest = (session, messages, model = formerDefaultAlias) =>
+    fetch(removalOptions.baseURL + "/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": removalOptions.apiKey,
+        "Content-Type": "application/json",
+        "x-opencode-session-id": session,
+      },
+      body: JSON.stringify({ model, max_tokens: 30, messages }),
+      signal: AbortSignal.timeout(20000),
+    });
+  const initial = [{ role: "user", content: "Original OpenCode turn" }];
+  const checkRemovalCall = async (session, messages, model, requestedAlias) => {
+    const result = await removalRequest(session, messages, requestedAlias);
+    assert.equal(result.status, 200, await result.clone().text());
+    await result.json();
+    assert.equal(seen.at(-1).model, model);
+  };
+  await checkRemovalCall("ses_removalOriginal", initial, "a");
+  const replacedDefault = {
+    ...removalDraft,
+    revision: beforeRemoval.revision,
+    models: [models[1]],
+    defaultModelId: models[1].id,
+    routingPolicy: { enabled: true },
+  };
+  let afterRemoval = await api("/api/model-services", replacedDefault, 200, "PUT");
+  assert.deepEqual(readFileSync(files.opencode), beforeRemovalBytes);
+  await checkRemovalCall("ses_removalNew", initial, "b");
+  let replacementSelection;
+  for (let tries = 0; tries < 20 && !replacementSelection; tries++) {
+    const recent = await api("/api/requests");
+    const rows = Array.isArray(recent) ? recent : recent.items ?? recent.requests ?? [];
+    replacementSelection = rows.find(row =>
+      row.sessionId === "opencode:ses_removalNew" && row.httpStatus === 200 && row.endedAt,
+    )?.routing?.service;
+    if (!replacementSelection) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(replacementSelection?.requestedAlias, formerDefaultAlias);
+  assert.equal(replacementSelection?.fallbackReason, "removed_default_model");
+  await checkRemovalCall("ses_removalDefault", initial, "b", "local-agent-default");
+  await checkRemovalCall("ses_removalOriginal", [
+    ...initial,
+    { role: "assistant", content: [{ type: "tool_use", id: "original_call", name: "read", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "original_call", content: "fixture" }] },
+  ], "a");
+  await checkRemovalCall("ses_removalOriginal", [
+    ...initial,
+    { role: "assistant", content: "Previous reply" },
+    { role: "user", content: "Confirmed next user turn" },
+  ], "b");
+  const beforePermanentReject = seen.length;
+  const unknownHistory = await removalRequest("ses_removalUnknownHistory", [
+    ...initial, { role: "assistant", content: "History from another binding" },
+  ]);
+  assert.equal(unknownHistory.status, 400);
+  assert.match((await unknownHistory.json()).error.message, /此模型已从服务目录移除/);
+  const removed = await removalRequest("ses_removalExplicit", initial, `local-agent-model-${removedExplicit.id}`);
+  assert.equal(removed.status, 400);
+  assert.equal(removed.headers.get("x-should-retry"), "false");
+  assert.match((await removed.json()).error.message, /此模型已从服务目录移除/);
+  assert.equal(seen.length, beforePermanentReject);
+
+  const smaller = await api("/api/model-services", {
+    ...replacedDefault,
+    revision: afterRemoval.revision,
+    models: [{
+      ...models[1],
+      capabilities: { ...models[1].capabilities, maxOutputTokens: 1024 },
+    }],
+  }, 200, "PUT");
+  const incompatible = await removalRequest("ses_removalIncompatible", initial);
+  assert.equal(incompatible.status, 400);
+  assert.equal(incompatible.headers.get("x-should-retry"), "false");
+  assert.match((await incompatible.json()).error.message, /目标能力低于客户端已声明范围/);
+  assert.equal(seen.length, beforePermanentReject);
+  afterRemoval = await api("/api/model-services", {
+    ...replacedDefault, revision: smaller.revision,
+  }, 200, "PUT");
+
+  beforeRemovalConfig.model = `${removalGroup}/${formerDefaultAlias}`;
+  writeFileSync(files.opencode, opencodeComment + JSON.stringify(beforeRemovalConfig) + "\n");
+  const removeSync = await prepareService("opencode", afterRemoval);
+  await api(`/api/provider-switches/${removeSync.id}/apply`, {});
+  const directoryAfterRemoval = readOpenCodeFixture();
+  assert.equal(directoryAfterRemoval.model, `${removalGroup}/local-agent-default`);
+  assert.deepEqual(Object.keys(directoryAfterRemoval.provider[removalGroup].models).sort(), [
+    "local-agent-default",
+    `local-agent-model-${models[1].id}`,
+  ]);
+  const undoRemovalSync = await api(`/api/provider-switches/${removeSync.id}/restore`, {});
+  await api(`/api/provider-switches/${undoRemovalSync.id}/apply`, {});
+  writeFileSync(files.opencode, beforeRemovalBytes);
+  const undoRemovalConnection = await api(`/api/provider-switches/${removalConnection.id}/restore`, {});
+  await api(`/api/provider-switches/${undoRemovalConnection.id}/apply`, {});
+  await api(`/api/model-services/${afterRemoval.id}/delete`, { expectedRevision: afterRemoval.revision });
+  assert.equal(readFileSync(files.opencode, "utf8"), originals.opencode);
+  console.log(JSON.stringify({ removedDefaultFollowed: true, originalToolTurnPinned: true, catalogRejectionNonRetryable: true, incompatibleDefaultRejected: true, staleModelRemovedBySync: true }));
+
   for (const [index, provider] of sources.entries()) {
     const chatModel = { ...models[index], capabilities: { ...models[index].capabilities, tools: false } };
     const chat = await api("/api/model-services", { id: randomUUID(), revision: 0, name: `Text ${index}`, defaultModelId: chatModel.id, models: [chatModel] }, 200, "PUT");
