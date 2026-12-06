@@ -99,9 +99,14 @@ pub struct OpenCodeUpgradeEndpoint {
 pub struct OpenCodeUpgrade {
     pub changed: usize,
     pub unresolved: usize,
+    pub cleanable_legacy: usize,
+    pub referenced_override_files: Vec<String>,
 }
 
 impl ProviderManager {
+    pub fn data_directory(&self) -> Option<&Path> {
+        self.directory.parent()
+    }
     pub fn is_opencode_user_config(&self, scope: &str) -> bool {
         let directory = self.home.join(".config/opencode");
         Path::new(scope).parent() == Some(directory.as_path())
@@ -137,13 +142,16 @@ impl ProviderManager {
         let mut result = OpenCodeUpgrade::default();
         let layers = read_layers(&self.home)?;
         let mut edits: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut unresolved_groups = BTreeSet::new();
         for route in managed_routes(&layers) {
             let Some((key_layer, key)) = route.key else {
                 result.unresolved += 1;
+                unresolved_groups.insert(route.group);
                 continue;
             };
             let Some(next) = reconcile(route.group, route.port, &route.id, key)? else {
                 result.unresolved += 1;
+                unresolved_groups.insert(route.group);
                 continue;
             };
             if !uuid::Uuid::parse_str(&next.route_id)
@@ -163,6 +171,50 @@ impl ProviderManager {
             };
             edits.entry(layer).or_default().push((route, next));
             result.changed += 1;
+        }
+        if !unresolved_groups.is_empty() {
+            let root = self.home.join(".config/opencode");
+            let referenced = opencode_config::referenced_override_files(&root, &unresolved_groups)
+                .unwrap_or_default();
+            let mut override_files = BTreeSet::new();
+            for files in referenced.values() {
+                for file in files {
+                    override_files.insert(file.clone());
+                }
+            }
+            result.referenced_override_files = override_files.into_iter().collect();
+            let active =
+                effective(&layers, &["model"]).and_then(|(_, v)| opencode_config::model_group(v));
+            let small = effective(&layers, &["small_model"])
+                .and_then(|(_, v)| opencode_config::model_group(v));
+            for &group in &unresolved_groups {
+                if active == Some(group)
+                    || small == Some(group)
+                    || referenced.contains_key(group)
+                    || layers
+                        .iter()
+                        .any(|layer| opencode_config::explicitly_uses(&layer.document, group))
+                {
+                    continue;
+                }
+                let mut found = false;
+                let mut all_legacy = true;
+                for layer in &layers {
+                    for (field, sdk, settings) in DIALECTS {
+                        if let Some(value) = layer.document[field].get(group) {
+                            found = true;
+                            if !opencode_config::is_legacy_managed_service_group(
+                                value, sdk, settings,
+                            ) {
+                                all_legacy = false;
+                            }
+                        }
+                    }
+                }
+                if found && all_legacy {
+                    result.cleanable_legacy += 1;
+                }
+            }
         }
         if edits.is_empty() {
             return Ok(result);
@@ -395,5 +447,86 @@ mod tests {
             .upgrade_opencode_routes(50002, resolve, || panic!("nothing to write"))
             .unwrap();
         assert_eq!((again.changed, again.unresolved), (0, 1));
+    }
+
+    #[test]
+    fn upgrade_reports_cleanable_legacy_and_referenced_override_files() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let manager = ProviderManager::new(
+            root.clone(),
+            &root.join("data"),
+            std::env::current_exe().unwrap(),
+            Arc::new(vault::MemoryVault::default()),
+        )
+        .unwrap();
+        let directory = root.join(".config/opencode");
+        let agents_dir = directory.join("agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        let active = "local_agent_25e1ab2655421658";
+        let cleanable = "local_agent_6548d3e7dc08e0d6";
+        let pinned = "local_agent_7bc2ccbab11fb57c";
+        let active_route = uuid::Uuid::new_v4().to_string();
+        std::fs::write(
+            directory.join("opencode.json"),
+            serde_json::to_vec(&json!({
+                "model": format!("{active}/local-agent-default"),
+                "provider": {
+                    (active): {
+                        "name": "Local Agent · Active",
+                        "npm": "@ai-sdk/anthropic",
+                        "options": {
+                            "apiKey": "active-key",
+                            "baseURL": format!("http://127.0.0.1:57413/gateway/{active_route}/v1")
+                        },
+                        "models": {"local-agent-default": {"name": "Active · 默认"}}
+                    },
+                    (cleanable): {
+                        "name": "Local Agent · Old Unused",
+                        "npm": "@ai-sdk/anthropic",
+                        "options": {
+                            "apiKey": "old-key-1",
+                            "baseURL": format!("http://127.0.0.1:62464/gateway/{}/v1", uuid::Uuid::new_v4())
+                        },
+                        "models": {"local-agent-default": {"name": "Old · 默认"}}
+                    },
+                    (pinned): {
+                        "name": "Local Agent · Old Chat",
+                        "npm": "@ai-sdk/anthropic",
+                        "options": {
+                            "apiKey": "old-key-2",
+                            "baseURL": format!("http://127.0.0.1:62464/gateway/{}/v1", uuid::Uuid::new_v4())
+                        },
+                        "models": {"local-agent-default": {"name": "Chat · 默认"}}
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            agents_dir.join("chat.md"),
+            format!("---\nmodel: {pinned}/local-agent-default\n---\nhello\n"),
+        )
+        .unwrap();
+
+        let result = manager
+            .upgrade_opencode_routes(
+                57413,
+                |group, _, id, _| {
+                    Ok(
+                        (group == active && id == active_route).then(|| OpenCodeUpgradeEndpoint {
+                            route_id: active_route.clone(),
+                            key: None,
+                        }),
+                    )
+                },
+                || Ok(()),
+            )
+            .unwrap();
+        assert_eq!(result.changed, 0);
+        assert_eq!(result.unresolved, 2);
+        assert_eq!(result.cleanable_legacy, 1);
+        assert_eq!(result.referenced_override_files, vec!["agents/chat.md"]);
     }
 }

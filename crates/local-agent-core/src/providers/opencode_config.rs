@@ -5,7 +5,7 @@ use jsonc_parser::{
 };
 use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::Path,
 };
@@ -40,6 +40,29 @@ pub(super) fn managed_group(name: &str) -> bool {
 
 pub(super) fn managed_package(value: &Value, field: &str) -> bool {
     value == "@ai-sdk/anthropic" || (field == "package" && value == "aisdk:@ai-sdk/anthropic")
+}
+
+pub(super) fn is_legacy_managed_service_group(value: &Value, sdk: &str, settings: &str) -> bool {
+    let config = &value[settings];
+    let has_gateway = config["baseURL"]
+        .as_str()
+        .and_then(local_gateway_endpoint)
+        .is_some();
+    let has_key = config["apiKey"].as_str().is_some_and(|k| !k.is_empty());
+    let has_managed_name = value["name"]
+        .as_str()
+        .is_some_and(|name| name.starts_with("Local Agent · ") || name.ends_with(" · Local Agent"));
+    let has_managed_models = value["models"].as_object().is_some_and(|models| {
+        !models.is_empty()
+            && models.keys().all(|key| {
+                key == crate::routing::ALIAS || crate::model_services::is_managed_model_alias(key)
+            })
+    });
+    managed_package(&value[sdk], sdk)
+        && has_gateway
+        && has_key
+        && has_managed_name
+        && has_managed_models
 }
 
 fn invalid() -> ConfigError {
@@ -179,11 +202,11 @@ pub(super) fn group_settings<'a>(document: &'a Value, group: &str) -> (&'a Value
     }
 }
 
-fn model_group(value: &Value) -> Option<&str> {
+pub(super) fn model_group(value: &Value) -> Option<&str> {
     value.as_str()?.split_once('/').map(|(group, _)| group)
 }
 
-fn explicitly_uses(document: &Value, group: &str) -> bool {
+pub(super) fn explicitly_uses(document: &Value, group: &str) -> bool {
     MODEL_OVERRIDES
         .iter()
         .filter_map(|field| document[*field].as_object())
@@ -191,17 +214,16 @@ fn explicitly_uses(document: &Value, group: &str) -> bool {
         .any(|entry| model_group(&entry["model"]) == Some(group))
 }
 
-fn referenced_file_groups<'a>(
-    path: &Path,
-    groups: &BTreeSet<&'a str>,
-) -> Result<BTreeSet<&'a str>, ConfigError> {
+pub(super) fn referenced_override_files(
+    root: &Path,
+    groups: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Vec<String>>, ConfigError> {
     let unreadable = || ConfigError::new("conflict", "无法核对 OpenCode 的模型覆盖文件");
-    let root = path.parent().ok_or_else(unreadable)?;
     let mut pending: Vec<_> = MODEL_OVERRIDES
         .iter()
         .map(|directory| root.join(directory))
         .collect();
-    let mut referenced = BTreeSet::new();
+    let mut referenced: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut seen = 0;
     while let Some(directory) = pending.pop() {
         files::checked_path(&directory).map_err(|_| unreadable())?;
@@ -232,6 +254,11 @@ fn referenced_file_groups<'a>(
             if lines.next().is_none_or(|line| line.trim() != "---") {
                 continue;
             }
+            let relative = path
+                .strip_prefix(root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
             // A delimiter inside a YAML block scalar does not end the metadata.
             for line in lines.map(str::trim_end).take_while(|line| *line != "---") {
                 // Encoded characters and line continuations can hide provider IDs.
@@ -245,13 +272,33 @@ fn referenced_file_groups<'a>(
                 // A quoted value can escape the model separator.
                 for &group in groups {
                     if line.contains(group) {
-                        referenced.insert(group);
+                        referenced
+                            .entry(group.to_owned())
+                            .or_default()
+                            .insert(relative.clone());
                     }
                 }
             }
         }
     }
-    Ok(referenced)
+    Ok(referenced
+        .into_iter()
+        .map(|(group, files)| (group, files.into_iter().collect()))
+        .collect())
+}
+
+fn referenced_file_groups<'a>(
+    path: &Path,
+    groups: &BTreeSet<&'a str>,
+) -> Result<BTreeSet<&'a str>, ConfigError> {
+    let unreadable = || ConfigError::new("conflict", "无法核对 OpenCode 的模型覆盖文件");
+    let root = path.parent().ok_or_else(unreadable)?;
+    let map = referenced_override_files(root, groups)?;
+    Ok(groups
+        .iter()
+        .copied()
+        .filter(|group| map.contains_key(*group))
+        .collect())
 }
 
 fn removed_groups<'a>(before: &'a Value, after: &Value) -> BTreeSet<&'a str> {
@@ -301,10 +348,10 @@ pub(super) fn prune_routes(
         let definitions = DIALECTS.into_iter().filter_map(|(field, sdk, settings)| {
             old[field].get(group).map(|value| (value, sdk, settings))
         });
-        if definitions
-            .into_iter()
-            .all(|(value, sdk, settings)| is_owned(value, group, sdk, settings))
-        {
+        if definitions.into_iter().all(|(value, sdk, settings)| {
+            is_owned(value, group, sdk, settings)
+                || is_legacy_managed_service_group(value, sdk, settings)
+        }) {
             retired.insert(group);
         }
     }

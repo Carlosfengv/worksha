@@ -235,10 +235,21 @@ struct ProcessSnapshot {
 struct ProcessCount {
     desktop: usize,
     other: usize,
+    desktop_pids: Vec<u32>,
+    other_pids: Vec<u32>,
 }
 impl ProcessCount {
     fn total(self) -> usize {
         self.desktop + self.other
+    }
+}
+fn format_pids(pids: &[u32]) -> String {
+    const LIMIT: usize = 5;
+    let shown: Vec<String> = pids.iter().take(LIMIT).map(u32::to_string).collect();
+    if pids.len() > LIMIT {
+        format!("PID {} 等 {} 个", shown.join("、"), pids.len())
+    } else {
+        format!("PID {}", shown.join("、"))
     }
 }
 fn process_row(line: &str) -> Option<(u32, u32, &str, &str)> {
@@ -306,14 +317,18 @@ impl ProcessSnapshot {
                 continue;
             }
             let base = FilePath::new(executable).file_name()?.to_str()?;
-            if agent == "codex" && ["Codex", "ChatGPT"].contains(&base) {
+            if (agent == "codex" && ["Codex", "ChatGPT"].contains(&base))
+                || (agent == "opencode" && base == "OpenCode")
+                || (agent == "claude-desktop" && base == "Claude")
+            {
                 count.desktop += 1;
+                count.desktop_pids.push(pid);
             } else if base == agent
-                || agent == "opencode" && ["OpenCode", "opencode-cli"].contains(&base)
-                || agent == "claude-desktop" && base == "Claude"
-                || agent == "claude" && executable.contains("/claude/versions/")
+                || (agent == "opencode" && base == "opencode-cli")
+                || (agent == "claude" && executable.contains("/claude/versions/"))
             {
                 count.other += 1;
+                count.other_pids.push(pid);
             } else if agent == "claude" && base == "node" {
                 // Never return or persist command lines.
                 let command = self.node_commands.as_deref()?.lines().find_map(|line| {
@@ -327,6 +342,7 @@ impl ProcessSnapshot {
                     || command.contains("/claude-code/cli.js")
                 {
                     count.other += 1;
+                    count.other_pids.push(pid);
                 }
             }
         }
@@ -349,13 +365,38 @@ pub(crate) fn check_idle(state: &AppState, agent: &str) -> Result<(), ConfigErro
     let message = match (agent, count.desktop, count.other) {
         (_, 0, 0) => None,
         ("codex", desktop, 0) => Some(format!(
-            "仍检测到 {desktop} 个 Codex／ChatGPT 桌面进程，尚未写入。请在相关 App 中按 ⌘Q 完全退出后重试。"
+            "仍检测到 {desktop} 个 Codex／ChatGPT 桌面进程（{}），尚未写入。请在相关 App 中按 ⌘Q 完全退出后重试。",
+            format_pids(&count.desktop_pids)
         )),
         ("codex", 0, other) => Some(format!(
-            "仍检测到 {other} 个 Codex CLI 或后台进程，尚未写入。请在原终端或所属应用中正常结束相关任务后重试。"
+            "仍检测到 {other} 个 Codex CLI 或后台进程（{}），尚未写入。请在原终端或所属应用中正常结束相关任务后重试。",
+            format_pids(&count.other_pids)
         )),
         ("codex", desktop, other) => Some(format!(
-            "仍检测到 {desktop} 个 Codex／ChatGPT 桌面进程和 {other} 个 Codex CLI 或后台进程，尚未写入。请退出相关应用和终端任务后重试。"
+            "仍检测到 {desktop} 个 Codex／ChatGPT 桌面进程（{}）和 {other} 个 Codex CLI 或后台进程（{}），尚未写入。请退出相关应用和终端任务后重试。",
+            format_pids(&count.desktop_pids),
+            format_pids(&count.other_pids)
+        )),
+        ("opencode", desktop, 0) => Some(format!(
+            "仍检测到 {desktop} 个 OpenCode 桌面进程（{}），尚未写入。请在 OpenCode 应用中按 ⌘Q 完全退出后重试。",
+            format_pids(&count.desktop_pids)
+        )),
+        ("opencode", 0, other) => Some(format!(
+            "仍检测到 {other} 个 OpenCode CLI 或后台进程（{}），尚未写入。请在原终端退出（或结束对应进程）后重试。",
+            format_pids(&count.other_pids)
+        )),
+        ("opencode", desktop, other) => Some(format!(
+            "仍检测到 {desktop} 个 OpenCode 桌面进程（{}）和 {other} 个 OpenCode CLI 或后台进程（{}），尚未写入。请退出 OpenCode 应用和终端任务后重试。",
+            format_pids(&count.desktop_pids),
+            format_pids(&count.other_pids)
+        )),
+        ("claude-desktop", desktop, _) => Some(format!(
+            "仍检测到 {desktop} 个 Claude 桌面进程（{}），尚未写入。请在 Claude 应用中按 ⌘Q 完全退出后重试。",
+            format_pids(&count.desktop_pids)
+        )),
+        ("claude", _, other) => Some(format!(
+            "仍检测到 {other} 个 Claude Code 进程（{}），尚未写入。请在原终端退出 Claude Code 后重试。",
+            format_pids(&count.other_pids)
         )),
         _ => Some("Agent 仍在运行，尚未写入。请正常退出相关客户端后重试。".into()),
     };
@@ -395,7 +436,20 @@ mod runtime_tests {
             probes: [31].into(),
             ..Default::default()
         };
-        assert_eq!(snapshot.count("opencode").map(ProcessCount::total), Some(4));
+        assert_eq!(
+            snapshot.count("opencode"),
+            Some(ProcessCount {
+                desktop: 1,
+                other: 3,
+                desktop_pids: vec![10],
+                other_pids: vec![11, 21, 22],
+            })
+        );
+        assert_eq!(format_pids(&[11, 21, 22]), "PID 11、21、22");
+        assert_eq!(
+            format_pids(&[1, 2, 3, 4, 5, 6]),
+            "PID 1、2、3、4、5 等 6 个"
+        );
         snapshot.processes = "11 1 S /test/opencode-cli\n".into();
         assert_eq!(snapshot.count("opencode").map(ProcessCount::total), Some(1));
         snapshot.processes =
@@ -416,7 +470,9 @@ mod runtime_tests {
             snapshot.count("codex"),
             Some(ProcessCount {
                 desktop: 2,
-                other: 1
+                other: 1,
+                desktop_pids: vec![13, 15],
+                other_pids: vec![14],
             })
         );
         snapshot.processes = format!("10 1 Z+ (Codex)\n11 1 Z\n12 {parent} S /app/codex\n");
@@ -777,7 +833,7 @@ async fn switch(
         if t.restore_of.is_none() {
             require_supported(&t.agent_id).map_err(error)?;
         }
-        let m = state.providers.lock().map_err(|_| error(unavailable()))?;
+        let mut m = state.providers.lock().map_err(|_| error(unavailable()))?;
         // Hold the store through the verification and config commit so a
         // concurrent publication cannot replace the checked enrollment.
         let store = state.store.lock().map_err(|_| error(unavailable()))?;
@@ -839,8 +895,8 @@ async fn switch(
         if !commit {
             return json_value(m.check_switch(&id, current.as_ref()).map_err(error)?);
         }
-        json_value(
-            m.apply_checked(
+        let applied = m
+            .apply_checked(
                 &id,
                 || {
                     if remote {
@@ -860,8 +916,12 @@ async fn switch(
                 },
                 || check_idle(&state, &t.agent_id),
             )
-            .map_err(error)?,
-        )
+            .map_err(error)?;
+        if t.agent_id == "opencode" {
+            drop(store);
+            crate::gateway::upgrade::refresh_warning(&state, &mut m);
+        }
+        json_value(applied)
     })
     .await
     .map_err(|e| error(crate::blocking::config_error(e)))?

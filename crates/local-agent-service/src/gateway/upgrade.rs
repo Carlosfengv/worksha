@@ -28,6 +28,47 @@ pub(crate) fn restore(state: &AppState, data: &Path) -> Result<(), ConfigError> 
     Ok(())
 }
 
+fn format_warning(result: &OpenCodeUpgrade) -> Option<String> {
+    if result.unresolved == 0 {
+        return None;
+    }
+    let files = result.referenced_override_files.join("、");
+    if result.cleanable_legacy > 0 && !files.is_empty() {
+        Some(format!(
+            "发现 {} 个 OpenCode 旧网关分组：其中 {} 个可点击「同步目录并清理旧入口」自动移除；其余被 {} 引用，如需清理请先移除该文件中的旧模型引用。",
+            result.unresolved, result.cleanable_legacy, files
+        ))
+    } else if result.cleanable_legacy > 0 {
+        Some(format!(
+            "发现 {} 个 OpenCode 旧网关分组，可点击「同步目录并清理旧入口」自动移除。",
+            result.unresolved
+        ))
+    } else if !files.is_empty() {
+        Some(format!(
+            "发现 {} 个 OpenCode 旧网关分组，被 {} 引用；如需清理请先移除该文件中的旧模型引用。",
+            result.unresolved, files
+        ))
+    } else {
+        Some(format!(
+            "{} 个 OpenCode 旧网关连接尚未确认归属或等价路由。",
+            result.unresolved
+        ))
+    }
+}
+
+pub(crate) fn refresh_warning(state: &AppState, manager: &mut ProviderManager) {
+    let Some(data) = manager.data_directory().map(Path::to_path_buf) else {
+        return;
+    };
+    let warning = match reconcile(state, manager, &data, || {
+        providers::check_idle(state, "opencode")
+    }) {
+        Ok(result) => format_warning(&result),
+        Err(e) => Some(e.message),
+    };
+    manager.set_opencode_upgrade_warning(warning);
+}
+
 pub(crate) async fn run(state: AppState, runtime: Runtime, data: std::path::PathBuf) {
     loop {
         let state = state.clone();
@@ -39,14 +80,10 @@ pub(crate) async fn run(state: AppState, runtime: Runtime, data: std::path::Path
             let (warning, retry) = match reconcile(&state, &manager, &data, || {
                 providers::check_idle(&state, "opencode")
             }) {
-                Ok(result) if result.unresolved > 0 => (
-                    Some(format!(
-                        "{} 个 OpenCode 旧网关连接尚未确认归属或等价路由。",
-                        result.unresolved
-                    )),
-                    true,
-                ),
-                Ok(_) => (None, false),
+                Ok(result) => {
+                    let warning = format_warning(&result);
+                    (warning, result.unresolved > 0)
+                }
                 Err(e) => (Some(e.message), true),
             };
             manager.set_opencode_upgrade_warning(warning);

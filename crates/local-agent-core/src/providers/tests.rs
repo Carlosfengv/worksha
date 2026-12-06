@@ -1125,6 +1125,101 @@ fn opencode_removes_only_owned_unreferenced_groups_on_apply() {
 }
 
 #[test]
+fn opencode_prunes_orphaned_legacy_local_agent_service_groups_and_restores() {
+    let f = fixture();
+    let stale_a = "local_agent_6548d3e7dc08e0d6";
+    let stale_b = "local_agent_7bc2ccbab11fb57c";
+    let unverified = "local_agent_aabbccddeeff0011";
+    let old_model = format!("local-agent-model-{}", uuid::Uuid::new_v4());
+    let original = serde_json::json!({
+        "model": format!("{stale_a}/local-agent-default"),
+        "small_model": format!("{stale_a}/local-agent-default"),
+        "provider": {
+            (stale_a): {
+                "name": "Local Agent · 编程服务 · OpenCode",
+                "npm": "@ai-sdk/anthropic",
+                "options": {
+                    "apiKey": "legacy-key-a",
+                    "baseURL": format!("http://127.0.0.1:62464/gateway/{}/v1", uuid::Uuid::new_v4())
+                },
+                "models": {
+                    "local-agent-default": { "name": "编程服务 · 默认" },
+                    (old_model.clone()): { "name": "deepseek-flash" }
+                }
+            },
+            (stale_b): {
+                "name": "Local Agent · 本地聊天 · Ollama",
+                "npm": "@ai-sdk/anthropic",
+                "options": {
+                    "apiKey": "legacy-key-b",
+                    "baseURL": format!("http://127.0.0.1:62464/gateway/{}/v1", uuid::Uuid::new_v4())
+                },
+                "models": {
+                    "local-agent-default": { "name": "本地聊天 · 默认" }
+                }
+            },
+            (unverified): {
+                "npm": "@ai-sdk/anthropic",
+                "options": {
+                    "apiKey": "user-key",
+                    "baseURL": format!("http://127.0.0.1:62464/gateway/{}/v1", uuid::Uuid::new_v4())
+                }
+            },
+            "zstack": {
+                "npm": "@ai-sdk/openai",
+                "options": { "apiKey": "z-key", "baseURL": "https://api.zstack.ai" },
+                "models": { "gpt-5.6": { "name": "gpt-5.6" } }
+            }
+        }
+    });
+    let original_bytes = serde_json::to_vec_pretty(&original).unwrap();
+    let path = config(&f, "opencode", &original_bytes);
+
+    let mut provider = p(&f, "messages");
+    provider.id = "fresh-service".into();
+    let route_id = uuid::Uuid::new_v4().to_string();
+    provider.endpoint = format!("http://127.0.0.1:57413/gateway/{route_id}");
+    let preview = f
+        .manager
+        .prepare_routed(
+            BindingDraft {
+                operation: None,
+                agent_id: "opencode".into(),
+                expected_revision: config::inspect(&f.home, "opencode").revision.unwrap(),
+                provider_id: Some(provider.id.clone()),
+                expected_provider_revision: Some(provider.revision),
+                model: None,
+            },
+            Some(&provider),
+            Some((
+                &provider,
+                Routing {
+                    id: route_id,
+                    client_protocol: "messages".into(),
+                    upstream_protocol: "messages".into(),
+                    local_endpoint: provider.endpoint.clone(),
+                    models: vec![],
+                },
+            )),
+        )
+        .unwrap();
+    assert_eq!(preview.removed_provider_groups, Some(2));
+    f.manager.apply(&preview.id, Some(&provider), true).unwrap();
+
+    let after = opencode_config::parse(Some(&fs::read(&path).unwrap())).unwrap();
+    let providers = after["provider"].as_object().unwrap();
+    assert!(!providers.contains_key(stale_a));
+    assert!(!providers.contains_key(stale_b));
+    assert!(providers.contains_key(unverified));
+    assert!(providers.contains_key("zstack"));
+    assert!(providers.contains_key(&desktop_clients::opencode_group("fresh-service")));
+
+    let restore = f.manager.prepare_restore(&preview.id).unwrap();
+    f.manager.apply(&restore.id, None, true).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original_bytes);
+}
+
+#[test]
 fn opencode_inherits_allowlist_from_json_and_restores_only_the_overlay() {
     let f = fixture();
     let original_base = br#"{"enabled_providers":["old","other"],"keep":true}"#;
