@@ -12,7 +12,7 @@ import { appApi } from "@/app/api";
 import { iamApi } from "@/features/iam/api";
 import { createTableFixtureContext } from "./fixtures/tables/context";
 import { installTableShell } from "./fixtures/tables/shell";
-import { ModelServiceSettings } from "@/features/model-services/components/agent-service-control";
+import { ModelServiceSettings } from "@/features/model-services/components/model-service-settings";
 import { modelServicesApi } from "@/features/model-services/api";
 import {
   defaultCapabilities,

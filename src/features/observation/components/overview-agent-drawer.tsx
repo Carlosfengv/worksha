@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/detail-list";
 import { connectionView } from "@/features/agents/connection-display";
 import { BindingBudget } from "@/features/agents/components/binding-budget";
-import { ModelServiceSettings } from "@/features/model-services/components/agent-service-control";
+import { ModelServiceSettings } from "@/features/model-services/components/model-service-settings";
 import { modelServiceHref } from "@/features/model-services/navigation";
 import type { ModelServiceCatalog } from "@/features/model-services/types";
 import { useIcon } from "@/lib/icon-context";

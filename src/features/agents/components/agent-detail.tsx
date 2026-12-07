@@ -20,7 +20,7 @@ import { AgentConnectionStatus } from "@/features/agents/components/agent-connec
 import { connectionView } from "@/features/agents/connection-display";
 import { AgentModelUsage } from "@/features/agents/components/agent-model-usage";
 import { ObservationConnection } from "@/features/observation/components/observation-connection";
-import { ModelServiceSettings } from "@/features/model-services/components/agent-service-control";
+import { ModelServiceSettings } from "@/features/model-services/components/model-service-settings";
 import { ProviderActivationStatus } from "@/features/providers/components/provider-activation-status";
 import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { sessionsApi } from "@/features/sessions/api";

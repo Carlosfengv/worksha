@@ -27,6 +27,7 @@ import {
   serviceDraft,
   type ModelService,
 } from "@/features/model-services/types";
+import { ServiceVerificationAlert } from "@/features/model-services/components/service-verification-alert";
 import {
   probeServiceModels,
   type ServiceVerificationSummary,
@@ -648,27 +649,7 @@ export function PluginAgentConnection({
               模型 {flow.review.models.join("、")}
             </p>
           )}
-          {serviceVerification && serviceVerification.warnings.length > 0 && (
-            <Alert status="warning" role="status">
-              <AlertTitle>
-                {serviceVerification.passed === 0
-                  ? "模型可用性验证均未通过（已继续接入）"
-                  : `部分模型未通过可用性验证（${serviceVerification.passed}/${serviceVerification.total} 可用，已继续接入）`}
-              </AlertTitle>
-              <AlertDescription className="space-y-1">
-                <ul className="list-disc space-y-0.5 pl-4 text-label">
-                  {serviceVerification.warnings.map((warning) => (
-                    <li key={`${warning.modelId}:${warning.modelName}`}>
-                      {warning.modelName}：{warning.message}
-                    </li>
-                  ))}
-                </ul>
-                <p className="text-label text-fg-muted">
-                  已保留接入流程，运行期会按路由策略自动处理或回退。
-                </p>
-              </AlertDescription>
-            </Alert>
-          )}
+          <ServiceVerificationAlert summary={serviceVerification} />
           {progress && <p role="status">{progress}</p>}
           {error && (
             <Alert status="warning" role="alert">

@@ -1,50 +1,15 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { ArtifactPreviewPanel } from "@/components/ui/artifact-preview-panel";
 import { Button } from "@/components/ui/button";
-import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-} from "@/components/ui/combobox";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { providersApi } from "@/features/providers/api";
-import {
-  availableProviderModelIds,
-  providerCatalog,
-  providerVendor,
-} from "@/features/providers/catalog";
+import { availableProviderModelIds } from "@/features/providers/catalog";
 import { NativeProviderImport } from "@/features/providers/components/native-provider-import";
-import {
-  ConfigCleanupNotice,
-  ConfigDetails,
-  stateName,
-} from "./provider-config-details";
+import { ConfigDetails, stateName } from "./provider-config-details";
+import { ConfigDiffPreview } from "./config-diff-preview";
 import { DynamicRouteControl } from "./dynamic-route-control";
 import { LocalTokenRecovery } from "./local-token-recovery";
+import { ProviderRestartDialog } from "./provider-restart-dialog";
+import { ProviderSwitchDialog } from "./provider-switch-dialog";
 import {
   captureLocalTokenSource,
   LocalTokenPreparationError,
@@ -52,7 +17,7 @@ import {
   type LocalTokenSource,
 } from "../local-token-operation";
 import { useLocalTokenError } from "../hooks/use-local-token-error";
-import { providerConnectionsHref, providerModelsHref } from "../navigation";
+import { providerConnectionsHref } from "../navigation";
 import { activeGatewaySlotFor, type DynamicChange } from "../types";
 import type {
   NativeConfig,
@@ -797,43 +762,38 @@ export function ProviderConfigControl({
                   </Alert>
                 )}
                 {showConfigurationPreview && !t.restoreOf && (
-                  <ArtifactPreviewPanel
-                    locale="zh-CN"
-                    artifact={{
-                      id: t.id,
-                      title: "模型连接配置差异",
-                      filename: "模型连接摘要.json",
-                      kind: "code",
-                      revisions: [
-                        {
-                          id: "before",
-                          label: "变更前",
-                          content: JSON.stringify(
-                            {
-                              连接: t.before.providerName,
-                              模型: t.before.model,
-                            },
-                            null,
-                            2,
-                          ),
-                        },
-                        {
-                          id: "target",
-                          label:
-                            t.state === "pending" ? "待应用目标" : "事务目标",
-                          content: JSON.stringify(
-                            {
-                              连接: t.targetName,
-                              模型: t.model ?? t.provider?.model ?? null,
-                              本机网关: t.routing?.localEndpoint ?? null,
-                              发布模型: t.routing?.models ?? [],
-                            },
-                            null,
-                            2,
-                          ),
-                        },
-                      ],
-                    }}
+                  <ConfigDiffPreview
+                    title="模型连接配置差异"
+                    filename="模型连接摘要.json"
+                    revisions={[
+                      {
+                        id: "before",
+                        label: "变更前",
+                        content: JSON.stringify(
+                          {
+                            连接: t.before.providerName,
+                            模型: t.before.model,
+                          },
+                          null,
+                          2,
+                        ),
+                      },
+                      {
+                        id: "target",
+                        label:
+                          t.state === "pending" ? "待应用目标" : "事务目标",
+                        content: JSON.stringify(
+                          {
+                            连接: t.targetName,
+                            模型: t.model ?? t.provider?.model ?? null,
+                            本机网关: t.routing?.localEndpoint ?? null,
+                            发布模型: t.routing?.models ?? [],
+                          },
+                          null,
+                          2,
+                        ),
+                      },
+                    ]}
                   />
                 )}
                 {operation && (
@@ -926,372 +886,59 @@ export function ProviderConfigControl({
           )}
         </section>
       )}
-      <Dialog
-        open={!!restart}
-        onOpenChange={(open) => {
-          if (!open && !busy) setRestart(null);
+      <ProviderRestartDialog
+        restart={restart}
+        busy={busy}
+        checking={checking}
+        desktopRestart={desktopRestart}
+        dialogOnly={dialogOnly}
+        feedback={feedback}
+        needsVerification={needsVerification}
+        verificationControl={verificationControl}
+        onClose={() => setRestart(null)}
+        onReload={reload}
+        onAct={(id, kind) => void act(id, kind)}
+      />
+      <ProviderSwitchDialog
+        draft={draft}
+        agentName={agentName}
+        status={status}
+        providers={providers}
+        selection={selection}
+        model={model}
+        chosen={chosen}
+        modelIds={modelIds}
+        nativeSelection={nativeSelection}
+        dynamicBinding={dynamicBinding}
+        usingDynamic={usingDynamic}
+        enrollDynamic={enrollDynamic}
+        converted={converted}
+        verified={verified}
+        modelsToVerify={modelsToVerify}
+        publishesCatalog={publishesCatalog}
+        verificationProgress={verificationProgress}
+        busy={busy}
+        error={error}
+        onClose={() => setDraft(null)}
+        onSelectionChange={(id) => {
+          const next = providers.find((p) => p.id === id && p.configured);
+          setSelection(id);
+          setModel((next ? availableProviderModelIds(next)[0] : "") || "");
+          setError(null);
         }}
-      >
-        <DialogContent
-          size="lg"
-          className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
-        >
-          <DialogHeader>
-            <DialogTitle>重启 Agent 并生效</DialogTitle>
-            <DialogDescription>
-              目标：{restart?.targetName}（原配置已加密备份）。
-              {desktopRestart
-                ? "确认后将安全退出并重启客户端（不会强制结束进程）。"
-                : "请先在终端退出 CLI，应用配置后在原项目目录重新启动。"}
-            </DialogDescription>
-          </DialogHeader>
-          {restart?.routing?.models && restart.routing.models.length > 1 && (
-            <p className="text-label text-fg-muted">
-              同一 Provider 分组包含 {restart.routing.models.length} 个模型：
-              {restart.routing.models.join("、")}。
-            </p>
-          )}
-          {restart?.agentId === "codex" && (
-            <Alert status="warning">
-              <AlertTitle>同时影响 Codex CLI 与桌面端</AlertTitle>
-              <AlertDescription>
-                两端共用配置，请先退出 CLI；自动操作仅重启桌面端。
-              </AlertDescription>
-            </Alert>
-          )}
-          {restart ? <ConfigCleanupNotice transaction={restart} /> : null}
-          {restart && verificationControl(restart)}
-          {feedback && restart && feedback.transactionId === restart.id && (
-            <Alert
-              status={feedback.status}
-              role={feedback.status === "danger" ? "alert" : "status"}
-            >
-              <AlertTitle>{feedback.title}</AlertTitle>
-              <AlertDescription>{feedback.message}</AlertDescription>
-            </Alert>
-          )}
-          <DialogFooter className="flex-wrap">
-            {dialogOnly && restart?.state === "pending" && (
-              <Button
-                variant="tertiary"
-                disabled={!!busy}
-                onClick={() => void act(restart.id, "cancel")}
-              >
-                撤销待应用
-              </Button>
-            )}
-            <Button
-              variant="tertiary"
-              disabled={!!busy}
-              onClick={() => {
-                if (restart?.state === "applied") setRestart(null);
-                else if (restart) void act(restart.id, "defer");
-              }}
-            >
-              稍后手动重启
-            </Button>
-            <Button
-              variant="neutral"
-              disabled={
-                !!busy || checking || (!!restart && needsVerification(restart))
-              }
-              onClick={() => restart && void act(restart.id, "apply")}
-            >
-              {desktopRestart ? "已退出，应用后手动启动" : "已退出，应用配置"}
-            </Button>
-            <Button
-              variant="tertiary"
-              loading={checking}
-              disabled={!!busy}
-              onClick={reload}
-            >
-              重新检查运行状态
-            </Button>
-            {desktopRestart && (
-              <Button
-                loading={!!busy}
-                disabled={
-                  !!busy ||
-                  checking ||
-                  (!!restart && needsVerification(restart))
-                }
-                onClick={() => restart && void act(restart.id, "restart")}
-              >
-                确认重启并生效
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={!!draft}
-        onOpenChange={(open) => {
-          if (!open && !busy) setDraft(null);
+        onModelChange={(nextModel) => {
+          setModel(nextModel);
+          setError(null);
         }}
-      >
-        <DialogContent
-          size="lg"
-          className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
-        >
-          <DialogHeader>
-            <DialogTitle>
-              切换 {draft ? agentName(draft.agentId) : "Agent"} 的模型
-            </DialogTitle>
-            <DialogDescription>
-              {usingDynamic && dynamicBinding
-                ? "热更新上游模型路由，无需改写配置或重启。"
-                : enrollDynamic
-                  ? "首次接入会加密备份原配置并重启一次，之后可随时热切模型。"
-                  : "切换前自动加密备份当前配置。"}
-            </DialogDescription>
-          </DialogHeader>
-          {draft && (
-            <div className="space-y-4">
-              <LocalTokenRecovery
-                protocol={status.localTokenProtocol}
-                agentId={draft.agentId}
-                onPreview={(preview) => {
-                  setDraft(null);
-                  setRestart(preview);
-                  reload();
-                }}
-              />
-              {draft.agentId === "codex" && (
-                <Alert status="warning">
-                  <AlertTitle>Codex CLI 和 Codex 桌面端共用配置</AlertTitle>
-                  <AlertDescription>
-                    应用和恢复会同时修改同一配置文件，应用前需退出两端。
-                  </AlertDescription>
-                </Alert>
-              )}
-              {error && (
-                <Alert status="danger">
-                  <AlertTitle>未生成预览</AlertTitle>
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
-              )}
-              <FieldGroup className="rounded-xl border border-border-subtle bg-surface-base p-4">
-                <Field>
-                  <FieldLabel>目标连接</FieldLabel>
-                  <Select
-                    value={selection}
-                    disabled={!!busy}
-                    onValueChange={(value) => {
-                      const id = String(value);
-                      const next = providers.find(
-                        (p) => p.id === id && p.configured,
-                      );
-                      setSelection(id);
-                      setModel(
-                        (next ? availableProviderModelIds(next)[0] : "") || "",
-                      );
-                      setError(null);
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label="目标 Provider"
-                      placeholder="选择供应商或官方登录"
-                    />
-                    <SelectContent>
-                      {draft.agentId !== "opencode" &&
-                        draft.agentId !== "claude-desktop" && (
-                          <SelectItem value="native">
-                            官方原生登录 · 模型由 Agent 管理
-                          </SelectItem>
-                        )}
-                      {providers
-                        .filter((p) => p.configured)
-                        .map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {providerCatalog[providerVendor(p)]?.name ?? p.name}
-                            {p.name !== providerCatalog[providerVendor(p)]?.name
-                              ? ` · ${p.name}`
-                              : ""}{" "}
-                            · {availableProviderModelIds(p).length} 个模型
-                          </SelectItem>
-                        ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                {!providers.some((p) => p.configured) && (
-                  <p className="text-body text-fg-muted">
-                    尚无已配置的供应商，请先在「模型与供应商」中添加。
-                  </p>
-                )}
-                {chosen && (
-                  <>
-                    <Field>
-                      <FieldLabel>
-                        {!usingDynamic &&
-                        ["opencode", "claude-desktop", "codex"].includes(
-                          draft.agentId,
-                        )
-                          ? "分组默认模型"
-                          : "目标模型"}
-                      </FieldLabel>
-                      <Combobox<string>
-                        items={modelIds}
-                        value={modelIds.includes(model) ? model : null}
-                        disabled={!!busy || !modelIds.length}
-                        limit={200}
-                        onValueChange={(value) => {
-                          if (value && modelIds.includes(value)) {
-                            setModel(value);
-                            setError(null);
-                          }
-                        }}
-                      >
-                        <ComboboxInput
-                          aria-label="目标模型"
-                          placeholder="搜索已启用的模型"
-                          triggerAriaLabel="展开可用模型"
-                        />
-                        <ComboboxContent>
-                          <ComboboxEmpty>没有匹配的已启用模型。</ComboboxEmpty>
-                          <ComboboxList>
-                            {(id: string) => (
-                              <ComboboxItem key={id} value={id}>
-                                {id}
-                                {id === chosen.model ? " · 默认" : ""}
-                              </ComboboxItem>
-                            )}
-                          </ComboboxList>
-                        </ComboboxContent>
-                      </Combobox>
-                      {!modelIds.length && (
-                        <FieldDescription>
-                          此连接没有已启用模型，请先在供应商详情中启用。
-                        </FieldDescription>
-                      )}
-                    </Field>
-                    <div className="flex flex-wrap items-center gap-2 text-label text-fg-muted">
-                      <span className="break-all font-mono">
-                        {chosen.endpoint}
-                      </span>
-                      {converted && !usingDynamic && (
-                        <Badge size="sm" status="info">
-                          自动转换协议（
-                          {draft.agentId === "codex"
-                            ? "Responses"
-                            : "Messages"}{" "}
-                          → {chosen.protocol}）
-                        </Badge>
-                      )}
-                    </div>
-                    {!dynamicBinding &&
-                      [
-                        "claude",
-                        "opencode",
-                        "claude-desktop",
-                        "codex",
-                      ].includes(draft.agentId) && (
-                        <Switch
-                          label="启用免重启固定入口（首次重启一次，后续换模型/服务免重启）"
-                          checked={enrollDynamic}
-                          disabled={!!busy}
-                          onCheckedChange={setEnrollDynamic}
-                        />
-                      )}
-                  </>
-                )}
-              </FieldGroup>
-              {!verified && chosen && (
-                <div className="space-y-1.5 text-label text-fg-muted">
-                  <p>
-                    切换前需要验证 {modelsToVerify.length} 个模型（待验证：
-                    {modelsToVerify.slice(0, 4).join("、")}
-                    {modelsToVerify.length > 4 ? " 等" : ""}
-                    。），将发送短请求并可能产生费用。
-                  </p>
-                  {publishesCatalog && modelIds.length > 1 && (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <Button asChild variant="link" size="sm">
-                        <a
-                          href={providerModelsHref(chosen.id)}
-                          onClick={() => setDraft(null)}
-                        >
-                          管理启用模型
-                        </a>
-                      </Button>
-                      <Button asChild variant="link" size="sm">
-                        <a
-                          href="#/model-services"
-                          onClick={() => setDraft(null)}
-                        >
-                          打开模型服务
-                        </a>
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )}
-              {!draft.error && (
-                <details className="rounded-lg border border-border-subtle px-3 py-2">
-                  <summary className="cursor-pointer text-label font-medium text-fg-muted">
-                    查看当前配置与影响详情
-                  </summary>
-                  <div className="mt-2.5 space-y-2.5 text-label text-fg-muted">
-                    <ConfigDetails config={draft} />
-                    {chosen && publishesCatalog && modelIds.length > 1 && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span>
-                          此固定入口会同步该供应商全部 {modelIds.length}{" "}
-                          个已启用模型。
-                        </span>
-                        <Button
-                          variant="link"
-                          size="sm"
-                          disabled={!!busy}
-                          onClick={() =>
-                            openFromDraft(providerModelsHref(chosen.id))
-                          }
-                        >
-                          管理启用模型
-                        </Button>
-                      </div>
-                    )}
-                    <p>
-                      上游密钥留在钥匙串，客户端仅保存本机网关令牌；调用时保持
-                      Local Agent 运行。
-                    </p>
-                  </div>
-                </details>
-              )}
-              {verificationProgress && (
-                <p role="status" className="text-body text-fg-muted">
-                  {verificationProgress}
-                </p>
-              )}
-              <DialogFooter>
-                <Button
-                  variant="tertiary"
-                  disabled={!!busy}
-                  onClick={() => setDraft(null)}
-                >
-                  取消
-                </Button>
-                <Button
-                  variant="neutral"
-                  loading={busy === "prepare"}
-                  disabled={
-                    !!busy ||
-                    (!nativeSelection && (!chosen || !modelIds.includes(model)))
-                  }
-                  onClick={() => void prepare()}
-                >
-                  {usingDynamic && verified
-                    ? "生成动态路由预览"
-                    : verified
-                      ? "生成切换预览与备份"
-                      : publishesCatalog && modelIds.length > 1
-                        ? `验证 ${modelsToVerify.length} 个模型并生成预览`
-                        : "验证并生成预览"}
-                </Button>
-              </DialogFooter>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+        onEnrollDynamicChange={setEnrollDynamic}
+        onOpenFromDraft={openFromDraft}
+        onRecoveredPreview={(preview) => {
+          setDraft(null);
+          setRestart(preview);
+          reload();
+        }}
+        onPrepare={() => void prepare()}
+      />
     </section>
   );
 }

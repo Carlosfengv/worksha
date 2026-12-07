@@ -39,28 +39,14 @@ import {
   AlertTitle,
 } from "@/components/ui/alert";
 import { AppShell, AppShellMain } from "@/components/ui/app-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { NavMenu } from "@/components/ui/nav-menu";
-import {
-  PageBody,
-  PageContent,
-  PageLayout,
-  PageSidebar,
-} from "@/components/ui/page-layout";
-import { IconProvider, useIcon } from "@/lib/icon-context";
+import { PageBody, PageContent, PageLayout } from "@/components/ui/page-layout";
+import { IconProvider } from "@/lib/icon-context";
 import { useAppTheme } from "@/shared/hooks/use-theme";
 import { WorkspaceNavigationContext } from "@/shared/hooks/use-workspace-navigation";
+import { DirtyLeaveDialog } from "./dirty-leave-dialog";
+import { WorkspaceSidebar } from "./workspace-sidebar";
 import {
-  IamAccountDock,
   WorkspaceTitlebar,
   type TitlebarBreadcrumb,
 } from "./workspace-titlebar";
@@ -81,7 +67,7 @@ import {
   type NavigationHistory,
   type NavigationState,
 } from "./router";
-import { describeRoute, NavigationLink } from "./workspace-navigation";
+import { describeRoute } from "./workspace-navigation";
 import "@/styles/app.css";
 
 const ExtensionsPage = retryableLazy(() =>
@@ -125,10 +111,6 @@ function Workspace() {
   const [pageRefresh, setPageRefresh] = useState(0);
   const [commandOpen, setCommandOpen] = useState(false);
   const { isDark, setTheme } = useAppTheme();
-  const SearchIcon = useIcon("search");
-  const RefreshIcon = useIcon("rotate-ccw");
-  const SunIcon = useIcon("sun");
-  const MoonIcon = useIcon("moon");
   const returnLink = useRef<{ home: string; href: string } | undefined>(
     undefined,
   );
@@ -676,156 +658,29 @@ function Workspace() {
               }
             >
               {showSidebar && (
-                <PageSidebar
-                  key="sidebar"
-                  width="220px"
-                  aria-label="应用导航"
-                  className="flex flex-col overflow-hidden rounded-none border-0 bg-transparent py-0.5 pr-2 max-lg:w-48 max-lg:border-0"
-                  onClickCapture={navigateFromLink}
-                >
-                  <div className="mb-2 shrink-0">
-                    <Button
-                      variant="tertiary"
-                      size="sm"
-                      aria-label="搜索或跳转"
-                      leadingIcon={SearchIcon}
-                      onClick={() => setCommandOpen(true)}
-                      className="w-full justify-start bg-surface-floating"
-                      contentClassName="w-full"
-                      labelClassName="flex flex-1 items-center justify-between gap-2"
-                    >
-                      <span className="flex-1 truncate text-left text-fg-muted">
-                        搜索或跳转…
-                      </span>
-                      <Kbd className="shrink-0">⌘K</Kbd>
-                    </Button>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto">
-                    {homeNavigation.map(
-                      ({ group, items, extensions }) =>
-                        (items.length > 0 || extensions.length > 0) && (
-                          <section key={group} className="mb-3">
-                            <h2 className="px-2.5 py-1 text-label font-medium text-fg-subtle">
-                              {group}
-                            </h2>
-                            <NavMenu
-                              activeValue={
-                                activeExtension
-                                  ? activeExtension.id
-                                  : currentSection
-                              }
-                              aria-label={group}
-                            >
-                              {items.map((item) => (
-                                <NavigationLink
-                                  key={item.id}
-                                  item={item}
-                                  active={
-                                    !activeExtension &&
-                                    currentSection === item.id
-                                  }
-                                />
-                              ))}
-                              {extensions.map((item) => (
-                                <NavigationLink
-                                  key={item.id}
-                                  item={item}
-                                  active={activeExtension?.id === item.id}
-                                />
-                              ))}
-                            </NavMenu>
-                          </section>
-                        ),
-                    )}
-                  </div>
-                  {appVersion && (
-                    <p
-                      className="shrink-0 truncate px-2.5 pt-1 font-mono text-label text-fg-subtle select-text"
-                      title={`Local Agent v${appVersion}`}
-                    >
-                      v{appVersion}
-                    </p>
-                  )}
-                  <div className="mt-2 shrink-0 space-y-1.5 border-t border-border-subtle pt-2">
-                    <NavMenu aria-label="系统入口" activeValue={currentSection}>
-                      {systemLinks.map((item) => (
-                        <NavigationLink
-                          key={item.id}
-                          item={item}
-                          active={currentSection === item.id}
-                          trailing={
-                            item.id === "plugins" &&
-                            activeBuiltinCount !== undefined &&
-                            totalBuiltinCount !== undefined ? (
-                              <span className="font-mono text-label text-fg-subtle tabular-nums">
-                                {activeBuiltinCount}/{totalBuiltinCount}
-                              </span>
-                            ) : undefined
-                          }
-                        />
-                      ))}
-                    </NavMenu>
-                    {iamEnabled && <IamAccountDock open={open} />}
-                    <div className="flex items-center justify-between gap-1 border-t border-border-subtle pt-2">
-                      <div className="flex min-w-0 items-center gap-1">
-                        <Badge
-                          variant="dot"
-                          status={
-                            error ? "warning" : data ? "success" : "neutral"
-                          }
-                          size="sm"
-                          role="status"
-                          title={status}
-                          className="truncate"
-                        >
-                          <span className="max-lg:hidden">{status}</span>
-                          <span className="lg:hidden">
-                            {status.replace(/^本地服务/, "")}
-                          </span>
-                        </Badge>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          iconOnly
-                          aria-label="刷新本地状态"
-                          loading={loading}
-                          onClick={() => {
-                            setPageRefresh((n) => n + 1);
-                            void refresh();
-                          }}
-                        >
-                          <RefreshIcon aria-hidden="true" />
-                        </Button>
-                      </div>
-                      <div
-                        role="group"
-                        aria-label="深浅色外观"
-                        className="inline-flex shrink-0 items-center rounded-md border border-border bg-surface-base p-0.5"
-                      >
-                        <Button
-                          variant={isDark ? "secondary" : "ghost"}
-                          size="xs"
-                          iconOnly
-                          aria-label="深色模式"
-                          aria-pressed={isDark}
-                          onClick={() => setTheme("dark")}
-                        >
-                          <MoonIcon aria-hidden="true" />
-                        </Button>
-                        <Button
-                          variant={!isDark ? "secondary" : "ghost"}
-                          size="xs"
-                          iconOnly
-                          aria-label="浅色模式"
-                          aria-pressed={!isDark}
-                          onClick={() => setTheme("light")}
-                        >
-                          <SunIcon aria-hidden="true" />
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                </PageSidebar>
+                <WorkspaceSidebar
+                  homeNavigation={homeNavigation}
+                  systemLinks={systemLinks}
+                  activeExtensionId={activeExtension?.id}
+                  currentSection={currentSection}
+                  appVersion={appVersion ?? undefined}
+                  activeBuiltinCount={activeBuiltinCount}
+                  totalBuiltinCount={totalBuiltinCount}
+                  iamEnabled={iamEnabled}
+                  status={status}
+                  hasData={Boolean(data)}
+                  hasError={Boolean(error)}
+                  loading={loading}
+                  isDark={isDark}
+                  onOpen={open}
+                  onOpenCommand={() => setCommandOpen(true)}
+                  onNavigateFromLink={navigateFromLink}
+                  onRefresh={() => {
+                    setPageRefresh((n) => n + 1);
+                    void refresh();
+                  }}
+                  onSetTheme={setTheme}
+                />
               )}
               <PageContent
                 key="content"
@@ -869,46 +724,24 @@ function Workspace() {
               </PageContent>
             </PageLayout>
           </AppShellMain>
-          <Dialog
+          <DirtyLeaveDialog
             open={pendingLeave !== null}
-            onOpenChange={(visible) => {
-              if (!visible) setPendingLeave(null);
+            onCancel={() => setPendingLeave(null)}
+            onConfirm={() => {
+              const action = pendingLeave;
+              setPendingLeave(null);
+              if (!action) return;
+              updateDirty(false);
+              if (action.kind === "history") {
+                executeStepHistory(action.delta);
+              } else {
+                commitHref(action.href, {
+                  mode: action.replace ? "replace" : "push",
+                  title: action.title,
+                });
+              }
             }}
-          >
-            <DialogContent>
-              <DialogTitle>当前页面含有未保存修改</DialogTitle>
-              <DialogDescription>
-                离开当前页面将丢弃尚未保存的修改。
-              </DialogDescription>
-              <DialogFooter>
-                <Button
-                  variant="secondary"
-                  onClick={() => setPendingLeave(null)}
-                >
-                  继续编辑
-                </Button>
-                <Button
-                  variant="destructive"
-                  onClick={() => {
-                    const action = pendingLeave;
-                    setPendingLeave(null);
-                    if (!action) return;
-                    updateDirty(false);
-                    if (action.kind === "history") {
-                      executeStepHistory(action.delta);
-                    } else {
-                      commitHref(action.href, {
-                        mode: action.replace ? "replace" : "push",
-                        title: action.title,
-                      });
-                    }
-                  }}
-                >
-                  放弃未保存修改
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+          />
         </AppShell>
       </ExtensionSlotContext.Provider>
     </AgentDirectoryProvider>
