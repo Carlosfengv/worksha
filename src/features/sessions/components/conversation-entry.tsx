@@ -4,7 +4,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { Badge } from "@/components/ui/badge";
 import { ChatMessage } from "@/components/ui/chat-message";
 import {
   DetailList,
@@ -24,7 +23,6 @@ import {
 import {
   clientAttributionLabel,
   date,
-  kindNames,
   number,
   status,
 } from "@/features/sessions/display";
@@ -33,6 +31,8 @@ import type {
   NativeSession,
 } from "@/features/sessions/types";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
+import { compactNumber } from "@/shared/lib/format";
+import { formatCacheRatio, usageCacheRatio } from "@/shared/lib/usage-metrics";
 import type { Usage } from "@/shared/types/usage";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { ModelFailureDetail, failureLabels } from "./model-failure-detail";
@@ -51,20 +51,22 @@ export function TextBlock({ text, label }: { text: string; label?: string }) {
 }
 
 export function UsageDetail({ usage }: { usage: Usage }) {
+  const ratio = usageCacheRatio(usage);
   return (
     <DetailList>
       {[
-        ["输入总量", usage.inputTokens],
-        ["输出总量", usage.outputTokens],
-        ["缓存命中（输入子集）", usage.cachedInputTokens],
-        ["缓存写入", usage.cacheWriteInputTokens],
-        ["推理（输出子集）", usage.reasoningOutputTokens],
-        ["总 Token", usage.totalTokens],
+        ["输入总量", number(usage.inputTokens)],
+        ["输出总量", number(usage.outputTokens)],
+        ["缓存命中率", formatCacheRatio(ratio)],
+        ["缓存命中（输入子集）", number(usage.cachedInputTokens)],
+        ["缓存写入（输入子集）", number(usage.cacheWriteInputTokens)],
+        ["推理（输出子集）", number(usage.reasoningOutputTokens)],
+        ["总 Token", number(usage.totalTokens)],
       ].map(([label, value]) => (
         <DetailListItem key={String(label)}>
           <DetailListLabel>{label}</DetailListLabel>
           <DetailListValue className="font-mono tabular-nums">
-            {number(value as number | null)}
+            {value}
           </DetailListValue>
         </DetailListItem>
       ))}
@@ -78,13 +80,13 @@ export function isConversationCall(event: ConversationEvent) {
 
 export function ConversationEntry({
   event,
-  timeline,
+  mode,
   agentId,
   expanded,
   onExpand,
 }: {
   event: ConversationEvent;
-  timeline: boolean;
+  mode: "conversation" | "messages" | "timeline";
   agentId: NativeSession["agentId"];
   expanded: boolean;
   onExpand: (open: boolean) => void;
@@ -95,11 +97,31 @@ export function ConversationEntry({
   const agentLabel = event.agentProductId
     ? agentNames[event.agentProductId]
     : undefined;
+  const client = agentLabel ?? "客户端来源未知";
+  const recordedAt = date(event.timestamp);
   const hasWarn = Boolean(event.failure || event.status === "error");
   const callModel =
     event.failure || event.kind === "model"
       ? (event.model ?? "模型未知")
       : null;
+  const hitRatio = event.kind === "model" ? usageCacheRatio(event.usage) : null;
+  const cacheSummary =
+    hitRatio != null
+      ? `缓存 ${formatCacheRatio(hitRatio)}`
+      : event.usage?.cacheWriteInputTokens != null &&
+          event.usage.cacheWriteInputTokens > 0
+        ? `缓写 ${compactNumber(event.usage.cacheWriteInputTokens)}`
+        : null;
+  const callStatus =
+    event.status === "error" &&
+    (event.kind === "mcp" || event.toolSource?.status === "unknown")
+      ? "原生错误（细分未知）"
+      : status(event.status);
+  const truncation = event.truncated ? (
+    <span className="block text-label text-fg-muted">
+      此条内容超过 64 Ki 字符，当前展示已截断；完整内容仍在原生会话文件中。
+    </span>
+  ) : null;
 
   if (isContext && event.name === "公开推理记录" && event.text) {
     return (
@@ -112,42 +134,18 @@ export function ConversationEntry({
         <ThinkingStepsHeader>公开推理记录</ThinkingStepsHeader>
         <ThinkingStepsContent>
           <TextBlock text={event.text} />
+          {truncation}
         </ThinkingStepsContent>
       </ThinkingSteps>
     );
   }
 
-  const summary = (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label">
-      {isCall && (
-        <Badge
-          size="sm"
-          status={
-            hasWarn ? "warning" : event.kind === "model" ? "info" : "neutral"
-          }
-        >
-          {event.kind in kindNames
-            ? kindNames[event.kind as keyof typeof kindNames]
-            : "记录"}
-        </Badge>
-      )}
-      {event.kind === "message" && event.role === "assistant" && (
+  const identity = (
+    <div
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-label ${event.role === "user" ? "justify-end" : ""}`}
+    >
+      {event.role === "assistant" && (
         <EntityMark kind="agent" name={agentLabel ?? agentId} size={14} />
-      )}
-      {isCall && (
-        <EntityMark
-          kind={
-            event.kind === "mcp"
-              ? "mcp"
-              : event.kind === "model"
-                ? "model"
-                : event.kind === "skill"
-                  ? "skill"
-                  : "tool"
-          }
-          name={event.model ?? event.server ?? event.name}
-          size={14}
-        />
       )}
       <span
         className="max-w-full truncate font-medium text-fg-default"
@@ -155,72 +153,58 @@ export function ConversationEntry({
       >
         {event.name}
       </span>
-      {event.kind === "message" &&
-        event.role === "assistant" &&
-        event.model && (
-          <span
-            className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-fg-muted"
-            title={event.model}
-          >
-            <EntityMark kind="model" name={event.model} size={12} />
-            <span className="truncate">{event.model}</span>
-          </span>
-        )}
-      <span className="text-fg-subtle">{agentLabel ?? "客户端来源未知"}</span>
-      <span className="font-mono text-fg-subtle">{date(event.timestamp)}</span>
-      {timeline && event.kind !== "diagnostic" && (
-        <span className="font-mono text-fg-muted tabular-nums">
-          {event.durationMs == null ? "耗时未知" : mcpElapsed(event.durationMs)}
+      {event.role === "assistant" && event.model && (
+        <span
+          className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-fg-muted"
+          title={event.model}
+        >
+          <EntityMark kind="model" name={event.model} size={12} />
+          <span className="truncate">{event.model}</span>
         </span>
       )}
-      {isCall && (
-        <span className={hasWarn ? "text-fg-warning" : "text-fg-muted"}>
-          {event.status === "error" &&
-          (event.kind === "mcp" || event.toolSource?.status === "unknown")
-            ? "原生错误（细分未知）"
-            : status(event.status)}
-        </span>
-      )}
-      {event.toolSource?.status === "configuration" && (
-        <span className="text-fg-muted">{event.server} · 当前配置关联</span>
-      )}
-      {event.toolSource?.status === "unknown" && (
-        <span className="text-fg-muted">来源未知</span>
-      )}
-      {event.failure && (
-        <span className="text-fg-warning">
-          {failureLabels[event.failure.category] ?? failureLabels.unknown}
-        </span>
-      )}
+      <span className="text-fg-subtle">{client}</span>
+      <span className="font-mono text-fg-subtle">{recordedAt}</span>
     </div>
   );
 
-  if (event.kind === "message" && event.role && event.text) {
-    return (
+  // Some native sources store the assistant reply and model usage in one record.
+  const showMessage =
+    event.kind === "message" ||
+    (event.kind === "model" &&
+      event.role === "assistant" &&
+      mode !== "timeline");
+  const messageOnly = !isCall || mode === "messages";
+  const message =
+    showMessage && event.role && event.text ? (
       <ChatMessage
-        id={event.id}
+        id={messageOnly ? event.id : undefined}
         role="article"
         aria-label={event.name}
+        tabIndex={-1}
         from={event.role}
-        header={summary}
-        className={event.role === "user" ? "ml-auto" : undefined}
+        header={identity}
+        className="my-3"
+        meta={truncation}
+        actionsVisibility="always"
         initial={false}
       >
         {event.text}
       </ChatMessage>
-    );
-  }
+    ) : null;
+  if (message && messageOnly) return message;
 
   return (
     <article
       id={event.id}
       aria-label={event.name}
-      className={`@container min-w-0 space-y-2 rounded-xl border bg-card p-3 shadow-xs ${
-        hasWarn ? "border-warning-border" : "border-border"
-      }`}
+      className={
+        isCall
+          ? "@container min-w-0 border-b border-border"
+          : "my-2 min-w-0 space-y-2 rounded-xl border border-border bg-card p-3 shadow-xs"
+      }
     >
-      {summary}
-      {event.text && !isContext && (
+      {message ?? (!isCall && identity)}
+      {!isCall && event.text && !isContext && (
         <p className="max-w-prose text-body leading-relaxed break-words whitespace-pre-wrap">
           {event.text}
         </p>
@@ -233,26 +217,83 @@ export function ConversationEntry({
         >
           <AccordionItem value={event.id}>
             <AccordionTrigger>
-              {callModel ? (
-                <span
-                  className="flex w-[calc(100cqw-3.5rem)] min-w-0 items-center gap-1.5 whitespace-nowrap"
-                  title={callModel}
-                >
-                  <span className="min-w-0 truncate">{callModel}</span>
+              {isCall ? (
+                <span className="flex w-0 min-w-full items-center gap-2 text-label font-normal whitespace-nowrap">
                   <span className="shrink-0">
-                    {event.failure
-                      ? "· 异常原因与详情"
-                      : `· ${number(event.usage?.totalTokens)} Token · 调用详情`}
+                    <EntityMark
+                      kind={
+                        event.kind === "model" ||
+                        event.kind === "mcp" ||
+                        event.kind === "skill"
+                          ? event.kind
+                          : "tool"
+                      }
+                      name={event.model ?? event.server ?? event.name}
+                      size={14}
+                    />
                   </span>
+                  <span
+                    className="min-w-0 truncate font-medium text-fg-default"
+                    title={event.name}
+                  >
+                    {event.name}
+                  </span>
+                  {callModel && (
+                    <span
+                      className="hidden min-w-0 truncate font-mono text-fg-muted @sm:block"
+                      title={callModel}
+                    >
+                      {callModel}
+                    </span>
+                  )}
+                  {event.kind === "model" && !hasWarn && (
+                    <span
+                      className="shrink-0 text-fg-muted tabular-nums"
+                      title={
+                        event.usage
+                          ? `总计 ${number(event.usage.totalTokens)} · 缓读 ${number(event.usage.cachedInputTokens)} · 缓写 ${number(event.usage.cacheWriteInputTokens)}`
+                          : undefined
+                      }
+                    >
+                      {number(event.usage?.totalTokens)} Token
+                      {cacheSummary && (
+                        <span className="hidden @md:inline">
+                          {" "}
+                          · {cacheSummary}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  <span
+                    className={`shrink-0 ${hasWarn ? "text-fg-warning" : "text-fg-muted"}`}
+                  >
+                    {event.failure
+                      ? (failureLabels[event.failure.category] ??
+                        failureLabels.unknown)
+                      : callStatus}
+                  </span>
+                  <span className="ml-auto hidden shrink-0 font-mono text-fg-subtle @sm:inline">
+                    {recordedAt}
+                  </span>
+                  {mode === "timeline" && event.kind !== "diagnostic" && (
+                    <span className="hidden shrink-0 font-mono text-fg-muted tabular-nums @xs:inline">
+                      {event.durationMs == null
+                        ? "耗时未知"
+                        : mcpElapsed(event.durationMs)}
+                    </span>
+                  )}
                 </span>
-              ) : isContext ? (
-                "查看会话上下文"
               ) : (
-                "参数与结果详情"
+                "查看会话上下文"
               )}
             </AccordionTrigger>
             <AccordionContent>
-              <div className="min-w-0 space-y-3 p-2.5">
+              <div className="min-w-0 space-y-3">
+                {isCall && !message && event.text && (
+                  <p className="text-body wrap-anywhere whitespace-pre-wrap">
+                    {event.text}
+                  </p>
+                )}
                 <p className="break-all text-label text-fg-muted">
                   {event.failure?.source === "opencode_log"
                     ? `日志聚合 ID：${event.nativeId} · 原生消息 ID 未关联`
@@ -263,6 +304,9 @@ export function ConversationEntry({
                 </p>
                 {isCall && (
                   <p className="text-label text-fg-muted">
+                    {client} · {recordedAt} · {callStatus}
+                    {callModel && <> · {callModel}</>}
+                    <br />
                     客户端归属：
                     {clientAttributionLabel(event.agentAttribution, agentId)}
                   </p>
@@ -371,6 +415,7 @@ export function ConversationEntry({
                       />
                     </>
                   )}
+                {isCall && !message && truncation}
               </div>
             </AccordionContent>
           </AccordionItem>
@@ -379,11 +424,7 @@ export function ConversationEntry({
       {!isCall && !event.text && (
         <p className="text-label text-fg-muted">{status(event.status)}</p>
       )}
-      {event.truncated && (
-        <p className="text-label text-fg-muted">
-          此条内容超过 64 Ki 字符，当前展示已截断；完整内容仍在原生会话文件中。
-        </p>
-      )}
+      {!isCall && truncation}
     </article>
   );
 }

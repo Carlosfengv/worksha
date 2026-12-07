@@ -142,9 +142,9 @@ function page(query: SessionQuery): NativePage<NativeSession> {
     missingCounts: 0,
   };
 }
-function conversation(id: string): Conversation {
+function conversation(id: string, cursor: unknown): Conversation {
   const index = Number(id.split("session-")[1]);
-  return {
+  const data: Conversation = {
     session: session(index),
     total: 4,
     nextCursor: null,
@@ -179,6 +179,35 @@ function conversation(id: string): Conversation {
       agentProductId: null,
     })),
   };
+  if (!params.has("readerPages")) return data;
+  const start = cursor === "reader-page-2" ? 32 : 0;
+  return {
+    ...data,
+    total: 40,
+    nextCursor: start === 0 ? "reader-page-2" : null,
+    items: Array.from({ length: start === 0 ? 32 : 8 }, (_, offset) => {
+      const n = start + offset;
+      return {
+        ...data.items[0],
+        id: `${id}:event-${n}`,
+        nativeId: `event-${n}`,
+        kind: n === 0 ? "message" : n === 1 ? "model" : "tool",
+        role: n === 0 ? "user" : n === 1 ? "assistant" : null,
+        name: n === 0 ? "用户" : n === 1 ? "Claude 回复" : `Call ${n}`,
+        status: n < 2 ? "recorded" : "returned",
+        text:
+          n === 0
+            ? "Fixture prompt"
+            : n === 1
+              ? "Fixture assistant reply"
+              : null,
+        model: n === 1 ? "fixture-model" : null,
+        input: n < 2 ? null : `input ${n}`,
+        output: n < 2 ? null : `result ${n}`,
+        sourceLine: n,
+      };
+    }),
+  };
 }
 mockIPC(async (name, args) => {
   const input = (args ?? {}) as Record<string, unknown>;
@@ -198,7 +227,7 @@ mockIPC(async (name, args) => {
     fixture.anchors.push(
       typeof input.anchor === "string" ? input.anchor : null,
     );
-    return conversation(id);
+    return conversation(id, input.cursor);
   }
   if (name === "query_request_dashboard" && params.has("gateway")) {
     const query = input.query as RequestQuery;

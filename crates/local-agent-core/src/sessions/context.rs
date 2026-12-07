@@ -57,6 +57,7 @@ pub struct ContextRecord {
     pub source_line: usize,
     pub agent_product_id: Option<String>,
     pub text: Option<String>,
+    pub char_count: usize,
     pub truncated: bool,
 }
 #[derive(Default, Clone)]
@@ -95,6 +96,7 @@ impl Collector {
         } else {
             &mut self.data.loaded
         };
+        let char_count = text.map(|s| s.chars().count()).unwrap_or(0);
         let (preview, truncated) = text
             .map(|s| super::parser::safe_text(s, 4096))
             .unwrap_or_default();
@@ -109,6 +111,7 @@ impl Collector {
             source_line: line,
             agent_product_id: product.map(str::to_owned),
             text: (!preview.is_empty()).then_some(preview),
+            char_count,
             truncated,
         });
         if target.len() > 50 {
@@ -340,6 +343,7 @@ impl Collector {
     }
     pub fn summary_text(&mut self, text: &str) {
         if let Some(record) = self.data.compactions.last_mut() {
+            let added = text.chars().count();
             let combined = format!(
                 "{}{}",
                 record.text.as_deref().unwrap_or(""),
@@ -347,7 +351,8 @@ impl Collector {
             );
             let (preview, truncated) = super::parser::safe_text(&combined, 4096);
             record.text = Some(preview);
-            record.truncated |= truncated || text.chars().count() > 4096;
+            record.char_count = record.char_count.saturating_add(added);
+            record.truncated |= truncated || added > 4096;
         }
     }
     pub fn finish(mut self) -> SessionContext {

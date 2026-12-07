@@ -160,6 +160,8 @@ fn codex_last_input_not_cumulative_and_context_is_not_page_limited() {
     assert_eq!(data.used_percentage, Some(10.0));
     assert_eq!(data.loaded_count, 2);
     assert!(data.loaded[0].text.as_ref().unwrap().contains("已隐藏凭据"));
+    assert_eq!(data.loaded[0].char_count, "api_key=abcdefghijklmnop".len());
+    assert_eq!(data.loaded[1].char_count, "shared guidance".len());
     assert_eq!(original, fs::read(&path).unwrap());
     let encoded = serde_json::to_value(&data).unwrap();
     assert_eq!(encoded["windowTokens"], 1000);

@@ -54,6 +54,45 @@ test("an exact request link opens the anchored call in the timeline and keeps it
   await expect(page).toHaveURL(/#\/requests\/request-001\?range=all$/);
 });
 
+test("conversation pages keep messages, expand tool-only pages, and restore reading position", async ({
+  page,
+}) => {
+  await page.goto(fixture + "?readerPages=1" + route(0));
+  const reader = page.getByRole("region", { name: "对话滚动区域" });
+  const turns = page.getByRole("navigation", { name: "本页轮次" });
+  const paging = page.getByRole("navigation", { name: "对话分页" });
+  const previousPage = paging.getByRole("button", { name: "上一页对话" });
+  const nextPage = paging.getByRole("button", { name: "下一页对话" });
+  const call = reader.getByRole("button", { name: /^Call 18 / });
+  const scroll = () => reader.evaluate((node) => node.scrollTop);
+
+  await expect(reader.getByText("Fixture assistant reply")).toBeVisible();
+  await expect(turns.getByRole("button")).toHaveCount(1);
+  await page.getByRole("tab", { name: /^仅对话消息/ }).click();
+  await expect(reader.getByText("Fixture assistant reply")).toBeVisible();
+  await expect(call).toHaveCount(0);
+  await page.getByRole("tab", { name: /^对话与执行流/ }).click();
+  await expect(previousPage).toBeDisabled();
+  await expect(call).toHaveAttribute("aria-expanded", "false");
+  await call.click();
+  await expect(reader.getByText("result 18", { exact: true })).toBeVisible();
+  await expect.poll(scroll).toBeGreaterThan(0);
+  const saved = await scroll();
+
+  await nextPage.click();
+  await expect(paging.getByText("本页 8 条 · 会话共 40 条")).toBeVisible();
+  await expect(turns).toHaveCount(0);
+  await expect(nextPage).toBeDisabled();
+  await expect.poll(scroll).toBe(0);
+  await reader.getByRole("button", { name: /^Call 32 / }).click();
+  await expect(reader.getByText("result 32", { exact: true })).toBeVisible();
+
+  await previousPage.click();
+  await expect(paging.getByText("本页 32 条 · 会话共 40 条")).toBeVisible();
+  await expect(call).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(scroll).toBe(saved);
+});
+
 test("gateway sessions share the title list and open requests without native consent", async ({
   page,
 }) => {

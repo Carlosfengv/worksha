@@ -5,6 +5,7 @@ import {
 } from "@/components/ui/resizable";
 import { MessageNavigation } from "@/components/ui/message-navigation";
 import { ContextMap } from "@/components/ui/context-map";
+import { SurfaceProvider } from "@/lib/surface-context";
 import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation";
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
@@ -20,6 +21,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
 import {
   DetailList,
@@ -41,6 +43,8 @@ import {
 } from "@/features/sessions/display";
 import type { Conversation, NativeSession } from "@/features/sessions/types";
 import { DesktopError } from "@/shared/lib/desktop-command";
+import { compactNumber } from "@/shared/lib/format";
+import { formatCacheRatio, usageBreakdown } from "@/shared/lib/usage-metrics";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { useEffect, useRef, useState } from "react";
 import { ConversationEntry, isConversationCall } from "./conversation-entry";
@@ -62,6 +66,229 @@ export type { ReadingCache } from "../reading-cache";
 
 function keepReading(cache: ReadingCache, id: string, view: ReadingState) {
   cache.set(id, view.epoch ? view : { ...view, epoch: backendReadEpoch() });
+}
+
+function SessionCacheSummary({
+  session,
+  elevated = false,
+}: {
+  session: NativeSession;
+  elevated?: boolean;
+}) {
+  const breakdown = usageBreakdown(session.usage);
+  const ratio = session.cacheRatio ?? null;
+  const scopeNote =
+    session.cacheSamples && session.cacheSamples > 0
+      ? `按 ${session.cacheSamples} 条缓存字段完整的模型响应加权`
+      : session.usageQuality === "native_cumulative" && ratio != null
+        ? "按原生会话累计用量计算"
+        : "原生记录未提供完整缓存字段，未知不补零";
+  const segments = breakdown
+    ? [
+        {
+          id: "input",
+          label: "未缓存输入",
+          value: breakdown.uncachedInput,
+          color: "var(--chart-1)",
+        },
+        {
+          id: "cache",
+          label: "缓存命中",
+          value: breakdown.cachedInput,
+          color: "var(--chart-4)",
+        },
+        ...(breakdown.cacheWriteInput > 0
+          ? [
+              {
+                id: "cache-write",
+                label: "缓存写入",
+                value: breakdown.cacheWriteInput,
+                color: "var(--chart-2)",
+              },
+            ]
+          : []),
+        {
+          id: "output",
+          label: "输出",
+          value: breakdown.output,
+          color: "var(--chart-5)",
+        },
+      ]
+    : [];
+  return (
+    <section
+      aria-label="会话用量与缓存"
+      className={
+        elevated
+          ? "space-y-3 rounded-xl border border-border bg-surface-floating p-4"
+          : "space-y-2.5 rounded-xl border border-border bg-surface-base p-3"
+      }
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <h3
+          className={
+            elevated
+              ? "text-body font-medium text-fg-default"
+              : "text-label font-medium text-fg-default"
+          }
+        >
+          会话 Token 与缓存
+        </h3>
+        <span className="font-mono text-label font-medium text-fg-default tabular-nums">
+          命中率 {formatCacheRatio(ratio)}
+        </span>
+      </div>
+      {breakdown && (
+        <div className="space-y-1.5">
+          <SegmentedBar
+            mode="distribution"
+            className="h-2"
+            total={breakdown.total}
+            segments={segments}
+            valueText={`未缓存输入 ${number(breakdown.uncachedInput)}，缓存命中 ${number(breakdown.cachedInput)}，缓存写入 ${number(breakdown.cacheWriteInput)}，输出 ${number(breakdown.output)}`}
+          />
+          <p className="font-mono text-label text-fg-muted tabular-nums">
+            入 {compactNumber(breakdown.uncachedInput)} · 缓读{" "}
+            {compactNumber(session.usage.cachedInputTokens)} · 缓写{" "}
+            {compactNumber(session.usage.cacheWriteInputTokens)} · 出{" "}
+            {compactNumber(session.usage.outputTokens)}
+          </p>
+        </div>
+      )}
+      <DetailList>
+        {[
+          ["总 Token", number(session.usage.totalTokens)],
+          ["输入总量", number(session.usage.inputTokens)],
+          ["缓存命中（输入子集）", number(session.usage.cachedInputTokens)],
+          ["缓存写入（输入子集）", number(session.usage.cacheWriteInputTokens)],
+          ["输出总量", number(session.usage.outputTokens)],
+        ].map(([label, value]) => (
+          <DetailListItem key={label}>
+            <DetailListLabel>{label}</DetailListLabel>
+            <DetailListValue className="font-mono tabular-nums">
+              {value}
+            </DetailListValue>
+          </DetailListItem>
+        ))}
+      </DetailList>
+      <p className="text-label text-fg-subtle">{scopeNote}</p>
+    </section>
+  );
+}
+
+function CopyPathButton({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      aria-label={`复制${label}`}
+      onClick={() => {
+        if (!navigator.clipboard) return;
+        void navigator.clipboard.writeText(value).then(() => {
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+    >
+      {copied ? "已复制" : "复制"}
+    </Button>
+  );
+}
+
+function SessionFilesCard({ session }: { session: NativeSession }) {
+  return (
+    <section
+      aria-label="项目与文件"
+      className="space-y-3 rounded-xl border border-border bg-surface-floating p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-body font-medium text-fg-default">项目与文件</h3>
+        {session.projectId && !session.projectHidden && (
+          <Button variant="tertiary" size="xs" asChild>
+            <a href={`#/projects/${encodeURIComponent(session.projectId)}`}>
+              查看项目
+            </a>
+          </Button>
+        )}
+      </div>
+      <DetailList>
+        <DetailListItem>
+          <DetailListLabel>所属项目</DetailListLabel>
+          <DetailListValue>
+            {session.projectHidden
+              ? "项目已隐藏"
+              : (session.projectName ?? "未关联项目")}
+            {!session.projectHidden && session.gitBranch
+              ? ` (${session.gitBranch})`
+              : ""}
+          </DetailListValue>
+        </DetailListItem>
+        <DetailListItem>
+          <DetailListLabel>路由归属</DetailListLabel>
+          <DetailListValue>{sessionRouteLabel(session)}</DetailListValue>
+        </DetailListItem>
+        <DetailListItem>
+          <DetailListLabel>项目路径</DetailListLabel>
+          <DetailListValue className="flex items-start justify-end gap-1.5">
+            <span className="font-mono text-label break-all select-text">
+              {session.projectHidden
+                ? "项目已隐藏"
+                : (session.projectPath ?? "原生记录未提供")}
+            </span>
+            {!session.projectHidden && session.projectPath && (
+              <CopyPathButton value={session.projectPath} label="项目路径" />
+            )}
+          </DetailListValue>
+        </DetailListItem>
+        <DetailListItem>
+          <DetailListLabel>Git 远程地址</DetailListLabel>
+          <DetailListValue className="font-mono text-label break-all select-text">
+            {session.projectHidden
+              ? "项目已隐藏"
+              : (session.gitRemote ?? "原生记录未提供")}
+          </DetailListValue>
+        </DetailListItem>
+        <DetailListItem>
+          <DetailListLabel>原生会话文件</DetailListLabel>
+          <DetailListValue className="flex items-start justify-end gap-1.5">
+            <span className="font-mono text-label break-all select-text">
+              {session.sourcePath || "未提供"}
+            </span>
+            {session.sourcePath && (
+              <CopyPathButton value={session.sourcePath} label="原生会话文件" />
+            )}
+          </DetailListValue>
+        </DetailListItem>
+        <DetailListItem>
+          <DetailListLabel>
+            {session.diskScope === "native_database_payload"
+              ? "内容估算 / 独立磁盘占用"
+              : "文件大小 / 实际占用"}
+          </DetailListLabel>
+          <DetailListValue className="font-mono tabular-nums">
+            {bytes(session.diskBytes)} / {bytes(session.diskAllocatedBytes)}
+          </DetailListValue>
+        </DetailListItem>
+        <DetailListItem>
+          <DetailListLabel>原生 ID / 版本</DetailListLabel>
+          <DetailListValue className="font-mono text-label break-all select-text">
+            {session.nativeId} · {session.agentVersion ?? "未知"}
+          </DetailListValue>
+        </DetailListItem>
+      </DetailList>
+      {session.projectHidden && (
+        <p className="text-label text-fg-muted">
+          此项目已隐藏，可在项目页恢复显示。
+        </p>
+      )}
+      <p className="text-label text-fg-subtle">
+        {session.diskScope === "native_database_payload"
+          ? "数据库由多个会话共享，此处仅估算该会话记录的内容字节数；无法独立分摊 SQLite 页面、WAL、附件与缓存，实际占用未知。清理能力尚未接入。"
+          : "占用仅统计此原生会话文件，不含附件、子 Agent 和缓存。清理能力尚未接入。"}
+      </p>
+    </section>
+  );
 }
 
 export function ConversationReader({
@@ -301,11 +528,16 @@ export function ConversationReader({
       "pointerdown",
       "keydown",
     ] as const;
+    const readingRegion = node.parentElement ?? node;
     for (const event of interactions)
-      node.addEventListener(event, stop, { passive: true, once: true });
+      readingRegion.addEventListener(event, stop, {
+        passive: true,
+        once: true,
+      });
     return () => {
       stop();
-      for (const event of interactions) node.removeEventListener(event, stop);
+      for (const event of interactions)
+        readingRegion.removeEventListener(event, stop);
     };
   }, [id, anchor, view.data, view.tab, view.scroll, cache, requestsActive]);
   const loadPage = async (back = false) => {
@@ -413,7 +645,11 @@ export function ConversationReader({
   const timeline = view.tab === "timeline";
   const readingTab = ["cost", "disk"].includes(view.tab) ? "context" : view.tab;
   const filteringMessages = readingTab === "messages";
-  const flowTab = timeline || filteringMessages ? readingTab : "conversation";
+  const flowTab = timeline
+    ? "timeline"
+    : filteringMessages
+      ? "messages"
+      : "conversation";
   const activeTab = requestsActive ? "requests" : readingTab;
   const project = session?.projectHidden
     ? "项目已隐藏"
@@ -430,6 +666,15 @@ export function ConversationReader({
           (event) => event.role !== null || event.kind === "message",
         )
       : data?.items;
+  const turns = embedded
+    ? []
+    : (events ?? [])
+        .filter((event) => event.role === "user")
+        .map((event) => ({
+          id: event.id,
+          label: event.name,
+          description: event.text?.slice(0, 240),
+        }));
   const navigation = data && (
     <nav
       aria-label="对话分页"
@@ -715,107 +960,110 @@ export function ConversationReader({
                 className="min-h-0 flex-1"
                 orientation="horizontal"
               >
-                {!embedded && (
-                  <>
-                    <ResizablePanel
-                      id="turns"
-                      defaultSize="12%"
-                      minSize="8%"
-                      maxSize="26%"
-                    >
-                      <aside
-                        className="h-full overflow-y-auto p-2"
-                        aria-label="本页轮次"
-                      >
-                        <h3 className="text-label text-fg-muted">本页轮次</h3>
-                        <MessageNavigation
-                          align="left"
-                          previewSide="right"
-                          label="本页轮次"
-                          activeId={activeTurn}
-                          items={(events ?? [])
-                            .filter((event) => event.role === "user")
-                            .map((event) => ({
-                              id: event.id,
-                              label: event.name,
-                              description: event.text?.slice(0, 240),
-                            }))}
-                          onSelect={(entry) => {
-                            setActiveTurn(entry);
-                            document
-                              .getElementById(entry)
-                              ?.scrollIntoView({ block: "start" });
-                          }}
-                        />
-                      </aside>
-                    </ResizablePanel>
-                    <ResizableHandle withHandle />
-                  </>
-                )}
                 <ResizablePanel id="thread" minSize="38%">
-                  <div className="flex h-full min-h-0 flex-col">
-                    {navigation}
-                    <div
-                      ref={activeTab === flowTab ? scrollRef : undefined}
-                      aria-label={
-                        timeline ? "调用时间线滚动区域" : "对话滚动区域"
-                      }
-                      aria-busy={loading || more}
-                      tabIndex={0}
-                      className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 [overflow-anchor:none]"
-                      onScroll={(event) => {
-                        cache.scroll(id, event.currentTarget.scrollTop);
-                      }}
-                    >
-                      {data.warnings.map((warning) => (
-                        <p
-                          key={warning}
-                          role="status"
-                          className="text-label text-fg-muted"
-                        >
-                          {warning}
-                        </p>
-                      ))}
-                      {events?.map((event) => (
-                        <ConversationEntry
-                          key={event.id}
-                          event={event}
-                          timeline={timeline}
-                          agentId={session!.agentId}
-                          expanded={view.expanded.includes(event.id)}
-                          onExpand={(open) =>
-                            patch({
-                              ...view,
-                              scroll: scrollRef.current?.scrollTop ?? 0,
-                              expanded: open
-                                ? [...new Set([...view.expanded, event.id])]
-                                : view.expanded.filter((id) => id !== event.id),
-                            })
+                  <SurfaceProvider role="floating">
+                    <div className="@container/thread flex h-full min-h-0 min-w-0 flex-col bg-surface-floating">
+                      {navigation}
+                      <div className="flex min-h-0 flex-1">
+                        <div
+                          ref={activeTab === flowTab ? scrollRef : undefined}
+                          role="region"
+                          aria-label={
+                            timeline ? "调用时间线滚动区域" : "对话滚动区域"
                           }
-                        />
-                      ))}
-                      {!events?.length && (
-                        <ConnectionEmpty
-                          compact
-                          title={
-                            timeline
-                              ? "本页没有已记录调用"
-                              : "此会话暂无可读对话"
-                          }
-                        />
-                      )}
-                      {activeTab === flowTab && !inspect && (
-                        <ExtensionSlot
-                          points={[]}
-                          object={{
-                            target: "session",
-                            id,
-                            origin: { kind: "builtin" },
+                          aria-busy={loading || more}
+                          tabIndex={0}
+                          className="min-h-0 min-w-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+                          onScroll={(event) => {
+                            cache.scroll(id, event.currentTarget.scrollTop);
                           }}
-                        />
-                      )}
+                        >
+                          <div className="mx-auto flex w-full max-w-3xl flex-col gap-0.5 px-4 pt-4 pb-6 @sm/thread:px-8">
+                            {data.warnings.map((warning) => (
+                              <p
+                                key={warning}
+                                role="status"
+                                className="py-2 text-label text-fg-muted"
+                              >
+                                {warning}
+                              </p>
+                            ))}
+                            {events?.map((event) => (
+                              <ConversationEntry
+                                key={event.id}
+                                event={event}
+                                mode={flowTab}
+                                agentId={session!.agentId}
+                                expanded={view.expanded.includes(event.id)}
+                                onExpand={(open) =>
+                                  patch({
+                                    ...view,
+                                    scroll: scrollRef.current?.scrollTop ?? 0,
+                                    expanded: open
+                                      ? [
+                                          ...new Set([
+                                            ...view.expanded,
+                                            event.id,
+                                          ]),
+                                        ]
+                                      : view.expanded.filter(
+                                          (id) => id !== event.id,
+                                        ),
+                                  })
+                                }
+                              />
+                            ))}
+                            {!events?.length && (
+                              <ConnectionEmpty
+                                compact
+                                title={
+                                  timeline
+                                    ? "本页没有已记录调用"
+                                    : "此会话暂无可读对话"
+                                }
+                              />
+                            )}
+                            {activeTab === flowTab && !inspect && (
+                              <ExtensionSlot
+                                points={[]}
+                                object={{
+                                  target: "session",
+                                  id,
+                                  origin: { kind: "builtin" },
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                        {turns.length > 0 && (
+                          <MessageNavigation
+                            className="my-auto hidden max-h-64 shrink-0 @md/thread:flex"
+                            label="本页轮次"
+                            activeId={activeTurn}
+                            items={turns}
+                            getItemLabel={(item, index) =>
+                              `第 ${index + 1} 条用户消息 · ${item.label}`
+                            }
+                            onSelect={(entry) => {
+                              const viewport = scrollRef.current;
+                              const message = document.getElementById(entry);
+                              if (
+                                !viewport ||
+                                !message ||
+                                !viewport.contains(message)
+                              )
+                                return;
+                              setActiveTurn(entry);
+                              viewport.scrollTop +=
+                                message.getBoundingClientRect().top -
+                                viewport.getBoundingClientRect().top;
+                              message.focus({ preventScroll: true });
+                            }}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </SurfaceProvider>
                 </ResizablePanel>
                 {inspect && (
                   <>
@@ -849,7 +1097,12 @@ export function ConversationReader({
                         <SessionContextPanel
                           context={data.context}
                           partial={data.coverage === "partial"}
+                          compact
+                          onOpenFull={() =>
+                            patch({ ...view, tab: "context", scroll: 0 })
+                          }
                         />
+                        {session && <SessionCacheSummary session={session} />}
                         <Accordion className="w-full">
                           {/^(codex|claude|opencode):/.test(id) && (
                             <AccordionItem value="native-telemetry">
@@ -917,145 +1170,51 @@ export function ConversationReader({
             </TabPanel>
             <TabPanel
               value="context"
-              className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
+              className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-6"
             >
-              {activeTab === "context" && (
-                <SessionContextPanel
-                  context={data.context}
-                  partial={data.coverage === "partial"}
-                />
-              )}
-              {session && (
-                <DetailList>
-                  <DetailListItem>
-                    <DetailListLabel>所属项目路径</DetailListLabel>
-                    <DetailListValue className="wrap-anywhere">
-                      {session.projectHidden
-                        ? "项目已隐藏"
-                        : (session.projectPath ?? "原生记录未提供")}
-                    </DetailListValue>
-                  </DetailListItem>
-                  <DetailListItem>
-                    <DetailListLabel>路由归属</DetailListLabel>
-                    <DetailListValue>
-                      {sessionRouteLabel(session)}
-                    </DetailListValue>
-                  </DetailListItem>
-                  <DetailListItem>
-                    <DetailListLabel>会话累计用量</DetailListLabel>
-                    <DetailListValue>
-                      {number(session.usage.totalTokens)} Token
-                    </DetailListValue>
-                  </DetailListItem>
-                </DetailList>
-              )}
-              {activeTab === "context" && (
-                <ExtensionSlot
-                  points={[]}
-                  object={{
-                    target: "session",
-                    id,
-                    origin: { kind: "builtin" },
-                  }}
-                />
-              )}
-              <Accordion type="multiple">
-                <AccordionItem value="files">
-                  <AccordionTrigger>项目与文件</AccordionTrigger>
-                  <AccordionContent>
-                    {session && (
-                      <>
-                        <DetailList>
-                          <DetailListItem>
-                            <DetailListLabel>项目位置</DetailListLabel>
-                            <DetailListValue>
-                              <span className="break-all">
-                                {session.projectHidden
-                                  ? "项目已隐藏"
-                                  : (session.projectPath ?? "原生记录未提供")}
-                              </span>
-                            </DetailListValue>
-                          </DetailListItem>
-                          <DetailListItem>
-                            <DetailListLabel>Git 远程地址</DetailListLabel>
-                            <DetailListValue>
-                              {session.projectHidden
-                                ? "项目已隐藏"
-                                : (session.gitRemote ?? "原生记录未提供")}
-                            </DetailListValue>
-                          </DetailListItem>
-                          <DetailListItem>
-                            <DetailListLabel>原生会话来源</DetailListLabel>
-                            <DetailListValue>
-                              <span className="break-all">
-                                {session.sourcePath}
-                              </span>
-                            </DetailListValue>
-                          </DetailListItem>
-                          <DetailListItem>
-                            <DetailListLabel>
-                              {session.diskScope === "native_database_payload"
-                                ? "内容估算 / 独立磁盘占用"
-                                : "文件大小 / 实际占用"}
-                            </DetailListLabel>
-                            <DetailListValue>
-                              {bytes(session.diskBytes)} /{" "}
-                              {bytes(session.diskAllocatedBytes)}
-                            </DetailListValue>
-                          </DetailListItem>
-                          <DetailListItem>
-                            <DetailListLabel>原生 ID / 版本</DetailListLabel>
-                            <DetailListValue>
-                              <span className="break-all">
-                                {session.nativeId} ·{" "}
-                                {session.agentVersion ?? "未知"}
-                              </span>
-                            </DetailListValue>
-                          </DetailListItem>
-                          <DetailListItem>
-                            <DetailListLabel>会话累计用量</DetailListLabel>
-                            <DetailListValue>
-                              {number(session.usage.totalTokens)} Token
-                            </DetailListValue>
-                          </DetailListItem>
-                        </DetailList>
-                        {session.projectId && !session.projectHidden && (
-                          <Button variant="tertiary" asChild>
+              <div className="@container mx-auto w-full max-w-5xl space-y-4">
+                {activeTab === "context" && (
+                  <SessionContextPanel
+                    context={data.context}
+                    partial={data.coverage === "partial"}
+                  />
+                )}
+                {session && (
+                  <div className="grid items-start gap-4 @3xl:grid-cols-2">
+                    <SessionCacheSummary session={session} elevated />
+                    <SessionFilesCard session={session} />
+                  </div>
+                )}
+                {activeTab === "context" && (
+                  <ExtensionSlot
+                    points={[]}
+                    object={{
+                      target: "session",
+                      id,
+                      origin: { kind: "builtin" },
+                    }}
+                  />
+                )}
+                <div className="rounded-xl border border-border bg-surface-floating px-4 py-1">
+                  <Accordion type="multiple" className="w-full">
+                    <AccordionItem value="cost" className="border-none">
+                      <AccordionTrigger>费用</AccordionTrigger>
+                      <AccordionContent className="space-y-3 pb-3">
+                        <CostDetails key={id} scope="session" id={id} />
+                        <div>
+                          <Button variant="tertiary" size="sm" asChild>
                             <a
-                              href={`#/projects/${encodeURIComponent(session.projectId)}`}
+                              href={`#/requests?source=gateway&range=all&session=${encodeURIComponent(id)}`}
                             >
-                              查看项目
+                              查看网关调用
                             </a>
                           </Button>
-                        )}
-                        {session.projectHidden && (
-                          <p className="text-label text-fg-muted">
-                            此项目已隐藏，可在项目页恢复显示。
-                          </p>
-                        )}
-                        <p className="text-body text-fg-muted">
-                          {session.diskScope === "native_database_payload"
-                            ? "数据库由多个会话共享，此处仅估算该会话记录的内容字节数；无法独立分摊 SQLite 页面、WAL、附件与缓存，实际占用未知。清理能力尚未接入。"
-                            : "占用仅统计此原生会话文件，不含附件、子 Agent 和缓存。清理能力尚未接入。"}
-                        </p>
-                      </>
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-                <AccordionItem value="cost">
-                  <AccordionTrigger>费用</AccordionTrigger>
-                  <AccordionContent>
-                    <CostDetails key={id} scope="session" id={id} />
-                    <Button variant="tertiary" asChild>
-                      <a
-                        href={`#/requests?source=gateway&range=all&session=${encodeURIComponent(id)}`}
-                      >
-                        查看网关调用
-                      </a>
-                    </Button>
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
+                        </div>
+                      </AccordionContent>
+                    </AccordionItem>
+                  </Accordion>
+                </div>
+              </div>
             </TabPanel>
           </>
         ) : !requestsActive ? (
