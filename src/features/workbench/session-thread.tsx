@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AnimatePresence, MotionConfig } from "framer-motion";
+import { AnimatePresence, MotionConfig } from "motion/react";
 import {
   ChatAssistantMessage,
   ChatThread,

@@ -34,10 +34,29 @@ export default defineConfig(() => ({
           new URL("./src/shared/lib/highlighting/wasm.ts", import.meta.url),
         ),
       },
+      {
+        find: /^@shikijs\/themes\/(?!github-(?:light|dark)$).+$/,
+        replacement: fileURLToPath(
+          new URL(
+            "./src/shared/lib/highlighting/theme-fallback.ts",
+            import.meta.url,
+          ),
+        ),
+      },
+      {
+        find: /^pdfjs-dist$/,
+        replacement: fileURLToPath(
+          new URL(
+            "./src/shared/lib/highlighting/pdfjs-stub.ts",
+            import.meta.url,
+          ),
+        ),
+      },
     ],
   },
 
   build: {
+    chunkSizeWarningLimit: 700,
     rolldownOptions: {
       output: {
         codeSplitting: {
@@ -46,12 +65,6 @@ export default defineConfig(() => ({
               name: "react-renderer",
               test: /\/node_modules\/(?:react-dom|scheduler)\//,
               includeDependenciesRecursively: false,
-            },
-            {
-              name: "configuration-diff-engine",
-              test: /\/src\/lib\/code-engine\//,
-              includeDependenciesRecursively: false,
-              maxSize: 400_000,
             },
           ],
         },
