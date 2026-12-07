@@ -55,6 +55,8 @@ pub struct SessionSummary {
     pub skill_calls: usize,
     pub usage: Usage,
     pub usage_quality: &'static str,
+    pub cache_ratio: Option<f64>,
+    pub cache_samples: usize,
     pub disk_bytes: u64,
     pub disk_allocated_bytes: Option<u64>,
     pub disk_scope: &'static str,

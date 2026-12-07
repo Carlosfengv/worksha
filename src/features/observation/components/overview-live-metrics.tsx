@@ -187,8 +187,8 @@ export function OverviewLiveMetrics({
               value={compactNumber(turnTotal)}
               unit="tok"
               meta={
-                turnCached > 0 && turnTotal > 0
-                  ? `缓存命中 ${Math.round((turnCached / turnTotal) * 100)}%`
+                turnCached > 0 && turnInput + turnCached > 0
+                  ? `缓存命中 ${Math.round((turnCached / (turnInput + turnCached)) * 100)}%`
                   : undefined
               }
               onClick={onOpenRequests}

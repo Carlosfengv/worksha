@@ -306,6 +306,32 @@ impl Builder {
                 }
             }
         }
+        let mut cache_in = 0u128;
+        let mut cache_read = 0u128;
+        let mut cache_samples = 0usize;
+        for e in self.events.iter().filter(|e| e.kind == "model") {
+            if let Some((input, cached)) = e
+                .usage
+                .as_ref()
+                .and_then(|u| u.input_tokens.zip(u.cached_input_tokens))
+                .filter(|(i, c)| c <= i)
+            {
+                cache_in += u128::from(input);
+                cache_read += u128::from(cached);
+                cache_samples += 1;
+            }
+        }
+        let cache_ratio = if cache_samples > 0 {
+            (cache_in > 0).then(|| cache_read as f64 / cache_in as f64)
+        } else if self.total_usage.is_some() {
+            usage
+                .input_tokens
+                .zip(usage.cached_input_tokens)
+                .filter(|(i, c)| *i > 0 && c <= i)
+                .map(|(i, c)| c as f64 / i as f64)
+        } else {
+            None
+        };
         let model_count = self.events.iter().filter(|e| e.kind == "model").count();
         let mut models = HashMap::<&str, (usize, usize)>::new();
         for (position, event) in self
@@ -409,6 +435,8 @@ impl Builder {
             } else {
                 "unknown"
             },
+            cache_ratio,
+            cache_samples,
             disk_bytes: bytes,
             disk_allocated_bytes: allocated,
             disk_scope: "native_transcript_file",

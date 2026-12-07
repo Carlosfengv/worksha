@@ -9,6 +9,7 @@ const secondsFormatter = new Intl.NumberFormat("zh-CN", {
 export function requestAxisLabel(value: number, metric: string) {
   if (["ttft", "duration"].includes(metric))
     return `${secondsFormatter.format(value / 1000)}s`;
+  if (metric === "cache_ratio") return `${Math.round(value * 100)}%`;
   if (metric === "cost") return requestValue(value, metric);
   return compactNumber(value);
 }

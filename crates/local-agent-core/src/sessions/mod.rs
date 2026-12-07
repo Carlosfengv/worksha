@@ -660,10 +660,9 @@ impl NativeSessions {
                 .model
                 .as_ref()
                 .is_some_and(|m| m.chars().count() > 160)
-            || query
-                .sort
-                .as_deref()
-                .is_some_and(|s| !matches!(s, "updated" | "tokens" | "calls" | "duration"))
+            || query.sort.as_deref().is_some_and(|s| {
+                !matches!(s, "updated" | "tokens" | "calls" | "duration" | "cache")
+            })
         {
             return Err(NativeError::new("invalid_input", "会话筛选条件无效"));
         }
@@ -896,6 +895,22 @@ impl NativeSessions {
                     Reverse(session.updated_at.clone()),
                     session.id.clone(),
                 )
+            }),
+            Some("cache") => items.sort_by(|a, b| {
+                match (a.cache_ratio, b.cache_ratio) {
+                    (Some(a), Some(b)) => b.total_cmp(&a),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                }
+                .then(
+                    b.usage
+                        .cached_input_tokens
+                        .unwrap_or(0)
+                        .cmp(&a.usage.cached_input_tokens.unwrap_or(0)),
+                )
+                .then(b.updated_at.cmp(&a.updated_at))
+                .then(a.id.cmp(&b.id))
             }),
             _ => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id))),
         }

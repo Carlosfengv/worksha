@@ -211,7 +211,7 @@ impl History {
           CREATE TEMP TABLE garbage(v INTEGER PRIMARY KEY);
           CREATE TEMP TRIGGER retired_delete AFTER DELETE ON current BEGIN INSERT OR IGNORE INTO garbage VALUES(old.v); END;
           CREATE TEMP TRIGGER retired_update AFTER UPDATE OF v ON current WHEN old.v<>new.v BEGIN INSERT OR IGNORE INTO garbage VALUES(old.v); END;
-          CREATE TEMP TABLE fragments(v INTEGER,dimension TEXT,key TEXT,label TEXT,stats TEXT,PRIMARY KEY(v,dimension,key));
+          CREATE TEMP TABLE fragments(v INTEGER,dimension TEXT,key TEXT,label TEXT,stats TEXT,cache_in TEXT,cache_read TEXT,PRIMARY KEY(v,dimension,key));
           CREATE TEMP TABLE position_clock(seq INTEGER NOT NULL);INSERT INTO position_clock VALUES(0);
           CREATE TEMP TABLE positions(snapshot INTEGER,pos INTEGER,v INTEGER,PRIMARY KEY(snapshot,pos)) WITHOUT ROWID;
           CREATE INDEX temp.positions_version ON positions(v);") .map_err(fail)?;
@@ -844,6 +844,8 @@ impl History {
                 skill_calls: 0,
                 usage: Usage::default(),
                 usage_quality: "unknown",
+                cache_ratio: None,
+                cache_samples: 0,
                 disk_bytes: 0,
                 disk_allocated_bytes: None,
                 disk_scope: "gateway_metadata",

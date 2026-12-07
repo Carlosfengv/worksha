@@ -594,6 +594,7 @@ function SessionWorkspace({
               <SelectContent>
                 <SelectItem value="updated">按最近活动 ↓</SelectItem>
                 <SelectItem value="tokens">按 Token 消耗 ↓</SelectItem>
+                <SelectItem value="cache">按缓存命中率 ↓</SelectItem>
                 <SelectItem value="duration">按持续耗时 ↓</SelectItem>
               </SelectContent>
             </Select>

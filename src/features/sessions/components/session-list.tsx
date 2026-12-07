@@ -8,6 +8,7 @@ import {
 } from "@/features/sessions/display";
 import type { NativeSession } from "@/features/sessions/types";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
+import { formatCacheRatio } from "@/shared/lib/usage-metrics";
 
 export function SessionList({
   items,
@@ -56,6 +57,9 @@ export function SessionList({
                 ) : (
                   <>
                     <span>{number(session.usage.totalTokens)} Token</span>
+                    {session.cacheRatio != null && (
+                      <span>缓存 {formatCacheRatio(session.cacheRatio)}</span>
+                    )}
                     <span>{sessionStorage(session)}</span>
                   </>
                 )}

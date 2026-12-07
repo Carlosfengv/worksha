@@ -77,21 +77,18 @@ export function RequestMetrics({
       note: `${s.throughput.samples} 个有效样本${s.throughput.samples < 30 ? " · 样本不足" : ""}`,
     },
   ];
-  const primary = [
-    cards[0],
-    cards[2],
-    nativeView
-      ? {
-          label: "缓存读取占比",
-          value:
-            s.cacheRatio === null
-              ? "不可计算"
-              : `${(s.cacheRatio * 100).toFixed(1)}%`,
-          note: `${s.cacheSamples} 条有效响应 · 未知字段不补零`,
-        }
-      : cards[1],
-    cards[3],
-  ];
+  const cacheCard = {
+    label: "缓存读取占比",
+    value:
+      s.cacheRatio === null
+        ? "不可计算"
+        : `${(s.cacheRatio * 100).toFixed(1)}%`,
+    exact: `缓存读取 ${number(s.usage.cachedInputTokens)} / 写入 ${number(s.usage.cacheWriteInputTokens)}`,
+    note: `缓读 ${compactNumber(s.usage.cachedInputTokens)} / 缓写 ${compactNumber(s.usage.cacheWriteInputTokens)} · ${s.cacheSamples} ${nativeView ? "条有效响应" : "个样本"}`,
+  };
+  const primary = nativeView
+    ? [cards[0], cards[2], cacheCard, cards[3]]
+    : [cards[0], cards[2], cacheCard, cards[1], cards[3]];
   const results = Object.entries(requestStates).map(([id, label]) => ({
     id,
     label,
@@ -107,7 +104,9 @@ export function RequestMetrics({
   }));
   return (
     <section aria-label="请求指标概览" className="space-y-3">
-      <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div
+        className={`grid min-w-0 gap-3 sm:grid-cols-2 ${primary.length === 5 ? "lg:grid-cols-3 xl:grid-cols-5" : "xl:grid-cols-4"}`}
+      >
         {primary.map((c) => (
           <MetricCard
             key={c.label}

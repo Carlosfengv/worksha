@@ -1746,3 +1746,72 @@ fn session_and_call_queries_support_sort_model_project_session_and_status_filter
             .is_err()
     );
 }
+
+#[test]
+fn session_cache_ratio_is_weighted_and_supports_cache_sorting() {
+    let home = tempfile::tempdir().unwrap();
+    write_rows(
+        home.path(),
+        "claude",
+        "high-cache",
+        &[
+            json!({"type":"user","sessionId":"high-cache","uuid":"u1","timestamp":"2026-10-20T01:00:00Z","message":{"content":"hi"}}),
+            json!({"type":"assistant","sessionId":"high-cache","uuid":"a1","timestamp":"2026-10-20T01:00:01Z","message":{"id":"m1","model":"claude-sonnet-4","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":5}}}),
+            json!({"type":"assistant","sessionId":"high-cache","uuid":"a2","timestamp":"2026-10-20T01:00:02Z","message":{"id":"m2","model":"claude-sonnet-4","content":[{"type":"text","text":"ok2"}],"usage":{"input_tokens":100,"output_tokens":5}}}),
+        ],
+    );
+    write_rows(
+        home.path(),
+        "claude",
+        "low-cache",
+        &[
+            json!({"type":"user","sessionId":"low-cache","uuid":"u1","timestamp":"2026-10-20T02:00:00Z","message":{"content":"hi"}}),
+            json!({"type":"assistant","sessionId":"low-cache","uuid":"a1","timestamp":"2026-10-20T02:00:01Z","message":{"id":"m1","model":"claude-sonnet-4","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":80,"cache_read_input_tokens":20,"output_tokens":5}}}),
+        ],
+    );
+    write_rows(
+        home.path(),
+        "codex",
+        "cumulative-only",
+        &[
+            json!({"type":"session_meta","timestamp":"2026-10-20T03:00:00Z","payload":{"id":"cumulative-only"}}),
+            json!({"type":"event_msg","timestamp":"2026-10-20T03:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":100,"output_tokens":20}}}}),
+        ],
+    );
+    write_rows(
+        home.path(),
+        "claude",
+        "no-cache",
+        &[
+            json!({"type":"user","sessionId":"no-cache","uuid":"u1","timestamp":"2026-10-20T04:00:00Z","message":{"content":"hi"}}),
+            json!({"type":"assistant","sessionId":"no-cache","uuid":"a1","timestamp":"2026-10-20T04:00:01Z","message":{"id":"m1","model":"claude-sonnet-4","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":100,"output_tokens":5}}}),
+        ],
+    );
+    let sessions = NativeSessions::new(home.path().into(), &["claude".into(), "codex".into()]);
+    sessions.refresh().unwrap();
+    let page = sessions
+        .query(SessionQuery {
+            sort: Some("cache".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let ids: Vec<_> = page.items.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "claude:high-cache",
+            "codex:cumulative-only",
+            "claude:low-cache",
+            "claude:no-cache",
+        ]
+    );
+    // m2 lacked cached_input_tokens, so it must not dilute high-cache's 90/100 ratio
+    assert_eq!(page.items[0].cache_ratio, Some(0.9));
+    assert_eq!(page.items[0].cache_samples, 1);
+    assert_eq!(page.items[1].cache_ratio, Some(0.5));
+    assert_eq!(page.items[1].cache_samples, 0);
+    assert_eq!(page.items[2].cache_ratio, Some(0.2));
+    assert_eq!(page.items[2].cache_samples, 1);
+    assert_eq!(page.items[3].cache_ratio, None);
+    assert_eq!(page.items[3].cache_samples, 0);
+}

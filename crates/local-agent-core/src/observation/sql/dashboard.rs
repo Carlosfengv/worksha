@@ -36,7 +36,7 @@ pub(super) fn insert_fragments(
         };
         execute(
             db,
-            "INSERT INTO fragments VALUES(?1,?2,?3,?4,NULL)",
+            "INSERT INTO fragments VALUES(?1,?2,?3,?4,NULL,NULL,NULL)",
             params![v, dimension, key, label],
         )
         .map_err(fail)?;
@@ -46,7 +46,7 @@ pub(super) fn insert_fragments(
         if row.attempts.len() <= 1 {
             execute(
                 db,
-                "INSERT INTO fragments VALUES(?1,?2,?3,?4,NULL)",
+                "INSERT INTO fragments VALUES(?1,?2,?3,?4,NULL,NULL,NULL)",
                 params![v, format!("{dimension}Parts"), key, label],
             )
             .map_err(fail)?;
@@ -75,22 +75,38 @@ pub(super) fn insert_fragments(
             if single {
                 execute(
                     db,
-                    "INSERT INTO fragments VALUES(?1,?2,?3,?4,NULL)",
+                    "INSERT INTO fragments VALUES(?1,?2,?3,?4,NULL,NULL,NULL)",
                     params![v, format!("{dimension}Parts"), key, label],
                 )
                 .map_err(fail)?;
                 continue;
             }
+            let mut cache_in = 0u128;
+            let mut cache_read = 0u128;
+            for a in &attempts {
+                if let Some((input, cached)) = a
+                    .observation
+                    .usage
+                    .input_tokens
+                    .zip(a.observation.usage.cached_input_tokens)
+                    .filter(|(i, c)| c <= i)
+                {
+                    cache_in += u128::from(input);
+                    cache_read += u128::from(cached);
+                }
+            }
             let fragment = requests::with_attempts(row, attempts.into_iter().cloned().collect());
             execute(
                 db,
-                "INSERT INTO fragments VALUES(?1,?2,?3,?4,?5)",
+                "INSERT INTO fragments VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![
                     v,
                     format!("{dimension}Parts"),
                     key,
                     label,
-                    encode(&requests::Summary::of([&fragment]))?
+                    encode(&requests::Summary::of([&fragment]))?,
+                    cache_in.to_string(),
+                    cache_read.to_string()
                 ],
             )
             .map_err(fail)?;
@@ -711,7 +727,7 @@ impl History {
         .map_err(fail)?;
         execute(
             &self.db,
-            "INSERT INTO fragments SELECT ?2,dimension,key,label,stats FROM fragments WHERE v=?1",
+            "INSERT INTO fragments SELECT ?2,dimension,key,label,stats,cache_in,cache_read FROM fragments WHERE v=?1",
             params![old, new],
         )
         .map_err(fail)?;
@@ -1221,7 +1237,9 @@ impl History {
                 q.currency.as_deref().unwrap_or("USD"),
             );
         }
-        if q.source.as_deref() == Some("native") && ["calls", "tokens", "cost"].contains(&metric) {
+        if q.source.as_deref() == Some("native")
+            && ["calls", "tokens", "cost", "cache_ratio"].contains(&metric)
+        {
             // Native records contain one response, without gateway attempt
             // fragments. Group their own narrow fields once instead of joining
             // records to itself and rescanning the selected history per model.
@@ -1230,7 +1248,11 @@ impl History {
                 "model" => ("coalesce(model,'模型未知')", "coalesce(model,'模型未知')"),
                 _ => ("agent", "agent"),
             };
-            let aggregate = "summary_sum(stats,'0','0')";
+            let aggregate = if metric == "cache_ratio" {
+                "summary_sum(stats,coalesce(cache_in,'0'),coalesce(cache_read,'0'))"
+            } else {
+                "summary_sum(stats,'0','0')"
+            };
             let mut statement = self
                 .db
                 .prepare(&format!(
@@ -1250,12 +1272,21 @@ impl History {
             for row in rows {
                 let (key, label, raw) = row.map_err(fail)?;
                 let summary: requests::Summary = serde_json::from_str(&raw).map_err(fail)?;
+                let samples = if metric == "cache_ratio" {
+                    summary.cache_samples
+                } else {
+                    summary.requests
+                };
                 let missing = match metric {
                     "tokens" => summary.usage_missing,
                     "cost" => summary.cost.unknown_calls,
+                    "cache_ratio" => summary
+                        .requests
+                        .max(summary.attempts)
+                        .saturating_sub(summary.cache_samples),
                     _ => 0,
                 };
-                groups.push(json!({"id":key,"label":label,"value":summary.metric(metric,q.currency.as_deref().unwrap_or("USD")),"samples":summary.requests,"missing":missing}));
+                groups.push(json!({"id":key,"label":label,"value":summary.metric(metric,q.currency.as_deref().unwrap_or("USD")),"samples":samples,"missing":missing}));
             }
             groups.sort_by(|a, b| {
                 b["value"]
@@ -1276,7 +1307,7 @@ impl History {
                 _ => ("agent", "agent"),
             };
             format!(
-                "(SELECT v,{} dimension,{key} key,{label} label,NULL stats FROM records WHERE kind='native')",
+                "(SELECT v,{} dimension,{key} key,{label} label,NULL stats,NULL cache_in,NULL cache_read FROM records WHERE kind='native')",
                 quote(dim)
             )
         };
@@ -1295,7 +1326,7 @@ impl History {
             }
             return Ok(json!(groups));
         }
-        let dim = if ["tokens", "cost"].contains(&metric) && dimension != "agent" {
+        let dim = if ["tokens", "cost", "cache_ratio"].contains(&metric) && dimension != "agent" {
             format!("{dimension}Parts")
         } else {
             dimension.into()
@@ -1312,7 +1343,7 @@ impl History {
         let mut groups = vec![];
         for (key, label) in keys {
             let fragment = format!(
-                "(SELECT coalesce(f.stats,r.stats) stats,r.ttft_sample,r.duration_sample,r.throughput_sample,'0' AS cache_in,'0' AS cache_read FROM {fragments} f JOIN {from} r ON r.v=f.v WHERE f.dimension={} AND f.key={})",
+                "(SELECT coalesce(f.stats,r.stats) stats,r.ttft_sample,r.duration_sample,r.throughput_sample,coalesce(f.cache_in,r.cache_in,'0') AS cache_in,coalesce(f.cache_read,r.cache_read,'0') AS cache_read FROM {fragments} f JOIN {from} r ON r.v=f.v WHERE f.dimension={} AND f.key={})",
                 quote(&dim),
                 quote(&key)
             );
@@ -1325,12 +1356,15 @@ impl History {
                 "ttft" => s.ttft.samples,
                 "duration" => s.duration.samples,
                 "throughput" => s.throughput.samples,
+                "cache_ratio" => s.cache_samples,
                 _ => s.requests,
             };
             let missing = if metric == "tokens" {
                 s.usage_missing
             } else if metric == "cost" {
                 s.cost.unknown_calls
+            } else if metric == "cache_ratio" {
+                s.requests.max(s.attempts).saturating_sub(s.cache_samples)
             } else {
                 s.requests.saturating_sub(samples)
             };
@@ -1374,11 +1408,11 @@ impl History {
         };
         let measured = sample.unwrap_or("NULL");
         let inputs = format!(
-            "SELECT r.v,f.key,f.label,coalesce(f.stats,r.stats) stats,{measured} sample
+            "SELECT r.v,f.key,f.label,coalesce(f.stats,r.stats) stats,coalesce(f.cache_in,r.cache_in,'0') cache_in,coalesce(f.cache_read,r.cache_read,'0') cache_read,{measured} sample
              FROM {from} r JOIN fragments f ON f.v=r.v AND f.dimension={}
              WHERE r.kind='gateway'
              UNION ALL
-             SELECT r.v,{key},{label},r.stats,{measured}
+             SELECT r.v,{key},{label},r.stats,coalesce(r.cache_in,'0') cache_in,coalesce(r.cache_read,'0') cache_read,{measured}
              FROM {from} r WHERE r.kind='native'",
             quote(&dim)
         );
@@ -1402,7 +1436,7 @@ impl History {
         } else {
             format!(
                 "WITH inputs AS ({inputs})
-                SELECT key,min(label),summary_sum(stats,'0','0'{}) FROM inputs GROUP BY key",
+                SELECT key,min(label),summary_sum(stats,cache_in,cache_read{}) FROM inputs GROUP BY key",
                 if metric == "cost" { " ORDER BY v" } else { "" }
             )
         };
@@ -1426,12 +1460,21 @@ impl History {
             } else {
                 let raw: String = row.get(2).map_err(fail)?;
                 let summary: requests::Summary = serde_json::from_str(&raw).map_err(fail)?;
+                let samples = if metric == "cache_ratio" {
+                    summary.cache_samples
+                } else {
+                    summary.requests
+                };
                 let missing = match metric {
                     "tokens" => summary.usage_missing,
                     "cost" => summary.cost.unknown_calls,
+                    "cache_ratio" => summary
+                        .requests
+                        .max(summary.attempts)
+                        .saturating_sub(summary.cache_samples),
                     _ => 0,
                 };
-                (summary.metric(metric, currency), summary.requests, missing)
+                (summary.metric(metric, currency), samples, missing)
             };
             groups.push(requests::Group {
                 id: key,
@@ -1557,6 +1600,8 @@ impl History {
             };
             let samples = if ["ttft", "duration", "throughput"].contains(&metric) {
                 d.samples
+            } else if metric == "cache_ratio" {
+                s.cache_samples
             } else {
                 s.requests
             };
@@ -1564,6 +1609,8 @@ impl History {
                 s.usage_missing
             } else if metric == "cost" {
                 s.cost.unknown_calls
+            } else if metric == "cache_ratio" {
+                s.requests.max(s.attempts).saturating_sub(s.cache_samples)
             } else {
                 s.requests.saturating_sub(samples)
             };

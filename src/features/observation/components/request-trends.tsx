@@ -72,7 +72,9 @@ export function RequestTrends({
           point[`group${index}`] = group
             ? group.value
             : b.samples === 0 ||
-                ["ttft", "duration", "throughput"].includes(metric)
+                ["ttft", "duration", "throughput", "cache_ratio"].includes(
+                  metric,
+                )
               ? null
               : 0;
         });
@@ -176,7 +178,7 @@ export function RequestTrends({
               margin={{ top: 16, right: 16, left: 64, bottom: 40 }}
               animationDuration={0}
               yDomainTween={false}
-              yDomain={[0, "dataMax"]}
+              yDomain={metric === "cache_ratio" ? [0, 1] : [0, "dataMax"]}
             >
               <Grid />
               <XAxis
@@ -264,7 +266,11 @@ export function RequestTrends({
             items={[
               {
                 id: "total",
-                label: performance ? "P50 · 全部有效样本" : "总量 / 全部样本",
+                label: performance
+                  ? "P50 · 全部有效样本"
+                  : metric === "cache_ratio"
+                    ? "加权命中率 · 全部有效样本"
+                    : "总量 / 全部样本",
                 color: "var(--chart-1)",
               },
               ...(["ttft", "duration"].includes(metric)
@@ -282,9 +288,11 @@ export function RequestTrends({
               ? "实线 P50 · 虚线 P95；不足 30 个样本请结合明细判断。"
               : metric === "throughput"
                 ? "各时段成功请求的端到端吞吐 P50，非纯模型解码速度。"
-                : metric === "cost"
-                  ? `已知 ${data.query.currency ?? "USD"} 费用，包含实际与估算；未知费用不补零。`
-                  : "按网关请求开始 / 原生记录时间归桶；空桶表示当前已记录集合没有样本，不能据此判定无请求。"}
+                : metric === "cache_ratio"
+                  ? "各时段按缓存字段完整的尝试 / 响应加权计算（缓存读取 / 输入总量）；空桶或缺失字段保留未知，不补零。"
+                  : metric === "cost"
+                    ? `已知 ${data.query.currency ?? "USD"} 费用，包含实际与估算；未知费用不补零。`
+                    : "按网关请求开始 / 原生记录时间归桶；空桶表示当前已记录集合没有样本，不能据此判定无请求。"}
           </p>
         </div>
         <UsageRanking
@@ -295,7 +303,7 @@ export function RequestTrends({
             label: agentNames[g.label] ?? g.label,
             value: g.value,
             color: chartColor(g.id),
-            detail: `${g.samples} ${performance ? "个有效样本" : `条${countLabel}`}${g.missing ? ` · ${g.missing} 次缺失` : ""}`,
+            detail: `${g.samples} ${performance || metric === "cache_ratio" ? "个有效样本" : `条${countLabel}`}${g.missing ? ` · ${g.missing} 次缺失` : ""}`,
           }))}
           formatValue={(value) =>
             `${requestValue(value, metric)}${metric === "cost" ? ` ${data.query.currency ?? "USD"}` : ""}`
@@ -349,7 +357,7 @@ export function RequestTrends({
             <p className="text-label text-fg-subtle">
               原生按记录模型 / Provider
               字段分组，不据当前配置推断历史路由。网关请求数按首次路由分组，旧记录缺少独立路由字段时使用记录模型；跨模型
-              / Provider 的 Token 和费用按实际尝试分别归属。Provider
+              / Provider 的 Token、缓存命中率和费用按实际尝试分别归属。Provider
               或模型筛选选择的是相关逻辑请求，概览保留这些请求的完整尝试。
             </p>
           </AccordionContent>

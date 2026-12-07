@@ -13,6 +13,7 @@ import {
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { cn } from "@/lib/utils";
+import { formatCacheRatio } from "@/shared/lib/usage-metrics";
 import {
   date,
   number,
@@ -147,6 +148,8 @@ export function SessionRecords({
                         : `${number(session.messageCount)} 消息`}{" "}
                       · {number(calls)} 调用 ·{" "}
                       {number(session.usage.totalTokens)} Token
+                      {session.cacheRatio != null &&
+                        ` · 缓存 ${formatCacheRatio(session.cacheRatio)}`}
                     </span>
                   </div>
                 ) : !agentProfile ? (
@@ -236,27 +239,45 @@ export function SessionRecords({
       },
       {
         id: "usage",
-        size: 112,
+        size: 136,
         header: () => (
           <span className="block text-right text-label text-fg-muted">
-            {agentProfile ? "Token" : "Token / 归属"}
+            {agentProfile ? "Token / 缓存" : "Token / 缓存 · 归属"}
           </span>
         ),
-        cell: ({ row: { original: session } }) => (
-          <div className="ml-auto max-w-28 text-right font-mono text-label text-fg-muted tabular-nums">
-            <p
-              className="truncate text-fg-default"
-              title={`${number(session.usage.totalTokens)} tok`}
-            >
-              {number(session.usage.totalTokens)} tok
-            </p>
-            {!agentProfile && (
-              <p className="truncate" title={sessionRouteLabel(session)}>
-                {sessionRouteLabel(session)}
+        cell: ({ row: { original: session } }) => {
+          const cacheLabel =
+            session.cacheRatio != null
+              ? `缓存 ${formatCacheRatio(session.cacheRatio)}`
+              : session.status === "observed"
+                ? null
+                : "缓存未知";
+          const routeLabel = !agentProfile ? sessionRouteLabel(session) : null;
+          const secondary = [cacheLabel, routeLabel]
+            .filter(Boolean)
+            .join(" · ");
+          const cacheDetail =
+            session.status === "observed"
+              ? `${number(session.usage.totalTokens)} tok`
+              : `${number(session.usage.totalTokens)} tok · 缓存命中率 ${formatCacheRatio(session.cacheRatio)} · 缓读 ${number(session.usage.cachedInputTokens)} / 缓写 ${number(session.usage.cacheWriteInputTokens)}`;
+          return (
+            <div className="ml-auto max-w-36 text-right font-mono text-label text-fg-muted tabular-nums">
+              <p className="truncate text-fg-default" title={cacheDetail}>
+                {number(session.usage.totalTokens)} tok
               </p>
-            )}
-          </div>
-        ),
+              {secondary && (
+                <p
+                  className="truncate"
+                  title={
+                    routeLabel ? `${cacheDetail} · ${routeLabel}` : cacheDetail
+                  }
+                >
+                  {secondary}
+                </p>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: "status",

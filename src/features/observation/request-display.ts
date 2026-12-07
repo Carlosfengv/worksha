@@ -32,6 +32,7 @@ export const requestIssues: Record<string, string> = {
 export const requestMetrics: Record<string, string> = {
   calls: "请求量",
   tokens: "Token",
+  cache_ratio: "缓存命中率",
   cost: "费用",
   ttft: "首次输出 TTFT",
   duration: "总耗时",
@@ -48,11 +49,13 @@ export const requestValue = (value: number | null, metric: string) =>
       ? durationLabel(value)
       : metric === "throughput"
         ? `${value.toFixed(1)} Token/s`
-        : metric === "cost" && value > 0 && value < 1e-9
-          ? "<0.000000001"
-          : value.toLocaleString("zh-CN", {
-              maximumFractionDigits: metric === "cost" ? 9 : 0,
-            });
+        : metric === "cache_ratio"
+          ? `${(value * 100).toFixed(1)}%`
+          : metric === "cost" && value > 0 && value < 1e-9
+            ? "<0.000000001"
+            : value.toLocaleString("zh-CN", {
+                maximumFractionDigits: metric === "cost" ? 9 : 0,
+              });
 export function calendarRange(range: string, now = Date.now()) {
   if (range === "all") return {};
   const day = 86_400_000;

@@ -35,7 +35,15 @@ fn native_dashboard_groups_and_frozen_pages_match_canonical_after_rewrites() {
         }
         h.sync_native(phase.to_string(), &HashMap::new(), native.clone())
             .unwrap();
-        for metric in ["calls", "tokens", "cost", "ttft", "duration", "throughput"] {
+        for metric in [
+            "calls",
+            "tokens",
+            "cost",
+            "ttft",
+            "duration",
+            "throughput",
+            "cache_ratio",
+        ] {
             for dimension in ["agent", "model", "provider"] {
                 let q = requests::Query {
                     source: Some("native".into()),

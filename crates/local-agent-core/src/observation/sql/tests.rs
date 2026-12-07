@@ -2221,3 +2221,68 @@ fn lan_client_filter_uses_exact_identity_and_exports_persisted_facts() {
     assert_eq!(count(&mut history, "lan"), 2);
     assert_eq!(count(&mut history, "local"), 1);
 }
+
+#[test]
+fn gateway_and_unified_cache_ratio_trends_match_canonical_across_fragments() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut a = row(1);
+    a.logical_id = Some("multi-cache".into());
+    a.model = Some("model-low".into());
+    a.routed_model = Some("model-low".into());
+    a.provider = "Provider Low".into();
+    a.provider_id = Some("prov-low".into());
+    a.usage.input_tokens = Some(100);
+    a.usage.cached_input_tokens = Some(20);
+    let mut b = row(2);
+    b.logical_id = Some("multi-cache".into());
+    b.model = Some("model-high".into());
+    b.routed_model = Some("model-high".into());
+    b.provider = "Provider High".into();
+    b.provider_id = Some("prov-high".into());
+    b.started_at = a.started_at.clone();
+    b.usage.input_tokens = Some(100);
+    b.usage.cached_input_tokens = Some(80);
+    let mut c = row(3);
+    c.model = Some("model-missing".into());
+    c.routed_model = Some("model-missing".into());
+    c.usage.input_tokens = Some(100);
+    c.usage.cached_input_tokens = None;
+    store
+        .save_batch(&[a.clone(), b.clone(), c.clone()])
+        .unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    history.refresh(&[]).unwrap();
+    let at = DateTime::parse_from_rfc3339("2026-10-22T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let canonical = requests::logical_requests(vec![a, b, c], &HashMap::new());
+    for source in ["gateway", "unified"] {
+        for dimension in ["agent", "model", "provider"] {
+            let q = requests::Query {
+                source: Some(source.into()),
+                metric: Some("cache_ratio".into()),
+                dimension: Some(dimension.into()),
+                ..Default::default()
+            };
+            let got = history.request_page(&q, at, Value::Null, None).unwrap();
+            let snapshot = requests::Snapshot::new(
+                q.clone(),
+                canonical.clone(),
+                at,
+                got["snapshot"].as_str().unwrap().into(),
+                None,
+            )
+            .unwrap();
+            let mut expected = value(&snapshot.page(&q).unwrap()).unwrap();
+            expected["sourceReport"] = Value::Null;
+            expected["coverage"] = got["coverage"].clone();
+            assert_eq!(
+                got["summary"]["cacheRatio"],
+                expected["summary"]["cacheRatio"]
+            );
+            assert_eq!(got["groups"], expected["groups"], "{source}/{dimension}");
+            assert_eq!(got["buckets"], expected["buckets"], "{source}/{dimension}");
+        }
+    }
+}

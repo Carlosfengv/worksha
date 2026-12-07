@@ -5,6 +5,7 @@ import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { useEffect, useState, type Ref } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SegmentedBar } from "@/components/ui/chart-primitives";
 import {
   DetailList,
   DetailListItem,
@@ -17,6 +18,12 @@ import {
   AccordionTrigger,
   AccordionContent,
 } from "@/components/ui/accordion";
+import { compactNumber } from "@/shared/lib/format";
+import {
+  formatCacheRatio,
+  usageBreakdown,
+  usageCacheRatio,
+} from "@/shared/lib/usage-metrics";
 import { recordAgentKey } from "@/shared/types/agent";
 import { date, number, sessionLink } from "@/features/sessions/display";
 import {
@@ -226,9 +233,17 @@ export function RequestDetail({
           "输入 / 输出 Token",
           `${number(r.usage.inputTokens)} / ${number(r.usage.outputTokens)}`,
         ],
+        [
+          "缓存命中率",
+          r.usage.cachedInputTokens == null &&
+          r.usage.cacheWriteInputTokens == null
+            ? "未知"
+            : `${formatCacheRatio(usageCacheRatio(r.usage))} · 缓读 ${compactNumber(r.usage.cachedInputTokens)}`,
+        ],
         ["费用", providerCosts(r.cost)],
       ]
     : [];
+  const breakdown = r ? usageBreakdown(r.usage) : null;
   const fields: [string, string][] = r
     ? [
         ["调用来源", r.client ? `局域网 · ${r.client.name}` : "本机"],
@@ -252,6 +267,7 @@ export function RequestDetail({
             ? "不可测"
             : `${r.throughput.toFixed(1)} Token/s`,
         ],
+        ["缓存命中率", formatCacheRatio(usageCacheRatio(r.usage))],
         [
           "缓存读取 / 写入",
           `${number(r.usage.cachedInputTokens)} / ${number(r.usage.cacheWriteInputTokens)}`,
@@ -390,7 +406,7 @@ export function RequestDetail({
             overview={
               <section aria-label="请求摘要" className="min-w-0 space-y-3">
                 <dl
-                  className={`grid min-w-0 gap-x-5 gap-y-3 rounded-lg border border-border-subtle bg-surface-floating p-3 ${compact ? "grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-4"}`}
+                  className={`grid min-w-0 gap-x-5 gap-y-3 rounded-lg border border-border-subtle bg-surface-floating p-3 ${compact ? "grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-5"}`}
                 >
                   {summary.map(([label, value]) => (
                     <div key={label} className="min-w-0 space-y-1">
@@ -401,6 +417,52 @@ export function RequestDetail({
                     </div>
                   ))}
                 </dl>
+                {breakdown && (
+                  <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-base px-3 py-2">
+                    <SegmentedBar
+                      mode="distribution"
+                      className="h-1.5"
+                      total={breakdown.total}
+                      valueText={`未缓存输入 ${number(breakdown.uncachedInput)}，缓存读取 ${number(breakdown.cachedInput)}，缓存写入 ${number(breakdown.cacheWriteInput)}，输出 ${number(breakdown.output)}`}
+                      segments={[
+                        {
+                          id: "input",
+                          label: "未缓存输入",
+                          value: breakdown.uncachedInput,
+                          color: "var(--chart-1)",
+                        },
+                        {
+                          id: "cache",
+                          label: "缓存读取",
+                          value: breakdown.cachedInput,
+                          color: "var(--chart-4)",
+                        },
+                        ...(breakdown.cacheWriteInput > 0
+                          ? [
+                              {
+                                id: "cache-write",
+                                label: "缓存写入",
+                                value: breakdown.cacheWriteInput,
+                                color: "var(--chart-2)",
+                              },
+                            ]
+                          : []),
+                        {
+                          id: "output",
+                          label: "输出",
+                          value: breakdown.output,
+                          color: "var(--chart-5)",
+                        },
+                      ]}
+                    />
+                    <p className="font-mono text-label text-fg-muted tabular-nums">
+                      未缓存入 {compactNumber(breakdown.uncachedInput)} · 缓读{" "}
+                      {compactNumber(r.usage.cachedInputTokens)} · 缓写{" "}
+                      {compactNumber(r.usage.cacheWriteInputTokens)} · 出{" "}
+                      {compactNumber(r.usage.outputTokens)}
+                    </p>
+                  </div>
+                )}
                 {r.usageMissing > 0 && (
                   <p className="text-label text-fg-muted">
                     {r.usageMissing} {r.native ? "条响应" : "次尝试"}
@@ -841,6 +903,10 @@ export function RequestDetail({
                               [
                                 "输入 / 输出",
                                 `${number(a.usage.inputTokens)} / ${number(a.usage.outputTokens)} Token`,
+                              ],
+                              [
+                                "缓存命中率",
+                                formatCacheRatio(usageCacheRatio(a.usage)),
                               ],
                               [
                                 "缓存读取 / 写入",

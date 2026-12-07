@@ -105,7 +105,16 @@ impl Query {
                 .as_deref()
                 .is_some_and(|s| !["time", "ttft", "duration", "tokens", "cost"].contains(&s))
             || self.metric.as_deref().is_some_and(|s| {
-                !["calls", "tokens", "cost", "ttft", "duration", "throughput"].contains(&s)
+                ![
+                    "calls",
+                    "tokens",
+                    "cost",
+                    "ttft",
+                    "duration",
+                    "throughput",
+                    "cache_ratio",
+                ]
+                .contains(&s)
             })
             || self
                 .dimension
@@ -587,6 +596,7 @@ impl Summary {
             "ttft" => self.ttft.p50,
             "duration" => self.duration.p50,
             "throughput" => self.throughput.p50,
+            "cache_ratio" => self.cache_ratio,
             _ => Some(self.requests as f64),
         }
     }
@@ -655,7 +665,10 @@ pub(crate) fn with_attempts(row: &Request, attempts: Vec<Attempt>) -> Request {
 fn grouped_values(rows: &[Request], metric: &str, dimension: &str, currency: &str) -> Vec<Group> {
     let mut grouped = BTreeMap::<String, (String, Vec<Request>)>::new();
     for r in rows {
-        if ["tokens", "cost"].contains(&metric) && dimension != "agent" && !r.attempts.is_empty() {
+        if ["tokens", "cost", "cache_ratio"].contains(&metric)
+            && dimension != "agent"
+            && !r.attempts.is_empty()
+        {
             let mut fragments = BTreeMap::<String, Vec<Attempt>>::new();
             for a in &r.attempts {
                 let key = if dimension == "provider" {
@@ -712,12 +725,15 @@ fn grouped_values(rows: &[Request], metric: &str, dimension: &str, currency: &st
                     "ttft" => s.ttft.samples,
                     "duration" => s.duration.samples,
                     "throughput" => s.throughput.samples,
+                    "cache_ratio" => s.cache_samples,
                     _ => s.requests,
                 },
                 missing: if metric == "tokens" {
                     s.usage_missing
                 } else if metric == "cost" {
                     s.cost.unknown_calls
+                } else if metric == "cache_ratio" {
+                    s.requests.max(s.attempts).saturating_sub(s.cache_samples)
                 } else {
                     s.requests.saturating_sub(match metric {
                         "ttft" => s.ttft.samples,
@@ -835,6 +851,8 @@ impl Snapshot {
             };
             let samples = if ["ttft", "duration", "throughput"].contains(&metric) {
                 distribution.samples
+            } else if metric == "cache_ratio" {
+                s.cache_samples
             } else {
                 s.requests
             };
@@ -857,6 +875,8 @@ impl Snapshot {
                     s.usage_missing
                 } else if metric == "cost" {
                     s.cost.unknown_calls
+                } else if metric == "cache_ratio" {
+                    s.requests.max(s.attempts).saturating_sub(s.cache_samples)
                 } else {
                     s.requests.saturating_sub(samples)
                 },
@@ -1182,6 +1202,58 @@ mod tests {
         let s = Summary::of(&requests(vec![a, b, c]));
         assert_eq!(s.cache_samples, 2);
         assert_eq!(s.cache_ratio, Some(0.1));
+        assert_eq!(s.metric("cache_ratio", "USD"), Some(0.1));
+    }
+    #[test]
+    fn cache_ratio_trend_and_model_fragments_split_multi_attempt_requests() {
+        let now = DateTime::parse_from_rfc3339("2026-10-20T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut a = row("a");
+        a.logical_id = Some("multi".into());
+        a.model = Some("model-low".into());
+        a.routed_model = Some("model-low".into());
+        a.started_at = "2026-10-20T11:10:00Z".into();
+        a.usage.input_tokens = Some(100);
+        a.usage.cached_input_tokens = Some(20);
+        let mut b = row("b");
+        b.logical_id = Some("multi".into());
+        b.model = Some("model-high".into());
+        b.routed_model = Some("model-high".into());
+        b.started_at = "2026-10-20T11:10:05Z".into();
+        b.usage.input_tokens = Some(100);
+        b.usage.cached_input_tokens = Some(80);
+        let mut c = row("c");
+        c.model = Some("model-unknown".into());
+        c.routed_model = Some("model-unknown".into());
+        c.started_at = "2026-10-20T11:20:00Z".into();
+        c.usage.input_tokens = Some(100);
+        c.usage.cached_input_tokens = None;
+        let query = Query {
+            source: Some("gateway".into()),
+            metric: Some("cache_ratio".into()),
+            dimension: Some("model".into()),
+            start: Some("2026-10-20T11:00:00Z".into()),
+            end: Some("2026-10-20T12:00:00Z".into()),
+            ..Default::default()
+        };
+        let rows = requests(vec![a, b, c]);
+        let snapshot = Snapshot::new(query, rows, now, "snap".into(), None).unwrap();
+        assert_eq!(snapshot.dashboard.summary.cache_samples, 2);
+        assert_eq!(snapshot.dashboard.summary.cache_ratio, Some(0.5));
+        assert_eq!(snapshot.dashboard.groups.len(), 3);
+        assert_eq!(snapshot.dashboard.groups[0].id, "model-high");
+        assert_eq!(snapshot.dashboard.groups[0].value, Some(0.8));
+        assert_eq!(snapshot.dashboard.groups[0].samples, 1);
+        assert_eq!(snapshot.dashboard.groups[1].id, "model-low");
+        assert_eq!(snapshot.dashboard.groups[1].value, Some(0.2));
+        assert_eq!(snapshot.dashboard.groups[2].id, "model-unknown");
+        assert_eq!(snapshot.dashboard.groups[2].value, None);
+        assert_eq!(snapshot.dashboard.groups[2].samples, 0);
+        assert_eq!(snapshot.dashboard.groups[2].missing, 1);
+        assert_eq!(snapshot.dashboard.buckets[0].value, Some(0.5));
+        assert_eq!(snapshot.dashboard.buckets[0].samples, 2);
+        assert_eq!(snapshot.dashboard.buckets[0].missing, 1);
     }
     #[test]
     fn cost_prefers_actual_and_separates_unknown_attempts() {

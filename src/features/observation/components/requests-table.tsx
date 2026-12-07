@@ -10,6 +10,7 @@ import { EntityMark } from "@/shared/ui/entity-mark";
 import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { Badge } from "@/components/ui/badge";
 import { compactNumber } from "@/shared/lib/format";
+import { formatCacheRatio, usageCacheRatio } from "@/shared/lib/usage-metrics";
 import {
   DataTable,
   useDataTable,
@@ -292,7 +293,33 @@ export function RequestsTable({
         header: "缓存读取",
         enableSorting: false,
         meta: { label: "缓存读取" },
-        cell: ({ row }) => number(row.original.usage.cachedInputTokens),
+        cell: ({ row }) => {
+          const { usage } = row.original;
+          const ratio = usageCacheRatio(usage);
+          const tip = `缓存命中率 ${formatCacheRatio(ratio)} · 缓读 ${number(usage.cachedInputTokens)} · 缓写 ${number(usage.cacheWriteInputTokens)}`;
+          return (
+            <div
+              className="min-w-16 font-mono text-label tabular-nums"
+              title={tip}
+            >
+              <span className="text-fg-default">
+                {ratio != null
+                  ? formatCacheRatio(ratio)
+                  : compactNumber(usage.cachedInputTokens)}
+              </span>
+              {(ratio != null || (usage.cacheWriteInputTokens ?? 0) > 0) && (
+                <p className="text-fg-subtle">
+                  {ratio != null
+                    ? compactNumber(usage.cachedInputTokens)
+                    : `写 ${compactNumber(usage.cacheWriteInputTokens)}`}
+                  {ratio != null && (usage.cacheWriteInputTokens ?? 0) > 0
+                    ? ` · 写 ${compactNumber(usage.cacheWriteInputTokens)}`
+                    : ""}
+                </p>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: "session",
@@ -326,7 +353,7 @@ export function RequestsTable({
     initialState: {
       columnVisibility: {
         throughput: false,
-        cache: nativeView,
+        cache: true,
         session: false,
         ttft: !nativeView,
         duration: !nativeView,

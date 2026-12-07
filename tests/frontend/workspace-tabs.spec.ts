@@ -45,7 +45,7 @@ test("closing the session reader exposes the prototype columns in order", async 
     "所属项目",
     "Agent · 主用模型",
     "消息与调用记录",
-    "Token / 归属",
+    "Token / 缓存 · 归属",
     "状态",
   ]);
 });
@@ -88,6 +88,7 @@ test("the session call view opens an inspector from a log row", async ({
     "类型",
     "Agent · 项目",
     "调用目标 (模型 · 供应商 / MCP / Skill / 工具)",
+    "Token / 缓存",
     "耗时 / TTFT",
     "状态",
   ]);

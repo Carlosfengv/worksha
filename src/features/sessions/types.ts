@@ -59,6 +59,8 @@ export interface NativeSession {
   skillCalls: number;
   usage: Usage;
   usageQuality: "native_cumulative" | "native_requests" | "partial" | "unknown";
+  cacheRatio?: number | null;
+  cacheSamples?: number;
   diskBytes: number;
   diskAllocatedBytes: number | null;
   diskScope:
@@ -89,7 +91,7 @@ export interface NativePage<T> {
   missingCounts: number;
 }
 
-export type SessionSort = "updated" | "tokens" | "calls" | "duration";
+export type SessionSort = "updated" | "tokens" | "calls" | "duration" | "cache";
 
 export interface SessionQuery {
   agent?: string;
@@ -213,6 +215,7 @@ export interface ContextRecord {
   sourceLine: number;
   agentProductId: string | null;
   text: string | null;
+  charCount?: number;
   truncated: boolean;
 }
 export interface SessionContext {

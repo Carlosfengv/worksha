@@ -38,7 +38,9 @@ import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { DISPLAY_LOCALE, DISPLAY_TIME_ZONE } from "@/shared/lib/date-time";
+import { compactNumber } from "@/shared/lib/format";
 import { parseReportedDate } from "@/shared/lib/reported-date";
+import { formatCacheRatio, usageCacheRatio } from "@/shared/lib/usage-metrics";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { cn } from "@/lib/utils";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -316,7 +318,7 @@ function InvocationDetail({
         <pre className="max-h-48 overflow-auto rounded-lg border border-border bg-surface-base p-2.5 font-mono text-label wrap-anywhere whitespace-pre-wrap text-fg-muted">
           {[
             content || payloadState,
-            `入 ${number(usage?.inputTokens)} · 缓 ${number(usage?.cachedInputTokens)} · 出 ${number(usage?.outputTokens)} · 合计 ${number(usage?.totalTokens)} tok`,
+            `入 ${number(usage?.inputTokens)} · 缓读 ${number(usage?.cachedInputTokens)}（${formatCacheRatio(usageCacheRatio(usage))}）· 缓写 ${number(usage?.cacheWriteInputTokens)} · 出 ${number(usage?.outputTokens)} · 合计 ${number(usage?.totalTokens)} tok`,
             failure,
           ]
             .filter(Boolean)
@@ -490,6 +492,7 @@ export function UnifiedInvocationLog({
     const timeWidth = fullColumns ? 124 : 96;
     const kindWidth = fullColumns ? 72 : 68;
     const contextWidth = fullColumns ? 172 : 140;
+    const usageWidth = 124;
     const timingWidth = 100;
     const statusWidth = 116;
     const targetWidth = Math.max(
@@ -499,7 +502,8 @@ export function UnifiedInvocationLog({
         timeWidth -
         kindWidth -
         statusWidth -
-        (showContext ? contextWidth + timingWidth : 0),
+        (showContext ? contextWidth + timingWidth : 0) -
+        (fullColumns ? usageWidth : 0),
     );
     return [
       {
@@ -587,6 +591,41 @@ export function UnifiedInvocationLog({
         },
       },
       {
+        id: "usage",
+        header: () => (
+          <LogColumnHeading label="Token / 缓存" className="text-right" />
+        ),
+        size: usageWidth,
+        cell: ({ row: { original } }) => {
+          const item = "request" in original ? original.request : original.call;
+          const usage = item.usage;
+          if (
+            !usage ||
+            (usage.totalTokens == null && usage.inputTokens == null)
+          )
+            return (
+              <span className="block text-right font-mono text-label text-fg-subtle">
+                —
+              </span>
+            );
+          const ratio = usageCacheRatio(usage);
+          const summary =
+            ratio != null
+              ? `${compactNumber(usage.totalTokens)} · ${formatCacheRatio(ratio)}`
+              : compactNumber(usage.totalTokens);
+          const tip = `总计 ${number(usage.totalTokens)} tok · 缓存命中率 ${formatCacheRatio(ratio)} · 缓读 ${number(usage.cachedInputTokens)} · 缓写 ${number(usage.cacheWriteInputTokens)}`;
+          return (
+            <span
+              className="block truncate text-right font-mono text-label tabular-nums text-fg-muted"
+              style={{ maxWidth: usageWidth - 24 }}
+              title={tip}
+            >
+              {summary}
+            </span>
+          );
+        },
+      },
+      {
         id: "timing",
         header: () => (
           <LogColumnHeading label="耗时 / TTFT" className="text-right" />
@@ -635,7 +674,13 @@ export function UnifiedInvocationLog({
     enableRowSelection: false,
     enableSorting: false,
     enableHiding: false,
-    state: { columnVisibility: { context: showContext, timing: showContext } },
+    state: {
+      columnVisibility: {
+        context: showContext,
+        usage: fullColumns,
+        timing: showContext,
+      },
+    },
   });
   const selectedSource =
     selected && ("request" in selected ? selected.request : selected.call);
