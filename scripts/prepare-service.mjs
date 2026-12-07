@@ -12,7 +12,7 @@ const target =
   rustc.stdout.match(/^host: (.+)$/m)?.[1];
 if (!target) throw new Error("无法识别 Rust 构建目标");
 const args = ["build", "--locked", "-p", "local-agent-service"];
-if (release) args.push("--release");
+if (release) args.push("--release", "--no-default-features");
 const host = rustc.stdout.match(/^host: (.+)$/m)?.[1];
 if (target !== host) args.push("--target", target);
 const build = spawnSync("cargo", args, { cwd: root, stdio: "inherit" });

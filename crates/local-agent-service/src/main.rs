@@ -68,8 +68,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--plugin-sdk") {
-        plugin_host::external::sdk::run(std::env::args().skip(2).collect())?;
-        return Ok(());
+        #[cfg(feature = "plugin-sdk")]
+        {
+            plugin_host::external::sdk::run(std::env::args().skip(2).collect())?;
+            return Ok(());
+        }
+        #[cfg(not(feature = "plugin-sdk"))]
+        return Err("plugin-sdk is disabled in production desktop builds".into());
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

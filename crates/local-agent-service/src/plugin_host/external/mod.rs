@@ -19,6 +19,7 @@ mod platform_package;
 mod platform_store;
 pub(crate) mod policy;
 pub(crate) mod presets;
+#[cfg(any(feature = "plugin-sdk", test))]
 pub(crate) mod sdk;
 mod store;
 #[cfg(test)]

@@ -2,12 +2,11 @@
 use super::{Checked, Result, fail, package};
 use ed25519_dalek::{Signer, SigningKey};
 use local_agent_core::plugin::external::*;
-use std::{
-    collections::BTreeMap,
-    io::{Read, Write},
-    path::Path,
-};
+#[cfg(feature = "plugin-sdk")]
+use std::io::Read;
+use std::{collections::BTreeMap, io::Write, path::Path};
 
+#[cfg(feature = "plugin-sdk")]
 pub(crate) fn run(args: Vec<String>) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("schemas")
