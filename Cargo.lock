@@ -2861,7 +2861,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local-agent-core"
-version = "0.1.2612071639"
+version = "0.1.2612092008"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "local-agent-desktop"
-version = "0.1.2612071639"
+version = "0.1.2612092008"
 dependencies = [
  "local-agent-core",
  "objc2-app-kit",
@@ -2912,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "local-agent-service"
-version = "0.1.2612071639"
+version = "0.1.2612092008"
 dependencies = [
  "argon2",
  "async-stream",

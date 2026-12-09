@@ -3,7 +3,7 @@ members = ["src-tauri", "crates/local-agent-core", "crates/local-agent-service"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.2612071639"
+version = "0.1.2612092008"
 edition = "2024"
 
 [workspace.dependencies]
