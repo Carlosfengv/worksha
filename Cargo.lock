@@ -2861,7 +2861,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local-agent-core"
-version = "0.1.2612092008"
+version = "0.1.2612092253"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "local-agent-desktop"
-version = "0.1.2612092008"
+version = "0.1.2612092253"
 dependencies = [
  "local-agent-core",
  "objc2-app-kit",
@@ -2912,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "local-agent-service"
-version = "0.1.2612092008"
+version = "0.1.2612092253"
 dependencies = [
  "argon2",
  "async-stream",
@@ -2940,6 +2940,7 @@ dependencies = [
  "tokenizers",
  "tokio",
  "tokio-rustls",
+ "toml_edit 0.25.17+spec-1.1.0",
  "url",
  "uuid",
  "wasmtime",

@@ -43,6 +43,7 @@ impl Manager {
         let weak = Arc::downgrade(self);
         let id = query.plugin_id.clone();
         let task = tokio::spawn(async move {
+            let mut last_fingerprint = None;
             loop {
                 tokio::time::sleep(interval).await;
                 let Some(manager) = weak.upgrade() else {
@@ -72,16 +73,34 @@ impl Manager {
                     break;
                 };
                 if live
+                    && !grant.grok
                     && stamp.as_ref().is_some_and(|stamp| {
                         runtime::stamp(&grant).is_ok_and(|current| &current == stamp)
                     })
                 {
                     continue;
                 }
-                // Every scan rechecks the source identity and lease before publish.
-                if let Err(error) = crate::plugin_host::intake::ACTIVE_JOB
-                    .scope(Arc::new(permit), manager.full_refresh(query.clone()))
+                let current = if grant.grok {
+                    super::super::run_sync(move || {
+                        runtime::stamp(&grant)?;
+                        crate::grok::history::fingerprint(&grant.path)
+                    })
                     .await
+                    .ok()
+                } else {
+                    None
+                };
+                if stamp.is_some() && current.is_some() && current == last_fingerprint {
+                    continue;
+                }
+                // Every scan rechecks the source identity and lease before publish.
+                let refreshed = crate::plugin_host::intake::ACTIVE_JOB
+                    .scope(Arc::new(permit), manager.full_refresh(query.clone()))
+                    .await;
+                if refreshed.is_ok() {
+                    last_fingerprint = current;
+                }
+                if let Err(error) = refreshed
                     && matches!(
                         error.code,
                         "grant_revoked"

@@ -7,14 +7,20 @@ import manifestJson from "../../sdk/plugins/examples/full-history/package/manife
 import type { Manifest, Status } from "../../contracts/plugins/sources/types";
 import "@/styles/globals.css";
 
-const manifest = manifestJson as Manifest;
+const grok = new URLSearchParams(window.location.search).has("grok");
+const manifest = {
+  ...manifestJson,
+  ...(grok ? { id: "dev.grok-build.cli" } : {}),
+} as Manifest;
 const canPersistWatch = new URLSearchParams(window.location.search).has(
   "watch",
 );
 let persistWatch = false;
 let status: Status = {
   manifest,
-  digest: "a".repeat(64),
+  digest: grok
+    ? "53307b2d7172a2594f6f8556b160391f86f5eb7330cbb563e1d37ac22695bcb9"
+    : "a".repeat(64),
   signingKey: "b".repeat(64),
   enabled: canPersistWatch,
   runtimeActive: canPersistWatch,
@@ -69,6 +75,16 @@ fullPluginsApi.change = async (input) => {
   if (input.action === "revoke-grants")
     status.sourceAuthorized = status.unifiedAuthorized = false;
   return structuredClone(status);
+};
+domainApi.connectGrok = async (query) => {
+  calls.push({ operation: "connect-grok", input: query });
+  status.enabled =
+    status.runtimeActive =
+    status.sourceAuthorized =
+    status.unifiedAuthorized =
+    status.grokConnected =
+      true;
+  return { updated: true };
 };
 domainApi.authorizeSource = async (query) => {
   calls.push({ operation: "authorize", input: query });

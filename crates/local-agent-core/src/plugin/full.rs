@@ -167,6 +167,8 @@ pub struct Status {
     pub activation_epoch: d::Decimal,
     pub grant_revision: d::Decimal,
     pub source_authorized: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grok_connected: bool,
     pub source_label: Option<String>,
     pub unified_authorized: bool,
     pub persist_metadata: bool,

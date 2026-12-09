@@ -37,9 +37,9 @@ impl FileStamp {
 pub(super) fn stamp(grant: &Grant) -> Result<FileStamp> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(&grant.path).checked("permission_denied")?;
-    if !m.is_file()
+    if (grant.grok && !m.is_dir())
+        || (!grant.grok && (!m.is_file() || m.nlink() != 1))
         || m.file_type().is_symlink()
-        || m.nlink() != 1
         || m.dev() != grant.device
         || m.ino() != grant.inode
         || (grant.persist_watch
@@ -69,8 +69,14 @@ pub(super) struct SourceData {
 }
 pub(super) fn load_source(grant: &Grant) -> Result<SourceData> {
     let before = stamp(grant)?;
-    let bytes =
-        legacy::read_granted_file(&grant.path, common::MAX_SOURCE, grant.device, grant.inode)?;
+    let bytes = if grant.grok {
+        if !grant.unified {
+            return Err(fail("permission_denied"));
+        }
+        crate::grok::history::snapshot(&grant.path)?
+    } else {
+        legacy::read_granted_file(&grant.path, common::MAX_SOURCE, grant.device, grant.inode)?
+    };
     if before != stamp(grant)? {
         return Err(fail("stale_snapshot"));
     }

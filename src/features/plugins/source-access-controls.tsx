@@ -3,6 +3,8 @@ import { domainApi } from "@/features/domain/api";
 import { DomainConsentControls } from "@/features/domain/consent-controls";
 import type { Status } from "../../../contracts/plugins/sources/types";
 
+import { isGrokSource } from "./bundled-sources";
+
 export function SourceAccessControls({
   status,
   busy,
@@ -18,6 +20,29 @@ export function SourceAccessControls({
 }) {
   const { manifest, digest, grantRevision } = status;
   const target = { pluginId: manifest.id, digest };
+  if (isGrokSource(status)) {
+    return (
+      <div className="space-y-2">
+        <p className="text-label text-fg-muted">
+          {status.grokConnected
+            ? "已接入 Grok CLI，重启后会继续同步会话。可在 Agent 详情切换 Provider。"
+            : "允许 LocalAgent 读取 Grok CLI 的本机会话并统一展示，重启后继续同步。切换 Provider 时，确认预览后更新 Grok 的默认模型。可在插件详情撤销授权。"}
+        </p>
+        <Button
+          disabled={busy || !status.publisherTrusted}
+          onClick={() =>
+            run(async () => {
+              if (status.grokConnected) await domainApi.refreshSource(target);
+              else await domainApi.connectGrok(target);
+              onConsentChanged();
+            })
+          }
+        >
+          {status.grokConnected ? "立即同步会话" : "授权并接入 Grok CLI"}
+        </Button>
+      </div>
+    );
+  }
   return (
     <>
       <div className="flex flex-wrap gap-2">

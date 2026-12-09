@@ -11,7 +11,10 @@ import {
 } from "@/features/domain/published-sources";
 import { domainDirectoryResource } from "@/features/domain/queries";
 import { fullPluginsApi } from "@/features/plugins/api";
-import { sourceCatalogEntries } from "@/features/plugins/bundled-sources";
+import {
+  isGrokSource,
+  sourceCatalogEntries,
+} from "@/features/plugins/bundled-sources";
 import { fullPluginDirectoryResource } from "@/features/plugins/queries";
 import { SourceAccessControls } from "@/features/plugins/source-access-controls";
 import type { ProviderModelSelection } from "@/features/providers/navigation";
@@ -229,15 +232,16 @@ export function SourceAgentDetail({
       <TabPanel value="connection" className="space-y-4 pt-4">
         {value === "connection" && (
           <>
-            {canConfigure && (
-              <PluginAgentConnection
-                agent={agent}
-                providers={data.providers}
-                modelSelection={modelSelection}
-                providerStoreId={data.providerWriteProtocol?.storeId}
-                refresh={refresh}
-              />
-            )}
+            {canConfigure &&
+              (!current || !isGrokSource(current) || current.grokConnected) && (
+                <PluginAgentConnection
+                  agent={agent}
+                  providers={data.providers}
+                  modelSelection={modelSelection}
+                  providerStoreId={data.providerWriteProtocol?.storeId}
+                  refresh={refresh}
+                />
+              )}
             <section className="space-y-3" aria-label="会话来源">
               <h3 className="text-title font-medium">会话来源</h3>
               {bundled && (
@@ -280,28 +284,31 @@ export function SourceAgentDetail({
                 <>
                   {current.runtimeActive ? (
                     <p className="break-words text-label text-fg-muted">
-                      来源文件：{current.sourceLabel ?? "未授权"}
+                      会话来源：{current.sourceLabel ?? "未授权"}
                     </p>
                   ) : (
-                    <Button
-                      variant="tertiary"
-                      disabled={
-                        busy || (current.installed && !current.publisherTrusted)
-                      }
-                      onClick={() =>
-                        void run(() =>
-                          fullPluginsApi.change({
-                            package: {
-                              pluginId: current.manifest.id,
-                              digest: current.digest,
-                            },
-                            action: "enable",
-                          }),
-                        )
-                      }
-                    >
-                      启用会话来源
-                    </Button>
+                    !isGrokSource(current) && (
+                      <Button
+                        variant="tertiary"
+                        disabled={
+                          busy ||
+                          (current.installed && !current.publisherTrusted)
+                        }
+                        onClick={() =>
+                          void run(() =>
+                            fullPluginsApi.change({
+                              package: {
+                                pluginId: current.manifest.id,
+                                digest: current.digest,
+                              },
+                              action: "enable",
+                            }),
+                          )
+                        }
+                      >
+                        启用会话来源
+                      </Button>
+                    )
                   )}
                   <SourceAccessControls
                     status={current}

@@ -158,7 +158,10 @@ impl Manager {
             digest: saved.digest.clone(),
         };
         let (package, path) = self.full_verified(&query)?;
-        if !can_persist_watch(&package.manifest) || package.manifest.publisher != saved.publisher {
+        if (saved.grok && !crate::grok::supported(id, &saved.digest))
+            || !can_persist_watch(&package.manifest)
+            || package.manifest.publisher != saved.publisher
+        {
             return Err(fail("grant_revoked"));
         }
         let lease = Lease {
@@ -169,7 +172,11 @@ impl Manager {
             revision: selected.revision,
             publisher_revision: self.full_publisher_revision(&saved.publisher)?,
         };
+        if saved.grok && !crate::grok::supported(id, &saved.digest) {
+            return Err(fail("grant_revoked"));
+        }
         let grant = Grant {
+            grok: saved.grok,
             lease: lease.clone(),
             path: saved.path.clone(),
             device: saved.device,
@@ -177,7 +184,7 @@ impl Manager {
             created: Some(saved.created),
             unified: true,
             persist_watch: true,
-            connection: None,
+            connection: saved.connection.clone().filter(|_| saved.grok),
         };
         let context = Context {
             package,

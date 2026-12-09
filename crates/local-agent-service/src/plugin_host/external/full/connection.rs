@@ -22,6 +22,8 @@ pub(crate) struct ConnectionAccess {
     pub grant: Option<String>,
     pub bundled: bool,
     pub remembered: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grok: bool,
 }
 
 impl Manager {
@@ -55,6 +57,7 @@ impl Manager {
             directory: bundled.directory.clone(),
             digest: bundled.digest.clone(),
             grant: temporary.clone(),
+            grok: false,
             bundled: true,
             remembered: false,
         })
@@ -178,16 +181,43 @@ impl Manager {
             .filter(|grant| grant.lease == lease)
             .ok_or(fail("grant_revoked"))?;
         super::runtime::stamp(grant)?;
-        let directory = grant
-            .path
-            .parent()
-            .ok_or(fail("permission_denied"))?
-            .to_path_buf();
-        update_grant(&mut grant.connection, change);
+        if grant.grok && !grant.unified {
+            return Err(fail("permission_denied"));
+        }
+        let directory = if grant.grok {
+            grant.path.clone()
+        } else {
+            grant
+                .path
+                .parent()
+                .ok_or(fail("permission_denied"))?
+                .to_path_buf()
+        };
+        let mut connection = grant.connection.clone();
+        update_grant(&mut connection, change);
+        let grok = grant.grok;
+        if grok && change.is_some() && grant.persist_watch {
+            let record = host.saved_watch(id)?.ok_or(fail("grant_revoked"))?;
+            let mut saved: super::store::SavedWatch = super::store::decode(&record)?;
+            saved.connection = connection.clone();
+            host.db()?.execute("UPDATE ext_source_full_saved_sources SET record=?2 WHERE plugin_id=?1 AND record=?3",
+                rusqlite::params![id, super::store::encode(&saved)?, record]).checked("unavailable")?;
+        }
+        host.grants
+            .get_mut(id)
+            .ok_or(fail("grant_revoked"))?
+            .connection = connection.clone();
         Ok(ConnectionAccess {
+            grok,
             directory,
-            digest: query.digest,
-            grant: grant.connection.clone(),
+            digest: if grok {
+                local_agent_core::providers::files::hash(
+                    format!("{}:{}", query.digest, connection.as_deref().unwrap_or("")).as_bytes(),
+                )
+            } else {
+                query.digest
+            },
+            grant: connection,
             bundled: false,
             remembered: false,
         })

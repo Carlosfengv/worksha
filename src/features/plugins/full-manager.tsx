@@ -14,12 +14,14 @@ import {
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
+import { domainApi } from "@/features/domain/api";
 import { domainDirectoryResource } from "@/features/domain/queries";
 import { fullPluginsApi } from "./api";
 import { SourceAccessControls } from "./source-access-controls";
 import { PackageFacts } from "./plugin-facts";
 import {
   bundledSourceAgentHref,
+  isGrokSource,
   matchesBundledSource,
   sourceCatalogEntries,
   sourcePluginName,
@@ -133,7 +135,7 @@ export function FullPluginManager({
       {!detailsOnly && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="max-w-xl text-label text-fg-muted">
-            安装后分别启用、选择来源文件、手动读取并授权统一展示。插件报告的项目路径仅作为证据展示，不获得本机项目访问权限。
+            选择已安装的插件以管理会话来源和授权。
           </p>
           <Button
             variant="tertiary"
@@ -200,7 +202,7 @@ export function FullPluginManager({
             <br />
             包摘要：{current.digest}
             <br />
-            来源文件：{current.sourceLabel ?? "未授权"}
+            会话来源：{current.sourceLabel ?? "未授权"}
           </p>
           {detailsOnly && (
             <PackageFacts
@@ -243,23 +245,25 @@ export function FullPluginManager({
                   "revoke-publisher",
                 ] as const)
               : (["enable"] as const)
-            ).map((action) => (
-              <Button
-                key={action}
-                variant="tertiary"
-                disabled={busy}
-                onClick={() =>
-                  setConfirmation({
-                    pluginId: current.manifest.id,
-                    digest: current.digest,
-                    name: current.name,
-                    action,
-                  })
-                }
-              >
-                {actions[action]}
-              </Button>
-            ))}
+            )
+              .filter((action) => action !== "enable" || !isGrokSource(current))
+              .map((action) => (
+                <Button
+                  key={action}
+                  variant="tertiary"
+                  disabled={busy}
+                  onClick={() =>
+                    setConfirmation({
+                      pluginId: current.manifest.id,
+                      digest: current.digest,
+                      name: current.name,
+                      action,
+                    })
+                  }
+                >
+                  {actions[action]}
+                </Button>
+              ))}
           </div>
           {!systemSource && (
             <SourceAccessControls
@@ -269,12 +273,13 @@ export function FullPluginManager({
               onConsentChanged={() => void resource.invalidate()}
             />
           )}
-          {current.manifest.capabilities.includes("agent.connection@1") && (
-            <p className="text-label text-fg-muted">
-              模型连接需要另行授权。可在 Agents
-              的「连接与观测」中预览和确认变更。
-            </p>
-          )}
+          {!isGrokSource(current) &&
+            current.manifest.capabilities.includes("agent.connection@1") && (
+              <p className="text-label text-fg-muted">
+                模型连接需要另行授权。可在 Agents
+                的「连接与观测」中预览和确认变更。
+              </p>
+            )}
         </article>
       )}
       <Dialog
@@ -285,7 +290,7 @@ export function FullPluginManager({
           <DialogHeader>
             <DialogTitle>检查数据插件</DialogTitle>
             <DialogDescription>
-              公钥签名证明包由对应密钥签署；本机信任不代表已核实组织身份。安装不会启用或读取资源。
+              核对发布者公钥并确认本次安装的权限。
             </DialogDescription>
           </DialogHeader>
           {review && (
@@ -301,15 +306,17 @@ export function FullPluginManager({
                 摘要：{review.digest}
               </p>
               <p className="text-label">
-                授权后读取所选单个 JSONL，包括全部正文。项目、会话、响应、活动和
-                MCP 事实按声明能力接受核查；不访问其他目录或网络。
+                {isGrokSource(review)
+                  ? "安装并授权后，LocalAgent 会读取 Grok CLI 的本机会话正文、统一展示并在重启后继续同步。选择 Provider 并确认预览后，LocalAgent 会更新 Grok 的默认模型。可随时撤销授权。"
+                  : "授权后读取所选 JSONL，包括会话正文。项目、会话、响应、活动和 MCP 事实按声明能力接受核查。"}
               </p>
-              {review.manifest.capabilities.includes("agent.connection@1") && (
-                <p className="text-label">
-                  此包还声明了模型连接能力。启用连接桥接并单独授权后，可在 Agent
-                  详情中确认默认模型变更。
-                </p>
-              )}
+              {!isGrokSource(review) &&
+                review.manifest.capabilities.includes("agent.connection@1") && (
+                  <p className="text-label">
+                    此包还声明了模型连接能力。启用连接桥接并单独授权后，可在
+                    Agent 详情中确认默认模型变更。
+                  </p>
+                )}
               {!review.trustedPublisher && (
                 <label className="flex items-start gap-2 text-label">
                   <Checkbox
@@ -345,10 +352,18 @@ export function FullPluginManager({
                   });
                   setSelected(installed.digest);
                   setReview(null);
+                  if (isGrokSource(installed)) {
+                    await domainApi.connectGrok({
+                      pluginId: installed.manifest.id,
+                      digest: installed.digest,
+                    });
+                  }
                 })
               }
             >
-              安装数据插件
+              {review && isGrokSource(review)
+                ? "安装并授权接入"
+                : "安装数据插件"}
             </Button>
           </DialogFooter>
         </DialogContent>

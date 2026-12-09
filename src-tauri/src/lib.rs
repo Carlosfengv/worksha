@@ -68,6 +68,7 @@ pub fn run() {
             commands::domain::change_full_plugin_state,
             commands::domain::query_domain_capabilities,
             commands::domain::authorize_domain_source,
+            commands::domain::connect_grok_cli,
             commands::domain::refresh_domain_source,
             commands::domain::query_unified_sessions,
             commands::domain::get_unified_conversation,

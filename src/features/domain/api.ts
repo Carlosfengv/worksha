@@ -84,6 +84,14 @@ export const domainApi = {
       await command<unknown>("query_unified_facts", { query }),
     );
   },
+  async connectGrok(query: SourceConsentQuery) {
+    invalidateCapabilityAccess();
+    try {
+      return await command<unknown>("connect_grok_cli", { query });
+    } finally {
+      invalidateCapabilityAccess();
+    }
+  },
   async authorizeSource(query: SourceConsentQuery) {
     invalidateCapabilityAccess();
     try {

@@ -6,6 +6,36 @@ use super::{
 use local_agent_core::{domain as d, plugin::full as f};
 use rusqlite::params;
 
+pub(super) fn save_watch(
+    tx: &rusqlite::Transaction<'_>,
+    package: &super::store::Installed,
+    selected: &super::store::Selection,
+    grant: &super::store::Grant,
+) -> Result<()> {
+    runtime::stamp(grant)?;
+    let saved = super::store::SavedWatch {
+        persist_watch: true,
+        publisher: package.manifest.publisher.clone(),
+        digest: selected.digest.clone(),
+        epoch: selected.epoch,
+        revision: selected.revision,
+        path: grant.path.clone(),
+        device: grant.device,
+        inode: grant.inode,
+        created: grant.created.ok_or(fail("permission_denied"))?,
+        publisher_ticket: super::saved_watch::publisher_ticket(tx, package, true)?
+            .ok_or(fail("publisher_untrusted"))?,
+        grok: grant.grok,
+        connection: grant.connection.clone().filter(|_| grant.grok),
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO ext_source_full_saved_sources VALUES(?1,?2)",
+        params![package.manifest.id, super::store::encode(&saved)?],
+    )
+    .checked("unavailable")?;
+    Ok(())
+}
+
 impl Manager {
     pub(in crate::plugin_host::external) fn full_prepare_consent(
         &self,
@@ -162,25 +192,7 @@ impl Manager {
         if input.persist_watch {
             let mut grant = grant.clone().ok_or(fail("permission_denied"))?;
             grant.persist_watch = true;
-            runtime::stamp(&grant)?;
-            let saved = super::store::SavedWatch {
-                persist_watch: true,
-                publisher: installed.manifest.publisher.clone(),
-                digest: selected.digest.clone(),
-                epoch: selected.epoch,
-                revision: selected.revision,
-                path: grant.path,
-                device: grant.device,
-                inode: grant.inode,
-                created: grant.created.ok_or(fail("permission_denied"))?,
-                publisher_ticket: super::saved_watch::publisher_ticket(&tx, &installed, true)?
-                    .ok_or(fail("publisher_untrusted"))?,
-            };
-            tx.execute(
-                "INSERT OR REPLACE INTO ext_source_full_saved_sources VALUES(?1,?2)",
-                params![input.plugin_id, super::store::encode(&saved)?],
-            )
-            .checked("unavailable")?;
+            save_watch(&tx, &installed, &selected, &grant)?;
         } else {
             tx.execute(
                 "DELETE FROM ext_source_full_saved_sources WHERE plugin_id=?1",

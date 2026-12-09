@@ -632,6 +632,9 @@
     "grantRevision": {
       "$ref": "#/$defs/Decimal"
     },
+    "grokConnected": {
+      "type": "boolean"
+    },
     "manifest": {
       "$ref": "#/$defs/Manifest"
     },

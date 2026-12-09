@@ -75,6 +75,10 @@ pub(super) struct SavedWatch {
     pub inode: u64,
     pub created: std::time::SystemTime,
     pub publisher_ticket: String,
+    #[serde(default)]
+    pub grok: bool,
+    #[serde(default)]
+    pub connection: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Lease {
@@ -87,6 +91,7 @@ pub(super) struct Lease {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Grant {
+    pub grok: bool,
     pub lease: Lease,
     pub path: PathBuf,
     pub device: u64,
@@ -368,7 +373,7 @@ impl Host {
         id: &str,
         selection: &Selection,
     ) -> Result<()> {
-        self.commit_selection(id, selection, None)
+        self.commit_selection(id, selection, None, None)
     }
     pub(super) fn remove_selected_package(
         &self,
@@ -379,13 +384,14 @@ impl Host {
         if selection.enabled || selection.digest != digest {
             return Err(fail("invalid_input"));
         }
-        self.commit_selection(id, selection, Some(digest))
+        self.commit_selection(id, selection, Some(digest), None)
     }
-    fn commit_selection(
+    pub(super) fn commit_selection(
         &self,
         id: &str,
         selection: &Selection,
         remove: Option<&str>,
+        watch: Option<(&Installed, &Grant)>,
     ) -> Result<()> {
         if !legacy::valid_id(id) {
             return Err(fail("invalid_input"));
@@ -416,6 +422,9 @@ impl Host {
                 [id],
             )
             .checked("unavailable")?;
+            if let Some((installed, grant)) = watch {
+                super::consent::save_watch(&tx, installed, selection, grant)?;
+            }
             if let Some(digest) = remove {
                 tx.execute(
                     "UPDATE ext_source_full_packages SET removed=1 WHERE plugin_id=?1 AND digest=?2",

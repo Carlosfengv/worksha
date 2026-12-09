@@ -227,6 +227,7 @@ impl Manager {
                 grant_revision: selected.revision.into(),
                 source_authorized: false,
                 source_label: None,
+                grok_connected: false,
                 unified_authorized: false,
                 persist_metadata: false,
                 freshness: d::Freshness::Unread,
@@ -244,7 +245,19 @@ impl Manager {
         q: &f::PackageQuery,
         path: &Path,
     ) -> Result<f::Status> {
+        self.grant_history(q, path, false)
+    }
+
+    pub(super) fn grant_history(
+        &self,
+        q: &f::PackageQuery,
+        path: &Path,
+        grok: bool,
+    ) -> Result<f::Status> {
         use std::os::unix::fs::MetadataExt;
+        if grok && !crate::grok::supported(&q.plugin_id, &q.digest) {
+            return Err(fail("unsupported"));
+        }
         let _gate = self.gate(&q.plugin_id)?.try_lock_owned().checked("busy")?;
         let (p, package_path) = self.full_verified(q)?;
         let before = self
@@ -271,14 +284,16 @@ impl Manager {
             source: None,
         };
         self.full_check(&check)?;
-        if path.extension().is_none_or(|e| e != "jsonl") {
+        if !grok && path.extension().is_none_or(|e| e != "jsonl") {
             return Err(fail("unsupported"));
         }
         let metadata = std::fs::symlink_metadata(path).checked("permission_denied")?;
-        if !metadata.is_file()
+        if (grok && !metadata.is_dir())
+            || (!grok
+                && (!metadata.is_file()
+                    || metadata.nlink() != 1
+                    || metadata.len() > common::MAX_SOURCE))
             || metadata.file_type().is_symlink()
-            || metadata.nlink() != 1
-            || metadata.len() > common::MAX_SOURCE
         {
             return Err(fail("permission_denied"));
         }
@@ -292,14 +307,15 @@ impl Manager {
             ..lease
         };
         let grant = Grant {
+            grok,
             lease: lease.clone(),
             path,
             device: metadata.dev(),
             inode: metadata.ino(),
             created: metadata.created().ok(),
-            unified: false,
-            persist_watch: false,
-            connection: None,
+            unified: grok,
+            persist_watch: grok,
+            connection: grok.then(|| uuid::Uuid::new_v4().to_string()),
         };
         runtime::stamp(&grant)?;
         self.full_check(&check)?;
@@ -307,7 +323,12 @@ impl Manager {
         if host.selection(&q.plugin_id)? != before {
             return Err(fail("grant_revoked"));
         }
-        host.save_selection_and_clear_projection(&q.plugin_id, &selected)?;
+        host.commit_selection(
+            &q.plugin_id,
+            &selected,
+            None,
+            grok.then_some((&check.package, &grant)),
+        )?;
         host.active.insert(q.plugin_id.clone(), lease);
         host.grants.insert(q.plugin_id.clone(), grant);
         host.projections.remove(&q.plugin_id);

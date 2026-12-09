@@ -22,6 +22,7 @@ async-stream = "0.3"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 url = "2"
+toml_edit = "0.25"
 zeroize = { version = "1", features = ["serde"] }
 argon2 = "=0.5.3"
 wasmtime = { version = "=36.0.19", default-features = false, features = ["std", "runtime", "cranelift", "component-model"] }

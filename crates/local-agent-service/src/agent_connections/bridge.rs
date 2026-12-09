@@ -13,6 +13,8 @@ use tokio::{
     net::UnixStream,
 };
 
+mod grok_config;
+
 const LIMIT: u64 = 65_536;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -137,6 +139,9 @@ fn socket_path(access: &ConnectionAccess) -> Result<(std::path::PathBuf, u32)> {
 }
 
 pub(super) fn is_present(access: &ConnectionAccess) -> bool {
+    if access.grok {
+        return access.directory.is_dir();
+    }
     socket_path(access).is_ok()
 }
 
@@ -211,6 +216,14 @@ async fn call(access: &ConnectionAccess, request: Value, mutating: bool) -> Resu
 }
 
 pub(super) async fn read(access: &ConnectionAccess, route: Option<&str>) -> Result<Status> {
+    if access.grok {
+        let path = access.directory.clone();
+        let route = route.map(str::to_owned);
+        return crate::plugin_host::external::run_sync(move || {
+            grok_config::read(&path, route.as_deref())
+        })
+        .await;
+    }
     call(access, json!({"kind":"read","route":route}), false).await
 }
 
@@ -263,6 +276,18 @@ pub(super) async fn apply(
     profile: &Profile,
     token: &str,
 ) -> Result<Status> {
+    if access.grok {
+        let (path, before, profile, token) = (
+            access.directory.clone(),
+            before.clone(),
+            profile.clone(),
+            zeroize::Zeroizing::new(token.to_owned()),
+        );
+        return crate::plugin_host::external::run_sync(move || {
+            grok_config::apply(&path, &before, &profile, &token)
+        })
+        .await;
+    }
     call(
         access,
         json!({"kind":"apply","expectedRevision":before.revision,"expectedInstance":before.instance,
@@ -277,6 +302,14 @@ pub(super) async fn restore(
     profile: &Profile,
     previous: &Selection,
 ) -> Result<Status> {
+    if access.grok {
+        let (path, profile, previous) =
+            (access.directory.clone(), profile.clone(), previous.clone());
+        return crate::plugin_host::external::run_sync(move || {
+            grok_config::restore(&path, &profile, &previous)
+        })
+        .await;
+    }
     call(
         access,
         json!({"kind":"restore","profile":profile,"previous":previous}),

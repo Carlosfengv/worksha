@@ -14,6 +14,7 @@ pub(in crate::plugin_host::external) fn routes() -> Router<AppState> {
         .route("/api/plugin-sources/install", post(install))
         .route("/api/plugin-sources/state", post(change))
         .route("/api/plugin-sources/source", post(source))
+        .route("/api/plugin-sources/connect-grok", post(connect_grok))
         .route("/api/plugin-sources/refresh", post(refresh))
 }
 async fn list(State(state): State<AppState>) -> ApiResult {
@@ -81,6 +82,60 @@ async fn source(State(state): State<AppState>, Json(input): Json<SourcePath>) ->
             manager.watch_source(package, intake)?;
             Ok(value)
         }),
+    )
+}
+async fn connect_grok(
+    State(state): State<AppState>,
+    Json(input): Json<f::PackageQuery>,
+) -> ApiResult {
+    response(
+        async {
+            if !crate::grok::supported(&input.plugin_id, &input.digest) {
+                return Err(super::super::fail("unsupported"));
+            }
+            let manager = state.plugins.clone();
+            let status_manager = manager.clone();
+            let package = input.clone();
+            let status = run_sync(move || status_manager.full_status(&package)).await?;
+            if !status.runtime_active {
+                manager
+                    .full_change(f::StateChange {
+                        package: input.clone(),
+                        action: f::StateAction::Enable,
+                    })
+                    .await?;
+            }
+            let query = input.clone();
+            let home = state.sessions.home().to_owned();
+            run_sync(move || {
+                let root = crate::grok::root(&home)?;
+                let existing = manager
+                    .full
+                    .lock()
+                    .checked("unavailable")?
+                    .grants
+                    .get(&query.plugin_id)
+                    .is_some_and(|g| {
+                        g.grok
+                            && g.unified
+                            && g.persist_watch
+                            && g.connection.is_some()
+                            && g.path == root
+                            && g.lease.digest == query.digest
+                    });
+                if !existing {
+                    manager.grant_history(&query, &root, true)?;
+                }
+                Ok(())
+            })
+            .await?;
+            state
+                .plugins
+                .watch_source(input.clone(), state.readonly.intake.clone())?;
+            state.plugins.full_refresh(input).await?;
+            Ok(serde_json::json!({"updated":true}))
+        }
+        .await,
     )
 }
 async fn refresh(State(state): State<AppState>, Json(input): Json<f::PackageQuery>) -> ApiResult {

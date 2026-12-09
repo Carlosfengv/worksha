@@ -10,6 +10,7 @@
   "install_full_plugin_package": ["input"],
   "change_full_plugin_state": ["input"],
   "authorize_domain_source": ["query"],
+  "connect_grok_cli": ["query"],
   "refresh_domain_source": ["query"],
   "get_unified_conversation": ["query"],
   "prepare_domain_source_consent": ["query"],

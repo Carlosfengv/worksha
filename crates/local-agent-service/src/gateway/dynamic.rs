@@ -112,7 +112,7 @@ pub(crate) fn client(state: &AppState, b: &Binding) -> Provider {
 fn client_protocol(agent: &str) -> &'static str {
     match agent {
         "codex" => "responses",
-        "hermes" | routing::chat::AGENT => "chat-completions",
+        "hermes" | crate::grok::PRODUCT | routing::chat::AGENT => "chat-completions",
         _ => "messages",
     }
 }

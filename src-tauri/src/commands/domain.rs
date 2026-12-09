@@ -250,6 +250,20 @@ pub(crate) async fn refresh_domain_source(
         .await
 }
 #[tauri::command]
+pub(crate) async fn connect_grok_cli(
+    backend: tauri::State<'_, Backend>,
+    query: SourceConsentQuery,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(
+            reqwest::Method::POST,
+            "/api/plugin-sources/connect-grok",
+            Some(serde_json::json!({"pluginId":query.plugin_id,"digest":query.digest})),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn authorize_domain_source(
     app: tauri::AppHandle,
     backend: tauri::State<'_, Backend>,

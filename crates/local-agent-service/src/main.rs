@@ -7,6 +7,7 @@ mod connections;
 mod daemon;
 mod domain;
 mod gateway;
+mod grok;
 mod iam;
 mod lan;
 mod local_tokens;

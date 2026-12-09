@@ -1,5 +1,32 @@
 import { expect, test } from "@playwright/test";
 
+test("Grok connects at installation and syncs again without a second grant", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/full-plugin.html?grok");
+  await page.getByRole("button", { name: "选择插件包", exact: true }).click();
+  await page
+    .getByRole("checkbox", { name: "我已核对并信任此发布者公钥" })
+    .check();
+  await page
+    .getByRole("button", { name: "安装并授权接入", exact: true })
+    .click();
+  await page.getByRole("button", { name: "立即同步会话", exact: true }).click();
+  const operations = await page.evaluate(() =>
+    window.fullPluginFixture.calls.map((c) => c.operation),
+  );
+  expect(
+    operations.filter((op) =>
+      ["install", "connect-grok", "authorize", "consent", "refresh"].includes(
+        op,
+      ),
+    ),
+  ).toEqual(["install", "connect-grok", "refresh"]);
+  await expect(page.getByRole("button", { name: "选择数据文件" })).toHaveCount(
+    0,
+  );
+});
+
 test("complete source installation pins the reviewed key and keeps lifecycle grants separate", async ({
   page,
 }) => {

@@ -171,14 +171,15 @@ impl Manager {
         }
         let source_authorized = runtime_active && current_stamp.is_some();
         let max_age = p.manifest.source.as_ref().and_then(|s| s.max_age_seconds);
-        let expired = max_age.is_some_and(|seconds| {
-            current_stamp
-                .as_ref()
-                .is_some_and(|stamp| stamp.expired(seconds))
-                || projection
+        let expired = !grant.as_ref().is_some_and(|g| g.grok)
+            && max_age.is_some_and(|seconds| {
+                current_stamp
                     .as_ref()
-                    .is_some_and(|p| p.source_stamp.expired(seconds))
-        });
+                    .is_some_and(|stamp| stamp.expired(seconds))
+                    || projection
+                        .as_ref()
+                        .is_some_and(|p| p.source_stamp.expired(seconds))
+            });
         let freshness = if failure.is_some() {
             d::Freshness::Failed
         } else if (expired
@@ -203,6 +204,10 @@ impl Manager {
             activation_epoch: s.epoch.into(),
             grant_revision: s.revision.into(),
             source_authorized,
+            grok_connected: source_authorized
+                && grant.as_ref().is_some_and(|g| {
+                    g.grok && g.unified && g.persist_watch && g.connection.is_some()
+                }),
             source_label: grant
                 .as_ref()
                 .filter(|_| source_authorized)
