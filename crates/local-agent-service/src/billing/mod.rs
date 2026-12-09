@@ -4,6 +4,7 @@ pub(crate) use claude::{capture_managed_stdin, statusline};
 mod codex;
 pub(crate) use codex::consent as codex_read_consent;
 mod object_summary;
+mod quota_history;
 mod refresh;
 mod upstream;
 pub(crate) use object_summary::upstream_summary;
@@ -64,6 +65,8 @@ struct Account {
     state: String,
     error: Option<String>,
     snapshot: Option<AccountSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota_history: Option<quota_history::History>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_read: Option<codex::ReadState>,
 }
@@ -191,6 +194,7 @@ impl Billing {
                 state: "not_loaded".into(),
                 error: None,
                 snapshot: None,
+                quota_history: None,
                 codex_read: None,
             });
         }
@@ -223,6 +227,7 @@ impl Billing {
                 state: "not_loaded".into(),
                 error: None,
                 snapshot: None,
+                quota_history: None,
                 codex_read: None,
             });
         }
@@ -251,6 +256,7 @@ impl Billing {
                 state: "not_loaded".into(),
                 error: None,
                 snapshot: None,
+                quota_history: None,
                 codex_read: None,
             });
         }
@@ -267,9 +273,8 @@ impl Billing {
                     historical: false,
                 });
             }
-            let epoch = a
-                .source_kind
-                .and_then(|kind| self.sources.lease(kind).ok().map(|lease| lease.epoch));
+            let lease = a.source_kind.and_then(|kind| self.sources.lease(kind).ok());
+            let epoch = lease.as_ref().map(|lease| lease.epoch);
             if a.source_kind.is_some() && epoch.is_none() {
                 a.readable = false;
                 a.state = "not_available".into();
@@ -358,6 +363,16 @@ impl Billing {
             {
                 read.historical = true;
             }
+            if a.account_type == "subscription"
+                && a.codex_read.as_ref().is_none_or(|read| read.authorized)
+                && let (Some(kind), Some(lease)) = (a.source_kind, lease)
+                && lease.ensure_active().is_ok()
+            {
+                let history = quota_history::History::read(&self.directory, &a.id, kind);
+                if lease.ensure_active().is_ok() {
+                    a.quota_history = Some(history);
+                }
+            }
         }
         accounts
     }
@@ -417,6 +432,46 @@ fn err(message: &str) -> (StatusCode, Json<Value>) {
         Json(json!({"code":"account_unavailable","message":message})),
     )
 }
+pub(crate) fn subscription_usage_scopes(
+    store: &Store,
+    providers: &[Provider],
+) -> Result<
+    Vec<local_agent_core::provider_usage::SubscriptionScope>,
+    local_agent_core::providers::ConfigError,
+> {
+    use local_agent_core::{provider_usage::SubscriptionScope, providers::subscription};
+    let mut scopes = Vec::new();
+    for provider in providers
+        .iter()
+        .filter(|p| p.configured && subscription::minimax_plan(p))
+    {
+        if let Some(key) = subscription::usage_scope(provider, None) {
+            scopes.push(SubscriptionScope {
+                account_id: format!("provider-{}", provider.id),
+                provider_id: provider.id.clone(),
+                key,
+            });
+        }
+        for account in store.upstream_accounts(&provider.id)? {
+            let reference = account.reference();
+            match store.upstream_account_target(provider, &reference) {
+                Ok((target, _)) => {
+                    if let Some(key) = subscription::usage_scope(&target, Some(&reference)) {
+                        scopes.push(SubscriptionScope {
+                            account_id: format!("upstream-{}", reference.id),
+                            provider_id: provider.id.clone(),
+                            key,
+                        });
+                    }
+                }
+                Err(error) if error.code == "account_unavailable" => (),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(scopes)
+}
+
 fn catalog(state: &AppState) -> Result<Vec<Account>, (StatusCode, Json<Value>)> {
     let configs = state
         .providers
@@ -617,9 +672,17 @@ fn read_quota_stdin() -> Result<Zeroizing<Vec<u8>>, &'static str> {
 fn capture_bytes(directory: &FsPath, bytes: &[u8]) -> Result<String, &'static str> {
     let (snapshot, text) = parse_claude_capture(bytes)?;
     files::private_dir(directory).map_err(|_| "额度目录不可写")?;
-    let bytes = serde_json::to_vec(&Collected { snapshot }).map_err(|_| "采集格式无效")?;
+    let bytes = serde_json::to_vec(&Collected {
+        snapshot: snapshot.clone(),
+    })
+    .map_err(|_| "采集格式无效")?;
     files::atomic_write(&directory.join("claude-quota.json"), &bytes, 0o600)
         .map_err(|_| "采集快照未保存")?;
+    if let Err(message) =
+        quota_history::record(directory, "native-claude", "claude", None, &snapshot)
+    {
+        eprintln!("{message}");
+    }
     Ok(text)
 }
 fn parse_claude_capture(bytes: &[u8]) -> Result<(AccountSnapshot, String), &'static str> {
@@ -697,6 +760,10 @@ mod tests {
             br#"{"rate_limits":{"five_hour":{"used_percentage":10}}}"#,
         )
         .unwrap();
+        let (quota, _) =
+            parse_claude_capture(br#"{"rate_limits":{"five_hour":{"used_percentage":10}}}"#)
+                .unwrap();
+        quota_history::record(&billing.directory, "native-claude", "claude", None, &quota).unwrap();
         billing.cache.insert(
             "native-codex".into(),
             Cached {
@@ -713,11 +780,18 @@ mod tests {
                 .iter()
                 .all(|a| a.snapshot.is_some())
         );
+        assert!(
+            billing
+                .catalog(None, &[], &[], vec![])
+                .iter()
+                .any(|account| account.id == "native-claude" && account.quota_history.is_some())
+        );
         billing.sources.stop_all();
         for account in billing.catalog(None, &[], &[], vec![]) {
             assert_eq!(account.state, "not_available");
             assert!(!account.readable);
             assert!(account.snapshot.is_none());
+            assert!(account.quota_history.is_none());
         }
         assert_eq!(billing.cache.len(), 1);
         assert!(billing.directory.join("claude-quota.json").exists());
@@ -742,6 +816,16 @@ mod tests {
             read_collected(&directory).unwrap().unwrap().windows[0].remaining_percent,
             Some(90.)
         );
+        let history = serde_json::to_value(quota_history::History::read(
+            &directory,
+            "native-claude",
+            "claude",
+        ))
+        .unwrap();
+        assert_eq!(history["samples"].as_array().unwrap().len(), 1);
+        assert_eq!(history["samples"][0]["scope"], "source");
+        assert_eq!(history["samples"][0]["segment"], Value::Null);
+        assert_eq!(history["samples"][0]["usedPercent"], 10.0);
         capture_bytes(&directory, br#"{"model":{"display_name":"API"}}"#).unwrap();
         assert!(
             read_collected(&directory)

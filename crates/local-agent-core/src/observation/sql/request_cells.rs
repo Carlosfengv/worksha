@@ -78,6 +78,12 @@ impl History {
         unified: bool,
         overview: bool,
     ) -> Result<Option<String>, String> {
+        if q.project.is_some()
+            || q.session.is_some()
+            || matches!(q.dimension.as_deref(), Some("project" | "session"))
+        {
+            return Ok(None);
+        }
         let predicate = dashboard::filter(q, now, true);
         let layout = match layout {
             Some(layout) => layout,

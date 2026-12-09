@@ -10,6 +10,7 @@ import type { Usage } from "@/shared/types/usage";
 export interface ProjectQuery {
   scope?: string;
   agent?: string;
+  provider?: string;
   days?: number;
   query?: string;
   cursor?: string;
@@ -23,6 +24,7 @@ export interface HiddenProject {
 }
 
 export interface ProjectTotals {
+  cumulativeTokens?: number;
   associatedCosts?: AssociatedCosts;
   sessionCount: number;
   usage: Usage;
@@ -67,6 +69,13 @@ export interface RoutingProjectPage {
 export interface ProjectSummary extends ProjectIdentity {
   totals: ProjectTotals;
   agents: { agentId: string; totals: ProjectTotals }[];
+  providers?: {
+    id: string;
+    label: string;
+    modelCalls: number;
+    usage: Usage;
+    usageMissingCalls: number;
+  }[];
   lastActivity: string | null;
   listenerCount: number | null;
   knownListenerCount: number;
@@ -95,6 +104,7 @@ export interface ListenerSnapshot {
 }
 
 export interface ProjectPage {
+  providerOptions?: { id: string; label: string }[];
   items: ProjectSummary[];
   total: number;
   nextCursor: string | null;

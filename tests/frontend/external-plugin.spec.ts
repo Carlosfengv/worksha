@@ -6,7 +6,11 @@ test("取消原生插件包选择不会安装、启用或留下确认弹层", as
   await choose.click();
   await expect(page.locator("#calls")).toHaveText('["package-picker-cancel"]');
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByText("没有匹配的插件")).toBeVisible();
+  const list = page.getByRole("region", { name: "插件列表", exact: true });
+  await expect(list.getByRole("row")).toHaveCount(2);
+  await expect(
+    list.getByRole("switch", { name: "启用 DeepSeek Harness 桌面端" }),
+  ).not.toBeChecked();
   await expect(choose).toBeEnabled();
 });
 

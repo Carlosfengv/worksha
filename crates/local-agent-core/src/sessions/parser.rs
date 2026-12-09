@@ -9,14 +9,14 @@ mod opencode;
 mod text;
 mod usage;
 pub use crate::usage::Usage;
-pub(super) use index::IndexCache;
 #[cfg(test)]
 pub use index::parse;
 pub use index::parse_snapshot;
+pub(super) use index::{IndexCache, open_transcript};
 pub(super) use opencode::{opencode, opencode_index};
-pub(super) use text::{content_text, is_context, safe_text};
+pub(super) use text::{content_text, is_context, normalize_time, safe_text, str_at};
 const PAGE: usize = 40;
-const MAX_LINE: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_LINE: u64 = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 const MAX_TEXT: usize = 64 * 1024;
 

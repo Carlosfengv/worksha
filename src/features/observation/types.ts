@@ -172,20 +172,25 @@ export interface GatewayActivity {
 
 export interface OverviewQuery {
   agent?: string | null;
+  provider?: string;
   range: number;
   metric: "calls" | "tokens" | "cost";
-  dimension: "agent" | "model";
+  dimension: "agent" | "model" | "provider";
   source: "native" | "gateway" | "unified";
 }
 
 export interface AnalysisValue {
   id: string;
+  label?: string;
   value: number | null;
   missing: number;
   samples: number;
 }
 
 export interface CallAnalysis {
+  knownTokens?: number | null;
+  providerOptions?: { id: string; label: string }[];
+  providers?: AnalysisValue[];
   sourceCounts?: { gateway: number; native: number };
   nativeSourceError?: string | null;
   nativeSources?: {

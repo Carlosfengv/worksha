@@ -10,6 +10,7 @@ import { isDesktopRuntime } from "@/shared/lib/desktop-command";
 function sameQuery(a: OverviewQuery, b: OverviewQuery) {
   return (
     (a.agent ?? undefined) === (b.agent ?? undefined) &&
+    a.provider === b.provider &&
     a.range === b.range &&
     a.metric === b.metric &&
     a.dimension === b.dimension &&
@@ -18,9 +19,16 @@ function sameQuery(a: OverviewQuery, b: OverviewQuery) {
 }
 
 export function useOverview(query: OverviewQuery) {
-  const { range, metric, dimension, source } = query;
+  const { range, metric, dimension, source, provider } = query;
   const agent = query.agent ?? undefined;
-  const key = `${agent}:${range}:${metric}:${dimension}:${source}`;
+  const key = JSON.stringify([
+    agent,
+    range,
+    metric,
+    dimension,
+    source,
+    provider,
+  ]);
   const [state, setState] = useState<{
     key: string;
     agent: string | undefined;
@@ -45,6 +53,7 @@ export function useOverview(query: OverviewQuery) {
             metric,
             dimension,
             source,
+            provider,
           });
           if (alive && started === version && epoch === backendReadEpoch())
             setState((old) => ({
@@ -62,6 +71,7 @@ export function useOverview(query: OverviewQuery) {
                     metric,
                     dimension,
                     source,
+                    provider,
                   }) &&
                   Date.now() - Date.parse(old.data.analysis.asOf) < 10000
                     ? old.data.analysis
@@ -120,7 +130,7 @@ export function useOverview(query: OverviewQuery) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [agent, range, metric, dimension, source, key]);
+  }, [agent, range, metric, dimension, source, provider, key]);
   return {
     // Analysis controls must not clear the independent activity cards while
     // their next statistics response is in flight. Agent scopes stay separate.

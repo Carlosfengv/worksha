@@ -39,13 +39,16 @@ export function AgentsPage({
         <ConnectionEmpty title="尚未连接本机数据" icon="brain" />
       </div>
     );
-  const agents = data.agents.some((agent) => agent.id === bundledDshAgent.id)
-    ? data.agents.map((agent) =>
-        agent.id === bundledDshAgent.id && !agent.connectionAdapter
-          ? { ...agent, connectionAdapter: bundledDshAgent.connectionAdapter }
-          : agent,
-      )
-    : [...data.agents, bundledDshAgent];
+  const agents = [
+    ...data.agents.map((agent) =>
+      agent.id === bundledDshAgent.id && !agent.connectionAdapter
+        ? { ...agent, connectionAdapter: bundledDshAgent.connectionAdapter }
+        : agent,
+    ),
+    ...(!data.agents.some(({ id }) => id === bundledDshAgent.id)
+      ? [bundledDshAgent]
+      : []),
+  ];
   const selected =
     agents.find((agent) => agent.id === selectedId) ??
     agents.find((agent) => agent.configId === selectedId) ??

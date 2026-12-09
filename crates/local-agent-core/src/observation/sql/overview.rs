@@ -36,15 +36,7 @@ impl History {
             }
             partial |= row.usage.total_tokens.is_none() || row.status != "success";
             provisional |= row.status == "in_progress";
-            cost.add(&crate::provider_cost::calculate(
-                Some(&row.endpoint),
-                row.model.as_deref(),
-                Some(&row.started_at),
-                &row.status,
-                &row.usage,
-                row.reported_cost.as_ref(),
-                row.ended_at.as_deref(),
-            ));
+            cost.add(&crate::provider_cost::observed(row));
         }
         execute(
             &self.db,
@@ -195,8 +187,12 @@ impl History {
         let seconds = match q.range {
             6 | 12 => 1800,
             24 => 3600,
+            720 => 86400,
             _ => 21600,
         };
+        if q.provider.is_some() || q.dimension == "provider" {
+            return self.provider_analysis(q, now, seconds);
+        }
         let n = i64::from(q.range) * 3600 / seconds;
         let end = now.timestamp_millis();
         let start = end - i64::from(q.range) * 3600000;
@@ -268,6 +264,14 @@ impl History {
         // and chart summaries can share one compact pass. Money and large token
         // totals retain the original row order to preserve floating additions.
         let raw_from = from.clone();
+        let known_tokens: Option<f64> = self
+            .db
+            .query_row(
+                &format!("SELECT sum(CAST(tokens AS REAL)) FROM {raw_from}"),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(fail)?;
         let compact_columns =
             "coalesce(sum(samples),0),coalesce(sum(known),0),sum(total),coalesce(sum(missing),0)";
         let compact = if q.source != "gateway" && matches!(q.metric.as_str(), "calls" | "tokens") {
@@ -444,6 +448,142 @@ impl History {
         let mut result = json!({"cost":{"actualUsd":cost.0,"estimatedUsd":cost.1,"unknownAttempts":cost.2},"asOf":now.to_rfc3339(),"windowStart":DateTime::from_timestamp_millis(start).unwrap().to_rfc3339(),"query":q,"total":total["value"],"samples":total["samples"],"reported":total["reported"],"missing":total["missing"],"missingTime":missing,"provisional":cost.3,"agents":agents,"models":models,"buckets":buckets,"coverage":"partial","unit":match q.metric.as_str(){"tokens"=>"Token","cost"=>"USD",_ if unified=>"条",_=>"次"}});
         if unified {
             result["sourceCounts"] = json!({"gateway":gateway_count,"native":native_count});
+        }
+        result["knownTokens"] = json!(known_tokens.or((total["samples"] == 0).then_some(0.0)));
+        result["providerOptions"] = json!(self.overview_providers(&q.source)?);
+        self.remember_analysis(q, now, &full, seconds * 1000, &result)?;
+        Ok(result)
+    }
+
+    fn overview_providers(&self, source: &str) -> Result<Vec<Value>, String> {
+        let mut options = if source == "native" {
+            vec![]
+        } else {
+            aggregates::list(&self.db,
+                "SELECT json_object('id',f.key,'label',min(f.label)) FROM fragments f JOIN current c ON c.v=f.v
+                 WHERE f.dimension='providerParts' GROUP BY f.key ORDER BY f.key")?
+        };
+        if source != "gateway" {
+            options.extend(dashboard::native_provider_options(
+                &self.db,
+                "native_options",
+            )?);
+        }
+        Ok(options)
+    }
+
+    fn provider_analysis(
+        &self,
+        q: &super::super::OverviewQuery,
+        now: DateTime<Utc>,
+        seconds: i64,
+    ) -> Result<Value, String> {
+        let end = DateTime::from_timestamp_millis(now.timestamp_millis()).ok_or("统计日期越界")?;
+        let start = end - Duration::hours(q.range.into());
+        let request = requests::Query {
+            source: Some(q.source.clone()),
+            agent: q.agent.clone(),
+            provider: q.provider.clone(),
+            start: Some(start.to_rfc3339()),
+            end: Some(end.to_rfc3339()),
+            metric: Some(q.metric.clone()),
+            dimension: Some(q.dimension.clone()),
+            ..Default::default()
+        };
+        let predicate = dashboard::filter(&request, end, true);
+        let gateway = dashboard::base("gateway", &predicate);
+        let selected = match q.source.as_str() {
+            "unified" => format!(
+                "(SELECT * FROM {gateway} UNION ALL SELECT * FROM {})",
+                dashboard::native_request_scope(&predicate, true, false)
+            ),
+            "native" => dashboard::base("native", &predicate),
+            _ => gateway,
+        };
+        let from = dashboard::provider_scope(&selected, &request);
+        let summary = aggregates::summary_base(&self.db, &from)?;
+        let native = self
+            .db
+            .query_row(
+                &format!("SELECT count(*) FROM {from} WHERE kind='native'"),
+                [],
+                |r| sql_count(r, 0),
+            )
+            .map_err(fail)?;
+        let all = match q.source.as_str() {
+            "native" => "native",
+            "gateway" => "gateway",
+            _ => "both",
+        };
+        let full = if all == "both" {
+            "(SELECT r.time FROM records r JOIN current c ON c.v=r.v) WHERE 1".into()
+        } else {
+            format!(
+                "(SELECT r.time FROM records r JOIN current c ON c.v=r.v WHERE r.kind={}) WHERE 1",
+                quote(all)
+            )
+        };
+        let no_dates = dashboard::filter(&request, end, false);
+        let missing_scope = match q.source.as_str() {
+            "unified" => format!(
+                "(SELECT time FROM {} UNION ALL SELECT time FROM {})",
+                dashboard::base("gateway", &no_dates),
+                dashboard::native_request_scope(&no_dates, true, false)
+            ),
+            "native" => dashboard::base("native", &no_dates),
+            _ => dashboard::base("gateway", &no_dates),
+        };
+        let missing_time = self
+            .db
+            .query_row(
+                &format!("SELECT count(*) FROM {missing_scope} WHERE time IS NULL"),
+                [],
+                |r| sql_count(r, 0),
+            )
+            .map_err(fail)?;
+        let missed = match q.metric.as_str() {
+            "tokens" => summary.usage_missing,
+            "cost" => self.db.query_row(&format!("SELECT count(*) FROM {from} WHERE json_extract(stats,'$.cost.unknownCalls')>0"),[],|r|sql_count(r,0)).map_err(fail)?,
+            _ => 0,
+        };
+        let amounts = |values: &[crate::provider_cost::MoneyTotal]| {
+            values
+                .iter()
+                .find(|cost| cost.currency == "USD")
+                .map(|c| c.amount)
+        };
+        let metric =
+            |value: Option<f64>| value.map(|n| if q.metric == "cost" { n * 1e6 } else { n });
+        let mut buckets =
+            self.buckets(&from, &request, (start, end, Duration::seconds(seconds)))?;
+        let mut groups = self.groups(&from, &request)?;
+        if q.metric == "cost" {
+            let scale = |row: &mut Value| row["value"] = json!(metric(row["value"].as_f64()));
+            for bucket in buckets.as_array_mut().unwrap() {
+                scale(bucket);
+                for group in bucket["groups"].as_array_mut().unwrap() {
+                    scale(group);
+                }
+            }
+            for group in groups.as_array_mut().unwrap() {
+                scale(group);
+            }
+        }
+        let mut result = json!({"query":q,"asOf":end.to_rfc3339(),"windowStart":start.to_rfc3339(),
+            "total":metric(summary.metric(&q.metric,"USD")),"missing":missed,"reported":summary.requests.saturating_sub(missed),
+            "samples":summary.requests,"missingTime":missing_time,"provisional":summary.provisional,"coverage":"partial",
+            "unit":match q.metric.as_str(){"tokens"=>"Token","cost"=>"USD",_ if q.source=="unified"=>"条",_=>"次"},
+            "buckets":buckets,"agents":[],"models":[],"providers":[],"providerOptions":self.overview_providers(&q.source)?,
+            "knownTokens":summary.usage.total_tokens.or((summary.requests==0).then_some(0)),
+            "cost":{"actualUsd":amounts(&summary.cost.actual),"estimatedUsd":amounts(&summary.cost.estimated),"unknownAttempts":summary.cost.unknown_calls}});
+        result[match q.dimension.as_str() {
+            "agent" => "agents",
+            "model" => "models",
+            _ => "providers",
+        }] = groups;
+        if q.source == "unified" {
+            result["sourceCounts"] =
+                json!({"gateway":summary.requests.saturating_sub(native),"native":native});
         }
         self.remember_analysis(q, now, &full, seconds * 1000, &result)?;
         Ok(result)

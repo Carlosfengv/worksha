@@ -20,6 +20,7 @@ const agentNames: Record<(typeof routingAgents)[number], string> = {
   "opencode-cli": "OpenCode CLI",
   "opencode-desktop": "OpenCode Desktop",
   codex: "Codex",
+  hermes: "Hermes Agent",
 };
 type Model = { id: string; name: string };
 type RuleRow = {

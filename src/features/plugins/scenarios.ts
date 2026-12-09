@@ -68,6 +68,10 @@ const systemNames: Record<string, { title: string; purpose: string }> = {
     title: "OpenCode 共享会话",
     purpose: "查看 OpenCode 共享的本机对话、工具记录和原生用量",
   },
+  "io.localagent.builtin.source.hermes": {
+    title: "Hermes Agent",
+    purpose: "定期读取本机会话、对话工具记录和累计用量",
+  },
   sessions: { title: "自动更新会话", purpose: "发现新增会话并更新历史列表" },
   activity: { title: "实时活动", purpose: "查看 Agent 当前任务的活动进展" },
   listeners: {

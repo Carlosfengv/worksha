@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { AccountQuota } from "@/features/accounts/components/account-quota";
 import { ProviderQuotaForecast } from "@/features/accounts/components/provider-quota-forecast";
+import { SubscriptionQuotaHistory } from "@/features/accounts/components/subscription-quota-history";
 import {
   balanceDuration,
   estimateProviderBalance,
@@ -24,6 +25,9 @@ import {
 import { date } from "@/features/sessions/display";
 import { useSharedRead, useSharedQuery } from "@/shared/hooks/use-shared-read";
 import { accountsResource } from "@/features/accounts/queries";
+import { observationApi } from "@/features/observation/api";
+import { calendarRange } from "@/features/observation/request-display";
+import { createReadResourceFamily } from "@/shared/lib/read-resource";
 import { providerUsageResource } from "../queries";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import type { Provider } from "../types";
@@ -43,6 +47,13 @@ const typeName = {
   unknown: "类型待确认",
   connection: "原生连接",
 };
+const nativeSubscriptionUsage = createReadResourceFamily((agent: string) =>
+  observationApi.requestDashboard({
+    source: "native",
+    agent,
+    ...calendarRange("7"),
+  }),
+);
 type OverviewRow = ProviderOverviewEntry & {
   status: string;
   balance: string;
@@ -156,16 +167,40 @@ export function ProviderOverview({
       : undefined);
   const listUsage = useSharedQuery(
     providerUsageResource,
-    { source: "gateway", days: 7 },
+    { source: "gateway", days: 7, subscriptionUsage: true },
     providerId === undefined && providers.some((p) => p.configured),
   );
   const selectedProviderId = selected?.provider?.id;
   const usage = useSharedQuery(
     providerUsageResource,
-    { source: "gateway", days: 7, providerId: selectedProviderId },
-    !!selectedProviderId && selected?.type !== "subscription",
+    {
+      source: "gateway",
+      days: 7,
+      providerId: selectedProviderId,
+      subscriptionUsage: true,
+    },
+    !!selectedProviderId &&
+      (providerId !== undefined || selected?.type !== "subscription"),
   );
   const totals = overviewUsage(usage.data, selectedProviderId);
+  const nativeFamily =
+    selected?.account?.id === "native-codex"
+      ? "codex"
+      : selected?.account?.id === "native-claude"
+        ? "claude"
+        : undefined;
+  const familyUsage = useSharedQuery(
+    nativeSubscriptionUsage,
+    nativeFamily ?? "",
+    !!nativeFamily,
+  );
+  const collected = familyUsage.data?.sourceReport?.collectors.find(
+    ({ agentId }) => agentId === nativeFamily,
+  );
+  const familyTokens =
+    familyUsage.error || familyUsage.data?.sourceError || !collected?.enabled
+      ? null
+      : familyUsage.data?.summary.usage.totalTokens;
   const hasSnapshots =
     accounts.data?.accounts.some((a) => !!a.snapshot) ?? false;
   useEffect(() => {
@@ -177,6 +212,10 @@ export function ProviderOverview({
   const rowError = providerId === undefined ? listUsage.error : usage.error;
   const rowLoading =
     providerId === undefined ? listUsage.loading : usage.loading;
+  const subscriptionUsage =
+    !rowError && rowData?.sourceState === "ready"
+      ? rowData.subscriptionUsage
+      : undefined;
   const rows = useMemo(
     () =>
       entries.map((entry) => {
@@ -187,6 +226,27 @@ export function ProviderOverview({
         const pending = rowLoading && !rowData;
         const unknown = pending ? "加载中…" : "未知";
         const subscription = entry.type === "subscription";
+        const accountUsage = subscriptionUsage?.accounts.find(
+          (usage) =>
+            usage.accountId === entry.account?.id &&
+            usage.providerId === entry.provider?.id,
+        );
+        const connectionUsage = subscriptionUsage?.connections.find(
+          (usage) => usage.providerId === entry.provider?.id,
+        );
+        const attributed =
+          subscriptionUsage?.accounts.reduce(
+            (sum, account) =>
+              sum +
+              (account.providerId === entry.provider?.id
+                ? account.totals.calls
+                : 0),
+            0,
+          ) ?? 0;
+        const partial =
+          accountUsage &&
+          connectionUsage &&
+          attributed < connectionUsage.totals.calls;
         return {
           ...entry,
           status: entry.connectionHref
@@ -221,7 +281,11 @@ export function ProviderOverview({
               ? providerCosts(totals.cost)
               : unknown,
           tokens: subscription
-            ? "—"
+            ? accountUsage
+              ? `${providerTokens(accountUsage.totals)}${partial ? " · 归属不完整" : ""}`
+              : pending && entry.provider
+                ? "加载中…"
+                : "未能归属"
             : totals
               ? providerTokens(totals)
               : unknown,
@@ -235,7 +299,16 @@ export function ProviderOverview({
                 : null,
         };
       }),
-    [entries, now, accounts.error, providerId, rowData, rowError, rowLoading],
+    [
+      entries,
+      now,
+      accounts.error,
+      providerId,
+      rowData,
+      rowError,
+      rowLoading,
+      subscriptionUsage,
+    ],
   );
   const { table } = useDataTable({
     data: rows,
@@ -276,11 +349,26 @@ export function ProviderOverview({
             accounts.reload();
             listUsage.reload();
             usage.reload();
+            familyUsage.reload();
           }}
         >
           刷新概览
         </Button>
       </div>
+      {!!subscriptionUsage?.connections.length && (
+        <ul
+          aria-label="订阅连接合计"
+          className="flex flex-wrap gap-x-4 gap-y-1 text-label text-fg-muted"
+        >
+          {subscriptionUsage.connections.map(({ providerId, totals }) => (
+            <li key={providerId}>
+              {providers.find(({ id }) => id === providerId)?.name ??
+                providerId}{" "}
+              · 连接合计 {providerTokens(totals)} Token
+            </li>
+          ))}
+        </ul>
+      )}
       {accounts.error && (
         <Alert status="warning">
           <AlertTitle>账户目录未更新</AlertTitle>
@@ -363,6 +451,21 @@ export function ProviderOverview({
               </div>
               {selected.type === "subscription" && account ? (
                 <>
+                  {nativeFamily && (
+                    <div className="space-y-1 text-label">
+                      <p>同家族近 7 天原生观测 Token</p>
+                      <p>
+                        {familyTokens == null
+                          ? familyUsage.loading
+                            ? "正在读取…"
+                            : "未知"
+                          : familyTokens.toLocaleString("zh-CN")}
+                      </p>
+                      <p className="text-fg-muted">
+                        观测范围可能含 API、历史网关和其他登录账号
+                      </p>
+                    </div>
+                  )}
                   <dl className="flex flex-wrap gap-x-6 gap-y-2 text-label">
                     <div>
                       <dt className="text-label text-fg-muted">订阅方案</dt>
@@ -384,6 +487,12 @@ export function ProviderOverview({
                     now={now}
                     directoryError={!!accounts.error}
                   />
+                  {!accounts.error && (
+                    <SubscriptionQuotaHistory
+                      key={account.id}
+                      history={account.quotaHistory}
+                    />
+                  )}
                   {!account.snapshot && (
                     <p className="text-body text-fg-muted">
                       尚未取得订阅额度。通过“查看账户与读取用量”读取或接入来源后，将显示各周期已用、剩余、重置时间与预测。

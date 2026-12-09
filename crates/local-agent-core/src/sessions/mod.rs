@@ -24,6 +24,7 @@ mod domain_object_summary;
 mod domain_query;
 mod domain_source;
 mod failure;
+mod hermes;
 mod jsonl;
 pub mod live;
 #[cfg(test)]
@@ -151,6 +152,8 @@ pub struct CallQuery {
     pub agent: Option<String>,
     pub kind: Option<String>,
     pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub days: Option<u16>,
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -209,6 +212,8 @@ pub struct Page<T: Serialize, Q: Serialize> {
     pub applied_filter: Q,
     pub missing_counts: usize,
     pub summary: Option<SessionTotals>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cumulative_tokens: Option<u64>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,7 +248,8 @@ struct IndexedFile {
     native_unknown_non_calls: bool,
     agent: String,
     path: PathBuf,
-    stamp: (u64, u128, u64, u64, u128),
+    stamp: FileStamp,
+    subagents: jsonl::SubagentFiles,
     database_revision: Option<String>,
     summary: SessionSummary,
     calls: Arc<Vec<CallSummary>>,
@@ -742,6 +748,8 @@ impl NativeSessions {
             })
             .map(|f| f.summary.clone())
             .collect();
+        let cumulative_tokens =
+            cumulative_only_tokens(&items, query.agent.as_deref(), self.directory());
         let mut summary = SessionTotals {
             usage_scope: if query
                 .agent
@@ -943,6 +951,7 @@ impl NativeSessions {
             applied_filter: query,
             missing_counts,
             summary: (!include_gateway).then_some(summary),
+            cumulative_tokens,
         })
     }
 
@@ -950,6 +959,7 @@ impl NativeSessions {
         self.validate_agent(query.agent.as_deref())?;
         crate::projects::validate(&crate::projects::ProjectQuery {
             days: query.days,
+            provider: query.provider.clone(),
             ..Default::default()
         })?;
         if query.project.as_ref().is_some_and(|id| {
@@ -974,11 +984,14 @@ impl NativeSessions {
                 .status
                 .as_deref()
                 .is_some_and(|s| !matches!(s, "ok" | "error"))
+            || query.provider.is_some() && query.project.is_none()
         {
             return Err(NativeError::new("invalid_input", "调用筛选条件无效"));
         }
         let call_needle = query.query.as_deref().unwrap_or("").trim().to_lowercase();
         let state = self.lock()?;
+        let now = Utc::now();
+        let mut provider_matches = HashMap::new();
         let mut items: Vec<_> = unique_files(&state)
             .into_iter()
             .filter(|f| {
@@ -989,7 +1002,12 @@ impl NativeSessions {
                     && query.project.as_ref().is_none_or(|id| {
                         crate::projects::session_identity(&f.summary).is_some_and(|p| &p.id == id)
                     })
-                    && crate::projects::in_range(f.summary.created_at.as_deref(), query.days)
+                    && (query.project.is_some()
+                        || crate::projects::in_range_at(
+                            f.summary.created_at.as_deref(),
+                            query.days,
+                            now,
+                        ))
             })
             .flat_map(|f| f.calls.iter().map(|call| (&f.summary, call)))
             .filter(|(_, c)| {
@@ -1000,6 +1018,24 @@ impl NativeSessions {
                 )
             })
             .filter(|(_, c)| query.kind.as_ref().is_none_or(|k| k == &c.kind))
+            .filter(|(_, c)| {
+                query.project.is_none()
+                    || crate::projects::in_range_at(c.timestamp.as_deref(), query.days, now)
+            })
+            .filter(|(_, c)| {
+                query.provider.as_ref().is_none_or(|p| {
+                    c.kind == "model"
+                        && *provider_matches
+                            .entry((c.agent_id.as_str(), c.provider.as_deref()))
+                            .or_insert_with(|| {
+                                &crate::requests::sources::native_provider(
+                                    &c.agent_id,
+                                    c.provider.as_deref(),
+                                )
+                                .0 == p
+                            })
+                })
+            })
             .filter(|(_, c)| {
                 query.exclude_models != Some(true)
                     || matches!(c.kind.as_str(), "tool" | "mcp" | "skill")
@@ -1026,6 +1062,10 @@ impl NativeSessions {
                     .contains(&call_needle)
             })
             .collect();
+        if query.project.is_some() {
+            let mut seen = HashSet::new();
+            items.retain(|(_, call)| seen.insert(&call.id));
+        }
         items.sort_by(|(_, a), (_, b)| b.timestamp.cmp(&a.timestamp).then(a.id.cmp(&b.id)));
         let total = items.len();
         let revision = crate::projects::hash(
@@ -1038,7 +1078,10 @@ impl NativeSessions {
                 query.session_id,
                 query.query,
                 query.status,
-                query.exclude_models
+                query.exclude_models,
+                query.provider,
+                (query.project.is_some() && query.days.is_some())
+                    .then(|| items.iter().map(|(_, c)| &c.id).collect::<Vec<_>>())
             ])
             .to_string(),
         );
@@ -1072,6 +1115,7 @@ impl NativeSessions {
             applied_filter: query,
             missing_counts,
             summary: None,
+            cumulative_tokens: None,
         })
     }
 
@@ -1140,6 +1184,25 @@ fn unique_files(state: &Catalog) -> Vec<&IndexedFile> {
     files.sort_by(|a, b| a.summary.id.cmp(&b.summary.id));
     files
 }
+pub(crate) fn cumulative_only_tokens(
+    sessions: &[SessionSummary],
+    agent: Option<&str>,
+    directory: &crate::agents::AgentDirectory,
+) -> Option<u64> {
+    sessions
+        .iter()
+        .filter(|session| {
+            session.model_calls == 0
+                && session.usage_quality == "native_cumulative"
+                && (agent.is_none_or(|id| id == session.agent_id)
+                    || !directory
+                        .source(&session.agent_id)
+                        .is_some_and(|s| s.shared))
+        })
+        .filter_map(|session| session.usage.total_tokens)
+        .reduce(u64::saturating_add)
+}
+
 pub(crate) fn usage_record(call: &CallSummary) -> crate::model_usage::UsageRecord {
     crate::model_usage::UsageRecord {
         cost: crate::provider_cost::Cost::unknown("native_price_unconfirmed"),
@@ -1331,7 +1394,9 @@ fn safe_path(home: &Path, path: &Path) -> bool {
     }
     true
 }
-fn stamp(path: &Path) -> Option<(u64, u128, u64, u64, u128)> {
+type FileStamp = (u64, u128, u64, u64, u128);
+
+fn stamp(path: &Path) -> Option<FileStamp> {
     let m = fs::symlink_metadata(path).ok()?;
     if !m.is_file() || m.file_type().is_symlink() {
         return None;

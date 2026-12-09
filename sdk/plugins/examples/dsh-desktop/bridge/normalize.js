@@ -1,4 +1,4 @@
-// DSH 0.2.2-rc.1 public session/list and session/events wire records only.
+// DeepSeek Harness 0.2.2-rc.1 public session/list and session/events wire records only.
 // No persistence files, credentials, Agent activation or execution operations.
 import { createHash } from "node:crypto";
 import { taskTiming } from "./timing.js";
@@ -94,7 +94,7 @@ export function normalizeSession(row, page, observedAt, live) {
   const latestUser = recentConversation.findLast((event) => event.kind === "message" && event.role === "user");
   const timing = latestUser && taskTiming(events, latestUser.nativeId, row.running ? live : null);
   const { durationMs, ...activityTiming } = timing ?? {};
-  facts.push({ fact: { kind: "session", value: { nativeId: row.sessionId, productIds: [PRODUCT], unknownClient: false, title: title || `DSH ${row.sessionId}`, createdAt: null, updatedAt, projectRef: projectId, usage: sessionUsage, partial: Boolean(page.hasMore) } }, conversation: recentConversation, ...(timing ? { activityTiming } : {}) });
+  facts.push({ fact: { kind: "session", value: { nativeId: row.sessionId, productIds: [PRODUCT], unknownClient: false, title: title || `DeepSeek Harness ${row.sessionId}`, createdAt: null, updatedAt, projectRef: projectId, usage: sessionUsage, partial: Boolean(page.hasMore) } }, conversation: recentConversation, ...(timing ? { activityTiming } : {}) });
   facts.push(...responses);
   for (const execution of mcp.values()) facts.push({ fact: { kind: "mcp-execution", value: execution } });
   facts.push({ fact: { kind: "activity", value: { nativeId: `${row.sessionId}:activity`, sessionRef: row.sessionId, responseRef: null, occurredAt: row.running ? observedAt : lastActivity, phase: row.running ? "running" : "idle", durationMs: row.running ? null : decimal(durationMs) } } });

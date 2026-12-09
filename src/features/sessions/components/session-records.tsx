@@ -76,7 +76,7 @@ export function SessionRecords({
             会话标题
           </span>
         ),
-        size: compact ? undefined : 245,
+        size: compact ? undefined : 272,
         cell: ({ row: { original: session } }) => {
           const agent = sessionAgentLabel(session, agentNames);
           const model = session.primaryModel ?? "模型未知";
@@ -91,18 +91,16 @@ export function SessionRecords({
           return (
             <InfoItem
               className={cn(
-                compact ? "min-h-11 px-0 py-0" : "min-h-12 max-w-64 px-0 py-0",
+                compact ? "min-h-11 px-0 py-0" : "min-h-12 max-w-72 px-0 py-0",
                 flush &&
                   (compact
                     ? "max-w-[100cqw] px-3.5"
-                    : "max-w-[clamp(9rem,23cqw,16rem)] ps-3.5"),
+                    : "max-w-[clamp(10rem,25cqw,18rem)] ps-3.5"),
               )}
             >
-              {compact && (
-                <InfoItemLeading className="size-6 rounded-md bg-surface-raised">
-                  <EntityMark kind="agent" name={agent} size={14} />
-                </InfoItemLeading>
-              )}
+              <InfoItemLeading className="size-6 shrink-0 rounded-md bg-surface-raised">
+                <EntityMark kind="agent" name={agent} size={14} />
+              </InfoItemLeading>
               <InfoItemContent className="gap-0.5">
                 <div className="flex min-w-0 items-center justify-between gap-2">
                   <InfoItemTitle className="min-w-0 flex-1">

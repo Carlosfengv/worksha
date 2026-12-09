@@ -192,6 +192,7 @@ export function sessionAgentLabel(session: NativeSession, labels = agentNames) {
 }
 
 export function sessionStorage(session: NativeSession) {
+  if (session.diskScope === "unreported") return "占用未知";
   return session.diskScope === "native_database_payload"
     ? `${bytes(session.diskBytes)} 数据库内容估算`
     : `${bytes(session.diskAllocatedBytes)} 会话文件`;

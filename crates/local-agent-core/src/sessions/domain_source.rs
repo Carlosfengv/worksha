@@ -50,6 +50,9 @@ impl BuiltinSessionAdapter {
     }
 }
 impl BuiltinPlugin for BuiltinSessionAdapter {
+    fn opt_in(&self) -> bool {
+        self.0.opt_in()
+    }
     fn display_name(&self) -> String {
         let name = crate::agents::builtin_directory()
             .source(self.agent())

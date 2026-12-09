@@ -1,6 +1,7 @@
-import { bundledDshManifest as manifest } from "@/features/plugins/bundled-dsh";
+import { bundledDshManifest } from "@/features/plugins/bundled-dsh";
 import type { AgentDiscovery } from "@/shared/types/agent";
 
+const manifest = bundledDshManifest;
 const product = manifest.source.products[0];
 const productId = `${manifest.id}:${product.id}`;
 

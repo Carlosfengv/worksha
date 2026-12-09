@@ -269,15 +269,7 @@ impl Attribution {
                 "conflicting_evidence" => ProviderAttribution::ConflictingEvidence,
                 _ => return Err(FactError::InvalidRequest),
             };
-            let model_cost = provider_cost::calculate(
-                Some(&row.endpoint),
-                row.model.as_deref(),
-                Some(&row.started_at),
-                &row.status,
-                &row.usage,
-                row.reported_cost.as_ref(),
-                row.ended_at.as_deref(),
-            );
+            let model_cost = provider_cost::observed(row);
             let mut model_stats = crate::model_usage::UsageTotals::default();
             model_stats.add(&row.usage, &model_cost);
             let mut request_cost = provider_cost::Totals::default();

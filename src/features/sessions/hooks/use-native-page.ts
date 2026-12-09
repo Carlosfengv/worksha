@@ -1,4 +1,4 @@
-import type { NativePage } from "@/features/sessions/types";
+import type { NativePage, SessionTotals } from "@/features/sessions/types";
 import { appendUniqueById } from "../session-collections";
 import {
   useCallback,
@@ -16,16 +16,19 @@ import { DesktopError } from "@/shared/lib/desktop-command";
 
 const EMPTY_TRAIL: readonly (string | undefined)[] = [];
 
-export function useNativePage<T extends { id: string }>(
+export function useNativePage<
+  T extends { id: string },
+  Summary = SessionTotals,
+>(
   queryKey: string,
-  loader: (cursor?: string) => Promise<NativePage<T>>,
+  loader: (cursor?: string) => Promise<NativePage<T, Summary>>,
   mode: "append" | "page" = "append",
 ) {
   const key = JSON.stringify([queryKey, mode]);
   const readEpoch = useBackendReadEpoch();
   const [state, setState] = useState<{
     key: string;
-    data: NativePage<T> | null;
+    data: NativePage<T, Summary> | null;
     error: string | null;
     loading: boolean;
     epoch: symbol;
@@ -103,7 +106,10 @@ export function useNativePage<T extends { id: string }>(
             let trail = EMPTY_TRAIL;
             if (mode === "page" && owned && old.data) {
               if (direction === "next")
-                trail = [...old.previous, old.cursor].slice(-100);
+                trail = [
+                  ...old.previous,
+                  old.cursor ?? old.data.firstCursor,
+                ].slice(-100);
               else if (direction === "previous")
                 trail = old.previous.slice(0, -1);
               else if (direction === "resume") trail = old.previous;

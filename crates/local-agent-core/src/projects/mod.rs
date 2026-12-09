@@ -11,7 +11,8 @@ pub mod visibility;
 pub mod writes;
 
 use crate::sessions::{
-    CallSummary, NativeError, NativeResult, SessionSummary, Usage, now, session_matches,
+    CallSummary, NativeError, NativeResult, SessionSummary, Usage, cumulative_only_tokens, now,
+    session_matches,
 };
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
@@ -165,6 +166,8 @@ pub struct ProjectQuery {
     /// None retains the legacy API scope. The desktop defaults to workspace.
     pub scope: Option<String>,
     pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub days: Option<u16>,
     pub query: Option<String>,
     pub cursor: Option<String>,
@@ -175,6 +178,8 @@ pub struct ProjectTotals {
     pub session_count: usize,
     pub usage: Usage,
     pub usage_scope: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cumulative_tokens: Option<u64>,
     pub model_calls: usize,
     pub usage_missing_calls: usize,
     pub usage_unknown_sessions: usize,
@@ -191,6 +196,15 @@ pub struct AgentTotals {
     pub agent_id: String,
     pub totals: ProjectTotals,
 }
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTotals {
+    pub id: String,
+    pub label: String,
+    pub model_calls: usize,
+    pub usage: Usage,
+    pub usage_missing_calls: usize,
+}
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSummary {
@@ -200,6 +214,7 @@ pub struct ProjectSummary {
     pub identity: ProjectIdentity,
     pub totals: ProjectTotals,
     pub agents: Vec<AgentTotals>,
+    pub providers: Vec<ProviderTotals>,
     pub last_activity: Option<String>,
     pub listener_count: Option<usize>,
     pub known_listener_count: usize,
@@ -219,6 +234,7 @@ pub struct ProjectPage {
     pub as_of: String,
     pub coverage: String,
     pub applied_filter: ProjectQuery,
+    pub provider_options: Vec<ProviderOption>,
     pub listeners: listeners::ListenerSnapshot,
 }
 #[derive(Serialize)]
@@ -250,6 +266,10 @@ pub fn validate_with_directory(
             .is_some_and(|a| !directory.valid_filter(a))
         || query.days.is_some_and(|d| ![1, 7, 30].contains(&d))
         || query
+            .provider
+            .as_ref()
+            .is_some_and(|p| p.is_empty() || p.len() > 1024)
+        || query
             .query
             .as_ref()
             .is_some_and(|q| q.chars().count() > 300)
@@ -261,7 +281,7 @@ pub fn validate_with_directory(
 pub fn in_range(time: Option<&str>, days: Option<u16>) -> bool {
     in_range_at(time, days, Utc::now())
 }
-fn in_range_at(time: Option<&str>, days: Option<u16>, now: DateTime<Utc>) -> bool {
+pub(crate) fn in_range_at(time: Option<&str>, days: Option<u16>, now: DateTime<Utc>) -> bool {
     let Some(days) = days else {
         return true;
     };
@@ -317,8 +337,11 @@ fn totals<'a>(
     sessions: &[SessionSummary],
     writes: &[writes::FileWrite],
     calls: impl IntoIterator<Item = &'a CallSummary>,
+    agent: Option<&str>,
+    directory: &crate::agents::AgentDirectory,
 ) -> ProjectTotals {
     let mut totals = aggregate(sessions, writes);
+    totals.cumulative_tokens = cumulative_only_tokens(sessions, agent, directory);
     totals.usage = Usage::default();
     totals.usage_scope = "model_responses";
     // Every caller consumes selected_calls or a subset of it. Deduplication
@@ -374,21 +397,35 @@ fn selected_writes(catalog: &ProjectCatalog, query: &ProjectQuery) -> Vec<writes
 fn selected_calls<'a>(
     catalog: &'a ProjectCatalog,
     query: &ProjectQuery,
-    sessions: &[SessionSummary],
+    ids: &HashSet<&str>,
+    now: DateTime<Utc>,
 ) -> Vec<&'a CallSummary> {
-    let ids: HashSet<_> = sessions.iter().map(|s| &s.id).collect();
     let mut seen = HashSet::new();
+    let mut match_provider = std::collections::HashMap::new();
     catalog
         .calls
         .iter()
         .filter(|c| {
-            ids.contains(&c.session_id)
-                && seen.insert(&c.id)
+            ids.contains(c.session_id.as_str())
+                && in_range_at(c.timestamp.as_deref(), query.days, now)
                 && catalog.calls.directory().matches(
                     query.agent.as_deref(),
                     &c.agent_id,
                     c.agent_product_id.as_deref(),
                 )
+                && query.provider.as_ref().is_none_or(|p| {
+                    c.kind == "model"
+                        && *match_provider
+                            .entry((&*c.agent_id, c.provider.as_deref()))
+                            .or_insert_with(|| {
+                                &crate::requests::sources::native_provider(
+                                    &c.agent_id,
+                                    c.provider.as_deref(),
+                                )
+                                .0 == p
+                            })
+                })
+                && seen.insert(&c.id)
         })
         .collect()
 }
@@ -397,8 +434,48 @@ pub fn groups(
     query: &ProjectQuery,
     listeners: &listeners::ListenerSnapshot,
 ) -> Vec<ProjectSummary> {
-    let calls = selected_calls(catalog, query, &selected_sessions(catalog, query));
+    let ids = catalog.sessions.iter().map(|s| s.id.as_str()).collect();
+    let calls = selected_calls(catalog, query, &ids, Utc::now());
     groups_from_calls(catalog, query, listeners, &calls)
+}
+#[derive(Clone, Serialize)]
+pub struct ProviderOption {
+    pub id: String,
+    pub label: String,
+}
+fn provider_options<'a>(calls: impl IntoIterator<Item = &'a CallSummary>) -> Vec<ProviderOption> {
+    calls
+        .into_iter()
+        .filter(|c| c.kind == "model")
+        .map(|c| (c.agent_id.as_str(), c.provider.as_deref()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|(family, recorded)| {
+            let (id, label) = crate::requests::sources::native_provider(family, recorded);
+            ProviderOption { id, label }
+        })
+        .collect()
+}
+fn provider_totals<'a>(calls: impl IntoIterator<Item = &'a CallSummary>) -> Vec<ProviderTotals> {
+    let mut grouped = BTreeMap::<(&str, Option<&str>), ProviderTotals>::new();
+    for c in calls.into_iter().filter(|c| c.kind == "model") {
+        let totals = grouped
+            .entry((&c.agent_id, c.provider.as_deref()))
+            .or_default();
+        totals.model_calls += 1;
+        totals.usage_missing_calls +=
+            usize::from(c.usage.as_ref().is_none_or(|u| u.total_tokens.is_none()));
+        if let Some(usage) = &c.usage {
+            totals.usage.add(usage);
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|((family, recorded), mut total)| {
+            (total.id, total.label) = crate::requests::sources::native_provider(family, recorded);
+            total
+        })
+        .collect()
 }
 fn groups_from_calls(
     catalog: &ProjectCatalog,
@@ -442,19 +519,29 @@ fn groups_from_calls(
                 .filter_map(|s| s.updated_at.clone())
                 .max();
             let sessions: Vec<_> = all_sessions
-                .into_iter()
+                .iter()
                 .filter(|s| {
                     in_range(s.created_at.as_deref(), query.days)
                         && session_matches(query.agent.as_deref(), s)
                 })
+                .cloned()
                 .collect();
             // Historical writes have their own occurrence date; do not filter them by session creation.
             let writes = writes_by_project.remove(&project.id).unwrap_or_default();
-            let calls = sessions
+            let calls = all_sessions
                 .iter()
                 .flat_map(|s| calls_by_session.remove(s.id.as_str()).unwrap_or_default())
                 .collect::<Vec<_>>();
-            let totals = totals(&sessions, &writes, calls.iter().copied());
+            let mut totals = totals(
+                &sessions,
+                &writes,
+                calls.iter().copied(),
+                query.agent.as_deref(),
+                catalog.calls.directory(),
+            );
+            if query.provider.is_some() {
+                totals.cumulative_tokens = None;
+            }
             let selected_session_ids = sessions.iter().map(|s| s.id.clone()).collect();
             let mut by_agent = BTreeMap::<String, Vec<SessionSummary>>::new();
             for session in sessions {
@@ -514,20 +601,23 @@ fn groups_from_calls(
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-                    AgentTotals {
-                        totals: self::totals(
-                            &sessions,
-                            &agent_writes,
-                            calls.iter().copied().filter(|c| {
-                                catalog.calls.directory().matches(
-                                    Some(&agent_id),
-                                    &c.agent_id,
-                                    c.agent_product_id.as_deref(),
-                                )
-                            }),
-                        ),
-                        agent_id,
+                    let mut totals = self::totals(
+                        &sessions,
+                        &agent_writes,
+                        calls.iter().copied().filter(|c| {
+                            catalog.calls.directory().matches(
+                                Some(&agent_id),
+                                &c.agent_id,
+                                c.agent_product_id.as_deref(),
+                            )
+                        }),
+                        Some(&agent_id),
+                        catalog.calls.directory(),
+                    );
+                    if query.provider.is_some() {
+                        totals.cumulative_tokens = None;
                     }
+                    AgentTotals { totals, agent_id }
                 })
                 .collect();
             let matched = listeners.for_project(&project, &identities);
@@ -536,6 +626,7 @@ fn groups_from_calls(
                 identity: project,
                 totals,
                 agents,
+                providers: provider_totals(calls.iter().copied()),
                 last_activity,
                 listener_count: matched.count(),
                 known_listener_count: matched.items.len(),
@@ -556,16 +647,33 @@ pub fn query(
 ) -> NativeResult<ProjectPage> {
     validate_with_directory(&query, catalog.calls.directory())?;
     let needle = query.query.as_deref().unwrap_or("").trim().to_lowercase();
-    let call_sessions = selected_sessions(catalog, &query);
-    let call_session_ids: HashSet<_> = call_sessions.iter().map(|s| s.id.as_str()).collect();
-    let calls = selected_calls(catalog, &query, &call_sessions);
+    let now = Utc::now();
+    let call_session_ids = catalog.sessions.iter().map(|s| s.id.as_str()).collect();
+    let calls = selected_calls(catalog, &query, &call_session_ids, now);
+    let provider_options = if query.provider.is_none() {
+        provider_options(calls.iter().copied())
+    } else {
+        provider_options(selected_calls(
+            catalog,
+            &ProjectQuery {
+                provider: None,
+                ..query.clone()
+            },
+            &call_session_ids,
+            now,
+        ))
+    };
     let mut items = groups_from_calls(catalog, &query, snapshot, &calls);
     items.retain(|p| {
         query.scope.as_deref().is_none_or(|scope| match scope {
             "workspace" => p.identity.project_kind == "workspace",
             "temporary" => p.identity.project_kind != "workspace",
             _ => true,
-        }) && (query.agent.is_none() || p.totals.session_count > 0 || p.totals.write_count > 0)
+        }) && (query.agent.is_none()
+            || p.totals.session_count > 0
+            || p.totals.write_count > 0
+            || p.totals.model_calls > 0)
+            && (query.provider.is_none() || p.totals.model_calls > 0)
             && format!("{} {}", p.identity.name, p.identity.path)
                 .to_lowercase()
                 .contains(&needle)
@@ -576,7 +684,8 @@ pub fn query(
             query.days,
             query.agent,
             query.query,
-            query.scope
+            query.scope,
+            query.provider
         ])
         .to_string(),
     );
@@ -611,16 +720,27 @@ pub fn query(
         .collect();
     // Reuse only exactly the same Session set. A project/search/date filter may
     // change which duplicate ID wins, so narrower selections still reselect.
-    let summary_calls = if sessions.len() == call_session_ids.len()
-        && sessions
-            .iter()
-            .all(|s| call_session_ids.contains(s.id.as_str()))
-    {
+    let selected_ids: HashSet<_> = catalog
+        .sessions
+        .iter()
+        .filter(|s| session_identity(s).is_some_and(|p| ids.contains(p.id.as_str())))
+        .map(|s| s.id.as_str())
+        .collect();
+    let summary_calls = if selected_ids == call_session_ids {
         calls
     } else {
-        selected_calls(catalog, &query, &sessions)
+        selected_calls(catalog, &query, &selected_ids, now)
     };
-    let summary = totals(&sessions, &writes, summary_calls.iter().copied());
+    let mut summary = totals(
+        &sessions,
+        &writes,
+        summary_calls.iter().copied(),
+        query.agent.as_deref(),
+        catalog.calls.directory(),
+    );
+    if query.provider.is_some() {
+        summary.cumulative_tokens = None;
+    }
     let total = items.len();
     let unassigned_sessions = selected_sessions(catalog, &query)
         .into_iter()
@@ -657,6 +777,7 @@ pub fn query(
         as_of: catalog.as_of.clone(),
         coverage: catalog.coverage.clone(),
         applied_filter: query,
+        provider_options,
         listeners: listener_summary,
     })
 }

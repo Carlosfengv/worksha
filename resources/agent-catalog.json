@@ -2,7 +2,8 @@
   "sources": [
     { "id": "claude", "name": "Claude", "shared": true },
     { "id": "codex", "name": "Codex", "shared": true },
-    { "id": "opencode", "name": "OpenCode", "shared": true }
+    { "id": "opencode", "name": "OpenCode", "shared": true },
+    { "id": "hermes", "name": "Hermes Agent", "shared": false }
   ],
   "products": [
     { "id": "claude-code-cli", "name": "Claude Code CLI", "family": "claude", "configId": "claude", "locations": ["~/.claude"] },
@@ -10,6 +11,7 @@
     { "id": "codex-cli", "name": "Codex CLI", "family": "codex", "configId": "codex", "locations": ["~/.codex"] },
     { "id": "codex-desktop", "name": "Codex 桌面端", "family": "codex", "configId": "codex", "locations": ["/Applications/Codex.app", "/Applications/ChatGPT.app"] },
     { "id": "opencode-cli", "name": "OpenCode CLI", "family": "opencode", "configId": "opencode", "locations": ["~/.opencode/bin/opencode", "~/.local/bin/opencode", "/opt/homebrew/bin/opencode", "/usr/local/bin/opencode"] },
-    { "id": "opencode-desktop", "name": "OpenCode Desktop", "family": "opencode", "configId": "opencode", "locations": ["/Applications/OpenCode.app", "~/Applications/OpenCode.app"] }
+    { "id": "opencode-desktop", "name": "OpenCode Desktop", "family": "opencode", "configId": "opencode", "locations": ["/Applications/OpenCode.app", "~/Applications/OpenCode.app"] },
+    { "id": "hermes", "name": "Hermes Agent", "family": "hermes", "configId": "hermes", "locations": ["~/.hermes"] }
   ]
 }

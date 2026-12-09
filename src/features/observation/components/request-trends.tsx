@@ -33,6 +33,14 @@ import type { RequestDashboard } from "../request-types";
 import { requestMetrics, requestValue } from "../request-display";
 import { requestAxisLabel } from "../request-visualization";
 
+const dimensionLabels: Record<string, string> = {
+  agent: "Agent",
+  model: "模型",
+  provider: "Provider",
+  project: "项目",
+  session: "会话",
+};
+
 export function RequestTrends({
   data,
   onChange,
@@ -119,9 +127,12 @@ export function RequestTrends({
           >
             <SelectTrigger aria-label="拆分维度" />
             <SelectContent>
-              <SelectItem value="agent">按 Agent</SelectItem>
-              <SelectItem value="model">按模型</SelectItem>
-              <SelectItem value="provider">按 Provider</SelectItem>
+              {Object.entries(dimensionLabels).map(([id, label]) => (
+                <SelectItem
+                  key={id}
+                  value={id}
+                >{`按${id === "agent" || id === "provider" ? " " : ""}${label}`}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
           {metric === "cost" && (
@@ -296,7 +307,7 @@ export function RequestTrends({
           </p>
         </div>
         <UsageRanking
-          title={`${dimension === "agent" ? "Agent" : dimension === "model" ? "模型" : "Provider"}分组`}
+          title={`${dimensionLabels[dimension] ?? "Agent"}分组`}
           description="当前筛选的聚合值；点击名称下钻"
           items={data.groups.map((g) => ({
             id: g.id,
@@ -358,7 +369,7 @@ export function RequestTrends({
               原生按记录模型 / Provider
               字段分组，不据当前配置推断历史路由。网关请求数按首次路由分组，旧记录缺少独立路由字段时使用记录模型；跨模型
               / Provider 的 Token、缓存命中率和费用按实际尝试分别归属。Provider
-              或模型筛选选择的是相关逻辑请求，概览保留这些请求的完整尝试。
+              筛选的汇总与分组仅统计该供应商的实际尝试，模型筛选选择相关逻辑请求，列表与详情保留完整重试链。
             </p>
           </AccordionContent>
         </AccordionItem>

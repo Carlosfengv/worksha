@@ -350,7 +350,8 @@ pub async fn prepare(State(state): State<AppState>, Json(draft): Json<BindingDra
             .map(|p| select_model(p, draft.model.as_deref()).map_err(error))
             .transpose()?;
         if let Some(source) = &p {
-            if ["opencode", "claude-desktop", "codex"].contains(&draft.agent_id.as_str()) {
+            if ["opencode", "claude-desktop", "codex", "hermes"].contains(&draft.agent_id.as_str())
+            {
                 m.require_model_verifications(source, source.enabled_model_ids())
                     .map_err(error)?;
             } else {

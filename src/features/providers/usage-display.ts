@@ -2,7 +2,10 @@ import type { ProviderCostTotals, ProviderUsageTotals } from "./types";
 import type { Usage } from "@/shared/types/usage";
 
 export function providerTokens(
-  totals: ProviderUsageTotals | null | undefined,
+  totals:
+    | Pick<ProviderUsageTotals, "calls" | "usage" | "reported">
+    | null
+    | undefined,
   field: keyof Usage = "totalTokens",
 ) {
   if (!totals) return "—";
@@ -49,6 +52,7 @@ export const costReason = (reason: string | null) =>
     unconfirmed_usage: "调用中断，最终用量未确认",
     unknown_endpoint: "历史 Endpoint 未确认",
     native_price_unconfirmed: "原生记录未包含可核实的价格和扣费依据",
+    subscription_quota: "调用使用订阅额度",
     missing_price: "缺少该 Endpoint 与模型的价格",
     unknown_time: "调用时间未知",
     price_outside_period: "调用不在已核实价格的适用期内",

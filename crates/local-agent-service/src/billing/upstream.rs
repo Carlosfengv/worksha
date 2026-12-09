@@ -611,6 +611,7 @@ fn row(target: &Provider, reference: AccountRef, label: &str) -> Option<Account>
         state: "not_loaded".into(),
         error: None,
         snapshot: None,
+        quota_history: None,
     })
 }
 

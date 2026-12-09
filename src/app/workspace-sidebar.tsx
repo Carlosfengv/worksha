@@ -4,9 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { NavMenu } from "@/components/ui/nav-menu";
 import { PageSidebar } from "@/components/ui/page-layout";
-import { IamAccountDock } from "./workspace-titlebar";
-import { NavigationLink } from "./workspace-navigation";
+import type { BillingAccount } from "@/features/accounts/types";
 import { useIcon, type IconName } from "@/lib/icon-context";
+import { SidebarQuotaCard } from "./sidebar-quota-card";
+import type { Snapshot } from "./types";
+import { NavigationLink } from "./workspace-navigation";
+import { IamAccountDock } from "./workspace-titlebar";
 
 export interface SidebarNavItem {
   id: string;
@@ -29,6 +32,9 @@ export function WorkspaceSidebar({
   appVersion,
   activeBuiltinCount,
   totalBuiltinCount,
+  navCounts,
+  snapshot,
+  accounts,
   iamEnabled,
   status,
   hasData,
@@ -48,6 +54,9 @@ export function WorkspaceSidebar({
   appVersion?: string;
   activeBuiltinCount?: number;
   totalBuiltinCount?: number;
+  navCounts?: Partial<Record<string, number>>;
+  snapshot?: Snapshot | null;
+  accounts?: BillingAccount[];
   iamEnabled: boolean;
   status: string;
   hasData: boolean;
@@ -102,13 +111,28 @@ export function WorkspaceSidebar({
                   activeValue={activeExtensionId ?? currentSection}
                   aria-label={group}
                 >
-                  {items.map((item) => (
-                    <NavigationLink
-                      key={item.id}
-                      item={item}
-                      active={!activeExtensionId && currentSection === item.id}
-                    />
-                  ))}
+                  {items.map((item) => {
+                    const count = navCounts?.[item.id];
+                    return (
+                      <NavigationLink
+                        key={item.id}
+                        item={item}
+                        active={
+                          !activeExtensionId && currentSection === item.id
+                        }
+                        trailing={
+                          count !== undefined && count > 0 ? (
+                            <span
+                              aria-hidden="true"
+                              className="font-mono text-label text-fg-subtle tabular-nums"
+                            >
+                              {count}
+                            </span>
+                          ) : undefined
+                        }
+                      />
+                    );
+                  })}
                   {extensions.map((item) => (
                     <NavigationLink
                       key={item.id}
@@ -130,6 +154,11 @@ export function WorkspaceSidebar({
         </p>
       )}
       <div className="mt-2 shrink-0 space-y-1.5 border-t border-border-subtle pt-2">
+        <SidebarQuotaCard
+          data={snapshot ?? null}
+          accounts={accounts}
+          onOpen={onOpen}
+        />
         <NavMenu aria-label="系统入口" activeValue={currentSection}>
           {systemLinks.map((item) => (
             <NavigationLink

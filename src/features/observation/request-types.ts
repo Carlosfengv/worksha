@@ -22,6 +22,7 @@ export interface RequestQuery {
   descending?: boolean;
   metric?: string;
   dimension?: string;
+  clientProfiles?: boolean;
   currency?: string;
   snapshot?: string;
   cursor?: string;
@@ -146,6 +147,13 @@ export interface HeatmapDay {
   usageMissing: number;
 }
 export interface RequestDashboard {
+  clientProfiles?: {
+    id: string;
+    summary: RequestSummary;
+    nativeResponses: number;
+    meanTtftMs: number | null;
+    models: { id: string; label: string; value: number | null }[];
+  }[];
   missingTime?: number;
   sourceReport?: SourceReport | null;
   heatmap?: { days: HeatmapDay[]; missingTime: number; outsideWindow: number };

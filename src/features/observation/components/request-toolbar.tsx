@@ -61,16 +61,25 @@ export function RequestToolbar({
         result: requestStates,
         issue: requestIssues,
         agent: { ...agentNames, unknown: "未知" },
+        provider: Object.fromEntries(
+          data?.providers.map(({ id, label }) => [id, label]) ?? [],
+        ),
+        model: Object.fromEntries(data?.models.map((id) => [id, id]) ?? []),
       };
     return keys.map((id) => {
       const entries = enums[id];
-      return entries
+      const selected = params.get(id);
+      const options =
+        entries && selected && !Object.hasOwn(entries, selected)
+          ? { ...entries, [selected]: selected }
+          : entries;
+      return options
         ? {
             id,
             label: labels[id],
             type: "select",
             operators: [{ value: "is", label: "是" }],
-            options: Object.entries(entries).map(([value, label]) => ({
+            options: Object.entries(options).map(([value, label]) => ({
               value,
               label,
             })),
@@ -87,7 +96,7 @@ export function RequestToolbar({
             ],
           };
     });
-  }, [agentNames]);
+  }, [agentNames, data?.providers, data?.models, params]);
   const filters = keys.flatMap((key) => {
     const value = params.get(key === "scope" ? "clientScope" : key);
     return value

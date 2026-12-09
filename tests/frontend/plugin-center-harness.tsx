@@ -7,6 +7,7 @@ import { bundledDshAgent } from "@/features/agents/bundled-source";
 import { agentConnectionApi } from "@/features/agents/api";
 import { domainApi } from "@/features/domain/api";
 import { sessionsApi } from "@/features/sessions/api";
+import type { SessionSource } from "@/features/sessions/types";
 import { AgentDirectoryProvider } from "@/shared/hooks/use-agent-directory";
 import { agentProducts, type AgentDiscovery } from "@/shared/types/agent";
 import { systemFeatureCatalog } from "@/features/plugins/system-features";
@@ -34,6 +35,7 @@ import raw from "../../sdk/plugins/examples/aurora-agent/package/manifest.json";
 import rawSource from "../../sdk/plugins/examples/full-history/package/manifest.json";
 import rawPolicy from "../../sdk/plugins/examples/pure-policy/package/manifest.json";
 import dshSource from "../../sdk/plugins/examples/dsh-desktop/package/manifest.json";
+import bundledPackages from "../../sdk/plugins/bundled-sources.json";
 import type { Manifest, PluginStatus } from "@/features/plugins/types";
 import type { Status as SourceStatus } from "../../contracts/plugins/sources/types";
 import type {
@@ -44,6 +46,25 @@ import "@/styles/globals.css";
 import { notifyBackendRecovery } from "@/shared/lib/backend-recovery";
 const mode = new URLSearchParams(location.search).get("mode") ?? "plugin";
 const agentParity = mode.startsWith("agent-parity");
+const hermesParity = mode === "agent-parity-hermes";
+const hermesSource: SessionSource = {
+  agentId: "hermes",
+  enabled: false,
+  runtimeActive: true,
+  locations: [
+    "/fixture/.hermes/state.db",
+    "/fixture/.hermes/profiles/*/state.db",
+  ],
+  status: "disabled",
+  sessionCount: 0,
+  scannedFiles: 0,
+  totalFiles: 0,
+  skippedFiles: 0,
+  lastScan: null,
+  error: null,
+  versions: [],
+  capabilities: [],
+};
 const projectsPlugin = createProjectsPlugin(() => null);
 const storeId = emptyBuiltinCatalog.storeId;
 const calls: string[] = [];
@@ -69,12 +90,18 @@ let plugin: PluginStatus = {
   reportAuthorized: false,
   settings: {},
 };
-let source: SourceStatus = {
-  manifest: (mode === "agent-peers" || mode === "bundled-dsh" || agentParity
+const sourceManifest =
+  mode === "agent-peers" || mode === "bundled-dsh" || agentParity
     ? dshSource
-    : rawSource) as Manifest,
-  digest: "c".repeat(64),
-  signingKey: "b".repeat(64),
+    : rawSource;
+const bundledSource =
+  sourceManifest === dshSource
+    ? bundledPackages["net.worksha.dsh-desktop"]
+    : undefined;
+let source: SourceStatus = {
+  manifest: sourceManifest as Manifest,
+  digest: bundledSource?.digest ?? "c".repeat(64),
+  signingKey: bundledSource?.signingKey ?? "b".repeat(64),
   enabled: mode === "agent-parity-source",
   runtimeActive: mode === "agent-parity-source",
   publisherTrusted: true,
@@ -85,7 +112,8 @@ let source: SourceStatus = {
   persistMetadata: false,
   freshness: "unread",
 };
-let sourceInstalled = mode !== "bundled-dsh" && mode !== "agent-parity";
+let sourceInstalled =
+  !hermesParity && mode !== "bundled-dsh" && mode !== "agent-parity";
 let policy: PolicyStatus = {
   manifest: rawPolicy as Manifest,
   digest: "d".repeat(64),
@@ -105,6 +133,25 @@ const builtinCatalog: CompositionCatalog = {
     ...emptyBuiltinCatalog.host,
     plugins: [
       ...builtinBusinessPlugins(),
+      {
+        id: "io.localagent.builtin.source.hermes",
+        displayName: "Hermes Agent",
+        version: "1.0.0",
+        executionKind: "builtin",
+        optIn: true,
+        desiredEnabled: false,
+        runtimeActive: false,
+        activationEpoch: "0",
+        capabilities: [
+          {
+            address: { name: "session.source", version: 1, instance: "hermes" },
+            metadata: { kind: "query", resourceScope: "application" },
+          },
+        ],
+        requires: [],
+        optionalRequires: [],
+        resources: [],
+      },
       ...(mode === "agent-peers"
         ? [
             ...["claude", "codex", "opencode"].map((instance) => ({
@@ -313,21 +360,6 @@ pluginUploadsApi.inspect = async () => {
     },
   };
 };
-pluginUploadsApi.inspectBundledDsh = async () => {
-  calls.push("inspect:bundled-dsh");
-  return {
-    kind: "source",
-    review: {
-      packageRef: "fixture-bundled-dsh",
-      digest: source.digest,
-      manifest: source.manifest,
-      signingKey: source.signingKey!,
-      trustedPublisher: false,
-      compressedBytes: "100",
-      expandedBytes: "200",
-    },
-  };
-};
 pluginsApi.install = async () => {
   calls.push("plugin:install");
   if (mode === "context-changed") notifyBackendRecovery();
@@ -350,6 +382,7 @@ fullPluginsApi.install = async () => {
 };
 fullPluginsApi.change = async (input) => {
   calls.push("source:" + input.action);
+  if (input.action === "enable") sourceInstalled = true;
   source = {
     ...source,
     enabled: input.action === "enable",
@@ -387,6 +420,14 @@ if (agentParity) {
     coverage: "not_connected",
     missingCounts: 0,
   });
+  if (hermesParity) {
+    sessionsApi.setSessionSource = async (agentId, enabled) => {
+      if (agentId !== hermesSource.agentId) throw Error("错误的来源授权目标");
+      calls.push(`native:hermes:${enabled ? "authorize" : "revoke"}`);
+      hermesSource.enabled = enabled;
+      hermesSource.status = enabled ? "pending" : "disabled";
+    };
+  }
   domainApi.authorizeSource = async ({ pluginId, digest }) => {
     if (
       pluginId !== source.manifest.id ||
@@ -413,23 +454,28 @@ function AgentParity() {
   }, []);
   const [path, search] = hash.split("?");
   const encodedId = path.split("/")[2];
-  const agents: AgentDiscovery[] = agentProducts.slice(-1).map((agent) => ({
-    ...agent,
-    found: true,
-    connected: false,
-    location: null,
-  }));
-  if ((revision || mode === "agent-parity-source") && source.runtimeActive)
+  const agents: AgentDiscovery[] = agentProducts
+    .filter(({ id }) => id === (hermesParity ? "hermes" : "opencode-desktop"))
+    .map((agent) => ({
+      ...agent,
+      found: true,
+      connected: false,
+      location: null,
+    }));
+  if (
+    !hermesParity &&
+    (revision || mode === "agent-parity-source") &&
+    source.runtimeActive
+  )
     agents.push({
       ...bundledDshAgent,
       found: true,
       connected: source.unifiedAuthorized,
-      connectionAdapter: "agent.connection@1",
     });
   const data: Snapshot = {
     agents,
     providers: [],
-    sessionSources: [],
+    sessionSources: hermesParity ? [{ ...hermesSource }] : [],
     observationBindings: [],
     version: "fixture",
     databasePath: "/fixture/data",

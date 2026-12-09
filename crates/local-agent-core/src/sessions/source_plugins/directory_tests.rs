@@ -276,6 +276,7 @@ fn added_descriptor_flows_through_storage_directory_sessions_and_all_read_models
         .analysis(
             &crate::observation::OverviewQuery {
                 agent: Some(AGENT.into()),
+                provider: None,
                 range: 168,
                 metric: "tokens".into(),
                 dimension: "agent".into(),
@@ -316,14 +317,14 @@ fn added_descriptor_flows_through_storage_directory_sessions_and_all_read_models
     );
     assert_eq!(
         store.native_sources().unwrap(),
-        vec!["claude", "codex", AGENT, "opencode"]
+        vec!["claude", "codex", AGENT, "hermes", "opencode"]
     );
     drop(store);
     // Older compositions safely retain the stored grant without activating an unknown implementation.
     let old = crate::Store::open(data.path()).unwrap();
     assert_eq!(
         old.native_sources().unwrap(),
-        vec!["claude", "codex", AGENT, "opencode"]
+        vec!["claude", "codex", AGENT, "hermes", "opencode"]
     );
     let legacy = NativeSessions::new(fixture.home.clone(), &old.native_sources().unwrap());
     legacy.refresh().unwrap();

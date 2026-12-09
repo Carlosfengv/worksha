@@ -20,6 +20,8 @@ pub struct Query {
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_usage: Option<bool>,
 }
 impl Query {
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -29,7 +31,7 @@ impl Query {
         &self,
         directory: &crate::agents::AgentDirectory,
     ) -> Result<(), &'static str> {
-        if !["native", "gateway"].contains(&self.source.as_str())
+        if !["native", "gateway", "unified"].contains(&self.source.as_str())
             || self
                 .agent
                 .as_deref()
@@ -41,11 +43,23 @@ impl Query {
                 .is_some_and(|s| s.len() > 200 || s.is_empty())
             || self.model.as_ref().is_some_and(|s| s.chars().count() > 512)
             || self.cursor.as_ref().is_some_and(|s| s.len() > 100)
+            || self.subscription_usage == Some(true)
+                && (self.source != "gateway"
+                    || self.days != Some(7)
+                    || self.agent.is_some()
+                    || self.model.is_some()
+                    || self.cursor.is_some())
         {
             return Err("供应商用量筛选无效");
         }
         Ok(())
     }
+}
+
+pub struct SubscriptionScope {
+    pub account_id: String,
+    pub provider_id: String,
+    pub key: String,
 }
 
 #[derive(Serialize)]

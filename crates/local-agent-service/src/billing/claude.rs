@@ -138,6 +138,11 @@ pub(crate) fn capture_managed_stdin(
         0o600,
     )
     .map_err(|_| "采集快照未保存")?;
+    if let Err(message) =
+        super::quota_history::record(directory, "native-claude", "claude", None, &file.snapshot)
+    {
+        eprintln!("{message}");
+    }
     println!("{text}");
     Ok(())
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openRecentActivities } from "./overview-helpers";
+import { openActivityTopology, openRecentActivities } from "./overview-helpers";
 import type {} from "./activity-fixture";
 
 test("native thinking and tool phases update output rates before completion while retaining the message TTFT", async ({
@@ -7,6 +7,7 @@ test("native thinking and tool phases update output rates before completion whil
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   await page.evaluate(() => {
     window.activityCase = "native-desktop-output-thinking";
   });
@@ -68,6 +69,7 @@ test("native silence stays unknown in the summary and table instead of displayin
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   const summary = page.getByRole("region", { name: "实时任务汇总" });
   const row = page
     .getByRole("region", { name: "当前活动列表", exact: true })
@@ -102,6 +104,7 @@ test("native desktop text updates summary and the same message row without a gat
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   await page.evaluate(() => {
     window.activityCase = "native-desktop-live";
   });
@@ -151,6 +154,7 @@ test("the first native reasoning token updates TTFT while the same turn is still
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   await page.evaluate(() => {
     window.activityCase = "native-desktop-waiting";
   });
@@ -185,6 +189,7 @@ test("joining after the native first token explicitly waits for attribution inst
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   await page.evaluate(() => {
     window.activityCase = "native-desktop-late";
   });
@@ -206,6 +211,7 @@ test("restored native TTFT remains visible through reconnection and new text res
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   await page.evaluate(() => {
     window.activityCase = "native-desktop-restored";
   });
@@ -234,6 +240,7 @@ test("completed native averages survive restart and an offline owner without bec
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   const feed = page.getByRole("region", { name: "当前活动列表", exact: true });
   const row = feed.getByRole("row").filter({ hasText: "原生采集同一条消息" });
   for (const scenario of [

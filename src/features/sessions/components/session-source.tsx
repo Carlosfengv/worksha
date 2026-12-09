@@ -82,7 +82,7 @@ export function SessionSourceControl({
       {source.enabled && (
         <p className="text-label text-fg-muted">
           {["pending", "scanning"].includes(source.status)
-            ? `正在检查 ${source.scannedFiles} / ${source.totalFiles} ${source.agentId === "opencode" ? "个会话" : "个文件"}`
+            ? `正在检查 ${source.scannedFiles} / ${source.totalFiles} ${source.agentId === "opencode" ? "个会话" : source.agentId === "hermes" ? "个会话库" : "个文件"}`
             : shared
               ? `共享历史 ${source.sessionCount} 个会话 · 含 CLI、桌面及未知来源`
               : `已读取 ${source.sessionCount} 个历史会话`}
@@ -142,6 +142,12 @@ export function SessionSourceControl({
                 服务定义，用于关联工具来源；不会启动服务或读取配置引用的文件。
                 同时读取当前 opencode.log 末尾最多 2 MiB 中明确关联 Session
                 的模型错误，补充尚未写入消息的连接异常；不展示其他日志内容或读取凭据文件。
+              </p>
+            )}
+            {source.agentId === "hermes" && (
+              <p>
+                授权后自动读取 Hermes 主会话库及本机 profile
+                的会话库，包含已提交的 WAL 数据。
               </p>
             )}
             {source.agentId === "codex" && (

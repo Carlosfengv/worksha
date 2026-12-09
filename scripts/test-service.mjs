@@ -224,9 +224,12 @@ try {
   );
   assert.equal((await request("/api/provider-usage?source=all")).status, 400);
   let initialSnapshot = await (await request("/api/snapshot")).json();
-  assert.ok(initialSnapshot.sessionSources.every((source) => source.enabled));
+  assert.deepEqual(
+    initialSnapshot.sessionSources.filter((source) => source.enabled).map((source) => source.agentId).sort(),
+    ["claude", "codex", "hermes", "opencode"],
+  );
   // Explicitly opt out all built-in native sources to verify disabled/revoked behavior.
-  for (const agentId of ["claude", "codex", "opencode"]) {
+  for (const agentId of ["claude", "codex", "hermes", "opencode"]) {
     assert.equal(
       (
         await request("/api/session-sources", {
@@ -285,6 +288,7 @@ try {
       "codex-desktop",
       "opencode-cli",
       "opencode-desktop",
+      "hermes",
       dshId,
     ],
   );
@@ -296,12 +300,17 @@ try {
   );
   assert.ok(data.sessionSources.every((source) => !source.enabled));
   assert.equal(data.agentConnections.error, null);
-  assert.equal(data.agentConnections.items.length, 5);
+  assert.equal(data.agentConnections.items.length, 6);
   const dsh = data.agents.find((agent) => agent.id === dshId);
+  assert.equal(dsh.name, "DeepSeek Harness 桌面端");
   assert.equal(dsh.connectionAdapter, "agent.connection@1");
   assert.equal(dsh.found, false);
   assert.equal(
     data.agentConnections.items.find((item) => item.agentId === dshId).mode,
+    "unknown",
+  );
+  assert.equal(
+    data.agentConnections.items.find((item) => item.agentId === "hermes").mode,
     "unknown",
   );
   assert.equal(

@@ -8,15 +8,29 @@ use tokio::io::AsyncReadExt;
 
 const UNKNOWN: &str = "无法确认相关进程归属，尚未退出或修改 Agent。请重新检查。";
 
-// Only PID / parent PID / executable names are read; never arguments or environment.
-pub(super) async fn read(agent: &str, roots: &[u32]) -> Result<(usize, usize), String> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct HermesProcesses {
+    pub pids: Vec<u32>,
+    pub gateway_running: bool,
+}
+
+fn is_python_executable(base: &str) -> bool {
+    let lower = base.to_ascii_lowercase();
+    lower == "python"
+        || lower == "python3"
+        || lower
+            .strip_prefix("python3.")
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+async fn run_ps(fields: &str) -> Result<String, String> {
     let mut child = tokio::process::Command::new("/bin/ps")
         .args([
             "-ww",
             "-U",
             &local_agent_core::providers::current_uid().to_string(),
             "-o",
-            "pid=,ppid=,stat=,comm=",
+            fields,
         ])
         .current_dir("/")
         .stdin(Stdio::null())
@@ -29,22 +43,88 @@ pub(super) async fn read(agent: &str, roots: &[u32]) -> Result<(usize, usize), S
     tokio::time::timeout(Duration::from_secs(2), async {
         let mut bytes = Vec::new();
         stdout
-            .take(256 * 1024 + 1)
+            .take(512 * 1024 + 1)
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| UNKNOWN)?;
-        if bytes.len() > 256 * 1024 || !child.wait().await.map_err(|_| UNKNOWN)?.success() {
+        if bytes.len() > 512 * 1024 || !child.wait().await.map_err(|_| UNKNOWN)?.success() {
             return Err(UNKNOWN.to_string());
         }
-        classify(
-            agent,
-            std::str::from_utf8(&bytes).map_err(|_| UNKNOWN)?,
-            roots,
-        )
-        .map_err(str::to_string)
+        String::from_utf8(bytes).map_err(|_| UNKNOWN.to_string())
     })
     .await
     .map_err(|_| UNKNOWN.to_string())?
+}
+
+// Only PID / parent PID / executable names are read; never arguments or environment.
+pub(super) async fn read(agent: &str, roots: &[u32]) -> Result<(usize, usize), String> {
+    let text = run_ps("pid=,ppid=,stat=,comm=").await?;
+    classify(agent, &text, roots).map_err(str::to_string)
+}
+
+pub(super) async fn read_hermes() -> Result<HermesProcesses, String> {
+    let comm = run_ps("pid=,ppid=,stat=,comm=").await?;
+    let args = run_ps("pid=,args=").await?;
+    classify_hermes(&comm, &args, std::process::id()).map_err(str::to_string)
+}
+
+fn classify_hermes(
+    ps_comm: &str,
+    ps_args: &str,
+    self_pid: u32,
+) -> Result<HermesProcesses, &'static str> {
+    let mut commands = HashMap::new();
+    for line in ps_args.lines().filter(|line| !line.trim().is_empty()) {
+        if let Some((pid, cmd)) = line.trim().split_once(char::is_whitespace)
+            && let Ok(pid) = pid.parse::<u32>()
+        {
+            commands.insert(pid, cmd.trim());
+        }
+    }
+    let mut result = HermesProcesses::default();
+    for line in ps_comm.lines().filter(|line| !line.trim().is_empty()) {
+        let (pid, rest) = line.trim().split_once(char::is_whitespace).ok_or(UNKNOWN)?;
+        let (parent, rest) = rest
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .ok_or(UNKNOWN)?;
+        let pid = pid.parse::<u32>().map_err(|_| UNKNOWN)?;
+        let parent = parent.parse::<u32>().map_err(|_| UNKNOWN)?;
+        if pid == 0 || pid == self_pid || parent == self_pid {
+            continue;
+        }
+        let (status, executable) = rest
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .unwrap_or((rest.trim(), ""));
+        if status.starts_with('Z') {
+            continue;
+        }
+        let base = Path::new(executable.trim())
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(UNKNOWN)?;
+        let cmd = commands.get(&pid).copied().unwrap_or("");
+        let matched = if base == "hermes" {
+            true
+        } else if is_python_executable(base) {
+            cmd.contains("/bin/hermes")
+                || cmd.contains("hermes_cli")
+                || cmd.contains("/hermes-agent/")
+        } else {
+            false
+        };
+        if matched {
+            result.pids.push(pid);
+            if cmd.split_whitespace().any(|tok| tok == "gateway")
+                || cmd.contains("hermes_cli.gateway")
+                || cmd.contains("/gateway/")
+            {
+                result.gateway_running = true;
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn classify(agent: &str, text: &str, roots: &[u32]) -> Result<(usize, usize), &'static str> {
@@ -153,5 +233,28 @@ mod tests {
         );
         assert_eq!(classify("codex", "11 99 S codex", &[10]).unwrap(), (1, 0));
         assert!(classify("invalid", "11 1 S codex", &[10]).is_err());
+    }
+    #[test]
+    fn hermes_classification_detects_cli_python_and_gateway_daemons() {
+        let comm = "5522 1 S /Users/test/.hermes/hermes-agent/venv/bin/python3.11\n\
+                    5530 100 S /Users/test/.hermes/bin/hermes\n\
+                    5540 1 S /usr/bin/python3\n\
+                    5550 1 Z /Users/test/.hermes/bin/hermes\n";
+        let args = "5522 /Users/test/.hermes/hermes-agent/venv/bin/python3.11 /Users/test/.hermes/hermes-agent/venv/bin/hermes gateway run\n\
+                    5530 hermes\n\
+                    5540 python3 -m http.server\n\
+                    5550 hermes\n";
+        let found = classify_hermes(comm, args, 9999).unwrap();
+        assert_eq!(found.pids, vec![5522, 5530]);
+        assert!(found.gateway_running);
+
+        let cli_only = classify_hermes(
+            "5530 100 S /Users/test/.hermes/bin/hermes\n",
+            "5530 hermes\n",
+            9999,
+        )
+        .unwrap();
+        assert_eq!(cli_only.pids, vec![5530]);
+        assert!(!cli_only.gateway_running);
     }
 }

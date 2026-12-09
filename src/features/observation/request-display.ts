@@ -81,12 +81,9 @@ export function requestParams(
   return params.toString();
 }
 
-export function requestsViewHref(
-  search: string,
-  view: "records" | "trends" | "calls",
-) {
+export function requestsViewHref(search: string, view: "logs" | "trends") {
   const params = new URLSearchParams(search);
-  if (view === "records") params.delete("tab");
+  if (view === "logs") params.delete("tab");
   else params.set("tab", view);
   return `#/requests${params.size ? `?${params}` : ""}`;
 }
@@ -95,22 +92,29 @@ export function requestDetailReturnHref(search: string) {
   const params = new URLSearchParams(search);
   for (const key of ["detail", "attempt", "leg", "httpPart"])
     params.delete(key);
-  return params.size ? `#/requests?${params}` : requestsViewHref("", "calls");
+  if (params.get("tab") === "calls" || params.get("tab") === "records")
+    params.delete("tab");
+  return params.size ? `#/requests?${params}` : "#/requests";
 }
 
 export function sessionInvocationHref(id: string, title?: string) {
   const params = new URLSearchParams({ session: id });
   if (title) params.set("sessionTitle", title.slice(0, 300));
-  return requestsViewHref(params.toString(), "calls");
+  return requestsViewHref(params.toString(), "logs");
 }
 
 export function invocationLogReturnPath(value?: string) {
   if (
-    !value?.startsWith("/requests?") ||
+    !value ||
+    (value !== "/requests" && !value.startsWith("/requests?")) ||
     value.length > 16384 ||
     value.includes("#")
   )
     return null;
-  const params = new URLSearchParams(value.slice("/requests?".length));
-  return params.get("tab") === "calls" ? `/requests?${params}` : null;
+  const query = value.includes("?") ? value.slice("/requests?".length) : "";
+  const params = new URLSearchParams(query);
+  if (params.get("tab") === "trends") return null;
+  if (params.get("tab") === "calls" || params.get("tab") === "records")
+    params.delete("tab");
+  return params.size ? `/requests?${params}` : "/requests";
 }

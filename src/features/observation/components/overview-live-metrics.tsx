@@ -1,5 +1,8 @@
 import { SegmentedBar } from "@/components/ui/chart-primitives";
-import { MetricCard } from "@/components/ui/metric-card";
+import {
+  MetricCard,
+  type MetricChartContent,
+} from "@/components/ui/metric-card";
 import { useIcon } from "@/lib/icon-context";
 import { compactNumber } from "@/shared/lib/format";
 import { seconds, speed } from "../display";
@@ -11,16 +14,34 @@ export function OverviewLiveMetrics({
   activity,
   ttftP50Ms,
   ttftP95Ms,
+  todayCostText,
+  todayCostUnknown = false,
+  periodSamples,
+  periodTokens,
+  periodRangeLabel = "24h",
+  trendSparkline,
   onOpenRequests,
+  onOpenSessions,
+  onOpenProviders,
 }: {
   activity: CurrentActivityState;
   ttftP50Ms?: number | null;
   ttftP95Ms?: number | null;
+  todayCostText?: string;
+  todayCostUnknown?: boolean;
+  periodSamples?: number | null;
+  periodTokens?: number | null;
+  periodRangeLabel?: string;
+  trendSparkline?: number[];
   onOpenRequests: () => void;
+  onOpenSessions?: () => void;
+  onOpenProviders?: () => void;
 }) {
   const Clock = useIcon("clock");
   const Pulse = useIcon("doc-motion");
   const Tokens = useIcon("doc-semantic-tokens");
+  const CostIcon = useIcon("star");
+
   const state = activity.performance.state;
   const stateMessage =
     state === "error"
@@ -106,11 +127,15 @@ export function OverviewLiveMetrics({
   }
 
   const hasTtft = medianActiveTtft != null;
-  const missingMetrics = [
-    !hasTtft && "首字延迟",
-    !hasRateSample && "输出速率",
-    !hasTurnUsage && "本轮 Token",
-  ].filter(Boolean);
+  const sparklineContent: MetricChartContent | undefined =
+    trendSparkline && trendSparkline.length >= 24
+      ? {
+          type: "visualization",
+          chart: "area",
+          data: trendSparkline,
+          accessibleLabel: "周期请求波动趋势",
+        }
+      : undefined;
 
   return (
     <section aria-label="实时核心指标" className="min-w-0 space-y-2">
@@ -128,93 +153,151 @@ export function OverviewLiveMetrics({
         )}
         {sourceSummary && <span>{sourceSummary}</span>}
         {stateMessage && <span>{stateMessage}</span>}
-        {!stateMessage && missingMetrics.length > 0 && (
-          <span>暂无{missingMetrics.join("、")}样本</span>
-        )}
       </div>
-      {(hasTtft || hasRateSample || hasTurnUsage) && (
-        <div className="grid min-w-0 grid-cols-1 gap-2.5 @md:grid-cols-2 @4xl:grid-cols-3">
-          {hasTtft && (
-            <MetricCard
-              label="首字延迟 (TTFT)"
-              leading={<Clock size={14} className="text-fg-muted" />}
-              className="self-stretch bg-surface-floating shadow-xs"
-              tone={medianActiveTtft < 500 ? "positive" : "default"}
-              value={
-                medianActiveTtft < 1000
-                  ? Math.round(medianActiveTtft)
-                  : seconds(medianActiveTtft)
-              }
-              unit={medianActiveTtft < 1000 ? "ms" : "秒"}
-              meta={
-                state === "ready" && ttftP95Ms != null
-                  ? `P95 ${seconds(ttftP95Ms)} 秒`
-                  : undefined
-              }
-              onClick={onOpenRequests}
-              actionLabel="查看请求计时明细"
-              footer={
-                <p className="text-label text-fg-subtle">
-                  {activeTtfts.length > 0
-                    ? `基于 ${activeTtfts.length} 个进行中任务实测`
-                    : "近期成功请求 P50"}
-                </p>
-              }
-            />
-          )}
 
-          {hasRateSample && (
-            <MetricCard
-              label="输出速率"
-              leading={<Pulse size={14} className="text-fg-muted" />}
-              className="self-stretch bg-surface-floating shadow-xs"
-              tone={activeRate > 0 ? "positive" : "default"}
-              value={speed(activeRate)}
-              unit="tok/s"
-              footer={
-                <p className="text-label text-fg-subtle">
-                  已测进行中任务的输出速率
-                </p>
-              }
-            />
-          )}
+      <div className="grid min-w-0 grid-cols-1 gap-3 @md:grid-cols-2 @4xl:grid-cols-5">
+        <MetricCard
+          label={`${periodRangeLabel} 观测调用`}
+          leading={<Pulse size={14} className="text-fg-muted" />}
+          className="self-stretch bg-card shadow-xs"
+          tone={activeCount > 0 ? "positive" : "default"}
+          value={
+            periodSamples != null ? compactNumber(periodSamples) : activeCount
+          }
+          unit={periodSamples != null ? "次" : "个进行中"}
+          meta={activeCount > 0 ? `进行中 ${activeCount}` : "当前空闲"}
+          content={sparklineContent}
+          onClick={onOpenSessions ?? onOpenRequests}
+          actionLabel="查看会话与任务列表"
+          footer={
+            <p className="text-label text-fg-subtle">
+              {sourceSummary
+                ? `实时在途：${sourceSummary}`
+                : `已观测会话活动 ${activity.rows.length} 条`}
+            </p>
+          }
+        />
 
-          {hasTurnUsage && (
-            <MetricCard
-              label="本轮 Token"
-              leading={<Tokens size={14} className="text-fg-muted" />}
-              className="self-stretch bg-surface-floating shadow-xs"
-              value={compactNumber(turnTotal)}
-              unit="tok"
-              meta={
-                turnCached > 0 && turnInput + turnCached > 0
-                  ? `缓存命中 ${Math.round((turnCached / (turnInput + turnCached)) * 100)}%`
-                  : undefined
-              }
-              onClick={onOpenRequests}
-              actionLabel="查看本轮 Token 对账"
-              footer={
-                <div className="space-y-1.5">
-                  <SegmentedBar
-                    mode="distribution"
-                    className="h-1.5"
-                    valueText={`入 ${compactNumber(turnInput)} · 缓 ${compactNumber(turnCached)} · 出 ${compactNumber(turnOutput)}`}
-                    segments={[
-                      { id: "in", label: "输入", value: turnInput },
-                      { id: "cache", label: "缓存", value: turnCached },
-                      { id: "out", label: "输出", value: turnOutput },
-                    ]}
-                  />
-                  <p className="truncate font-mono text-label text-fg-subtle tabular-nums">
-                    入 {compactNumber(turnInput)} · 缓{" "}
-                    {compactNumber(turnCached)} · 出 {compactNumber(turnOutput)}
-                  </p>
-                </div>
-              }
-            />
-          )}
-        </div>
-      )}
+        <MetricCard
+          label={`${periodRangeLabel} 已知 Token`}
+          role="group"
+          aria-label="周期已知 Token"
+          leading={<Tokens size={14} className="text-fg-muted" />}
+          className="self-stretch bg-card shadow-xs"
+          value={periodTokens == null ? "—" : compactNumber(periodTokens)}
+          unit={periodTokens == null ? undefined : "tok"}
+          onClick={onOpenRequests}
+          actionLabel="查看周期模型用量"
+          footer={
+            <p className="text-label text-fg-subtle">
+              当前统计筛选下已报告的用量
+            </p>
+          }
+        />
+
+        <MetricCard
+          label="首字延迟 (TTFT)"
+          leading={<Clock size={14} className="text-fg-muted" />}
+          className="self-stretch bg-card shadow-xs"
+          tone={
+            hasTtft && medianActiveTtft < 500
+              ? "positive"
+              : hasTtft && medianActiveTtft > 2500
+                ? "warning"
+                : "default"
+          }
+          value={
+            hasTtft
+              ? medianActiveTtft < 1000
+                ? Math.round(medianActiveTtft)
+                : seconds(medianActiveTtft)
+              : "—"
+          }
+          unit={hasTtft ? (medianActiveTtft < 1000 ? "ms" : "秒") : undefined}
+          meta={
+            state === "ready" && ttftP95Ms != null
+              ? `P95 ${seconds(ttftP95Ms)}s`
+              : undefined
+          }
+          onClick={onOpenRequests}
+          actionLabel="查看请求计时明细"
+          footer={
+            <p className="text-label text-fg-subtle">
+              {activeTtfts.length > 0
+                ? `基于 ${activeTtfts.length} 个进行中任务实测`
+                : hasTtft
+                  ? "近期成功请求 P50"
+                  : "暂无首字延迟样本"}
+            </p>
+          }
+        />
+
+        <MetricCard
+          label={hasRateSample ? "实时输出速率" : "本轮 Token 用量"}
+          leading={<Tokens size={14} className="text-fg-muted" />}
+          className="self-stretch bg-card shadow-xs"
+          tone={hasRateSample && activeRate > 0 ? "positive" : "default"}
+          value={
+            hasRateSample
+              ? speed(activeRate)
+              : hasTurnUsage
+                ? compactNumber(turnTotal)
+                : "—"
+          }
+          unit={hasRateSample ? "tok/s" : hasTurnUsage ? "tok" : undefined}
+          meta={
+            hasTurnUsage && turnCached > 0 && turnInput + turnCached > 0
+              ? `缓存 ${Math.round((turnCached / (turnInput + turnCached)) * 100)}%`
+              : undefined
+          }
+          onClick={onOpenRequests}
+          actionLabel="查看请求速率与 Token 构成"
+          footer={
+            hasTurnUsage ? (
+              <div className="space-y-1.5">
+                <SegmentedBar
+                  mode="distribution"
+                  className="h-1.5"
+                  valueText={`入 ${compactNumber(turnInput)} · 缓 ${compactNumber(turnCached)} · 出 ${compactNumber(turnOutput)}`}
+                  segments={[
+                    { id: "in", label: "输入", value: turnInput },
+                    { id: "cache", label: "缓存", value: turnCached },
+                    { id: "out", label: "输出", value: turnOutput },
+                  ]}
+                />
+                <p className="truncate font-mono text-label text-fg-subtle tabular-nums">
+                  入 {compactNumber(turnInput)} · 缓 {compactNumber(turnCached)}{" "}
+                  · 出 {compactNumber(turnOutput)}
+                </p>
+              </div>
+            ) : (
+              <p className="text-label text-fg-subtle">
+                {hasRateSample
+                  ? "已测进行中任务的输出吞吐"
+                  : "暂无在途输出速率样本"}
+              </p>
+            )
+          }
+        />
+
+        <MetricCard
+          label="今日网关费用"
+          leading={<CostIcon size={14} className="text-fg-muted" />}
+          className="self-stretch bg-card shadow-xs"
+          value={todayCostText ?? "未知"}
+          state={todayCostUnknown ? "unavailable" : "ready"}
+          statusMessage={
+            todayCostUnknown ? "网关费用暂不可核实（未知不计零）" : undefined
+          }
+          onClick={onOpenProviders}
+          actionLabel="查看模型费用与订阅账户"
+          footer={
+            <p className="text-label text-fg-subtle">
+              仅统计经网关请求 · 官方订阅独立展示
+            </p>
+          }
+        />
+      </div>
     </section>
   );
 }

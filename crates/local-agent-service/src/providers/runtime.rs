@@ -21,7 +21,7 @@ pub(crate) fn binary(agent: &str) -> Option<PathBuf> {
     installation::binary(agent)
 }
 
-const AGENTS: [&str; 4] = ["claude", "codex", "opencode", "claude-desktop"];
+const AGENTS: [&str; 5] = ["claude", "codex", "opencode", "claude-desktop", "hermes"];
 
 fn fixture_version(agent: &str) -> Option<&'static str> {
     #[cfg(debug_assertions)]
@@ -33,6 +33,7 @@ fn fixture_version(agent: &str) -> Option<&'static str> {
             "codex" => Some("0.163.0"),
             "opencode" => Some("1.18.15"),
             "claude-desktop" => Some("2.2553.1"),
+            "hermes" => Some("2026.4.8"),
             _ => None,
         };
     }
@@ -55,7 +56,7 @@ pub(super) fn runtimes() -> Vec<Runtime> {
     let snapshot = if fixture {
         Some(ProcessSnapshot::default())
     } else {
-        process_snapshot(true)
+        process_snapshot(true, true)
     };
     AGENTS
         .into_iter()
@@ -87,6 +88,7 @@ pub(crate) fn require_supported(agent: &str) -> Result<(), ConfigError> {
 struct ProcessSnapshot {
     processes: String,
     node_commands: Option<String>,
+    python_commands: Option<String>,
     probes: std::collections::HashSet<u32>,
 }
 
@@ -129,7 +131,14 @@ fn process_row(line: &str) -> Option<(u32, u32, &str, &str)> {
     ))
 }
 
-fn process_snapshot(need_node_commands: bool) -> Option<ProcessSnapshot> {
+fn is_python_executable(base: &str) -> bool {
+    matches!(base, "python" | "python3" | "Python") || base.starts_with("python3.")
+}
+
+fn process_snapshot(
+    need_node_commands: bool,
+    need_python_commands: bool,
+) -> Option<ProcessSnapshot> {
     let uid = providers::current_uid().to_string();
     let mut probes = process::version_probes()?;
     let processes = output(
@@ -160,6 +169,28 @@ fn process_snapshot(need_node_commands: bool) -> Option<ProcessSnapshot> {
             snapshot.node_commands = output(
                 FilePath::new("/bin/ps"),
                 &["-ww", "-p", &node_pids, "-o", "pid=,args="],
+            );
+        }
+    }
+    if need_python_commands {
+        let python_pids = snapshot
+            .processes
+            .lines()
+            .filter_map(process_row)
+            .filter(|(_, _, status, name)| {
+                !status.starts_with('Z')
+                    && FilePath::new(name)
+                        .file_name()
+                        .and_then(|base| base.to_str())
+                        .is_some_and(is_python_executable)
+            })
+            .map(|(pid, _, _, _)| pid.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        if !python_pids.is_empty() {
+            snapshot.python_commands = output(
+                FilePath::new("/bin/ps"),
+                &["-ww", "-p", &python_pids, "-o", "pid=,args="],
             );
         }
     }
@@ -208,6 +239,21 @@ impl ProcessSnapshot {
                     count.other += 1;
                     count.other_pids.push(pid);
                 }
+            } else if agent == "hermes" && is_python_executable(base) {
+                let command = self.python_commands.as_deref()?.lines().find_map(|line| {
+                    let (id, args) = line.trim().split_once(char::is_whitespace)?;
+                    (id.parse::<u32>().ok()? == pid).then_some(args.trim())
+                })?;
+                if command.is_empty() {
+                    return None;
+                }
+                if command.contains("/bin/hermes")
+                    || command.contains("hermes_cli")
+                    || command.contains("/hermes-agent/")
+                {
+                    count.other += 1;
+                    count.other_pids.push(pid);
+                }
             }
         }
         Some(count)
@@ -218,7 +264,7 @@ pub(crate) fn check_idle(state: &AppState, agent: &str) -> Result<(), ConfigErro
     let count = if fixture_version(agent).is_some() {
         ProcessCount::default()
     } else {
-        process_snapshot(agent == "claude")
+        process_snapshot(agent == "claude", agent == "hermes")
             .and_then(|snapshot| snapshot.count(agent))
             .ok_or_else(|| {
                 ConfigError::new(
@@ -261,6 +307,10 @@ pub(crate) fn check_idle(state: &AppState, agent: &str) -> Result<(), ConfigErro
         )),
         ("claude", _, other) => Some(format!(
             "仍检测到 {other} 个 Claude Code 进程（{}），尚未写入。请在原终端退出 Claude Code 后重试。",
+            format_pids(&count.other_pids)
+        )),
+        ("hermes", _, other) => Some(format!(
+            "仍检测到 {other} 个 Hermes Agent 进程（{}），尚未写入。请在原终端退出 Hermes Agent 后重试。",
             format_pids(&count.other_pids)
         )),
         _ => Some("Agent 仍在运行，尚未写入。请正常退出相关客户端后重试。".into()),
@@ -360,5 +410,18 @@ mod tests {
         assert_eq!(snapshot.count("claude"), None);
         snapshot.processes = "10 1 S /usr/bin/node".into();
         assert_eq!(snapshot.count("claude").map(ProcessCount::total), Some(0));
+    }
+
+    #[test]
+    fn counts_hermes_binary_and_python_cli_without_counting_unrelated_python() {
+        let snapshot = ProcessSnapshot {
+            processes: "10 1 S /usr/bin/python3\n11 1 S /Users/test/.hermes/hermes-agent/venv/bin/python3\n12 1 S /Users/test/.local/bin/hermes\n".into(),
+            python_commands: Some(
+                "10 python3 /project/server.py\n11 python3 /Users/test/.hermes/hermes-agent/venv/bin/hermes chat\n"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(snapshot.count("hermes").map(ProcessCount::total), Some(2));
     }
 }

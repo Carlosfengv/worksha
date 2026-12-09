@@ -232,12 +232,16 @@ impl ProtocolAdapter for Native {
                         .unwrap_or(&self.provider.model),
                 )
                 .and_then(|v| self.tools.restore(&self.source, v))?;
-            self.end_status =
-                if value["status"] == "incomplete" || value["stop_reason"] == "max_tokens" {
-                    "incomplete"
-                } else {
-                    "success"
-                };
+            self.end_status = if value["status"] == "incomplete"
+                || value["stop_reason"] == "max_tokens"
+                || matches!(
+                    value["choices"][0]["finish_reason"].as_str(),
+                    Some("length" | "content_filter")
+                ) {
+                "incomplete"
+            } else {
+                "success"
+            };
             self.response_id = Some(id);
             Ok(Finished::Json(value))
         }

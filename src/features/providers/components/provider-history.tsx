@@ -255,9 +255,10 @@ export function ProviderUsageStatus({
         ? "正在读取调用统计…"
         : data.sourceState === "disabled"
           ? "原生会话来源未接入"
-          : Date.now() - Date.parse(data.asOf) > 30000
-            ? `最后快照 · ${date(data.asOf)}`
-            : `${data.sourceState === "ready" ? "更新于" : "部分采集 · 更新于"} ${date(data.asOf)}`}
+          : (data.nativeSourceError ??
+            (Date.now() - Date.parse(data.asOf) > 30000
+              ? `最后快照 · ${date(data.asOf)}`
+              : `${data.sourceState === "ready" ? "更新于" : "部分采集 · 更新于"} ${date(data.asOf)}`))}
     </p>
   );
 }
@@ -269,7 +270,7 @@ export function ProviderUsageNotes() {
         <AccordionContent>
           <div className="space-y-2 text-label text-fg-muted">
             <p>
-              汇总覆盖当前筛选下的全部已保留记录，分页不影响总数。网关请求与原生响应可能重复，分别查看，不相加。
+              汇总覆盖当前筛选下的全部已保留记录。统一来源中，范围内一对一关联的响应采用网关尝试用量。关联有歧义或身份冲突时保留各自记录。
             </p>
             <p>
               按请求连接
@@ -345,7 +346,7 @@ export function ProviderHistory({
   const calls = useDataTable({
     data: data?.calls ?? [],
     columns: callColumns,
-    getRowId: (r) => r.id,
+    getRowId: (r) => `${r.source ?? filters.source}:${r.id}`,
     enableRowSelection: false,
     enableHiding: false,
     manualPagination: true,

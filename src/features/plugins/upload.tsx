@@ -31,6 +31,7 @@ import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { EntityMark } from "@/shared/ui/entity-mark";
 import { fullPluginsApi, pluginsApi, pluginUploadsApi } from "./api";
 import { PermissionSummary } from "./controls";
+import { sourcePluginName } from "./bundled-sources";
 import type { PluginUploadReview } from "./types";
 
 export type UploadedPluginIdentity = {
@@ -67,27 +68,24 @@ export function PluginUpload({
   onUploaded,
   disabled = false,
   onBusyChange,
-  offerBundledDsh = false,
-  showDshBridge = false,
-  hideFileUpload = false,
 }: {
   storeId?: string;
   onUploaded: (identity: UploadedPluginIdentity) => Promise<void>;
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
-  offerBundledDsh?: boolean;
-  showDshBridge?: boolean;
-  hideFileUpload?: boolean;
 }) {
   const Upload = useIcon("upload");
   const [review, setReview] = useState<PluginUploadReview | null>(null);
-  const [bundledReview, setBundledReview] = useState(false);
   const [approve, setApprove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useRef(false);
   const reviewEpoch = useRef<symbol | null>(null);
-  const inspect = async (bundled: boolean) => {
+  const reviewName =
+    review?.kind === "source"
+      ? sourcePluginName(review.review)
+      : (review?.review.manifest.displayName ?? "");
+  const inspect = async () => {
     if (gate.current || disabled) return;
     gate.current = true;
     setBusy(true);
@@ -96,13 +94,10 @@ export function PluginUpload({
     setApprove(false);
     try {
       const epoch = backendReadEpoch();
-      const result = bundled
-        ? await pluginUploadsApi.inspectBundledDsh()
-        : await pluginUploadsApi.inspect();
+      const result = await pluginUploadsApi.inspect();
       if (epoch !== backendReadEpoch())
         throw Error("后台连接或功能状态已变化，请重新选择插件并核对。");
       reviewEpoch.current = epoch;
-      setBundledReview(bundled);
       setReview(result);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -110,14 +105,6 @@ export function PluginUpload({
       setBusy(false);
       onBusyChange?.(false);
       gate.current = false;
-    }
-  };
-  const openDshBridges = async () => {
-    setError(null);
-    try {
-      await pluginUploadsApi.openDshBridges();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
   const install = async () => {
@@ -199,37 +186,15 @@ export function PluginUpload({
   };
   return (
     <>
-      {!hideFileUpload && (
-        <Button
-          size="sm"
-          leadingIcon={Upload}
-          loading={busy}
-          disabled={disabled}
-          onClick={() => void inspect(false)}
-        >
-          上传插件
-        </Button>
-      )}
-      {offerBundledDsh && (
-        <Button
-          variant="tertiary"
-          size="sm"
-          disabled={busy || disabled}
-          onClick={() => void inspect(true)}
-        >
-          安装随附 DSH
-        </Button>
-      )}
-      {showDshBridge && (
-        <Button
-          variant="tertiary"
-          size="sm"
-          disabled={busy || disabled}
-          onClick={() => void openDshBridges()}
-        >
-          打开 DSH 桥接文件夹
-        </Button>
-      )}
+      <Button
+        size="sm"
+        leadingIcon={Upload}
+        loading={busy}
+        disabled={disabled}
+        onClick={() => void inspect()}
+      >
+        上传插件
+      </Button>
       {error && (
         <Alert status="warning">
           <AlertTitle>插件操作未完成</AlertTitle>
@@ -255,20 +220,13 @@ export function PluginUpload({
               <div className="rounded-lg border border-border-subtle bg-surface-base p-3">
                 <InfoItem className="px-0 py-0">
                   <InfoItemLeading className="size-9 rounded-lg border border-border-subtle bg-surface-raised">
-                    <EntityMark
-                      kind="skill"
-                      name={review.review.manifest.displayName}
-                      size={18}
-                    />
+                    <EntityMark kind="skill" name={reviewName} size={18} />
                   </InfoItemLeading>
                   <InfoItemContent>
                     <InfoItemTitle>
-                      {review.review.manifest.displayName} ·{" "}
-                      {review.review.manifest.version}
+                      {reviewName} · {review.review.manifest.version}
                     </InfoItemTitle>
-                    <InfoItemDescription>
-                      来源：{bundledReview ? "随应用提供" : "用户上传"}
-                    </InfoItemDescription>
+                    <InfoItemDescription>来源：用户上传</InfoItemDescription>
                   </InfoItemContent>
                   <InfoItemTrailing>
                     <Badge size="sm">

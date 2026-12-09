@@ -160,7 +160,7 @@ pub(crate) fn message(code: &str) -> &'static str {
     match code {
         "bridge_unavailable" => "Agent 连接桥接不可用，请确认已启动并启用模型连接桥接。",
         "connection_journal_unavailable" => {
-            "无法核对保存的 DSH 授权与配置记录，请重新读取连接状态。"
+            "无法核对保存的 DeepSeek Harness 授权与配置记录，请重新读取连接状态。"
         }
         "account_unsupported" => "请在 DeepSeek Harness 更新并启用随附的模型连接桥接。",
         "account_signed_out" => "请先在 DeepSeek Harness 登录官方账号，再重新读取模型。",

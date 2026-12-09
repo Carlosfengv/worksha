@@ -57,16 +57,21 @@ export function installTableProviders() {
     const disabled =
       query.source === "native" &&
       new URLSearchParams(location.search).has("sourceDisabled");
-    const all =
-      active && !disabled ? (query.source === "native" ? 20 : 625) : 0;
-    const unknown = active ? 2 : 0;
+    const unified = active && query.source === "unified";
+    const all = unified
+      ? 2
+      : active && !disabled
+        ? query.source === "native"
+          ? 20
+          : 625
+        : 0;
+    const unknown = active && !unified ? 2 : 0;
+    const other = active && !unified ? 3 : 0;
     const count =
       query.providerId === "_unknown"
         ? unknown
         : query.providerId === "fixture-1"
-          ? active
-            ? 3
-            : 0
+          ? other
           : all;
     const models = Array.from({ length: active ? 325 : 0 }, (_, i) => ({
       model: `model-${String(i).padStart(3, "0")}`,
@@ -86,10 +91,10 @@ export function installTableProviders() {
       asOf: new Date().toISOString(),
       sourceAsOf: new Date().toISOString(),
       sourceState: disabled ? "disabled" : "ready",
-      summary: usageTotals(all + (active ? 3 : 0) + unknown),
+      summary: usageTotals(all + other + unknown),
       providers: [
         { providerId: "fixture-0", totals: usageTotals(all) },
-        { providerId: "fixture-1", totals: usageTotals(active ? 3 : 0) },
+        { providerId: "fixture-1", totals: usageTotals(other) },
       ],
       unattributed: usageTotals(unknown),
       selected: query.providerId ? usageTotals(selectedCount) : null,

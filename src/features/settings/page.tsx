@@ -1,4 +1,5 @@
 import type { Snapshot } from "@/app/types";
+import { Badge } from "@/components/ui/badge";
 import {
   DetailList,
   DetailListItem,
@@ -27,6 +28,7 @@ import { useIcon } from "@/lib/icon-context";
 import { useAppTheme, type AppTheme } from "@/shared/hooks/use-theme";
 import { BackendConnection } from "./components/backend-connection";
 import { RetentionPreviewPanel } from "./components/retention-preview";
+import { NativeTelemetry } from "@/features/agents/components/native-telemetry";
 import { RouteArchive } from "./components/route-archive";
 import { RequestCapturePreferences } from "./components/request-capture-preferences";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
@@ -111,6 +113,7 @@ function SqliteStorage({ storage }: { storage: Snapshot["sqliteStorage"] }) {
 
 const allSections = [
   ["preferences", "外观与捕获偏好"],
+  ["telemetry", "OTel 遥测与回溯"],
   ["storage", "存储与留存预览"],
   ["iam", "账号管理与 IAM"],
   ["connection", "本机连接诊断与常驻网关"],
@@ -197,6 +200,59 @@ export function SettingsPage({
             </div>
             <RequestCapturePreferences />
           </>
+        )}
+        {current === "telemetry" && (
+          <div className="space-y-4">
+            <section
+              aria-label="本机 OTLP 遥测入站"
+              className="space-y-3 rounded-xl border border-border bg-card p-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2 className="text-title font-medium text-fg-default">
+                    OpenTelemetry (OTel) 本机遥测采集
+                  </h2>
+                  <p className="text-label text-fg-muted">
+                    统一管理各本机 Agent 的 OTLP
+                    入站遥测与事件流授权；所有采集均为本机回环只读观测，随时可一键撤权。
+                  </p>
+                </div>
+                <Badge variant="dot" status="success" size="sm">
+                  本机 OTLP Receiver
+                </Badge>
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
+                <div className="rounded-lg border border-border-subtle bg-surface-raised p-3">
+                  <NativeTelemetry agent="claude" />
+                </div>
+                <div className="rounded-lg border border-border-subtle bg-surface-raised p-3">
+                  <NativeTelemetry agent="codex" />
+                </div>
+                <div className="rounded-lg border border-border-subtle bg-surface-raised p-3">
+                  <NativeTelemetry agent="opencode" />
+                </div>
+              </div>
+            </section>
+
+            <section
+              aria-label="外部 OTLP 导出规划"
+              className="space-y-2 rounded-xl border border-border bg-surface-base p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-body font-medium text-fg-default">
+                  外部 OTLP 存储导出 (Exporter)
+                </h3>
+                <Badge status="info" size="sm">
+                  Phase 2 规划 · 未接入
+                </Badge>
+              </div>
+              <p className="text-label text-fg-muted">
+                后续将支持按 OTel GenAI 语义规范将本地脱敏 Trace / Span
+                批量推送至自建 Jaeger、Grafana Tempo、Langfuse 或 ClickHouse
+                做长期回溯；当前版本所有遥测仅保存在本机 SQLite WAL 中。
+              </p>
+            </section>
+          </div>
         )}
         {current === "storage" && (
           <>

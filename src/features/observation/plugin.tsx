@@ -60,7 +60,6 @@ export function createRequestsPlugin(
         ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
-        defaultSearch: "tab=calls",
         collectionReturnHref: (_route, routeSearch) =>
           requestDetailReturnHref(routeSearch),
         render: ({ route, routeSearch, featureAvailable }) => (

@@ -90,7 +90,7 @@ const integer = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const agent = (value: unknown): value is string =>
   typeof value === "string" &&
-  ["claude", "codex", "opencode", "claude-desktop"].includes(value);
+  ["claude", "codex", "opencode", "claude-desktop", "hermes"].includes(value);
 const purpose = (value: unknown): value is LocalTokenPurpose =>
   typeof value === "string" &&
   ["fixed_route", "dynamic_binding", "model_service", "iam_client"].includes(
@@ -161,7 +161,9 @@ export function localTokenOperation(value: unknown): LocalTokenOperation {
     (request.purpose === "iam_client") !==
       object(request.iamClientCapabilities) ||
     !agent(request.agentId) ||
-    (request.purpose !== "fixed_route" &&
+    (request.purpose === "dynamic_binding" &&
+      !["claude", "opencode", "hermes"].includes(request.agentId)) ||
+    (request.purpose === "iam_client" &&
       !["claude", "opencode"].includes(request.agentId)) ||
     !text(request.configurationPath, 16384) ||
     !request.configurationPath ||

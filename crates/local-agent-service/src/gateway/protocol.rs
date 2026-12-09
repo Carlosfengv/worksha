@@ -401,13 +401,19 @@ fn request_with_reasoning(
         messages.extend(list(&v["messages"])?.iter().cloned());
         if let Some(value) = v.get("tools").filter(|value| !value.is_null()) {
             for tool in list(value)? {
-                if tool["type"] != "function"
-                    || !tool["function"]["name"].is_string()
-                    || !tool["function"]["parameters"].is_object()
+                let params_ok = tool["function"]
+                    .get("parameters")
+                    .is_none_or(|p| p.is_null() || p.is_object());
+                if tool["type"] != "function" || !tool["function"]["name"].is_string() || !params_ok
                 {
                     return Err("本机 Chat Completions 仅支持标准函数工具");
                 }
-                tools.push(tool.clone());
+                let mut normalized = tool.clone();
+                if !normalized["function"]["parameters"].is_object() {
+                    normalized["function"]["parameters"] =
+                        json!({"type": "object", "properties": {}});
+                }
+                tools.push(normalized);
             }
         }
     } else {
@@ -451,7 +457,11 @@ fn request_with_reasoning(
                     _ => return Err("工具选择方式不可转换"),
                 }
             } else if choice["type"] == "function" {
-                json!({"type":"function","function":{"name":choice["name"]}})
+                let name = choice
+                    .get("name")
+                    .filter(|v| !v.is_null())
+                    .unwrap_or(&choice["function"]["name"]);
+                json!({"type":"function","function":{"name":string(name)?}})
             } else if choice.is_string() {
                 choice.clone()
             } else {
@@ -531,7 +541,7 @@ fn request_with_reasoning(
         }
     } else if target == "messages" {
         let mut system = vec![];
-        let mut converted = vec![];
+        let mut converted: Vec<Value> = vec![];
         for m in messages {
             if m["role"] == "system" || m["role"] == "developer" {
                 system.push(plain(&m["content"])?);
@@ -562,7 +572,15 @@ fn request_with_reasoning(
                     .map_err(|_| "工具参数不是完整 JSON")?;
                 body.push(json!({"type":"tool_use","id":t["id"],"name":t["function"]["name"],"input":args}));
             }
-            converted.push(json!({"role":role,"content":body}));
+            if let Some(prev) = converted
+                .last_mut()
+                .filter(|prev| prev["role"] == role && role == "user")
+                && let Some(prev_body) = prev["content"].as_array_mut()
+            {
+                prev_body.extend(body);
+            } else {
+                converted.push(json!({"role": role, "content": body}));
+            }
         }
         if !system.is_empty() {
             out["system"] = json!(system.join("\n\n"));
@@ -570,7 +588,21 @@ fn request_with_reasoning(
         out["messages"] = json!(converted);
         out["max_tokens"] = max.cloned().unwrap_or(json!(8192));
         if !tools.is_empty() {
-            out["tools"]=json!(tools.into_iter().map(|t|json!({"name":t["function"]["name"],"description":t["function"]["description"],"input_schema":t["function"]["parameters"]})).collect::<Vec<_>>());
+            out["tools"] = json!(
+                tools
+                    .into_iter()
+                    .map(|t| {
+                        let mut item = json!({
+                            "name": t["function"]["name"],
+                            "input_schema": t["function"]["parameters"],
+                        });
+                        if let Some(desc) = t["function"]["description"].as_str() {
+                            item["description"] = json!(desc);
+                        }
+                        item
+                    })
+                    .collect::<Vec<_>>()
+            );
         }
         if let Some(choice) = choice {
             out["tool_choice"] = if choice.is_string() {
@@ -584,7 +616,9 @@ fn request_with_reasoning(
         if let Some(effort) = reasoning.filter(|s| s != "none" && s != "minimal") {
             out["thinking"] = json!({"type":"adaptive"});
             out["output_config"] = json!({"effort":effort});
-        } else if source == "responses" && v["thinking"]["type"] == "disabled" {
+        } else if matches!(source, "responses" | "chat-completions")
+            && v["thinking"]["type"] == "disabled"
+        {
             out["thinking"] = json!({"type":"disabled"});
         }
     } else {
@@ -834,6 +868,56 @@ impl Answer {
             Ok(
                 json!({"id":id,"type":"message","role":"assistant","model":model,"content":body,"stop_reason":if self.finish=="length"{"max_tokens"}else if !self.refusal.is_empty() || self.finish=="content_filter"{"refusal"}else if self.tools.is_empty(){"end_turn"}else{"tool_use"},"stop_sequence":null,"usage":{"input_tokens":self.input.map(|n|n.saturating_sub(self.cached.unwrap_or(0))),"output_tokens":self.output,"cache_read_input_tokens":self.cached}}),
             )
+        } else if protocol == "chat-completions" {
+            let mut message = json!({
+                "role": "assistant",
+                "content": if self.text.is_empty() && !self.tools.is_empty() {
+                    Value::Null
+                } else {
+                    json!(self.text)
+                }
+            });
+            if !self.refusal.is_empty() {
+                message["refusal"] = json!(self.refusal);
+            }
+            if !self.reasoning.is_empty() || self.reasoning_reported {
+                message["reasoning_content"] = json!(self.reasoning);
+            }
+            if !self.tools.is_empty() {
+                message["tool_calls"] = json!(self.tools);
+            }
+            let finish_reason = if self.finish == "length" {
+                "length"
+            } else if self.finish == "content_filter" {
+                "content_filter"
+            } else if !self.tools.is_empty() {
+                "tool_calls"
+            } else {
+                "stop"
+            };
+            let mut response = json!({
+                "id": format!("chatcmpl_{id}"),
+                "object": "chat.completion",
+                "created": chrono::Utc::now().timestamp(),
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": message,
+                    "finish_reason": finish_reason
+                }]
+            });
+            if let (Some(prompt), Some(completion)) = (self.input, self.output) {
+                let mut usage = json!({
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                    "total_tokens": prompt.saturating_add(completion),
+                });
+                if let Some(cached) = self.cached {
+                    usage["prompt_tokens_details"] = json!({"cached_tokens": cached});
+                }
+                response["usage"] = usage;
+            }
+            Ok(response)
         } else {
             let mut output = vec![];
             if !self.reasoning.is_empty() || self.reasoning_reported {

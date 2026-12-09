@@ -167,9 +167,10 @@ fn validate(request: &Request) -> Result<(), ConfigError> {
     if !valid_id(&identity.store_id)
         || !valid_id(&identity.namespace_id)
         || !valid_id(&identity.operation_id)
-        || !["claude", "codex", "opencode", "claude-desktop"].contains(&request.agent_id.as_str())
+        || !["claude", "codex", "opencode", "claude-desktop", "hermes"]
+            .contains(&request.agent_id.as_str())
         || request.purpose == Purpose::DynamicBinding
-            && !["claude", "opencode"].contains(&request.agent_id.as_str())
+            && !["claude", "opencode", "hermes"].contains(&request.agent_id.as_str())
         || request.purpose == Purpose::IamClient
             && (!["claude", "opencode"].contains(&request.agent_id.as_str())
                 || !iam_client_source(&request.provider))

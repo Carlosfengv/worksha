@@ -165,7 +165,7 @@ function SessionWorkspace({
           days: "all",
           model: "",
           sort: "updated",
-          splitOpen: true,
+          splitOpen: false,
           splitId: null,
         },
   );

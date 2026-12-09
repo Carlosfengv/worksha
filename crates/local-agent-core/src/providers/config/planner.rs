@@ -111,6 +111,10 @@ mod tests {
                 "claude-desktop",
                 b"{\"keep\":\"private-native-marker\"}".as_slice(),
             ),
+            (
+                "hermes",
+                b"# preserve\nextra: private-native-marker\n".as_slice(),
+            ),
         ] {
             let expected =
                 super::super::formats::render(agent, Some(bytes), Some(&provider), helper);

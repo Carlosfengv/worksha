@@ -94,7 +94,7 @@ test("activity cards preserve their order and contain long content as membership
   await page.goto(url);
   await openAgentHistory(page);
   const cards = page.getByRole("article", { name: /实时活动$/ });
-  await expect(cards).toHaveCount(6);
+  await expect(cards).toHaveCount(7);
   const order = () => cards.getByRole("heading").allTextContents();
   const contained = () =>
     cards.evaluateAll((elements) =>
@@ -114,6 +114,7 @@ test("activity cards preserve their order and contain long content as membership
     "Codex 桌面端",
     "OpenCode CLI",
     "OpenCode Desktop",
+    "Hermes Agent",
   ]);
   for (const mode of [
     "completed",

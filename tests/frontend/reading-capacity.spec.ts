@@ -1,5 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { writeFileSync } from "node:fs";
+
+function toolDetails(page: Page, pageNumber: number) {
+  const name = `page-${pageNumber}-event-0`;
+  return page
+    .getByRole("article", { name, exact: true })
+    .getByRole("button", { name: new RegExp(`^${name} `) });
+}
 
 test("long conversation paging keeps mounted and retained bodies bounded", async ({
   page,
@@ -33,9 +40,7 @@ test("backward navigation restores expanded details, scroll and keyboard reading
 }) => {
   await page.goto("/tests/frontend/reading-capacity.html?words=8");
   const region = page.getByLabel("对话滚动区域", { exact: true });
-  const detail = page
-    .getByRole("article", { name: "page-0-event-0", exact: true })
-    .getByRole("button", { name: "参数与结果详情" });
+  const detail = toolDetails(page, 0);
   await detail.click();
   await expect(detail).toHaveAttribute("aria-expanded", "true");
   await region.click({ position: { x: 8, y: 8 } });
@@ -147,6 +152,9 @@ test("a late page after connection recovery cannot reappear or refill the cache"
   page,
 }) => {
   await page.goto("/tests/frontend/reading-capacity.html?words=1");
+  const recoveredMessages = page
+    .getByRole("article", { name: /^page-0-event-\d+$/ })
+    .filter({ hasText: "source-1 synthetic reading fixture" });
   await expect(page.getByRole("article")).toHaveCount(40);
   await page.evaluate(() => {
     window.readingCapacity.hold = true;
@@ -159,7 +167,7 @@ test("a late page after connection recovery cannot reappear or refill the cache"
     window.readingCapacity.hold = false;
     window.readingCapacity.recover();
   });
-  await expect(page.getByText(/source-1 synthetic/)).toHaveCount(39);
+  await expect(recoveredMessages).toHaveCount(39);
   await page.evaluate(() => window.readingCapacity.release?.());
   await page
     .getByRole("button", { name: "toggle-reader", exact: true })
@@ -167,7 +175,7 @@ test("a late page after connection recovery cannot reappear or refill the cache"
   await page
     .getByRole("button", { name: "toggle-reader", exact: true })
     .click();
-  await expect(page.getByText(/source-1 synthetic/)).toHaveCount(39);
+  await expect(recoveredMessages).toHaveCount(39);
   await expect(
     page.getByRole("article", { name: "page-1-event-1", exact: true }),
   ).toHaveCount(0);
@@ -182,13 +190,8 @@ test("an anchor opens its page and returning preserves later paging rather than 
   await page.goto(
     "/tests/frontend/reading-capacity.html?words=1&anchor=claude:fixture-0-page-7-event-0",
   );
-  const anchored = page.getByRole("article", {
-    name: "page-7-event-0",
-    exact: true,
-  });
-  await expect(
-    anchored.getByRole("button", { name: "参数与结果详情" }),
-  ).toHaveAttribute("aria-expanded", "true");
+  const anchored = toolDetails(page, 7);
+  await expect(anchored).toHaveAttribute("aria-expanded", "true");
   await page.getByRole("button", { name: "下一页对话", exact: true }).click();
   await expect(
     page.getByRole("article", { name: "page-8-event-1", exact: true }),
@@ -203,9 +206,7 @@ test("an anchor opens its page and returning preserves later paging rather than 
     page.getByRole("article", { name: "page-8-event-1", exact: true }),
   ).toBeAttached();
   await page.getByRole("button", { name: "上一页对话", exact: true }).click();
-  await expect(
-    anchored.getByRole("button", { name: "参数与结果详情" }),
-  ).toHaveAttribute("aria-expanded", "true");
+  await expect(anchored).toHaveAttribute("aria-expanded", "true");
 });
 
 test("a pending page preserves tab changes and the departing page's later expanded state", async ({
@@ -221,10 +222,8 @@ test("a pending page preserves tab changes and the departing page's later expand
     .poll(() => page.evaluate(() => Boolean(window.readingCapacity.release)))
     .toBe(true);
   await page.getByRole("tab", { name: /^执行时间线/ }).click();
-  await page
-    .getByRole("article", { name: "page-0-event-0", exact: true })
-    .getByRole("button", { name: "参数与结果详情" })
-    .click();
+  const details = toolDetails(page, 0);
+  await details.click();
   await page.evaluate(() => {
     window.readingCapacity.hold = false;
     window.readingCapacity.release?.();
@@ -237,11 +236,7 @@ test("a pending page preserves tab changes and the departing page's later expand
     "true",
   );
   await page.getByRole("button", { name: "上一页对话", exact: true }).click();
-  await expect(
-    page
-      .getByRole("article", { name: "page-0-event-0", exact: true })
-      .getByRole("button", { name: "参数与结果详情" }),
-  ).toHaveAttribute("aria-expanded", "true");
+  await expect(details).toHaveAttribute("aria-expanded", "true");
 });
 
 test("the timeline shares bounded paging and restart remains available beyond the back trail", async ({

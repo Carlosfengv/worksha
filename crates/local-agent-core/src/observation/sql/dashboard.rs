@@ -1,6 +1,7 @@
 use super::*;
 use aggregates::{quote, summary};
 use chrono::{DateTime, Duration, Utc};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub(super) struct Frozen {
@@ -52,7 +53,7 @@ pub(super) fn insert_fragments(
             .map_err(fail)?;
             continue;
         }
-        let mut groups = std::collections::BTreeMap::<String, Vec<&requests::Attempt>>::new();
+        let mut groups = BTreeMap::<String, Vec<&requests::Attempt>>::new();
         for a in &row.attempts {
             let key = if dimension == "provider" {
                 a.provider_key.clone()
@@ -81,38 +82,122 @@ pub(super) fn insert_fragments(
                 .map_err(fail)?;
                 continue;
             }
-            let mut cache_in = 0u128;
-            let mut cache_read = 0u128;
-            for a in &attempts {
-                if let Some((input, cached)) = a
-                    .observation
-                    .usage
-                    .input_tokens
-                    .zip(a.observation.usage.cached_input_tokens)
-                    .filter(|(i, c)| c <= i)
-                {
-                    cache_in += u128::from(input);
-                    cache_read += u128::from(cached);
-                }
-            }
-            let fragment = requests::with_attempts(row, attempts.into_iter().cloned().collect());
-            execute(
+            insert_attempt_fragment(
                 db,
-                "INSERT INTO fragments VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![
+                v,
+                row,
+                &format!("{dimension}Parts"),
+                &key,
+                &label,
+                &attempts,
+            )?;
+        }
+    }
+    if row.attempts.len() > 1 {
+        let mut groups = BTreeMap::<(&str, &str), Vec<&requests::Attempt>>::new();
+        for attempt in &row.attempts {
+            let observation = &attempt.observation;
+            let model = observation
+                .routed_model
+                .as_deref()
+                .or(observation.model.as_deref())
+                .unwrap_or("模型未知");
+            groups
+                .entry((&attempt.provider_key, model))
+                .or_default()
+                .push(attempt);
+        }
+        if groups.len() > 1 {
+            for ((provider, model), attempts) in groups {
+                insert_attempt_fragment(
+                    db,
                     v,
-                    format!("{dimension}Parts"),
-                    key,
-                    label,
-                    encode(&requests::Summary::of([&fragment]))?,
-                    cache_in.to_string(),
-                    cache_read.to_string()
-                ],
-            )
-            .map_err(fail)?;
+                    row,
+                    &format!("providerModel:{provider}"),
+                    model,
+                    model,
+                    &attempts,
+                )?;
+            }
         }
     }
     Ok(())
+}
+
+fn insert_attempt_fragment(
+    db: &Connection,
+    version: i64,
+    row: &requests::Request,
+    dimension: &str,
+    key: &str,
+    label: &str,
+    attempts: &[&requests::Attempt],
+) -> Result<(), String> {
+    let (input, cached) = attempts
+        .iter()
+        .filter_map(|attempt| {
+            let usage = &attempt.observation.usage;
+            usage
+                .input_tokens
+                .zip(usage.cached_input_tokens)
+                .filter(|(i, c)| c <= i)
+        })
+        .fold((0u128, 0u128), |(total_i, total_c), (i, c)| {
+            (total_i + u128::from(i), total_c + u128::from(c))
+        });
+    let fragment = requests::with_attempts(row, attempts.iter().map(|a| (*a).clone()).collect());
+    execute(
+        db,
+        "INSERT INTO fragments VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            version,
+            dimension,
+            key,
+            label,
+            encode(&requests::Summary::of([&fragment]))?,
+            input.to_string(),
+            cached.to_string()
+        ],
+    )
+    .map_err(fail)?;
+    Ok(())
+}
+
+// Keep the full chain in positions and detail. Only aggregate the selected
+// provider's attempts, retaining the logical request as a single record.
+pub(super) fn provider_scope(from: &str, q: &requests::Query) -> String {
+    let Some(provider) = &q.provider else {
+        return from.to_owned();
+    };
+    let provider_key = quote(provider);
+    let model_join = q.model.as_ref().map_or(String::new(), |model| {
+        format!(
+            "LEFT JOIN fragments m ON m.v=r.v AND m.dimension={} AND m.key={}",
+            quote(&format!("providerModel:{provider}")),
+            quote(model),
+        )
+    });
+    let (stats, input, read, model) = if let Some(model) = &q.model {
+        (
+            "coalesce(m.stats,f.stats,r.stats)",
+            "coalesce(m.cache_in,f.cache_in,r.cache_in)",
+            "coalesce(m.cache_read,f.cache_read,r.cache_read)",
+            quote(model),
+        )
+    } else {
+        (
+            "coalesce(f.stats,r.stats)",
+            "coalesce(f.cache_in,r.cache_in)",
+            "coalesce(f.cache_read,r.cache_read)",
+            "r.model".into(),
+        )
+    };
+    format!("(SELECT r.kind,r.id,r.v,r.time,r.started,r.instant,r.agent,{model} model,{provider_key} provider,r.value,
+      {stats} stats,{input} cache_in,{read} cache_read,r.project,r.session,
+      r.ttft_sample,r.duration_sample,r.throughput_sample,
+      coalesce(f.label,json_extract(r.value,'$.provider')) provider_label
+      FROM {from} r LEFT JOIN fragments f ON f.v=r.v AND f.dimension='providerParts' AND f.key={provider_key}
+      {model_join})")
 }
 
 pub(super) fn filter(q: &requests::Query, now: DateTime<Utc>, dates: bool) -> String {
@@ -126,6 +211,10 @@ pub(super) fn filter(q: &requests::Query, now: DateTime<Utc>, dates: bool) -> St
             "agent_matches({},r.family,r.product)",
             quote(agent)
         ));
+    }
+    if let Some((provider, model)) = q.provider.as_ref().zip(q.model.as_ref()) {
+        parts.push(format!("(r.kind='native' OR EXISTS(SELECT 1 FROM json_each(r.value,'$.attempts') a
+            WHERE json_extract(a.value,'$.providerKey')={} AND coalesce(json_extract(a.value,'$.routedModel'),json_extract(a.value,'$.model'))={}))", quote(provider), quote(model)));
     }
     if dates {
         if let Some(t) = q.start.as_deref().and_then(timestamp) {
@@ -187,7 +276,7 @@ pub(super) fn filter(q: &requests::Query, now: DateTime<Utc>, dates: bool) -> St
     }
     parts.join(" AND ")
 }
-fn base(kind: &str, predicate: &str) -> String {
+pub(super) fn base(kind: &str, predicate: &str) -> String {
     format!(
         "(SELECT r.* FROM records r JOIN current c ON c.v=r.v WHERE r.kind={} AND ({predicate}))",
         quote(kind)
@@ -758,6 +847,50 @@ impl History {
             .map(|raw| serde_json::from_str(&raw).map_err(fail))
             .transpose()
     }
+
+    fn client_profiles(
+        &self,
+        selected: &str,
+        predicate: &str,
+        family: &str,
+    ) -> Result<Vec<Value>, String> {
+        let native = base("native", predicate);
+        let unknown = quote(&format!("{family}-unknown"));
+        // Matched native rows supply client evidence only within this snapshot.
+        // `selected` already has one representative for each exact association.
+        aggregates::list(
+            &self.db,
+            &format!(
+                "WITH evidence AS (
+                    SELECT gateway_match,min(agent) product FROM {native}
+                    WHERE association='response_id' AND agent<>{unknown}
+                    GROUP BY gateway_match HAVING count(DISTINCT agent)=1
+                ), scoped AS MATERIALIZED (
+                    SELECT r.v,r.kind,r.model,r.stats,r.cache_in,r.cache_read,r.ttft_sample,
+                           coalesce(e.product,r.agent) product
+                    FROM {selected} r LEFT JOIN evidence e
+                      ON r.kind='gateway' AND r.agent={unknown} AND e.gateway_match=r.id
+                ), totals AS (
+                    SELECT product,summary_sum(stats,cache_in,cache_read) stats,
+                           count(*) FILTER(WHERE kind='native') native_count,avg(ttft_sample) ttft
+                    FROM scoped GROUP BY product
+                ), models AS (
+                    SELECT product,coalesce(f.key,r.model,'模型未知') model,
+                           summary_sum(coalesce(f.stats,r.stats),'0','0') stats
+                    FROM scoped r LEFT JOIN fragments f
+                      ON r.kind='gateway' AND f.v=r.v AND f.dimension='modelParts'
+                    GROUP BY product,coalesce(f.key,r.model,'模型未知')
+                )
+                SELECT json_object('id',t.product,'summary',json(t.stats),'nativeResponses',t.native_count,
+                    'meanTtftMs',t.ttft,'models',json((SELECT json_group_array(json_object(
+                        'id',m.model,'label',m.model,'value',json_extract(m.stats,'$.usage.totalTokens'))
+                        ORDER BY json_extract(m.stats,'$.usage.totalTokens') DESC,m.model)
+                        FROM models m WHERE m.product=t.product)))
+                FROM totals t ORDER BY t.product"
+            ),
+        )
+    }
+
     pub fn request_page(
         &mut self,
         q: &requests::Query,
@@ -832,7 +965,9 @@ impl History {
             // million-row positions again for every chart adds no isolation.
             // Public pagination still references the immutable versions above.
             let layout = self.request_layout(&selected_raw, q, now)?;
-            let selected = if unified {
+            let selected = if q.provider.is_some() {
+                provider_scope(&selected_raw, q)
+            } else if unified {
                 let columns = "id,v,time,started,instant,agent,model,provider,value,stats,cache_in,cache_read,ttft_sample,duration_sample,throughput_sample";
                 self.native_request_cells_for(q, now, Some(layout), true)?
                     .map(|cells| format!("(SELECT 'gateway' kind,{columns} FROM {gateway} UNION ALL SELECT 'native' kind,{columns} FROM {cells})"))
@@ -841,21 +976,21 @@ impl History {
                 self.native_request_cells_for(q, now, Some(layout), false)?
                     .unwrap_or_else(|| selected_raw.clone())
             } else {
-                selected_raw
+                selected_raw.clone()
             };
             let report_key = match q.source.as_deref() {
                 Some("native") => "native",
                 Some("linked") => "linked",
                 _ => "gateway",
             };
-            let mut s = if !unified && report[report_key].is_object() {
+            let mut s = if q.provider.is_none() && !unified && report[report_key].is_object() {
                 serde_json::from_value::<requests::Summary>(report[report_key].clone())
                     .map_err(fail)?
             } else {
                 summary(&self.db, &selected)?
             };
             if unified {
-                s.success_rate = if report["gateway"].is_object() {
+                s.success_rate = if q.provider.is_none() && report["gateway"].is_object() {
                     report["gateway"]["successRate"].as_f64()
                 } else {
                     aggregates::summary_base(&self.db, &gateway)?.success_rate
@@ -951,6 +1086,12 @@ impl History {
                 }
             };
             let mut dashboard = json!({"query":q,"asOf":now.to_rfc3339(),"snapshot":id,"summary":s,"buckets":self.buckets(&selected,q,layout)?,"groups":self.groups(&selected,q)?,"items":[],"total":s.requests,"nextCursor":null,"models":models,"providers":providers,"sourceError":error,"coverage":coverage,"recordedStart":iso(start,false)?,"recordedEnd":iso(end,true)?,"missingTime":missing,"sourceReport":report,"heatmap":self.heatmap(&selected,q,now)?});
+            if q.client_profiles == Some(true)
+                && let Some(family) = q.agent.as_deref()
+            {
+                dashboard["clientProfiles"] =
+                    Value::Array(self.client_profiles(&selected_raw, &predicate, family)?);
+            }
             dashboard["query"]["snapshot"] = Value::Null;
             dashboard["query"]
                 .as_object_mut()
@@ -1114,6 +1255,8 @@ impl History {
             };
             report[kind] = value(&if let Some(cells) = compact {
                 aggregates::summary_base(&self.db, &cells)?
+            } else if kind != "native" && q.provider.is_some() {
+                summary(&self.db, &provider_scope(&from, q))?
             } else {
                 summary(&self.db, &from)?
             })?;
@@ -1226,16 +1369,14 @@ impl History {
             .map_err(fail)?;
         result
     }
-    fn groups(&self, from: &str, q: &requests::Query) -> Result<Value, String> {
+    pub(super) fn groups(&self, from: &str, q: &requests::Query) -> Result<Value, String> {
         let metric = q.metric.as_deref().unwrap_or("calls");
         let dimension = q.dimension.as_deref().unwrap_or("agent");
-        if q.source.as_deref() == Some("unified") {
-            return self.unified_groups(
-                from,
-                metric,
-                dimension,
-                q.currency.as_deref().unwrap_or("USD"),
-            );
+        if q.source.as_deref() == Some("unified")
+            || q.provider.is_some()
+            || matches!(dimension, "project" | "session")
+        {
+            return self.unified_groups(from, q, metric, dimension);
         }
         if q.source.as_deref() == Some("native")
             && ["calls", "tokens", "cost", "cache_ratio"].contains(&metric)
@@ -1383,15 +1524,24 @@ impl History {
     fn unified_groups(
         &self,
         from: &str,
+        q: &requests::Query,
         metric: &str,
         dimension: &str,
-        currency: &str,
     ) -> Result<Value, String> {
         let (key, label) = match dimension {
+            "provider" if q.provider.is_some() => ("r.provider", "r.provider_label"),
             "provider" => ("r.provider", "json_extract(r.value,'$.provider')"),
             "model" => (
                 "coalesce(r.model,'模型未知')",
                 "coalesce(r.model,'模型未知')",
+            ),
+            "project" => (
+                "coalesce(r.project,'')",
+                "coalesce(json_extract(r.value,'$.projectName'),r.project,'项目未知')",
+            ),
+            "session" => (
+                "coalesce(r.session,'')",
+                "coalesce(json_extract(r.value,'$.sessionTitle'),r.session,'会话未知')",
             ),
             _ => ("r.agent", "r.agent"),
         };
@@ -1407,7 +1557,21 @@ impl History {
             dimension.to_owned()
         };
         let measured = sample.unwrap_or("NULL");
-        let inputs = format!(
+        let direct = format!(
+            "SELECT r.v,{key} key,{label} label,r.stats,coalesce(r.cache_in,'0') cache_in,coalesce(r.cache_read,'0') cache_read,{measured} sample FROM {from} r"
+        );
+        let inputs = if let Some(provider) = &q.provider
+            && dimension == "model"
+            && q.model.is_none()
+            && matches!(metric, "tokens" | "cost" | "cache_ratio")
+        {
+            format!("SELECT r.v,coalesce(f.key,{key}) key,coalesce(f.label,{label}) label,coalesce(f.stats,r.stats) stats,
+                coalesce(f.cache_in,r.cache_in,'0') cache_in,coalesce(f.cache_read,r.cache_read,'0') cache_read,{measured} sample
+                FROM {from} r LEFT JOIN fragments f ON f.v=r.v AND f.dimension={}", quote(&format!("providerModel:{provider}")))
+        } else if q.provider.is_some() || matches!(dimension, "project" | "session") {
+            direct
+        } else {
+            format!(
             "SELECT r.v,f.key,f.label,coalesce(f.stats,r.stats) stats,coalesce(f.cache_in,r.cache_in,'0') cache_in,coalesce(f.cache_read,r.cache_read,'0') cache_read,{measured} sample
              FROM {from} r JOIN fragments f ON f.v=r.v AND f.dimension={}
              WHERE r.kind='gateway'
@@ -1415,7 +1579,8 @@ impl History {
              SELECT r.v,{key},{label},r.stats,coalesce(r.cache_in,'0') cache_in,coalesce(r.cache_read,'0') cache_read,{measured}
              FROM {from} r WHERE r.kind='native'",
             quote(&dim)
-        );
+        )
+        };
         let aggregate = if sample.is_some() {
             format!(
                 "WITH inputs AS ({inputs}), ranks AS (
@@ -1474,7 +1639,11 @@ impl History {
                         .saturating_sub(summary.cache_samples),
                     _ => 0,
                 };
-                (summary.metric(metric, currency), samples, missing)
+                (
+                    summary.metric(metric, q.currency.as_deref().unwrap_or("USD")),
+                    samples,
+                    missing,
+                )
             };
             groups.push(requests::Group {
                 id: key,
@@ -1548,7 +1717,7 @@ impl History {
         });
         Ok((start, end, step))
     }
-    fn buckets(
+    pub(super) fn buckets(
         &self,
         from: &str,
         q: &requests::Query,

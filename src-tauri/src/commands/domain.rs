@@ -1,8 +1,9 @@
 //! Typed domain queries are additive; the original 96 commands keep their scope.
-use crate::backend::Backend;
+use crate::backend::{Backend, ConnectionContext};
 use local_agent_core::domain::SourceConsentQuery;
 use local_agent_core::domain::{SourceConsent, UnifiedConversationRequest, UnifiedSessionQuery};
-use tauri::Manager;
+use local_agent_core::plugin::full;
+use tauri::{Manager, path::BaseDirectory};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
@@ -139,16 +140,100 @@ pub(crate) async fn install_full_plugin_package(
 }
 #[tauri::command]
 pub(crate) async fn change_full_plugin_state(
+    app: tauri::AppHandle,
     backend: tauri::State<'_, Backend>,
-    input: local_agent_core::plugin::full::StateChange,
+    input: full::StateChange,
 ) -> Result<serde_json::Value, String> {
-    backend
+    let origin = backend.context()?;
+    if matches!(input.action, full::StateAction::Enable) {
+        prepare_bundled_source(&app, &origin, &input.package).await?;
+    }
+    origin
         .request(
             reqwest::Method::POST,
             "/api/plugin-sources/state",
             Some(serde_json::to_value(input).map_err(|_| "插件状态参数无效")?),
         )
         .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BundledSource {
+    resource: String,
+    digest: String,
+    signing_key: String,
+}
+
+async fn prepare_bundled_source(
+    app: &tauri::AppHandle,
+    origin: &ConnectionContext,
+    package: &full::PackageQuery,
+) -> Result<(), String> {
+    let bundles: std::collections::HashMap<String, BundledSource> =
+        serde_json::from_str(include_str!("../../../sdk/plugins/bundled-sources.json"))
+            .map_err(|_| "无法读取应用随附来源声明")?;
+    let Some(bundle) = bundles
+        .get(&package.plugin_id)
+        .filter(|bundle| bundle.digest == package.digest)
+    else {
+        return Ok(());
+    };
+    let catalog: full::Catalog = serde_json::from_value(
+        origin
+            .request(reqwest::Method::GET, "/api/plugin-sources", None)
+            .await?,
+    )
+    .map_err(|_| "无法核对已安装的来源版本")?;
+    if let Some(current) = catalog.items.iter().find(|current| {
+        current.manifest.id == package.plugin_id && current.digest == package.digest
+    }) {
+        if current.signing_key != bundle.signing_key {
+            return Err("来源插件签名与应用声明不符".into());
+        }
+        return Ok(());
+    }
+    if catalog
+        .items
+        .iter()
+        .any(|current| current.manifest.id == package.plugin_id)
+    {
+        return Err("已存在此来源的其他版本，请重新读取插件目录。".into());
+    }
+    let path = app
+        .path()
+        .resolve(&bundle.resource, BaseDirectory::Resource)
+        .map_err(|_| "无法定位应用随附来源包")?;
+    let review: full::Review = serde_json::from_value(
+        origin
+            .request(
+                reqwest::Method::POST,
+                "/api/plugin-sources/inspect",
+                Some(serde_json::json!({"path":path})),
+            )
+            .await?,
+    )
+    .map_err(|_| "无法核对应用随附来源包")?;
+    if review.manifest.id != package.plugin_id
+        || review.digest != bundle.digest
+        || review.signing_key != bundle.signing_key
+    {
+        return Err("来源插件签名或摘要与应用声明不符".into());
+    }
+    // The app authorizes its own exact signed bundle. The source grant is a separate operation.
+    origin
+        .request(
+            reqwest::Method::POST,
+            "/api/plugin-sources/install",
+            Some(serde_json::json!({
+                "packageRef":review.package_ref,
+                "digest":review.digest,
+                "approvePublisher":true,
+                "expectedSigningKey":review.signing_key,
+            })),
+        )
+        .await?;
+    Ok(())
 }
 
 #[tauri::command]

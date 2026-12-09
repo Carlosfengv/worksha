@@ -110,8 +110,11 @@ test("overview rankings retain all groups and drill into the displayed source an
   await expect(page).toHaveURL(/start=/);
   await expect(page).toHaveURL(/end=/);
   await expect(
-    page.getByRole("heading", { name: "原生响应列表", exact: true }),
+    page.getByRole("region", { name: "调用日志表", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "调用来源", exact: true }),
+  ).toHaveText("原生");
 });
 
 test("performance analysis separates P50 and P95 and group drilldown retains the selected metric", async ({

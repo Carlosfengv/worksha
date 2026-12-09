@@ -21,7 +21,7 @@ fn membership(
     catalog: &ProjectCatalog,
     query: &ProjectQuery,
     now: DateTime<Utc>,
-) -> (Vec<bool>, Vec<bool>) {
+) -> (Vec<bool>, Vec<bool>, Vec<bool>) {
     (
         catalog
             .sessions
@@ -33,6 +33,15 @@ fn membership(
             .iter()
             .map(|w| in_range_at(w.occurred_at.as_deref(), query.days, now))
             .collect(),
+        if query.days.is_some() {
+            catalog
+                .calls
+                .iter()
+                .map(|call| in_range_at(call.timestamp.as_deref(), query.days, now))
+                .collect()
+        } else {
+            Vec::new()
+        },
     )
 }
 

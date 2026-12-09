@@ -7,6 +7,7 @@ import type {
 } from "../../src/features/observation/request-types";
 import { sessionsApi } from "../../src/features/sessions/api";
 import type { NativeCall } from "../../src/features/sessions/types";
+import { requestDashboard as dashboardFixture } from "./request-fixture";
 
 const requestDashboard = observationApi.requestDashboard;
 const calls = sessionsApi.calls;
@@ -126,4 +127,48 @@ test("filters source at the read boundary and keeps a native session scope", asy
   expect(native.items.map(({ id }) => id)).toEqual(["model:9", "native:4"]);
   expect(nativeReads).toBe(1);
   expect(sources).toEqual(["gateway", "native"]);
+});
+
+test("keeps the model summary on native-only pages and forwards native providers", async () => {
+  const reads: { snapshot?: string; provider?: string }[] = [];
+  const fixture = dashboardFixture({}, []);
+  const summary = { ...fixture.summary, requests: 1 };
+  observationApi.requestDashboard = async (query) => {
+    reads.push(query);
+    return {
+      ...fixture,
+      items: [model(9)],
+      total: 1,
+      summary,
+      snapshot: "stable",
+    };
+  };
+  sessionsApi.calls = async (query) => ({
+    items: query.cursor === "native-next" ? [tool(1)] : [tool(5)],
+    total: 2,
+    firstCursor: "native-first",
+    nextCursor: query.cursor === "native-next" ? null : "native-next",
+    summary: null,
+    asOf: time(9),
+    coverage: "native_history",
+    missingCounts: 0,
+  });
+  const query = { kind: "all", readNative: true, source: "native" } as const;
+  const first = await readInvocations(query);
+  const second = await readInvocations(query, first.nextCursor!);
+  const previous = await readInvocations(query, first.firstCursor!);
+  expect(second.items.map(({ id }) => id)).toEqual(["native:1"]);
+  expect(second.total).toBe(3);
+  expect(second.summary).toEqual(summary);
+  expect(second.modelSnapshot).toBe("stable");
+  expect(previous.items).toEqual(first.items);
+  expect(reads.slice(1).map(({ snapshot }) => snapshot)).toEqual([
+    "stable",
+    "stable",
+  ]);
+  await readInvocations({ ...query, provider: "recorded-provider-key" });
+  expect(reads.at(-1)).toMatchObject({
+    source: "native",
+    provider: "recorded-provider-key",
+  });
 });

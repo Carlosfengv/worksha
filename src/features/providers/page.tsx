@@ -72,6 +72,8 @@ import {
 import {
   ProviderUsageFilters,
   providerHistoryHref,
+  readUsageFilters,
+  writeUsageFilters,
   type UsageFilters,
 } from "./components/provider-usage-filters";
 
@@ -134,16 +136,19 @@ export function ProvidersPage({
     workspace.open(`#/providers?${params}`);
   };
 
-  const [usageSection, setUsageSection] = useState("");
-  const [usageFilters, setUsageFilters] = useState<UsageFilters>(() => {
+  const [usageSection, setUsageSection] = useState(() =>
+    listSearch.has("source") ? "usage" : "",
+  );
+  const usageFilters = readUsageFilters(listSearch);
+  const setUsageFilters = (filters: UsageFilters) => {
     const params = new URLSearchParams(routeSearch);
-    const days = Number(params.get("days"));
-    return {
-      source: params.get("source") === "native" ? "native" : "gateway",
-      agent: params.get("agent") ?? undefined,
-      days: [1, 7, 30].includes(days) ? days : undefined,
-    };
-  });
+    writeUsageFilters(params, filters);
+    const path = selectedId
+      ? `/providers/${encodeURIComponent(selectedId)}`
+      : "/providers";
+    if (!selectedId && listTab === "quotas") params.set("tab", "quotas");
+    workspace.open(`#${path}?${params}`);
+  };
   const usage = useSharedQuery(
     providerUsageResource,
     usageFilters,
@@ -415,6 +420,30 @@ export function ProvidersPage({
               />
             </TabPanel>
             <TabPanel value="connections" className="space-y-4 pt-3">
+              <section
+                aria-label="官方订阅账户分区"
+                className="space-y-3 rounded-xl border border-border bg-card p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <h3 className="text-body font-medium text-fg-default">
+                      官方订阅账户（Claude Max / Codex 等）
+                    </h3>
+                    <p className="text-label text-fg-muted">
+                      官方订阅走本机原生登录直连，仅作只读额度与会话观测，与下方
+                      API 供应商凭据及计费严格隔离、绝不混算。
+                    </p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => openList("quotas")}
+                  >
+                    完整消费与用量对比 →
+                  </Button>
+                </div>
+                {listTab === "connections" && <AccountQuota />}
+              </section>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-body text-fg-muted">
                   管理上游

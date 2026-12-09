@@ -386,7 +386,7 @@ impl Store {
             let (id, enabled) = row.map_err(|_| "无法读取会话来源授权".to_string())?;
             saved.insert(id, enabled);
         }
-        // Built-in read-only native session sources (Claude Code, Codex, OpenCode)
+        // Built-in read-only native session sources (Claude Code, Codex, OpenCode, Hermes)
         // default to enabled without modifying native files or agent configs.
         // Explicit opt-out or revocation writes enabled=0 and persists across restarts.
         let mut enabled: Vec<String> = self
@@ -394,7 +394,10 @@ impl Store {
             .sources()
             .iter()
             .filter_map(|source| {
-                let default_enabled = matches!(source.id.as_str(), "claude" | "codex" | "opencode");
+                let default_enabled = matches!(
+                    source.id.as_str(),
+                    "claude" | "codex" | "opencode" | "hermes"
+                );
                 saved
                     .get(&source.id)
                     .copied()
@@ -935,7 +938,7 @@ mod tests {
         assert_eq!(store.settings().unwrap(), settings);
         assert_eq!(
             store.native_sources().unwrap(),
-            vec!["claude", "codex", "opencode"]
+            vec!["claude", "codex", "hermes", "opencode"]
         );
         assert_eq!(
             serde_json::to_value(store.providers().unwrap()).unwrap(),
@@ -962,7 +965,7 @@ mod tests {
         assert_eq!(reopened.settings().unwrap(), settings);
         assert_eq!(
             reopened.native_sources().unwrap(),
-            vec!["claude", "codex", "opencode"]
+            vec!["claude", "codex", "hermes", "opencode"]
         );
     }
 

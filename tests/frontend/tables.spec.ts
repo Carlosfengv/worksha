@@ -74,7 +74,7 @@ test("Agent source state distinguishes partial transcripts from read failure wit
   }
 });
 
-test("native Agent rows navigate to their own details alongside bundled DSH", async ({
+test("native Agent rows navigate to their own details alongside bundled sources", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 720, height: 560 });
@@ -102,14 +102,16 @@ test("native Agent rows navigate to their own details alongside bundled DSH", as
   await expect(
     page.getByRole("link", { name: "详情 Claude Code CLI", exact: true }),
   ).toBeInViewport();
-  await expect(page.getByRole("link", { name: /^详情 / })).toHaveCount(7);
+  await expect(page.getByRole("link", { name: /^详情 / })).toHaveCount(8);
   await expect(
     page.getByRole("link", { name: "详情 DeepSeek Harness 桌面端" }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "详情 Hermes Agent" }),
+  ).toBeVisible();
   for (let i = 0; i < ids.length; i++) {
     await page
-      .getByRole("link", { name: /^详情 / })
-      .nth(i)
+      .getByRole("link", { name: `详情 ${names[i]}`, exact: true })
       .click();
     await expect(page).toHaveURL(new RegExp(`/agents/${ids[i]}$`));
     await expect(

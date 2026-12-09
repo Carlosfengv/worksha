@@ -39,7 +39,7 @@ pub(super) fn cli_version(binary: &Path, search_path: &OsStr) -> Option<String> 
         }
     }
     command.arg(binary).arg("--version");
-    run(command, Duration::from_millis(2500), true)
+    run(command, Duration::from_millis(5000), true)
 }
 
 fn output_with_budget(binary: &Path, args: &[&str], budget: Duration) -> Option<String> {

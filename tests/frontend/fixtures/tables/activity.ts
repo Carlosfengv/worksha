@@ -53,17 +53,106 @@ export function installTableActivity({
     asOf: new Date().toISOString(),
     sourceError: null,
   });
-  observationApi.requestDashboard = async (query) =>
-    requestDashboard(
+  observationApi.requestDashboard = async (query) => {
+    const dashboard = requestDashboard(
       query,
       activityOverview(activityQuery).gatewayActivities.map((a) =>
         requestRecord(a.request),
       ),
     );
+    if (!query.clientProfiles || !params.has("profileUsage")) return dashboard;
+    if (query.agent !== "codex" || query.source !== "unified") {
+      throw Error("The profile must read one unified family snapshot");
+    }
+    const separate = params.get("profileUsage") === "separate";
+    const desktop = {
+      ...dashboard.summary,
+      requests: 1,
+      attempts: 1,
+      usage: { ...dashboard.summary.usage, totalTokens: 12 },
+    };
+    dashboard.summary = {
+      ...desktop,
+      requests: separate ? 2 : 1,
+      usage: { ...desktop.usage, totalTokens: separate ? 32 : 12 },
+    };
+    dashboard.clientProfiles = [
+      {
+        id: "codex-desktop",
+        summary: desktop,
+        meanTtftMs: 150,
+        nativeResponses: 0,
+        models: [
+          {
+            id: "fixture-gateway-model",
+            label: "fixture-gateway-model",
+            value: 12,
+          },
+        ],
+      },
+    ];
+    if (separate)
+      dashboard.clientProfiles.push({
+        id: "codex-unknown",
+        meanTtftMs: null,
+        nativeResponses: 1,
+        summary: {
+          ...desktop,
+          attempts: 0,
+          usage: { ...desktop.usage, totalTokens: 20 },
+        },
+        models: [
+          {
+            id: "fixture-shared-model",
+            label: "fixture-shared-model",
+            value: 20,
+          },
+        ],
+      });
+    dashboard.sourceReport = {
+      gateway: desktop,
+      native: dashboard.summary,
+      linked: desktop,
+      matchedNative: separate ? 0 : 1,
+      unlinkedNative: separate ? 1 : 0,
+      ambiguousNative: 0,
+      usageConflicts: 0,
+      nativeMissingTime: 0,
+      sourceAsOf: dashboard.asOf,
+      scope: "fixture",
+      collectors: [
+        {
+          agentId: "codex",
+          enabled: true,
+          status: "ready",
+          asOf: dashboard.asOf,
+          error: null,
+          skippedFiles: 0,
+        },
+      ],
+    };
+    return dashboard;
+  };
   agentsApi.memory = memoryFixture;
   observationApi.overview = async (query) => {
     window.overviewReads.push(query);
     const data = activityOverview(query);
+    if (params.has("providerTrend")) {
+      data.analysis.knownTokens = query.provider === "fixture-a" ? 10 : 100;
+      data.analysis.providerOptions = [
+        { id: "fixture-a", label: "供应商 A" },
+        { id: "fixture-b", label: "供应商 B" },
+      ];
+      data.analysis.providers = [
+        {
+          id: "fixture-a",
+          label: "供应商 A",
+          value: 10,
+          missing: 0,
+          samples: 1,
+        },
+      ];
+    }
     if (params.has("dshActivity")) {
       if (query.agent === reportedAgent.id) throw Error("调用分析筛选无效");
       data.nativeActivities = [];

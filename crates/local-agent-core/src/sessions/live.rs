@@ -312,7 +312,9 @@ impl NativeWatch {
                     sample.checked_at = source.last_scan.clone();
                     if !safe_path(&sessions.home, &file.path) {
                         sample.state = "unavailable";
-                    } else if family != "opencode" && super::stamp(&file.path) != Some(file.stamp) {
+                    } else if file.database_revision.is_none()
+                        && super::stamp(&file.path) != Some(file.stamp)
+                    {
                         sample.state = "pending";
                     } else {
                         sample.context = Some(file.context.clone());

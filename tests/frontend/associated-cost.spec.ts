@@ -123,7 +123,7 @@ test("Project fees retain scope and unknown coverage in its overview and the lis
     "项目名称与路径",
     "活跃 Agents",
     "会话数",
-    "累计 Token",
+    "逐响应 Token",
     "转录占用",
   ]);
   await page.setViewportSize({ width: 390, height: 844 });

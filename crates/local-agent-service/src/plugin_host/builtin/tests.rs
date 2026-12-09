@@ -389,6 +389,12 @@ fn profiles_select_one_shared_graph_and_registration_never_grants_source_access(
             .find(|plugin| plugin.id == local_agent_core::iam::PLUGIN_ID)
             .expect("IAM is registered in every profile");
         assert!(iam.opt_in && !iam.runtime_active);
+        let hermes = catalog
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == "io.localagent.builtin.source.hermes")
+            .expect("Hermes is registered in every profile");
+        assert!(!hermes.opt_in);
         match profile {
             Profile::Desktop => {
                 let projects = crate::projects::PLUGIN_ID;
@@ -517,13 +523,13 @@ async fn source_disable_revokes_saved_and_memory_consent_and_replay_cannot_resto
     );
     assert_eq!(
         f.state.store.lock().unwrap().native_sources().unwrap(),
-        ["claude", "opencode"]
+        ["claude", "hermes", "opencode"]
     );
     let on = apply(&f.state, f.change(Composition::default())).unwrap();
     assert!(f.state.sessions.source_active("codex"));
     assert_eq!(
         f.state.store.lock().unwrap().native_sources().unwrap(),
-        ["claude", "opencode"]
+        ["claude", "hermes", "opencode"]
     );
     assert_eq!(apply(&f.state, request).unwrap().receipt, first.receipt);
     assert_eq!(read(&f.state).unwrap().host, on.catalog.host);
@@ -535,7 +541,10 @@ async fn source_disable_revokes_saved_and_memory_consent_and_replay_cannot_resto
             .composition,
         Composition::default()
     );
-    assert_eq!(store.native_sources().unwrap(), ["claude", "opencode"]);
+    assert_eq!(
+        store.native_sources().unwrap(),
+        ["claude", "hermes", "opencode"]
+    );
 }
 #[tokio::test]
 async fn rejected_dependency_and_stale_or_foreign_operations_preserve_generation_and_consent() {
@@ -605,4 +614,65 @@ async fn recovery_is_reversible_without_automatic_source_authorization_or_refere
     drop(f);
     assert!(sessions.upgrade().is_none());
     assert!(runtime.upgrade().is_none());
+}
+
+#[test]
+fn persisted_legacy_hermes_opt_in_composes_desktop_instead_of_recovery() {
+    let hermes = "io.localagent.builtin.source.hermes";
+    let (runtime, _) = ReadonlyRuntime::compose(
+        Profile::Desktop,
+        &Composition {
+            profile: Profile::Desktop,
+            disabled_plugin_ids: vec![],
+            opted_in_plugin_ids: vec![hermes.into()],
+            removed_plugin_ids: vec![],
+        },
+    )
+    .expect("legacy persisted hermes opt-in must not force recovery mode");
+    let catalog = runtime.host.snapshot().unwrap();
+    assert!(
+        catalog
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == hermes)
+            .unwrap()
+            .runtime_active
+    );
+    assert!(super::super::features::mounted(
+        &runtime.host,
+        "builtin.providers"
+    ));
+    let (disabled_runtime, _) = ReadonlyRuntime::compose(
+        Profile::Desktop,
+        &Composition {
+            profile: Profile::Desktop,
+            disabled_plugin_ids: vec![hermes.into()],
+            opted_in_plugin_ids: vec![hermes.into()],
+            removed_plugin_ids: vec![],
+        },
+    )
+    .expect("disabled still overrides legacy opt-in");
+    assert!(
+        !disabled_runtime
+            .host
+            .snapshot()
+            .unwrap()
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == hermes)
+            .unwrap()
+            .runtime_active
+    );
+    let err = ReadonlyRuntime::compose(
+        Profile::Desktop,
+        &Composition {
+            profile: Profile::Desktop,
+            disabled_plugin_ids: vec![],
+            opted_in_plugin_ids: vec!["builtin.providers".into()],
+            removed_plugin_ids: vec![],
+        },
+    )
+    .err()
+    .expect("non-opt-in plugins remain rejected");
+    assert_eq!(err.code, "invalid_input");
 }

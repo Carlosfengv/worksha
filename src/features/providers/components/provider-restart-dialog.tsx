@@ -47,6 +47,8 @@ export function ProviderRestartDialog({
     kind: "apply" | "restart" | "defer" | "cancel" | "restore",
   ) => void;
 }) {
+  const hermesRestart = restart?.agentId === "hermes";
+  const canAutoRestart = desktopRestart || hermesRestart;
   return (
     <Dialog
       open={!!restart}
@@ -62,9 +64,11 @@ export function ProviderRestartDialog({
           <DialogTitle>重启 Agent 并生效</DialogTitle>
           <DialogDescription>
             目标：{restart?.targetName}（原配置已加密备份）。
-            {desktopRestart
-              ? "确认后将安全退出并重启客户端（不会强制结束进程）。"
-              : "请先在终端退出 CLI，应用配置后在原项目目录重新启动。"}
+            {hermesRestart
+              ? "点击「一键应用并重启」将自动停止运行中的 Hermes 进程（含后台 Gateway）、写入配置，并在原 Gateway 运行时自动重启。"
+              : desktopRestart
+                ? "确认后将安全退出并重启客户端（不会强制结束进程）。"
+                : "请先在终端退出 CLI，应用配置后在原项目目录重新启动。"}
           </DialogDescription>
         </DialogHeader>
         {restart?.routing?.models && restart.routing.models.length > 1 && (
@@ -119,7 +123,7 @@ export function ProviderRestartDialog({
             }
             onClick={() => restart && onAct(restart.id, "apply")}
           >
-            {desktopRestart ? "已退出，应用后手动启动" : "已退出，应用配置"}
+            {canAutoRestart ? "已退出，应用后手动启动" : "已退出，应用配置"}
           </Button>
           <Button
             variant="tertiary"
@@ -129,7 +133,7 @@ export function ProviderRestartDialog({
           >
             重新检查运行状态
           </Button>
-          {desktopRestart && (
+          {canAutoRestart && (
             <Button
               loading={!!busy}
               disabled={
@@ -137,7 +141,7 @@ export function ProviderRestartDialog({
               }
               onClick={() => restart && onAct(restart.id, "restart")}
             >
-              确认重启并生效
+              {hermesRestart ? "一键应用并重启" : "确认重启并生效"}
             </Button>
           )}
         </DialogFooter>

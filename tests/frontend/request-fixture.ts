@@ -48,6 +48,9 @@ export function requestDashboard(
       (!query.result || r.status === query.result) &&
       (!query.search || r.id.includes(query.search)) &&
       (!query.agent || r.agentProductId === query.agent) &&
+      (!query.provider ||
+        r.providerKey === query.provider ||
+        r.attempts.some((a) => a.providerKey === query.provider)) &&
       (!query.start ||
         (r.startedAt && Date.parse(r.startedAt) >= Date.parse(query.start))) &&
       (!query.end ||

@@ -12,6 +12,9 @@ async function openModelService(page: Page, name = "编程服务") {
     });
     if (await back.isVisible()) await back.click();
   }
+  const nav = page.getByRole("complementary", { name: "路由服务导航" });
+  const pick = nav.getByRole("button", { name: new RegExp(name) });
+  await pick.click();
   await link.click();
   await expect(editor(page)).toBeVisible();
 }
@@ -1575,4 +1578,49 @@ test("warns without blocking when a model fails verification during agent enroll
   await expect(
     dialog.getByRole("button", { name: "写入配置", exact: true }),
   ).toBeEnabled();
+});
+
+test("provides common presets and explicit token units for context window and max output", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/model-services.html");
+  await openModelService(page);
+  const memberDialog = await openMemberConfig(page, "Pro");
+  const contextInput = memberDialog.getByRole("spinbutton", {
+    name: "上下文窗口（Token）",
+  });
+  const outputInput = memberDialog.getByRole("spinbutton", {
+    name: "最大输出（Token）",
+  });
+  const contextPresets = memberDialog.getByRole("group", {
+    name: "常用上下文窗口预设",
+  });
+  const outputPresets = memberDialog.getByRole("group", {
+    name: "常用最大输出预设",
+  });
+
+  await contextPresets
+    .getByRole("button", { name: "128K", exact: true })
+    .click();
+  await expect(contextInput).toHaveValue("128000");
+  await expect(memberDialog).toContainText("128K tokens（128,000 tokens）");
+
+  await outputPresets.getByRole("button", { name: "16K", exact: true }).click();
+  await expect(outputInput).toHaveValue("16384");
+  await expect(memberDialog).toContainText("16K tokens（16,384 tokens）");
+
+  // Switching to 32K context automatically disables >=32K output presets and clamps output.
+  await outputPresets.getByRole("button", { name: "64K", exact: true }).click();
+  await expect(outputInput).toHaveValue("65536");
+  await contextPresets
+    .getByRole("button", { name: "32K", exact: true })
+    .click();
+  await expect(contextInput).toHaveValue("32000");
+  await expect(outputInput).toHaveValue("16384");
+  await expect(
+    outputPresets.getByRole("button", { name: "32K", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    outputPresets.getByRole("button", { name: "64K", exact: true }),
+  ).toBeDisabled();
 });

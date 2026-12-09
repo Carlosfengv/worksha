@@ -5,6 +5,7 @@ use chrono::Duration;
 fn query() -> OverviewQuery {
     OverviewQuery {
         agent: Some("claude".into()),
+        provider: None,
         range: 24,
         metric: "tokens".into(),
         dimension: "agent".into(),
@@ -76,6 +77,7 @@ fn compact_native_overview_matches_raw_queries_for_unknowns_large_integers_and_m
                             dimension: dimension.into(),
                             agent,
                             source: "native".into(),
+                            provider: None,
                         };
                         let actual = h.analysis(&q, at()).unwrap();
                         let raw = OverviewQuery {
@@ -319,6 +321,7 @@ fn overview_cached_windows_match_rebuilt_results_at_bucket_future_and_departure_
                             dimension: dimension.into(),
                             agent,
                             source: "native".into(),
+                            provider: None,
                         };
                         for delta in [
                             Duration::nanoseconds(-1),

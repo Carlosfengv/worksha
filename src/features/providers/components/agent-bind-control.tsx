@@ -81,7 +81,7 @@ export function AgentBindControl({
           ? [config.agentId]
           : [],
       )
-    : (["claude", "claude-desktop", "codex", "opencode"] as const);
+    : (["claude", "claude-desktop", "codex", "opencode", "hermes"] as const);
   const selection = storeId
     ? {
         providerId: provider.id,

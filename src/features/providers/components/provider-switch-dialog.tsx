@@ -158,12 +158,13 @@ export function ProviderSwitchDialog({
                     placeholder="选择供应商或官方登录"
                   />
                   <SelectContent>
-                    {draft.agentId !== "opencode" &&
-                      draft.agentId !== "claude-desktop" && (
-                        <SelectItem value="native">
-                          官方原生登录 · 模型由 Agent 管理
-                        </SelectItem>
-                      )}
+                    {!["opencode", "claude-desktop", "hermes"].includes(
+                      draft.agentId,
+                    ) && (
+                      <SelectItem value="native">
+                        官方原生登录 · 模型由 Agent 管理
+                      </SelectItem>
+                    )}
                     {providers
                       .filter((p) => p.configured)
                       .map((p) => (
@@ -188,9 +189,12 @@ export function ProviderSwitchDialog({
                   <Field>
                     <FieldLabel>
                       {!usingDynamic &&
-                      ["opencode", "claude-desktop", "codex"].includes(
-                        draft.agentId,
-                      )
+                      [
+                        "opencode",
+                        "claude-desktop",
+                        "codex",
+                        "hermes",
+                      ].includes(draft.agentId)
                         ? "分组默认模型"
                         : "目标模型"}
                     </FieldLabel>
@@ -237,14 +241,21 @@ export function ProviderSwitchDialog({
                         自动转换协议（
                         {draft.agentId === "codex"
                           ? "Responses"
-                          : "Messages"} → {chosen.protocol}）
+                          : draft.agentId === "hermes"
+                            ? "Chat Completions"
+                            : "Messages"}{" "}
+                        → {chosen.protocol}）
                       </Badge>
                     )}
                   </div>
                   {!dynamicBinding &&
-                    ["claude", "opencode", "claude-desktop", "codex"].includes(
-                      draft.agentId,
-                    ) && (
+                    [
+                      "claude",
+                      "opencode",
+                      "claude-desktop",
+                      "codex",
+                      "hermes",
+                    ].includes(draft.agentId) && (
                       <Switch
                         label="启用免重启固定入口（首次重启一次，后续换模型/服务免重启）"
                         checked={enrollDynamic}

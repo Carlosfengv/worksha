@@ -24,6 +24,7 @@ const productIdForConfig: Record<string, AgentProductId> = {
   "claude-desktop": "claude-code-desktop",
   codex: "codex-cli",
   opencode: "opencode",
+  hermes: "hermes",
 };
 
 export function ServiceBindControl({

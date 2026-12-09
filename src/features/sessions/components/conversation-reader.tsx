@@ -46,11 +46,13 @@ import { DesktopError } from "@/shared/lib/desktop-command";
 import { compactNumber } from "@/shared/lib/format";
 import { formatCacheRatio, usageBreakdown } from "@/shared/lib/usage-metrics";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ConversationEntry, isConversationCall } from "./conversation-entry";
 import { NativeTelemetrySamples } from "./native-telemetry-samples";
 import { SessionContextPanel } from "./session-context";
 import { SessionRequests } from "./session-requests";
+import { TurnReplayPanel, TurnSwitcherStrip } from "./turn-replay-panel";
+import { buildSessionTurns } from "../turn-model";
 import {
   invocationLogReturnPath,
   sessionInvocationHref,
@@ -267,7 +269,9 @@ function SessionFilesCard({ session }: { session: NativeSession }) {
               : "文件大小 / 实际占用"}
           </DetailListLabel>
           <DetailListValue className="font-mono tabular-nums">
-            {bytes(session.diskBytes)} / {bytes(session.diskAllocatedBytes)}
+            {session.diskScope === "unreported"
+              ? "未知"
+              : `${bytes(session.diskBytes)} / ${bytes(session.diskAllocatedBytes)}`}
           </DetailListValue>
         </DetailListItem>
         <DetailListItem>
@@ -283,9 +287,11 @@ function SessionFilesCard({ session }: { session: NativeSession }) {
         </p>
       )}
       <p className="text-label text-fg-subtle">
-        {session.diskScope === "native_database_payload"
-          ? "数据库由多个会话共享，此处仅估算该会话记录的内容字节数；无法独立分摊 SQLite 页面、WAL、附件与缓存，实际占用未知。清理能力尚未接入。"
-          : "占用仅统计此原生会话文件，不含附件、子 Agent 和缓存。清理能力尚未接入。"}
+        {session.diskScope === "unreported"
+          ? "数据库由多个会话共享，单个会话的磁盘占用未知。"
+          : session.diskScope === "native_database_payload"
+            ? "数据库由多个会话共享，此处仅估算该会话记录的内容字节数；无法独立分摊 SQLite 页面、WAL、附件与缓存，实际占用未知。清理能力尚未接入。"
+            : "占用仅统计此原生会话文件，不含附件、子 Agent 和缓存。清理能力尚未接入。"}
       </p>
     </section>
   );
@@ -659,13 +665,70 @@ export function ConversationReader({
     : (session?.projectName ??
       session?.projectPath?.split("/").filter(Boolean).at(-1) ??
       "所属项目未知");
+  const [selectedTurnState, setSelectedTurnState] = useState<{
+    sessionId: string;
+    mode: "auto" | "all" | "explicit";
+    turnId: string | null;
+  }>({ sessionId: id, mode: anchor ? "all" : "auto", turnId: null });
+  const turnSelection = useMemo(
+    () =>
+      selectedTurnState.sessionId === id
+        ? selectedTurnState
+        : {
+            sessionId: id,
+            mode: anchor ? ("all" as const) : ("auto" as const),
+            turnId: null,
+          },
+    [selectedTurnState, id, anchor],
+  );
+  const setSelectedTurnId = (turnId: string | null) =>
+    setSelectedTurnState({
+      sessionId: id,
+      mode: turnId === null ? "all" : "explicit",
+      turnId,
+    });
+
+  const sessionTurns = useMemo(
+    () => buildSessionTurns(data?.items ?? []),
+    [data?.items],
+  );
+  const autoTurn = useMemo(() => {
+    if (sessionTurns.length === 0) return null;
+    return (
+      [...sessionTurns]
+        .reverse()
+        .find((item) => item.hasError && item.calls.length > 0) ??
+      [...sessionTurns].reverse().find((item) => item.calls.length > 0) ??
+      sessionTurns[sessionTurns.length - 1]
+    );
+  }, [sessionTurns]);
+  const effectiveSelectedTurn = useMemo(() => {
+    if (turnSelection.mode === "all") return null;
+    if (turnSelection.mode === "explicit" && turnSelection.turnId) {
+      return (
+        sessionTurns.find((item) => item.turnId === turnSelection.turnId) ??
+        autoTurn
+      );
+    }
+    // Default ("auto"): immediately surface the Hero Gantt Replay for the focused turn on full-canvas detail!
+    return !embedded && sessionTurns.length > 0 ? autoTurn : null;
+  }, [turnSelection, sessionTurns, autoTurn, embedded]);
+  const replayTurn = useMemo(() => {
+    if (effectiveSelectedTurn) return effectiveSelectedTurn;
+    if (timeline && sessionTurns.length > 0) return autoTurn;
+    return null;
+  }, [effectiveSelectedTurn, sessionTurns, timeline, autoTurn]);
+
+  const scopedItems = effectiveSelectedTurn
+    ? effectiveSelectedTurn.events
+    : (data?.items ?? []);
   const events = timeline
-    ? data?.items.filter(isConversationCall)
+    ? scopedItems.filter(isConversationCall)
     : filteringMessages
-      ? data?.items.filter(
+      ? scopedItems.filter(
           (event) => event.role !== null || event.kind === "message",
         )
-      : data?.items;
+      : scopedItems;
   const turns = embedded
     ? []
     : (events ?? [])
@@ -956,6 +1019,13 @@ export function ConversationReader({
         {data ? (
           <>
             <TabPanel value={flowTab} className="flex min-h-0 flex-1 flex-col">
+              {!embedded && sessionTurns.length > 0 && (
+                <TurnSwitcherStrip
+                  turns={sessionTurns}
+                  selectedTurnId={effectiveSelectedTurn?.turnId ?? null}
+                  onSelect={(turnId) => setSelectedTurnId(turnId)}
+                />
+              )}
               <ResizablePanelGroup
                 className="min-h-0 flex-1"
                 orientation="horizontal"
@@ -964,6 +1034,43 @@ export function ConversationReader({
                   <SurfaceProvider role="floating">
                     <div className="@container/thread flex h-full min-h-0 min-w-0 flex-col bg-surface-floating">
                       {navigation}
+                      {!embedded && replayTurn && (
+                        <div className="shrink-0 border-b border-border bg-surface-base px-4 py-3 @sm/thread:px-6">
+                          <TurnReplayPanel
+                            turn={replayTurn}
+                            turnCount={sessionTurns.length}
+                            onStepTurn={(delta) => {
+                              const currentIdx = sessionTurns.findIndex(
+                                (item) => item.turnId === replayTurn.turnId,
+                              );
+                              const next = sessionTurns[currentIdx + delta];
+                              if (next) setSelectedTurnId(next.turnId);
+                            }}
+                            onJumpToEvent={(eventId) => {
+                              const viewport = scrollRef.current;
+                              const target = document.getElementById(eventId);
+                              if (
+                                viewport &&
+                                target &&
+                                viewport.contains(target)
+                              ) {
+                                viewport.scrollTop +=
+                                  target.getBoundingClientRect().top -
+                                  viewport.getBoundingClientRect().top -
+                                  16;
+                                target.focus({ preventScroll: true });
+                              }
+                              patch({
+                                ...view,
+                                scroll: scrollRef.current?.scrollTop ?? 0,
+                                expanded: [
+                                  ...new Set([...view.expanded, eventId]),
+                                ],
+                              });
+                            }}
+                          />
+                        </div>
+                      )}
                       <div className="flex min-h-0 flex-1">
                         <div
                           ref={activeTab === flowTab ? scrollRef : undefined}
@@ -978,7 +1085,7 @@ export function ConversationReader({
                             cache.scroll(id, event.currentTarget.scrollTop);
                           }}
                         >
-                          <div className="mx-auto flex w-full max-w-3xl flex-col gap-0.5 px-4 pt-4 pb-6 @sm/thread:px-8">
+                          <div className="mx-auto flex w-full max-w-4xl flex-col gap-0.5 px-4 pt-4 pb-6 @sm/thread:px-8">
                             {data.warnings.map((warning) => (
                               <p
                                 key={warning}
@@ -1070,9 +1177,9 @@ export function ConversationReader({
                     <ResizableHandle withHandle />
                     <ResizablePanel
                       id="inspector"
-                      defaultSize="28%"
-                      minSize="18%"
-                      maxSize="45%"
+                      defaultSize="34%"
+                      minSize="22%"
+                      maxSize="46%"
                     >
                       <aside
                         className="h-full space-y-4 overflow-y-auto p-3"

@@ -14,13 +14,33 @@ impl NativeSessions {
                 .iter()
                 .find(|p| p.provider_key == source.provider_key)
                 .ok_or_else(|| NativeError::new("unavailable", "领域目录未通过核查"))?;
-            for (name, operations) in [
-                ("domain.session-source", vec![Scan, ReadConversation]),
-                ("domain.activity-source", vec![CollectActivity]),
-                ("domain.memory-source", vec![ListMemory, ReadMemory]),
-                ("domain.call-source", vec![ScanCalls]),
-                ("domain.mcp-source", vec![CatalogFacts, ExecutionFacts]),
+            let descriptor = self.source_plugins.sources[source.id.as_str()].descriptor();
+            for (required, name, operations) in [
+                (
+                    "session.source",
+                    "domain.session-source",
+                    vec![Scan, ReadConversation],
+                ),
+                (
+                    "session.activity",
+                    "domain.activity-source",
+                    vec![CollectActivity],
+                ),
+                (
+                    "session.memory",
+                    "domain.memory-source",
+                    vec![ListMemory, ReadMemory],
+                ),
+                ("session.mcp", "domain.call-source", vec![ScanCalls]),
+                (
+                    "session.mcp",
+                    "domain.mcp-source",
+                    vec![CatalogFacts, ExecutionFacts],
+                ),
             ] {
+                if !descriptor.provides.iter().any(|key| key.name == required) {
+                    continue;
+                }
                 let mut provider = provider.clone();
                 provider.capability.name = name.into();
                 provider.provider_key = format!("builtin:{name}@1:{}", source.id);

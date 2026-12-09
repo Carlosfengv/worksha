@@ -1,5 +1,4 @@
 import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation";
-import { InvocationHeader } from "@/features/observation/components/invocation-header";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { McpUsageComparison } from "./components/mcp-usage-comparison";
 import {
@@ -114,8 +113,6 @@ export function McpPage({
   initialModel,
   initialProject,
   refreshToken,
-  canReadRequests = true,
-  canReadSessions = true,
 }: {
   selectedId?: string;
   initialAgent?: string;
@@ -123,8 +120,6 @@ export function McpPage({
   initialModel?: string;
   initialProject?: string;
   refreshToken?: number | string;
-  canReadRequests?: boolean;
-  canReadSessions?: boolean;
 }) {
   const { agentFamily, agentNames, agentProducts, familyNames } =
     useAgentDirectory();
@@ -322,383 +317,371 @@ export function McpPage({
     setRefresh((n) => n + 1);
   }
   return (
-    <>
-      {!selectedId && (
-        <InvocationHeader
-          active="mcp"
-          canReadRequests={canReadRequests}
-          canReadSessions={canReadSessions}
-          canReadMcp
-        />
-      )}
-      <PageBody ref={body} className="relative space-y-4 p-4 lg:p-6">
-        <section
-          className="min-w-0 space-y-4"
-          aria-label={selectedId ? "MCP 聚合详情" : "MCP 工作区"}
-        >
-          <PageHeader className="items-center px-0">
-            <h2
-              ref={title}
-              tabIndex={-1}
-              className={
-                selectedId
-                  ? "sr-only"
-                  : "min-w-0 break-words text-title font-medium"
-              }
-            >
-              {selectedId ? (selected?.name ?? "MCP 详情") : "MCP 工具目录"}
-            </h2>
-            <PageActions>
-              {!externalAgent && selectedId && (
-                <Button variant="tertiary" size="sm" onClick={backToList}>
-                  返回 MCP 列表
-                </Button>
-              )}
-              {!externalAgent && (
-                <Button
-                  variant="tertiary"
-                  size="sm"
-                  loading={loading}
-                  disabled={loading}
-                  onClick={refreshData}
-                >
-                  重新读取 MCP 配置
-                </Button>
-              )}
-            </PageActions>
-          </PageHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-2">
-              <Select value={agent} onValueChange={(v) => change({ agent: v })}>
-                <SelectTrigger aria-label="MCP Agent" />
+    <PageBody ref={body} className="relative space-y-4 p-4 lg:p-6">
+      <section
+        className="min-w-0 space-y-4"
+        aria-label={selectedId ? "MCP 聚合详情" : "MCP 工作区"}
+      >
+        <PageHeader className="items-center px-0">
+          <h2
+            ref={title}
+            tabIndex={-1}
+            className={
+              selectedId
+                ? "sr-only"
+                : "min-w-0 break-words text-title font-medium"
+            }
+          >
+            {selectedId ? (selected?.name ?? "MCP 详情") : "MCP 工具目录"}
+          </h2>
+          <PageActions>
+            {!externalAgent && selectedId && (
+              <Button variant="tertiary" size="sm" onClick={backToList}>
+                返回 MCP 列表
+              </Button>
+            )}
+            {!externalAgent && (
+              <Button
+                variant="tertiary"
+                size="sm"
+                loading={loading}
+                disabled={loading}
+                onClick={refreshData}
+              >
+                重新读取 MCP 配置
+              </Button>
+            )}
+          </PageActions>
+        </PageHeader>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2">
+            <Select value={agent} onValueChange={(v) => change({ agent: v })}>
+              <SelectTrigger aria-label="MCP Agent" />
+              <SelectContent>
+                <SelectItem value="all">全部 Agents</SelectItem>
+                {agentProducts.map(({ id, name }) => (
+                  <SelectItem key={id} value={id}>
+                    {name}
+                  </SelectItem>
+                ))}
+                <SelectItem value="unknown">客户端未知</SelectItem>
+                <SelectItem value="claude-unknown">
+                  Claude · 客户端未知
+                </SelectItem>
+                <SelectItem value="codex-unknown">
+                  Codex · 客户端未知
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            {!externalAgent && (
+              <Select value={days} onValueChange={(v) => change({ days: v })}>
+                <SelectTrigger aria-label="MCP 会话开始范围" />
                 <SelectContent>
-                  <SelectItem value="all">全部 Agents</SelectItem>
-                  {agentProducts.map(({ id, name }) => (
-                    <SelectItem key={id} value={id}>
-                      {name}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value="unknown">客户端未知</SelectItem>
-                  <SelectItem value="claude-unknown">
-                    Claude · 客户端未知
-                  </SelectItem>
-                  <SelectItem value="codex-unknown">
-                    Codex · 客户端未知
-                  </SelectItem>
+                  <SelectItem value="all">全部会话</SelectItem>
+                  <SelectItem value="7">最近 7 天开始的会话</SelectItem>
+                  <SelectItem value="30">最近 30 天开始的会话</SelectItem>
                 </SelectContent>
               </Select>
-              {!externalAgent && (
-                <Select value={days} onValueChange={(v) => change({ days: v })}>
-                  <SelectTrigger aria-label="MCP 会话开始范围" />
-                  <SelectContent>
-                    <SelectItem value="all">全部会话</SelectItem>
-                    <SelectItem value="7">最近 7 天开始的会话</SelectItem>
-                    <SelectItem value="30">最近 30 天开始的会话</SelectItem>
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
+            )}
           </div>
-          {!!unobserved.length && (
-            <p role="status" className="text-label text-fg-muted">
-              {unobserved.map((product) => product.name).join("、")}
-              的来源插件未提供 MCP 记录，调用次数未知。
+        </div>
+        {!!unobserved.length && (
+          <p role="status" className="text-label text-fg-muted">
+            {unobserved.map((product) => product.name).join("、")}
+            的来源插件未提供 MCP 记录，调用次数未知。
+          </p>
+        )}
+        <PublishedSources
+          key={agent}
+          mode="mcp"
+          productId={agent === "all" ? undefined : agent}
+        />
+        {!externalAgent && error && (
+          <Alert status="danger">
+            <AlertTitle>MCP 数据读取未完成</AlertTitle>
+            <AlertDescription>
+              {error}
+              {data ? " 当前显示上次读取的快照。" : ""} 可刷新重试。
+            </AlertDescription>
+            {project !== "all" && (
+              <Button
+                variant="tertiary"
+                onClick={() => link(selectedId, { ...filters, project: "all" })}
+              >
+                清除项目筛选
+              </Button>
+            )}
+          </Alert>
+        )}
+        {externalAgent ? null : !data ? (
+          loading && (
+            <p role="status" className="text-body text-fg-muted">
+              正在读取 MCP 与调用…
             </p>
-          )}
-          <PublishedSources
-            key={agent}
-            mode="mcp"
-            productId={agent === "all" ? undefined : agent}
-          />
-          {!externalAgent && error && (
-            <Alert status="danger">
-              <AlertTitle>MCP 数据读取未完成</AlertTitle>
-              <AlertDescription>
-                {error}
-                {data ? " 当前显示上次读取的快照。" : ""} 可刷新重试。
-              </AlertDescription>
-              {project !== "all" && (
-                <Button
-                  variant="tertiary"
-                  onClick={() =>
-                    link(selectedId, { ...filters, project: "all" })
-                  }
-                >
-                  清除项目筛选
-                </Button>
-              )}
-            </Alert>
-          )}
-          {externalAgent ? null : !data ? (
-            loading && (
-              <p role="status" className="text-body text-fg-muted">
-                正在读取 MCP 与调用…
-              </p>
-            )
-          ) : (
-            <>
-              <p className="text-label text-fg-subtle">
-                更新于 {date(data.asOf)} · 部分采集
-              </p>
-              {!selectedId ? (
-                <>
-                  <Input
-                    aria-label="搜索 MCP"
-                    placeholder="搜索 MCP、Agent 或项目"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                  <p className="text-label text-fg-muted">
-                    {rows.filter((g) => g.identity === "server_name").length} 个
-                    MCP
-                  </p>
-                  {rows.length ? (
-                    <Tabs
-                      value={view}
-                      onValueChange={setView}
-                      variant="underline"
-                      color="default"
-                    >
-                      <TabsList aria-label="MCP 视图">
-                        <TabItem value="services" label="服务目录" />
-                        <TabItem value="analysis" label="调用分析" />
-                      </TabsList>
-                      <TabPanel value="services" className="pt-3">
-                        <McpGroupsTable
-                          rows={rows}
-                          onOpen={openGroup}
-                          href={(id) => mcpHref(id, filters)}
-                        />
-                      </TabPanel>
-                      <TabPanel value="analysis" className="space-y-4 pt-3">
-                        {!search.trim() && (
-                          <div>
-                            <p className="text-label text-fg-muted">
-                              关联模型 Token · 已去重
-                            </p>
-                            <Tokens group={data.usageSummary} />
-                          </div>
-                        )}
-                        <McpUsageComparison rows={rows} onOpen={openGroup} />
-                      </TabPanel>
-                    </Tabs>
-                  ) : (
-                    <ConnectionEmpty
-                      title={
-                        search
-                          ? "没有匹配的 MCP"
-                          : "当前范围未发现 MCP 配置或调用"
-                      }
-                      description={
-                        search ? undefined : "只显示已读取的配置和调用历史。"
-                      }
-                      action={search ? "清除搜索" : "检查 Agent 读取范围"}
-                      onAction={() => {
-                        if (search) setSearch("");
-                        else window.location.hash = "/agents";
-                      }}
-                    />
-                  )}
-                </>
-              ) : selected ? (
-                <>
-                  <div className="space-y-2">
-                    <p className="text-label text-fg-muted">
-                      {selected.agentIds
-                        .map((a) => agentNames[a] ?? a)
-                        .join(" / ") || "调用来源未知"}{" "}
-                      · {selected.configurationCount} 份配置 · 连接状态未知
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <Select
-                        value={model}
-                        onValueChange={(v) => change({ model: v })}
-                      >
-                        <SelectTrigger
-                          aria-label="筛选 MCP 模型"
-                          wrapperClassName="min-w-0 max-w-full"
-                          className="w-48 max-w-full"
-                        />
-                        <SelectContent className="max-w-[calc(100vw-2rem)]">
-                          <SelectItem value="all">全部模型</SelectItem>
-                          {model !== "all" &&
-                            !data.facets.models.some((f) => f.id === model) && (
-                              <SelectItem value={model}>
-                                所选模型 · 当前范围无记录
-                              </SelectItem>
-                            )}
-                          {data.facets.models.map((f) => (
-                            <SelectItem key={f.id} value={f.id}>
-                              {f.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Select
-                        value={project}
-                        onValueChange={(v) => change({ project: v })}
-                      >
-                        <SelectTrigger
-                          aria-label="筛选 MCP 项目"
-                          wrapperClassName="min-w-0 max-w-full"
-                          className="w-56 max-w-full"
-                        />
-                        <SelectContent className="max-w-[calc(100vw-2rem)]">
-                          <SelectItem value="all">全部项目</SelectItem>
-                          {project !== "all" &&
-                            !data.facets.projects.some(
-                              (f) => f.id === project,
-                            ) && (
-                              <SelectItem value={project}>
-                                所选项目 · 当前范围无记录
-                              </SelectItem>
-                            )}
-                          {data.facets.projects.map((f) => (
-                            <SelectItem key={f.id} value={f.id}>
-                              {f.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {(agent !== "all" ||
-                        model !== "all" ||
-                        project !== "all") && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() =>
-                            change({
-                              agent: "all",
-                              model: "all",
-                              project: "all",
-                            })
-                          }
-                        >
-                          清除调用筛选
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-                    <section
-                      aria-label="MCP 历史调用"
-                      className="min-w-0 space-y-3"
-                    >
-                      <h2 className="text-title font-medium">
-                        调用记录 · {number(data.totalCalls)}
-                      </h2>
-                      {data.calls.length ? (
-                        <McpCallsTable
-                          items={data.calls}
-                          selected={selected}
-                          scope={scope}
-                          asOf={data.asOf}
-                        />
-                      ) : (
-                        <ConnectionEmpty
-                          title="当前筛选没有已记录调用"
-                          description={
-                            selected.callCount == null
-                              ? "来源未授权或读取未完成，实际调用数量未知。"
-                              : "可调整 Agent、模型、项目或会话范围。"
-                          }
-                        />
-                      )}
-                      {data.nextCursor && (
-                        <Button
-                          variant="tertiary"
-                          disabled={loading}
-                          loading={more}
-                          onClick={() => void loadMore()}
-                        >
-                          加载更多调用
-                        </Button>
-                      )}
-                    </section>
-                    <aside
-                      className="min-w-0 space-y-3"
-                      aria-label="MCP 配置与调用指标"
-                    >
-                      <Metric
-                        label="原生延迟 P95"
-                        value={mcpElapsed(selected.p95Ms)}
-                        note={`${selected.durationSamples} 个有效样本 · ${selected.errorCount} 次原生错误`}
+          )
+        ) : (
+          <>
+            <p className="text-label text-fg-subtle">
+              更新于 {date(data.asOf)} · 部分采集
+            </p>
+            {!selectedId ? (
+              <>
+                <Input
+                  aria-label="搜索 MCP"
+                  placeholder="搜索 MCP、Agent 或项目"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                <p className="text-label text-fg-muted">
+                  {rows.filter((g) => g.identity === "server_name").length} 个
+                  MCP
+                </p>
+                {rows.length ? (
+                  <Tabs
+                    value={view}
+                    onValueChange={setView}
+                    variant="underline"
+                    color="default"
+                  >
+                    <TabsList aria-label="MCP 视图">
+                      <TabItem value="services" label="服务目录" />
+                      <TabItem value="analysis" label="调用分析" />
+                    </TabsList>
+                    <TabPanel value="services" className="pt-3">
+                      <McpGroupsTable
+                        rows={rows}
+                        onOpen={openGroup}
+                        href={(id) => mcpHref(id, filters)}
                       />
-                      <div className="rounded-xl border border-border p-4">
-                        <p className="mb-2 text-label text-fg-muted">
-                          已关联模型 Token
-                        </p>
-                        <Tokens group={selected} />
-                      </div>
-                      <Configurations
-                        services={data.services.filter((service) =>
-                          selected.serviceIds.includes(service.id),
-                        )}
-                      />
-                    </aside>
-                  </div>
-                </>
-              ) : (
-                <ConnectionEmpty title="当前范围内没有该 MCP" />
-              )}
-              <Accordion className="w-full">
-                <AccordionItem value="scope">
-                  <AccordionTrigger>采集与统计说明</AccordionTrigger>
-                  <AccordionContent>
-                    <div className="space-y-2 text-label text-fg-muted">
-                      <p>
-                        按 MCP 名称聚合，同名服务可能来自不同
-                        Endpoint。连接状态与无法确认的调用来源保留未知。
-                      </p>
-                      <p>
-                        Token 来自关联模型响应，包含该响应其他内容，不是 MCP
-                        独立用量。汇总已跨 MCP 去重，各行不可直接相加。
-                      </p>
-                      <p>会话索引更新于 {date(data.historyAsOf)}</p>
-                      {data.sources
-                        .filter(
-                          (s) =>
-                            agent === "all" ||
-                            agent === "unknown" ||
-                            s.agentId === agentFamily(agent),
-                        )
-                        .map((s) => (
-                          <p key={s.agentId}>
-                            {familyNames[s.agentId]} ·{" "}
-                            {!s.enabled
-                              ? "未授权"
-                              : s.status === "ready"
-                                ? "已接入"
-                                : s.status === "partial"
-                                  ? "部分可读"
-                                  : "读取中"}
+                    </TabPanel>
+                    <TabPanel value="analysis" className="space-y-4 pt-3">
+                      {!search.trim() && (
+                        <div>
+                          <p className="text-label text-fg-muted">
+                            关联模型 Token · 已去重
                           </p>
-                        ))}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          window.location.hash = "/agents";
-                        }}
-                      >
-                        管理会话来源
-                      </Button>
-                    </div>
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
-              <div className="space-y-2">
-                {data.warnings.map((w) => (
-                  <p key={w} className="break-all text-label text-fg-subtle">
-                    {w}
+                          <Tokens group={data.usageSummary} />
+                        </div>
+                      )}
+                      <McpUsageComparison rows={rows} onOpen={openGroup} />
+                    </TabPanel>
+                  </Tabs>
+                ) : (
+                  <ConnectionEmpty
+                    title={
+                      search
+                        ? "没有匹配的 MCP"
+                        : "当前范围未发现 MCP 配置或调用"
+                    }
+                    description={
+                      search ? undefined : "只显示已读取的配置和调用历史。"
+                    }
+                    action={search ? "清除搜索" : "检查 Agent 读取范围"}
+                    onAction={() => {
+                      if (search) setSearch("");
+                      else window.location.hash = "/agents";
+                    }}
+                  />
+                )}
+              </>
+            ) : selected ? (
+              <>
+                <div className="space-y-2">
+                  <p className="text-label text-fg-muted">
+                    {selected.agentIds
+                      .map((a) => agentNames[a] ?? a)
+                      .join(" / ") || "调用来源未知"}{" "}
+                    · {selected.configurationCount} 份配置 · 连接状态未知
                   </p>
-                ))}
-              </div>
-            </>
-          )}
-        </section>
-      </PageBody>
-    </>
+                  <div className="flex flex-wrap gap-2">
+                    <Select
+                      value={model}
+                      onValueChange={(v) => change({ model: v })}
+                    >
+                      <SelectTrigger
+                        aria-label="筛选 MCP 模型"
+                        wrapperClassName="min-w-0 max-w-full"
+                        className="w-48 max-w-full"
+                      />
+                      <SelectContent className="max-w-[calc(100vw-2rem)]">
+                        <SelectItem value="all">全部模型</SelectItem>
+                        {model !== "all" &&
+                          !data.facets.models.some((f) => f.id === model) && (
+                            <SelectItem value={model}>
+                              所选模型 · 当前范围无记录
+                            </SelectItem>
+                          )}
+                        {data.facets.models.map((f) => (
+                          <SelectItem key={f.id} value={f.id}>
+                            {f.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Select
+                      value={project}
+                      onValueChange={(v) => change({ project: v })}
+                    >
+                      <SelectTrigger
+                        aria-label="筛选 MCP 项目"
+                        wrapperClassName="min-w-0 max-w-full"
+                        className="w-56 max-w-full"
+                      />
+                      <SelectContent className="max-w-[calc(100vw-2rem)]">
+                        <SelectItem value="all">全部项目</SelectItem>
+                        {project !== "all" &&
+                          !data.facets.projects.some(
+                            (f) => f.id === project,
+                          ) && (
+                            <SelectItem value={project}>
+                              所选项目 · 当前范围无记录
+                            </SelectItem>
+                          )}
+                        {data.facets.projects.map((f) => (
+                          <SelectItem key={f.id} value={f.id}>
+                            {f.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {(agent !== "all" ||
+                      model !== "all" ||
+                      project !== "all") && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          change({
+                            agent: "all",
+                            model: "all",
+                            project: "all",
+                          })
+                        }
+                      >
+                        清除调用筛选
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+                  <section
+                    aria-label="MCP 历史调用"
+                    className="min-w-0 space-y-3"
+                  >
+                    <h2 className="text-title font-medium">
+                      调用记录 · {number(data.totalCalls)}
+                    </h2>
+                    {data.calls.length ? (
+                      <McpCallsTable
+                        items={data.calls}
+                        selected={selected}
+                        scope={scope}
+                        asOf={data.asOf}
+                      />
+                    ) : (
+                      <ConnectionEmpty
+                        title="当前筛选没有已记录调用"
+                        description={
+                          selected.callCount == null
+                            ? "来源未授权或读取未完成，实际调用数量未知。"
+                            : "可调整 Agent、模型、项目或会话范围。"
+                        }
+                      />
+                    )}
+                    {data.nextCursor && (
+                      <Button
+                        variant="tertiary"
+                        disabled={loading}
+                        loading={more}
+                        onClick={() => void loadMore()}
+                      >
+                        加载更多调用
+                      </Button>
+                    )}
+                  </section>
+                  <aside
+                    className="min-w-0 space-y-3"
+                    aria-label="MCP 配置与调用指标"
+                  >
+                    <Metric
+                      label="原生延迟 P95"
+                      value={mcpElapsed(selected.p95Ms)}
+                      note={`${selected.durationSamples} 个有效样本 · ${selected.errorCount} 次原生错误`}
+                    />
+                    <div className="rounded-xl border border-border p-4">
+                      <p className="mb-2 text-label text-fg-muted">
+                        已关联模型 Token
+                      </p>
+                      <Tokens group={selected} />
+                    </div>
+                    <Configurations
+                      services={data.services.filter((service) =>
+                        selected.serviceIds.includes(service.id),
+                      )}
+                    />
+                  </aside>
+                </div>
+              </>
+            ) : (
+              <ConnectionEmpty title="当前范围内没有该 MCP" />
+            )}
+            <Accordion className="w-full">
+              <AccordionItem value="scope">
+                <AccordionTrigger>采集与统计说明</AccordionTrigger>
+                <AccordionContent>
+                  <div className="space-y-2 text-label text-fg-muted">
+                    <p>
+                      按 MCP 名称聚合，同名服务可能来自不同
+                      Endpoint。连接状态与无法确认的调用来源保留未知。
+                    </p>
+                    <p>
+                      Token 来自关联模型响应，包含该响应其他内容，不是 MCP
+                      独立用量。汇总已跨 MCP 去重，各行不可直接相加。
+                    </p>
+                    <p>会话索引更新于 {date(data.historyAsOf)}</p>
+                    {data.sources
+                      .filter(
+                        (s) =>
+                          agent === "all" ||
+                          agent === "unknown" ||
+                          s.agentId === agentFamily(agent),
+                      )
+                      .map((s) => (
+                        <p key={s.agentId}>
+                          {familyNames[s.agentId]} ·{" "}
+                          {!s.enabled
+                            ? "未授权"
+                            : s.status === "ready"
+                              ? "已接入"
+                              : s.status === "partial"
+                                ? "部分可读"
+                                : "读取中"}
+                        </p>
+                      ))}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        window.location.hash = "/agents";
+                      }}
+                    >
+                      管理会话来源
+                    </Button>
+                  </div>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+            <div className="space-y-2">
+              {data.warnings.map((w) => (
+                <p key={w} className="break-all text-label text-fg-subtle">
+                  {w}
+                </p>
+              ))}
+            </div>
+          </>
+        )}
+      </section>
+    </PageBody>
   );
 }
 function Metric({

@@ -6,7 +6,6 @@
   "get_opencode_event_status": [],
   "set_opencode_events": ["enabled", "revision"],
   "inspect_plugin_upload": [],
-  "inspect_bundled_dsh_package": [],
   "open_bundled_dsh_bridges": [],
   "cancel_local_token_operation": ["input"],
   "continue_local_token_operation": ["input"],

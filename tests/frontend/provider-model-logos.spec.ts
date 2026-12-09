@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { openActivityTopology } from "./overview-helpers";
 
 test("model names show the matching bundled family mark on the left and preserve unknown aliases", async ({
   page,
@@ -104,6 +105,7 @@ test("topology uses independent theSVG marks for the client and the upstream ven
   page,
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
+  await openActivityTopology(page);
   const topology = page.getByRole("region", { name: "实时分发拓扑" });
   const client = topology.getByRole("button", { name: /Claude Code CLI/ });
   const vendor = topology.getByRole("link", { name: /MyDeepSeek/ }).last();

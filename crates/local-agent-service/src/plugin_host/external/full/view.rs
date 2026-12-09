@@ -266,7 +266,11 @@ impl Manager {
                 .iter()
                 .map(|p| d::Product {
                     id: format!("{}:{}", manifest.id, p.id),
-                    display_name: p.display_name.clone(),
+                    display_name: if manifest.id == "net.worksha.hermes.agent" {
+                        format!("{} · JSONL 归档", p.display_name)
+                    } else {
+                        p.display_name.clone()
+                    },
                     source_id: id.clone(),
                     config_id: None,
                 })

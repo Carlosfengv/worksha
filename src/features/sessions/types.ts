@@ -3,6 +3,7 @@ import type { AgentId } from "@/shared/types/agent";
 import type { Usage } from "@/shared/types/usage";
 
 export interface SessionSource {
+  authorizationRevision?: number;
   runtimeActive?: boolean;
   clientAttribution?: {
     status: string;
@@ -64,7 +65,10 @@ export interface NativeSession {
   diskBytes: number;
   diskAllocatedBytes: number | null;
   diskScope:
-    "native_transcript_file" | "native_database_payload" | "gateway_metadata";
+    | "native_transcript_file"
+    | "native_database_payload"
+    | "gateway_metadata"
+    | "unreported";
   sourcePath: string;
   partial: boolean;
 }
@@ -79,13 +83,14 @@ export interface SessionTotals {
   usageUnknownSessions: number;
 }
 
-export interface NativePage<T> {
+export interface NativePage<T, Summary = SessionTotals> {
+  cumulativeTokens?: number;
   associatedCosts?: AssociatedCosts;
   items: T[];
   total: number;
   nextCursor: string | null;
   firstCursor?: string;
-  summary: SessionTotals | null;
+  summary: Summary | null;
   asOf: string;
   coverage: "native_history" | "gateway_history" | "partial" | "not_connected";
   missingCounts: number;
@@ -109,6 +114,7 @@ export type CallQuery = {
   agent?: string;
   kind?: CallKind;
   project?: string;
+  provider?: string;
   days?: number;
   cursor?: string;
   sessionId?: string;

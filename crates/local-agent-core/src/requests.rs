@@ -50,6 +50,8 @@ pub struct Query {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dimension: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_profiles: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
@@ -119,7 +121,14 @@ impl Query {
             || self
                 .dimension
                 .as_deref()
-                .is_some_and(|s| !["agent", "model", "provider"].contains(&s))
+                .is_some_and(|s| !["agent", "model", "provider", "project", "session"].contains(&s))
+            || self.client_profiles == Some(true)
+                && (self.source.as_deref() != Some("unified")
+                    || self
+                        .agent
+                        .as_deref()
+                        .and_then(|family| directory.source(family))
+                        .is_none())
             || self.issue.as_deref().is_some_and(|s| {
                 ![
                     "rate_limit",
@@ -434,15 +443,7 @@ pub fn logical_requests(
             });
             let mut previous_end = None;
             for mut r in rows {
-                let cost = provider_cost::calculate(
-                    Some(&r.endpoint),
-                    r.model.as_deref(),
-                    Some(&r.started_at),
-                    &r.status,
-                    &r.usage,
-                    r.reported_cost.as_ref(),
-                    r.ended_at.as_deref(),
-                );
+                let cost = provider_cost::observed(&r);
                 result.cost.add(&cost);
                 result.usage.add(&r.usage);
                 result.usage_missing += usize::from(r.usage.total_tokens.is_none());
@@ -666,7 +667,7 @@ fn grouped_values(rows: &[Request], metric: &str, dimension: &str, currency: &st
     let mut grouped = BTreeMap::<String, (String, Vec<Request>)>::new();
     for r in rows {
         if ["tokens", "cost", "cache_ratio"].contains(&metric)
-            && dimension != "agent"
+            && matches!(dimension, "model" | "provider")
             && !r.attempts.is_empty()
         {
             let mut fragments = BTreeMap::<String, Vec<Attempt>>::new();
@@ -699,12 +700,25 @@ fn grouped_values(rows: &[Request], metric: &str, dimension: &str, currency: &st
             let key = match dimension {
                 "provider" => r.provider_key.clone(),
                 "model" => r.model.clone().unwrap_or("模型未知".into()),
+                "project" => r.project_id.clone().unwrap_or_default(),
+                "session" => r.session_id.clone().unwrap_or_default(),
                 _ => crate::agents::group(&r.agent_id, r.agent_product_id.as_deref()),
             };
-            let label = if dimension == "provider" {
-                r.provider.clone()
-            } else {
-                key.clone()
+            let label = match dimension {
+                "provider" => r.provider.clone(),
+                "project" => r
+                    .project_name
+                    .as_ref()
+                    .or(r.project_id.as_ref())
+                    .cloned()
+                    .unwrap_or("项目未知".into()),
+                "session" => r
+                    .session_title
+                    .as_ref()
+                    .or(r.session_id.as_ref())
+                    .cloned()
+                    .unwrap_or("会话未知".into()),
+                _ => key.clone(),
             };
             grouped
                 .entry(key)
@@ -817,8 +831,43 @@ impl Snapshot {
         let currency = query.currency.as_deref().unwrap_or("USD");
         let metric = query.metric.as_deref().unwrap_or("calls");
         let dimension = query.dimension.as_deref().unwrap_or("agent");
-        let summary = Summary::of(&rows);
-        let heatmap = Heatmap::new(&rows, now, &query);
+        let measured: std::borrow::Cow<'_, [Request]> = if let Some(provider) = &query.provider {
+            std::borrow::Cow::Owned(
+                rows.iter()
+                    .map(|row| {
+                        if row.native.is_some() {
+                            return row.clone();
+                        }
+                        let attempts = row
+                            .attempts
+                            .iter()
+                            .filter(|a| {
+                                &a.provider_key == provider
+                                    && query.model.as_ref().is_none_or(|model| {
+                                        a.observation
+                                            .routed_model
+                                            .as_ref()
+                                            .or(a.observation.model.as_ref())
+                                            == Some(model)
+                                    })
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let label = attempts.first().map(|a| a.observation.provider.clone());
+                        let mut fragment = with_attempts(row, attempts);
+                        fragment.provider_key.clone_from(provider);
+                        if let Some(label) = label {
+                            fragment.provider = label;
+                        }
+                        fragment
+                    })
+                    .collect(),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(&rows)
+        };
+        let summary = Summary::of(measured.iter());
+        let heatmap = Heatmap::new(&measured, now, &query);
         let start = query
             .start
             .as_deref()
@@ -841,7 +890,8 @@ impl Snapshot {
         while at < end && buckets.len() < 100 {
             let next = (at + Duration::seconds(step)).min(end);
             let s = Summary::of(
-                rows.iter()
+                measured
+                    .iter()
                     .filter(|r| time(&r.started_at).is_some_and(|t| t >= at && t < next)),
             );
             let distribution = match metric {
@@ -856,7 +906,7 @@ impl Snapshot {
             } else {
                 s.requests
             };
-            let bucket_rows: Vec<_> = rows
+            let bucket_rows: Vec<_> = measured
                 .iter()
                 .filter(|r| time(&r.started_at).is_some_and(|t| t >= at && t < next))
                 .cloned()
@@ -883,7 +933,7 @@ impl Snapshot {
             });
             at = next;
         }
-        let groups = grouped_values(&rows, metric, dimension, currency);
+        let groups = grouped_values(&measured, metric, dimension, currency);
         let sort = query.sort.as_deref().unwrap_or("time");
         let desc = query.descending.unwrap_or(true);
         rows.sort_by(|a, b| {
@@ -1012,6 +1062,20 @@ pub(crate) fn matches(r: &Request, q: &Query) -> bool {
         && q.provider
             .as_ref()
             .is_none_or(|p| &r.provider_key == p || r.attempts.iter().any(|a| &a.provider_key == p))
+        && q.provider
+            .as_ref()
+            .zip(q.model.as_ref())
+            .is_none_or(|(p, m)| {
+                r.native.is_some()
+                    || r.attempts.iter().any(|a| {
+                        &a.provider_key == p
+                            && a.observation
+                                .routed_model
+                                .as_ref()
+                                .or(a.observation.model.as_ref())
+                                == Some(m)
+                    })
+            })
         && q.model.as_ref().is_none_or(|m| {
             r.model.as_ref() == Some(m)
                 || r.attempts.iter().any(|a| {

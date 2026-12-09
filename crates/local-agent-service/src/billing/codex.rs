@@ -122,6 +122,7 @@ fn read_binary(binary: &std::path::Path) -> Result<AccountSnapshot, &'static str
         .filter(|email| !email.is_empty());
     let account_id = limits["accountId"].as_str().filter(|id| !id.is_empty());
     snapshot.identity = None;
+    snapshot.verified_history_scope = account_id.map(|id| files::hash(id.as_bytes()));
     if let Some(evidence) = account_id.or(email) {
         let scope = files::hash(evidence.as_bytes());
         snapshot.notes.push(format!(

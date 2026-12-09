@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openRecentActivities } from "./overview-helpers";
+import { openActivityTopology, openRecentActivities } from "./overview-helpers";
 import type {} from "./activity-fixture";
 
 const summary = (page: Page) =>
@@ -13,6 +13,7 @@ async function scenario(page: Page, value: Window["activityCase"]) {
   await page.evaluate((value) => {
     window.activityCase = value;
   }, value);
+  await openActivityTopology(page);
 }
 
 test("unconfigured native observation keeps an empty gateway feed unknown and offers the scoped consent entry", async ({
@@ -21,6 +22,7 @@ test("unconfigured native observation keeps an empty gateway feed unknown and of
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&connection=official&sourceState=disabled&activity=empty#/overview",
   );
+  await openActivityTopology(page);
   await expect(summary(page)).toContainText("仅网关");
   await expect(summary(page)).toContainText("当前执行状态待确认");
   await expect(sessions(page).getByLabel("指标值")).toContainText("—");
@@ -38,6 +40,7 @@ test("gateway measurements remain live while native observation is not enabled",
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&sourceState=disabled#/overview",
   );
+  await openActivityTopology(page);
   await page.getByRole("combobox", { name: "首页筛选 Agent" }).click();
   await page
     .getByRole("option", { name: "Claude Code CLI", exact: true })
@@ -170,6 +173,7 @@ test("stale and failed snapshots never present cached counts or rates as live", 
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&activity=error#/overview",
   );
+  await openActivityTopology(page);
   await expect(summary(page)).toContainText(
     "暂时无法读取当前任务，恢复后自动更新。",
   );

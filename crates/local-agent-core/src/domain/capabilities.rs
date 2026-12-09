@@ -186,11 +186,18 @@ mod tests {
         assert!(serde_json::from_value::<CapabilityCatalog>(json).is_err());
     }
     #[test]
-    fn native_metadata_has_three_sources_and_does_not_authorize_reading() {
+    fn native_metadata_lists_supported_capabilities_and_does_not_authorize_reading() {
         let home = tempfile::tempdir().unwrap();
         let sessions = crate::sessions::NativeSessions::new(home.path().to_owned(), &[]);
         let entries = sessions.domain_capabilities().unwrap();
-        assert_eq!(entries.len(), 16);
+        assert_eq!(entries.len(), 17);
+        let hermes: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.provider.capability.instance_id == "hermes")
+            .collect();
+        assert_eq!(hermes.len(), 1);
+        assert_eq!(hermes[0].provider.capability.name, "domain.session-source");
+        assert!(!hermes[0].status.enabled);
         assert!(
             entries
                 .iter()
@@ -200,7 +207,7 @@ mod tests {
         let mut all = catalog();
         all.entries = entries;
         all.validate().unwrap();
-        assert_eq!(sessions.domain_catalog().unwrap().products.len(), 6);
+        assert_eq!(sessions.domain_catalog().unwrap().products.len(), 7);
         assert!(
             sessions
                 .query(crate::sessions::SessionQuery::default())

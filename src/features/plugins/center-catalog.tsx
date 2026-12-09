@@ -36,8 +36,12 @@ import { EntityMark } from "@/shared/ui/entity-mark";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
 import type { PluginStatus } from "./types";
-import type { Status as SourceStatus } from "../../../contracts/plugins/sources/types";
 import type { PackageStatus as PolicyStatus } from "../../../contracts/plugins/routing/types";
+import {
+  bundledSourceAgentHref,
+  matchesBundledSource,
+  type SourceCatalogEntry,
+} from "./bundled-sources";
 
 export type CenterSelection = {
   kind: "system" | "plugin" | "source" | "policy";
@@ -213,7 +217,7 @@ export function PluginCenterCatalog({
   origin: string;
   onOriginChange: (origin: string) => void;
   plugins: PluginStatus[];
-  sources: SourceStatus[];
+  sources: SourceCatalogEntry[];
   policies: PolicyStatus[];
   loading: boolean;
   uploadsUnavailable: boolean;
@@ -301,34 +305,46 @@ export function PluginCenterCatalog({
               enabled,
             }),
         })),
-        ...sources.map((p) => ({
-          key: `source:${p.digest}`,
-          identity: { kind: "source" as const, id: p.digest },
-          name: p.manifest.displayName,
-          version: p.manifest.version,
-          origin: "upload" as const,
-          capability: "读取插件提供的项目、会话与活动记录",
-          scenes: uploadedPluginPresentation(p.manifest).scenes,
-          setup: p.sourceAuthorized
-            ? p.freshness === "current"
-              ? "数据已读取"
-              : "数据待更新"
-            : "数据文件待配置",
-          state: p.runtimeActive
-            ? "运行中"
-            : p.enabled
-              ? "待重新启用"
-              : "已停用",
-          active: p.runtimeActive,
-          disabled: busy || sourceUnavailable,
-          toggle: (enabled: boolean) =>
-            onUserToggle({
-              kind: "source",
-              pluginId: p.manifest.id,
-              digest: p.digest,
-              enabled,
-            }),
-        })),
+        ...sources.map<Row>((p) => {
+          const system = matchesBundledSource(p);
+          return {
+            key: `source:${p.digest}`,
+            identity: { kind: "source", id: p.digest },
+            name: p.name,
+            version: p.manifest.version,
+            origin: system ? "system" : "upload",
+            capability: "读取插件提供的项目、会话与活动记录",
+            scenes: uploadedPluginPresentation(p.manifest).scenes,
+            setup: p.sourceAuthorized
+              ? p.freshness === "current"
+                ? "数据已读取"
+                : "数据待更新"
+              : p.runtimeActive
+                ? "数据文件待配置"
+                : null,
+            state:
+              sourceUnavailable && !p.installed
+                ? "状态待核查"
+                : p.runtimeActive
+                  ? "运行中"
+                  : p.enabled
+                    ? "待重新启用"
+                    : "已停用",
+            active: p.runtimeActive,
+            disabled: busy || sourceUnavailable,
+            href:
+              system && p.runtimeActive
+                ? bundledSourceAgentHref(p.manifest)
+                : undefined,
+            toggle: (enabled) =>
+              onUserToggle({
+                kind: "source",
+                pluginId: p.manifest.id,
+                digest: p.digest,
+                enabled,
+              }),
+          };
+        }),
         ...policies.map((p) => ({
           key: `policy:${p.digest}`,
           identity: { kind: "policy" as const, id: p.digest },
@@ -371,6 +387,7 @@ export function PluginCenterCatalog({
       (scene === "all" || row.scenes.includes(scene)) &&
       (origin === "all" || row.origin === origin) &&
       (category === "all" ||
+        (category === "system" && row.origin === "system") ||
         category === row.identity.kind ||
         (category === "extensions" &&
           ["plugin", "source"].includes(row.identity.kind))) &&

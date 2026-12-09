@@ -1,6 +1,14 @@
 import { Badge } from "@/components/ui/badge";
 import type { BadgeStatus } from "@/components/ui/badge-colors";
 import { Button } from "@/components/ui/button";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import {
   DetailList,
@@ -28,7 +36,9 @@ import {
 } from "@/components/ui/select";
 import { TabItem, Tabs, TabsList } from "@/components/ui/tabs";
 import { modelServicesApi } from "@/features/model-services/api";
+import { ExtensionSlot } from "@/features/plugins/extension-slot";
 import { ProjectPicker } from "@/features/projects/project-picker";
+import { providerCosts } from "@/features/providers/usage-display";
 import { sessionsApi } from "@/features/sessions/api";
 import { date, number, sessionLink, status } from "@/features/sessions/display";
 import { useNativePage } from "@/features/sessions/hooks/use-native-page";
@@ -52,15 +62,22 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { observationApi } from "../api";
 import {
   readInvocations,
   type Invocation,
   type InvocationKind,
+  type InvocationPage,
+  type InvocationRange,
   type InvocationSource,
 } from "../invocation-log-data";
-import { requestAgentName, requestStates } from "../request-display";
+import {
+  requestAgentName,
+  requestIssues,
+  requestStates,
+} from "../request-display";
 import { RequestDetail } from "./request-detail";
 
 const kindLabels: Record<InvocationKind, string> = {
@@ -174,6 +191,7 @@ function InvocationDetail({
   agent,
   project,
   canReadSessionCalls,
+  canReadMcp,
   returnHref,
   onFollowSession,
   onClose,
@@ -182,6 +200,7 @@ function InvocationDetail({
   agent: string;
   project: string;
   canReadSessionCalls: boolean;
+  canReadMcp: boolean;
   returnHref?: string;
   onFollowSession: () => void;
   onClose?: () => void;
@@ -325,60 +344,106 @@ function InvocationDetail({
             .join("\n")}
         </pre>
       </div>
-      {sessionId && canReadSessionCalls ? (
-        <Button size="sm" variant="tertiary" asChild>
-          <a
-            href={`#${sessionLink(sessionId, { anchor, view: anchor ? "timeline" : undefined, returnTo: returnHref })}`}
-            data-workspace-resource
-            data-workspace-title={source.sessionTitle ?? undefined}
-            onPointerDown={onFollowSession}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") onFollowSession();
-            }}
-          >
-            {anchor ? "在会话阅读器中定位轮次" : "在会话阅读器中打开会话"}
-          </a>
-        </Button>
-      ) : (
-        <p className="text-label text-fg-muted">
-          {sessionId ? "无权读取关联会话" : "关联会话未知"}
-        </p>
-      )}
+      <div className="flex flex-wrap gap-2">
+        {sessionId && canReadSessionCalls ? (
+          <Button size="sm" variant="tertiary" asChild>
+            <a
+              href={`#${sessionLink(sessionId, { anchor, view: anchor ? "timeline" : undefined, returnTo: returnHref })}`}
+              data-workspace-resource
+              data-workspace-title={source.sessionTitle ?? undefined}
+              onPointerDown={onFollowSession}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") onFollowSession();
+              }}
+            >
+              {anchor ? "在会话阅读器中定位轮次" : "在会话阅读器中打开会话"}
+            </a>
+          </Button>
+        ) : (
+          <p className="text-label text-fg-muted">
+            {sessionId ? "无权读取关联会话" : "关联会话未知"}
+          </p>
+        )}
+        {row.kind === "mcp" && canReadMcp && (
+          <Button size="sm" variant="ghost" asChild>
+            <a href="#/mcp">查看 MCP 工具目录</a>
+          </Button>
+        )}
+      </div>
     </aside>
   );
 }
 
 export function UnifiedInvocationLog({
+  kind: controlledKind,
   agent,
   sessionId,
   sessionTitle,
   project,
+  range: controlledRange,
+  start,
+  end,
+  result,
+  provider,
+  model,
+  issue,
+  client,
+  clientScope,
+  search: controlledSearch,
+  onFilterChange,
   onClearScope,
   canReadSessionCalls,
+  canReadMcp = false,
   initialSource = "unified",
   returnHref,
   embedded = false,
+  renderHeader,
 }: {
+  kind?: "all" | InvocationKind;
   agent?: string;
   sessionId?: string;
   sessionTitle?: string;
   project?: string;
+  range?: InvocationRange;
+  start?: string;
+  end?: string;
+  result?: string;
+  provider?: string;
+  model?: string;
+  issue?: string;
+  client?: string;
+  clientScope?: "local" | "lan";
+  search?: string;
+  onFilterChange?: (patch: Record<string, string | undefined>) => void;
   onClearScope?: () => void;
   canReadSessionCalls: boolean;
+  canReadMcp?: boolean;
   initialSource?: InvocationSource;
   returnHref?: string;
   embedded?: boolean;
+  renderHeader?: (actions: ReactNode) => ReactNode;
 }) {
   const { agentNames, agentProducts } = useAgentDirectory();
   const Search = useIcon("search");
   const Close = useIcon("x");
-  const [agentFilter, setAgentFilter] = useState(agent ?? "all");
-  const [projectFilter, setProjectFilter] = useState<string | null>(
+  const [localAgent, setLocalAgent] = useState(agent ?? "all");
+  const [localProject, setLocalProject] = useState<string | null>(
     project ?? null,
   );
-  const [kind, setKind] = useState<"all" | InvocationKind>("all");
-  const [source, setSource] = useState<InvocationSource>(initialSource);
-  const [search, setSearch] = useState("");
+  const [localKind, setLocalKind] = useState<"all" | InvocationKind>(
+    controlledKind ?? "all",
+  );
+  const [localSource, setLocalSource] =
+    useState<InvocationSource>(initialSource);
+  const [localRange, setLocalRange] = useState<InvocationRange>(
+    controlledRange ?? "all",
+  );
+  const [localResult, setLocalResult] = useState(result ?? "all");
+  const [localProvider, setLocalProvider] = useState(provider);
+  const [searchInput, setSearchInput] = useState<{
+    source: string;
+    value: string;
+  }>({ source: controlledSearch ?? "", value: controlledSearch ?? "" });
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [width, setWidth] = useState(0);
   const epoch = useBackendReadEpoch();
@@ -387,9 +452,68 @@ export function UnifiedInvocationLog({
   const tableRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const returnFocus = useRef(false);
-  const [exporting, setExporting] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [exportState, setExportState] = useState<{
+    running: boolean;
+    message: string;
+    error: boolean;
+  }>({ running: false, message: "", error: false });
+
+  const synced = Boolean(onFilterChange);
+  const kind = synced ? (controlledKind ?? "all") : localKind;
+  const source = synced ? initialSource : localSource;
+  const range = synced ? (controlledRange ?? "all") : localRange;
+  const resultFilter = synced ? (result ?? "all") : localResult;
+  const providerFilter = synced ? provider : localProvider;
+  const agentFilter = synced ? (agent ?? "all") : localAgent;
+  const projectFilter = synced ? (project ?? null) : localProject;
+  const search =
+    searchInput.source === (controlledSearch ?? "")
+      ? searchInput.value
+      : (controlledSearch ?? "");
   const deferredSearch = useDeferredValue(search.trim());
+
+  const setKind = (next: "all" | InvocationKind) => {
+    const clearProvider = next !== "all" && next !== "model";
+    if (onFilterChange)
+      onFilterChange({
+        kind: next === "all" ? undefined : next,
+        ...(clearProvider ? { provider: undefined } : {}),
+      });
+    else {
+      setLocalKind(next);
+      if (clearProvider) setLocalProvider(undefined);
+    }
+  };
+  const setSource = (next: InvocationSource) => {
+    if (onFilterChange)
+      onFilterChange({
+        source: next === "unified" ? undefined : next,
+      });
+    else setLocalSource(next);
+  };
+  const setRange = (next: InvocationRange) => {
+    if (onFilterChange)
+      onFilterChange({
+        range: next === "all" ? undefined : next,
+        start: next === "custom" ? start : undefined,
+        end: next === "custom" ? end : undefined,
+      });
+    else setLocalRange(next);
+  };
+  const setResultFilter = (next: string) => {
+    if (onFilterChange)
+      onFilterChange({ result: next === "all" ? undefined : next });
+    else setLocalResult(next);
+  };
+  const setAgentFilter = (next: string) => {
+    if (onFilterChange)
+      onFilterChange({ agent: next === "all" ? undefined : next });
+    else setLocalAgent(next);
+  };
+  const setProjectFilter = (next: string | null) => {
+    if (onFilterChange) onFilterChange({ project: next ?? undefined });
+    else setLocalProject(next);
+  };
 
   useEffect(() => {
     const node = layoutRef.current;
@@ -408,6 +532,15 @@ export function UnifiedInvocationLog({
     projectFilter,
     kind,
     source,
+    range,
+    start,
+    end,
+    resultFilter,
+    providerFilter,
+    model,
+    issue,
+    client,
+    clientScope,
     deferredSearch,
     canReadSessionCalls,
   ]);
@@ -421,6 +554,15 @@ export function UnifiedInvocationLog({
           search: deferredSearch || undefined,
           kind,
           source,
+          range,
+          start,
+          end,
+          result: resultFilter === "all" ? undefined : resultFilter,
+          provider: providerFilter,
+          model,
+          issue,
+          client,
+          clientScope,
           readNative: canReadSessionCalls,
         },
         cursor,
@@ -432,11 +574,34 @@ export function UnifiedInvocationLog({
       deferredSearch,
       kind,
       source,
+      range,
+      start,
+      end,
+      resultFilter,
+      providerFilter,
+      model,
+      issue,
+      client,
+      clientScope,
       canReadSessionCalls,
     ],
   );
   const page = useNativePage(queryKey, loader, "page");
-  const items = page.data?.items ?? [];
+  const pageData = page.data as InvocationPage | null;
+  const providerOptions = [
+    { id: "", label: "全部供应商" },
+    ...(pageData?.providers ?? []),
+  ];
+  if (
+    providerFilter &&
+    !providerOptions.some(({ id }) => id === providerFilter)
+  )
+    providerOptions.push({ id: providerFilter, label: providerFilter });
+  const providerLabel = providerOptions.find(
+    ({ id }) => id === providerFilter,
+  )?.label;
+  const modelSummary = pageData?.summary;
+  const items = pageData?.items ?? [];
   const selected =
     selection?.epoch === epoch
       ? items.find(({ id }) => id === selection.id)
@@ -461,30 +626,48 @@ export function UnifiedInvocationLog({
     rowNode(selectedId)?.focus();
   }, [rowNode, selectedId, wide]);
   useLayoutEffect(() => {
-    if (selection && !selectedId && page.data && !page.loading) {
+    if (selection && !selectedId && pageData && !page.loading) {
       setSelection(undefined);
       setInspectorOpen(false);
     }
-  }, [selection, selectedId, page.data, page.loading]);
+  }, [selection, selectedId, pageData, page.loading]);
   const closeInspector = () => {
     setInspectorOpen(false);
     if (wide && selectedId) rowNode(selectedId)?.focus({ preventScroll: true });
   };
-  const model = kind === "model" && items.find((row) => "request" in row);
+  const firstModelRow = items.find(
+    (row): row is Extract<Invocation, { request: unknown }> => "request" in row,
+  );
+  const exportSnapshot = pageData?.modelSnapshot ?? firstModelRow?.snapshot;
+  const exportUnit =
+    source === "unified"
+      ? "观测记录"
+      : source === "native"
+        ? "模型响应记录"
+        : "请求";
   const localAgents = agentProducts.filter((product) => !product.sourceId);
 
   async function exportCsv() {
-    if (!model || !("request" in model) || exporting) return;
-    setExporting(true);
-    setNotice("");
+    if (!exportSnapshot || exportState.running) return;
+    setExportState({ running: true, message: "", error: false });
     try {
-      const result = await observationApi.exportRequests(model.snapshot);
-      if (result.status === "saved")
-        setNotice(`已导出 ${number(result.count)} 条记录`);
+      const result = await observationApi.exportRequests(exportSnapshot);
+      setExportState({
+        running: false,
+        error: false,
+        message:
+          result.status === "saved"
+            ? result.fileName
+              ? `已导出 ${number(result.count)} 条${exportUnit}至 ${result.fileName}`
+              : `已导出 ${number(result.count)} 条${exportUnit}`
+            : "已取消导出",
+      });
     } catch (reason) {
-      setNotice(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setExporting(false);
+      setExportState({
+        running: false,
+        error: true,
+        message: reason instanceof Error ? reason.message : String(reason),
+      });
     }
   }
 
@@ -539,19 +722,19 @@ export function UnifiedInvocationLog({
         size: contextWidth,
         cell: ({ row: { original } }) => {
           const item = "request" in original ? original.request : original.call;
-          const agent = requestAgentName(item, agentNames);
-          const agentLabel = agent.replace(/ · 客户端来源未知$/, "");
-          const project = item.projectName ?? "项目未知";
+          const agentName = requestAgentName(item, agentNames);
+          const agentLabel = agentName.replace(/ · 客户端来源未知$/, "");
+          const projectName = item.projectName ?? "项目未知";
           return (
             <span
               className="flex min-w-0 items-center gap-1.5 text-label"
               style={{ maxWidth: contextWidth - 24 }}
-              title={`${agent} /${project}`}
+              title={`${agentName} /${projectName}`}
             >
-              <EntityMark kind="agent" name={agent} size={14} />
+              <EntityMark kind="agent" name={agentName} size={14} />
               <span className="max-w-2/3 shrink-0 truncate">{agentLabel}</span>
               <span className="min-w-0 truncate font-mono text-fg-subtle">
-                /{project}
+                /{projectName}
               </span>
             </span>
           );
@@ -568,17 +751,20 @@ export function UnifiedInvocationLog({
         size: targetWidth,
         cell: ({ row: { original } }) => {
           const name = target(original);
-          const provider = targetProvider(original);
-          const label = provider ? `${name} · ${provider}` : name;
+          const providerName = targetProvider(original);
+          const label = providerName ? `${name} · ${providerName}` : name;
           return (
             <div
               className="flex min-w-0 items-center gap-1.5"
               data-invocation-id={original.id}
+              data-request-id={
+                "request" in original ? original.request.id : undefined
+              }
               style={{ maxWidth: targetWidth - 24 }}
             >
               <EntityMark kind={original.kind} name={name} size={14} />
-              {provider && fullColumns && (
-                <EntityMark kind="vendor" name={provider} size={13} />
+              {providerName && fullColumns && (
+                <EntityMark kind="vendor" name={providerName} size={13} />
               )}
               <span
                 className="min-w-0 truncate font-mono text-label"
@@ -613,7 +799,11 @@ export function UnifiedInvocationLog({
             ratio != null
               ? `${compactNumber(usage.totalTokens)} · ${formatCacheRatio(ratio)}`
               : compactNumber(usage.totalTokens);
-          const tip = `总计 ${number(usage.totalTokens)} tok · 缓存命中率 ${formatCacheRatio(ratio)} · 缓读 ${number(usage.cachedInputTokens)} · 缓写 ${number(usage.cacheWriteInputTokens)}`;
+          const costTip =
+            "request" in original
+              ? ` · 费用 ${providerCosts(original.request.cost, true)}`
+              : "";
+          const tip = `总计 ${number(usage.totalTokens)} tok · 缓存命中率 ${formatCacheRatio(ratio)} · 缓读 ${number(usage.cachedInputTokens)} · 缓写 ${number(usage.cacheWriteInputTokens)}${costTip}`;
           return (
             <span
               className="block truncate text-right font-mono text-label tabular-nums text-fg-muted"
@@ -685,6 +875,23 @@ export function UnifiedInvocationLog({
   const selectedSource =
     selected && ("request" in selected ? selected.request : selected.call);
 
+  const nonModelBlockedBySource =
+    kind !== "all" &&
+    kind !== "model" &&
+    (source === "gateway" || source === "linked");
+
+  const emptyMessage = page.error
+    ? "调用日志暂不可用"
+    : nonModelBlockedBySource
+      ? "网关与精确关联来源不包含 MCP / Skill / 工具记录，可切换至全部来源或原生"
+      : source === "linked"
+        ? "当前范围没有按响应 ID 精确匹配的记录"
+        : source === "native" && !canReadSessionCalls
+          ? "原生调用来源不可读取"
+          : pageData?.coverage === "partial"
+            ? "尚未读取到匹配记录"
+            : "暂无匹配的调用记录";
+
   const tableSection = (
     <div
       ref={tableRef}
@@ -705,20 +912,43 @@ export function UnifiedInvocationLog({
             setInspectorOpen(true);
           }}
           showPagination={false}
-          isLoading={page.loading && !page.data}
+          isLoading={page.loading && !pageData}
           loadingMessage="正在读取调用日志"
-          emptyMessage={
-            page.error
-              ? "调用日志暂不可用"
-              : source === "native" && !canReadSessionCalls
-                ? "原生调用来源不可读取"
-                : page.data?.coverage === "partial"
-                  ? "尚未读取到匹配记录"
-                  : "暂无匹配的调用记录"
-          }
+          emptyMessage={emptyMessage}
         />
       </div>
-      {(page.previousCursors.length > 0 || page.data?.nextCursor) && (
+      {nonModelBlockedBySource && !page.loading && (
+        <div className="flex justify-center px-3.5 py-2">
+          <Button
+            size="sm"
+            variant="tertiary"
+            onClick={() => setSource("unified")}
+          >
+            切换至全部来源
+          </Button>
+        </div>
+      )}
+      {source === "linked" && items.length === 0 && !page.loading && (
+        <div className="flex justify-center gap-2 px-3.5 py-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setSource("gateway")}
+          >
+            查看网关请求
+          </Button>
+          {canReadSessionCalls && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setSource("native")}
+            >
+              查看原生响应
+            </Button>
+          )}
+        </div>
+      )}
+      {(page.previousCursors.length > 0 || pageData?.nextCursor) && (
         <div className="flex justify-end gap-2 px-3.5 py-2">
           <Button
             variant="tertiary"
@@ -731,7 +961,7 @@ export function UnifiedInvocationLog({
           <Button
             variant="tertiary"
             size="sm"
-            disabled={!page.data?.nextCursor || page.loading}
+            disabled={!pageData?.nextCursor || page.loading}
             onClick={() => void page.loadMore()}
           >
             下一页
@@ -753,7 +983,7 @@ export function UnifiedInvocationLog({
             id={selected.request.id}
             initial={selected.request}
             compact
-            returnSearch={returnHref?.split("?")[1] ?? "tab=calls"}
+            returnSearch={returnHref?.split("?")[1] ?? ""}
             canReadSessionCalls={canReadSessionCalls}
             onFollow={() => {
               returnFocus.current = true;
@@ -768,6 +998,7 @@ export function UnifiedInvocationLog({
           agent={requestAgentName(selectedSource, agentNames)}
           project={selectedSource.projectName ?? "项目未知"}
           canReadSessionCalls={canReadSessionCalls}
+          canReadMcp={canReadMcp}
           returnHref={returnHref}
           onFollowSession={() => {
             returnFocus.current = true;
@@ -786,107 +1017,305 @@ export function UnifiedInvocationLog({
       sessionId)
     : undefined;
 
+  const headerActions = (
+    <>
+      <div
+        role="status"
+        className="flex items-center gap-x-2 text-label text-fg-subtle"
+        title={
+          pageData?.coverage === "partial" ? "部分来源尚未完成核查" : undefined
+        }
+      >
+        <span className="font-mono whitespace-nowrap tabular-nums">
+          {pageData
+            ? `${pageData.coverage === "partial" ? "已读取" : "共"} ${number(pageData.total)} 条记录`
+            : page.loading
+              ? "正在读取记录…"
+              : "记录数未知"}
+        </span>
+      </div>
+      {!embedded && <ExtensionSlot points={["requests.toolbar.actions"]} />}
+      {!embedded && (
+        <Button
+          size="sm"
+          variant="tertiary"
+          loading={page.loading}
+          onClick={() => void page.reload()}
+        >
+          刷新
+        </Button>
+      )}
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={!exportSnapshot || exportState.running}
+        loading={exportState.running}
+        title="模型请求支持按当前筛选导出"
+        onClick={() => void exportCsv()}
+      >
+        导出 CSV
+      </Button>
+      {wide && selected && (
+        <Button
+          size="sm"
+          variant="tertiary"
+          aria-expanded={showInspector}
+          onClick={
+            showInspector ? closeInspector : () => setInspectorOpen(true)
+          }
+        >
+          {showInspector ? "收起详情栏" : "展开详情栏"}
+        </Button>
+      )}
+    </>
+  );
+
+  const activeChips: { key: string; label: string; onClear: () => void }[] = [];
+  if (scopeTitle && onClearScope) {
+    activeChips.push({
+      key: "session",
+      label: `会话 · ${scopeTitle}`,
+      onClear: onClearScope,
+    });
+  }
+  if (range === "custom" && (start || end) && onFilterChange) {
+    activeChips.push({
+      key: "customRange",
+      label: `时段 · ${start ? date(start) : "起"} – ${end ? date(end) : "止"}`,
+      onClear: () =>
+        onFilterChange({ range: undefined, start: undefined, end: undefined }),
+    });
+  }
+  if (providerFilter && kind !== "all" && kind !== "model") {
+    activeChips.push({
+      key: "provider",
+      label: `供应商 · ${providerLabel ?? providerFilter}`,
+      onClear: () =>
+        onFilterChange
+          ? onFilterChange({ provider: undefined })
+          : setLocalProvider(undefined),
+    });
+  }
+  if (model && onFilterChange) {
+    activeChips.push({
+      key: "model",
+      label: `模型 · ${model}`,
+      onClear: () => onFilterChange({ model: undefined }),
+    });
+  }
+  if (issue && onFilterChange) {
+    activeChips.push({
+      key: "issue",
+      label: `故障 · ${requestIssues[issue] ?? issue}`,
+      onClear: () => onFilterChange({ issue: undefined }),
+    });
+  }
+  if (clientScope && onFilterChange) {
+    activeChips.push({
+      key: "clientScope",
+      label: `范围 · ${clientScope === "lan" ? "局域网" : "本机"}`,
+      onClear: () =>
+        onFilterChange({ clientScope: undefined, scope: undefined }),
+    });
+  }
+  if (client && onFilterChange) {
+    activeChips.push({
+      key: "client",
+      label: `客户端 · ${client}`,
+      onClear: () => onFilterChange({ client: undefined }),
+    });
+  }
+
   return (
     <section
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       aria-label={embedded ? "会话调用记录" : undefined}
     >
-      <PageContentHeader className="gap-x-3 px-3.5 py-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-          {embedded && <PageTitle>调用记录</PageTitle>}
-          <Tabs
-            value={kind}
-            onValueChange={(value) => setKind(value as typeof kind)}
-            variant="segment"
-            color="default"
-          >
-            <TabsList
-              aria-label="调用类型筛选"
-              className="m-0 max-w-full rounded-lg bg-surface-raised p-0.5"
-            >
-              <TabItem value="all" label="全部记录" />
-              <TabItem value="model" label="模型请求" />
-              <TabItem
-                value="mcp"
-                label="MCP 调用"
-                disabled={!canReadSessionCalls}
-              />
-              <TabItem
-                value="skill"
-                label="Skill"
-                disabled={!canReadSessionCalls}
-              />
-              <TabItem
-                value="tool"
-                label="工具执行"
-                disabled={!canReadSessionCalls}
-              />
-            </TabsList>
-          </Tabs>
-        </div>
-        <PageActions>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!model || exporting}
-            loading={exporting}
-            title="模型请求支持按当前筛选导出"
-            onClick={() => void exportCsv()}
-          >
-            导出 CSV
-          </Button>
-          {wide && selected && (
-            <Button
-              size="sm"
-              variant="tertiary"
-              aria-expanded={showInspector}
-              onClick={
-                showInspector ? closeInspector : () => setInspectorOpen(true)
-              }
-            >
-              {showInspector ? "收起详情栏" : "展开详情栏"}
-            </Button>
-          )}
-        </PageActions>
-      </PageContentHeader>
+      {embedded ? (
+        <PageContentHeader className="gap-x-3 px-3.5 py-1.5">
+          <PageTitle>调用记录</PageTitle>
+          <PageActions>{headerActions}</PageActions>
+        </PageContentHeader>
+      ) : (
+        renderHeader?.(headerActions)
+      )}
 
-      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-floating px-3.5 py-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <InputGroup size="sm" className="w-52 max-w-full">
-            <InputGroupAddon>
-              <Search />
-            </InputGroupAddon>
-            <InputGroupInput
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索模型、MCP 服务、Skill 或命令…"
-              aria-label="搜索调用日志"
-              maxLength={300}
+      <div
+        data-request-toolbar={!embedded ? "" : undefined}
+        className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border-subtle bg-surface-floating px-3.5 py-1.5"
+      >
+        <Tabs
+          value={kind}
+          onValueChange={(value) => setKind(value as typeof kind)}
+          variant="segment"
+          color="default"
+        >
+          <TabsList
+            aria-label="调用类型筛选"
+            className="m-0 max-w-full rounded-lg bg-surface-raised p-0.5"
+          >
+            <TabItem value="all" label="全部" className="h-control-sm px-2.5" />
+            <TabItem
+              value="model"
+              label="模型"
+              className="h-control-sm px-2.5"
             />
-          </InputGroup>
+            <TabItem
+              value="mcp"
+              label="MCP"
+              className="h-control-sm px-2.5"
+              disabled={!canReadSessionCalls}
+            />
+            <TabItem
+              value="skill"
+              label="Skill"
+              className="h-control-sm px-2.5"
+              disabled={!canReadSessionCalls}
+            />
+            <TabItem
+              value="tool"
+              label="工具"
+              className="h-control-sm px-2.5"
+              disabled={!canReadSessionCalls}
+            />
+          </TabsList>
+        </Tabs>
+        <InputGroup
+          size="sm"
+          className="w-40 min-w-32 max-w-52 flex-[1_1_9rem]"
+        >
+          <InputGroupAddon>
+            <Search />
+          </InputGroupAddon>
+          <InputGroupInput
+            value={search}
+            onChange={(event) => {
+              const value = event.target.value;
+              setSearchInput({ source: controlledSearch ?? "", value });
+              if (!value && controlledSearch && onFilterChange)
+                onFilterChange({ search: undefined });
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && onFilterChange) {
+                const trimmed = search.trim();
+                onFilterChange({ search: trimmed || undefined });
+              }
+            }}
+            placeholder="搜索模型、MCP、Skill 或命令…"
+            aria-label="搜索调用日志"
+            maxLength={300}
+          />
+        </InputGroup>
+        {!embedded && (
           <Select
             size="sm"
-            value={source}
+            value={range}
             onValueChange={(value) => {
               if (
-                value === "unified" ||
-                value === "native" ||
-                value === "gateway"
+                value === "all" ||
+                value === "today" ||
+                value === "7" ||
+                value === "30" ||
+                value === "custom"
               )
-                setSource(value);
+                setRange(value);
             }}
           >
-            <SelectTrigger aria-label="调用来源" className="min-w-24" />
+            <SelectTrigger
+              aria-label="时间范围"
+              className="min-w-0"
+              contentSized
+            />
             <SelectContent>
-              <SelectItem value="unified">全部来源</SelectItem>
-              <SelectItem value="native">原生</SelectItem>
-              <SelectItem value="gateway">网关</SelectItem>
+              <SelectItem value="all">全部时间</SelectItem>
+              <SelectItem value="today">今天</SelectItem>
+              <SelectItem value="7">最近 7 天</SelectItem>
+              <SelectItem value="30">最近 30 天</SelectItem>
+              {range === "custom" && (
+                <SelectItem value="custom">自定义时间</SelectItem>
+              )}
             </SelectContent>
           </Select>
+        )}
+        <Select
+          size="sm"
+          value={source}
+          onValueChange={(value) => {
+            if (
+              value === "unified" ||
+              value === "native" ||
+              value === "gateway" ||
+              value === "linked"
+            )
+              setSource(value);
+          }}
+        >
+          <SelectTrigger
+            aria-label="调用来源"
+            className="min-w-0"
+            contentSized
+          />
+          <SelectContent>
+            <SelectItem value="unified">全部来源</SelectItem>
+            <SelectItem value="gateway">网关</SelectItem>
+            <SelectItem value="native">原生</SelectItem>
+            {!embedded && <SelectItem value="linked">已关联</SelectItem>}
+          </SelectContent>
+        </Select>
+        {(kind === "all" || kind === "model") && (
+          <div className="w-40 min-w-0">
+            <Combobox<string>
+              items={providerOptions.map(({ id }) => id)}
+              value={providerFilter ?? ""}
+              itemToStringLabel={(id) =>
+                providerOptions.find((item) => item.id === id)?.label ?? id
+              }
+              onValueChange={(id) =>
+                onFilterChange
+                  ? onFilterChange({ provider: id || undefined })
+                  : setLocalProvider(id || undefined)
+              }
+              limit={200}
+            >
+              <ComboboxInput
+                aria-label="调用供应商"
+                placeholder="全部供应商"
+                triggerAriaLabel="搜索供应商"
+              />
+              <ComboboxContent>
+                <ComboboxEmpty>无匹配供应商</ComboboxEmpty>
+                <ComboboxList>
+                  {(id: string) => (
+                    <ComboboxItem key={id} value={id}>
+                      {providerOptions.find((item) => item.id === id)?.label}
+                    </ComboboxItem>
+                  )}
+                </ComboboxList>
+              </ComboboxContent>
+            </Combobox>
+          </div>
+        )}
+        <Select size="sm" value={resultFilter} onValueChange={setResultFilter}>
+          <SelectTrigger
+            aria-label="调用状态"
+            className="min-w-0"
+            contentSized
+          />
+          <SelectContent>
+            <SelectItem value="all">全部状态</SelectItem>
+            {Object.entries(requestStates).map(([value, label]) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {!embedded && (
           <Select size="sm" value={agentFilter} onValueChange={setAgentFilter}>
             <SelectTrigger
               aria-label="调用日志 Agent"
-              className="min-w-28 max-w-40"
+              className="min-w-0 max-w-36"
+              contentSized
             />
             <SelectContent>
               <SelectItem value="all">全部 Agents</SelectItem>
@@ -903,48 +1332,64 @@ export function UnifiedInvocationLog({
                 )}
             </SelectContent>
           </Select>
-          <ProjectPicker
-            value={projectFilter}
-            onChange={setProjectFilter}
-            filterLabel="调用日志项目"
-            loadRoutingProjects={modelServicesApi.routingProjects}
-          />
-          {scopeTitle && onClearScope && (
-            <Button
-              size="sm"
-              variant="tertiary"
-              trailingIcon={Close}
-              className="min-w-0 max-w-full sm:max-w-64"
-              aria-label={`移除会话筛选 · ${scopeTitle}`}
-              title={scopeTitle}
-              onClick={onClearScope}
-            >
-              <span className="truncate">会话 · {scopeTitle}</span>
-            </Button>
-          )}
-        </div>
-        <div
-          role="status"
-          className="ml-auto flex flex-wrap items-center justify-end gap-x-2 text-label text-fg-subtle"
-        >
-          <span className="font-mono whitespace-nowrap tabular-nums">
-            {page.data
-              ? `${page.data.coverage === "partial" ? "已读取" : "共"} ${number(page.data.total)} 条记录`
-              : page.loading
-                ? "正在读取记录…"
-                : "记录数未知"}
-          </span>
-          {page.data?.coverage === "partial" && (
-            <span>部分来源尚未完成核查</span>
-          )}
-        </div>
+        )}
+        {!embedded && (
+          <div className="w-32 shrink-0">
+            <ProjectPicker
+              value={projectFilter}
+              onChange={setProjectFilter}
+              filterLabel="调用日志项目"
+              loadRoutingProjects={modelServicesApi.routingProjects}
+            />
+          </div>
+        )}
+        {activeChips.map((chip) => (
+          <Button
+            key={chip.key}
+            size="sm"
+            variant="tertiary"
+            trailingIcon={Close}
+            className="min-w-0 max-w-full sm:max-w-56"
+            aria-label={`移除筛选 · ${chip.label}`}
+            title={chip.label}
+            onClick={chip.onClear}
+          >
+            <span className="truncate">{chip.label}</span>
+          </Button>
+        ))}
       </div>
 
-      {(notice || page.error) && (
+      {modelSummary && (
+        <div
+          role="group"
+          aria-label="模型调用 Token 汇总"
+          className="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-b border-border-subtle px-3.5 py-2 text-label text-fg-muted tabular-nums"
+        >
+          <span className="font-medium text-fg-default">
+            {providerLabel
+              ? `${providerLabel} 实际用量`
+              : kind === "all"
+                ? "仅汇总模型调用"
+                : "模型调用用量"}
+          </span>
+          <span>总 Token {number(modelSummary.usage.totalTokens)}</span>
+          <span>输入 {number(modelSummary.usage.inputTokens)}</span>
+          <span>输出 {number(modelSummary.usage.outputTokens)}</span>
+          <span>缓存命中率 {formatCacheRatio(modelSummary.cacheRatio)}</span>
+          {providerFilter && source !== "native" && (
+            <span>关联逻辑请求（含跨供应商重试）</span>
+          )}
+        </div>
+      )}
+
+      {(exportState.message || page.error) && (
         <div className="shrink-0 space-y-1 border-b border-border-subtle px-3.5 py-1.5">
-          {notice && (
-            <p role="status" className="text-label text-fg-muted">
-              {notice}
+          {exportState.message && (
+            <p
+              role={exportState.error ? "alert" : "status"}
+              className="text-label text-fg-muted"
+            >
+              {exportState.message}
             </p>
           )}
           {page.error && (

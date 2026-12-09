@@ -100,10 +100,10 @@ impl NativeConfigAdapter for Format {
         self.id
     }
     fn supports_model_catalog(&self) -> bool {
-        ["codex", "opencode", "claude-desktop"].contains(&self.id)
+        ["codex", "opencode", "claude-desktop", "hermes"].contains(&self.id)
     }
     fn requires_inline_credential(&self) -> bool {
-        self.id == "opencode"
+        ["opencode", "hermes"].contains(&self.id)
     }
     fn protocol(&self) -> Option<&'static str> {
         self.protocol
@@ -149,11 +149,18 @@ impl NativeConfigAdapter for Format {
                     .ok_or_else(|| ConfigError::new("invalid_credential", "本机路由凭据缺失"))?,
                 models,
             ),
+            "hermes" => super::hermes_config::credential_and_models(
+                bytes,
+                provider,
+                credential
+                    .ok_or_else(|| ConfigError::new("invalid_credential", "本机路由凭据缺失"))?,
+                models,
+            ),
             _ => Ok(()),
         }
     }
 }
-static FORMATS: [Format; 4] = [
+static FORMATS: [Format; 5] = [
     Format {
         id: "claude",
         protocol: Some("messages"),
@@ -169,6 +176,10 @@ static FORMATS: [Format; 4] = [
     Format {
         id: "claude-desktop",
         protocol: Some("messages"),
+    },
+    Format {
+        id: "hermes",
+        protocol: Some("chat-completions"),
     },
 ];
 pub struct ConfigAdapters {
@@ -208,7 +219,7 @@ impl ConfigAdapters {
     }
     pub fn resolve(&self, agent: &str) -> Result<&'static dyn NativeConfigAdapter, ConfigError> {
         let Some(format) = self.adapters.iter().copied().find(|f| f.id() == agent) else {
-            return fail("unsupported", "当前仅支持 Claude Code 和 Codex");
+            return fail("unsupported", "不支持此 Agent 的配置适配");
         };
         self.host.acquire(&key(format.id())).map_err(|_| {
             ConfigError::new("plugin_disabled", "配置适配器已停止；待应用事务仍保留")

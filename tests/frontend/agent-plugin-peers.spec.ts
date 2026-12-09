@@ -1,5 +1,40 @@
 import { expect, test } from "@playwright/test";
 
+for (const scenario of ["paired", "separate"]) {
+  test(`客户端档案按同一家族快照显示产品和共享用量 ${scenario}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `/tests/frontend/tables.html?mode=activity&profileUsage=${scenario}#/agents`,
+    );
+    await page
+      .getByLabel("Agent 列表", { exact: true })
+      .getByRole("row")
+      .filter({ hasText: "Codex 桌面端" })
+      .press("Enter");
+    const inspector = page.getByLabel("Agent 详情检视器", { exact: true });
+    const value = (label: string) =>
+      inspector
+        .getByRole("listitem")
+        .filter({ hasText: label })
+        .locator('[data-slot="detail-list-value"]');
+    await expect(value("本端已确认")).toHaveText("1 次 · 12 tok");
+    await expect(value("同家族未区分端")).toHaveText(
+      scenario === "paired" ? "0 次" : "1 次 · 20 tok",
+    );
+    await expect(value("家族合计")).toHaveText(
+      scenario === "paired" ? "1 次 · 12 tok" : "2 次 · 32 tok",
+    );
+    const distribution = inspector.getByLabel("模型调用分布", { exact: true });
+    await expect(
+      distribution.getByText("fixture-gateway-model", { exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      distribution.getByText("fixture-shared-model", { exact: true }),
+    ).toHaveCount(scenario === "paired" ? 0 : 1);
+  });
+}
+
 test("上传来源与系统 Agent 共用列表，详情只展示已声明能力", async ({
   page,
 }) => {
@@ -15,6 +50,7 @@ test("上传来源与系统 Agent 共用列表，详情只展示已声明能力"
     "OpenCode CLI",
     "OpenCode Desktop",
     "DeepSeek Harness 桌面端",
+    "Hermes Agent",
     "Example Agent",
   ])
     await expect(table.getByRole("row").filter({ hasText: name })).toHaveCount(
@@ -49,17 +85,19 @@ test("Agent 接入场景同时展示系统自带与用户上传的接入", async
     "OpenCode 共享会话",
     "OpenCode CLI",
     "OpenCode Desktop",
-    "DSH 桌面端",
+    "DeepSeek Harness 桌面端",
+    "Hermes Agent",
   ]) {
     const row = table.getByRole("row").filter({ hasText: name });
-    await expect(row).toContainText(
-      name === "DSH 桌面端" ? "用户上传" : "系统自带",
-    );
+    await expect(row).toContainText("系统自带");
     await expect(row.getByRole("switch")).toHaveCount(1);
   }
+  await expect(
+    table.getByRole("row").filter({ hasText: "Aurora 只读会话" }),
+  ).toContainText("用户上传");
 });
 
-test("DSH 无会话来源时仍可从列表验证 Provider、预览、应用和恢复", async ({
+test("DeepSeek Harness 无会话来源时仍可从列表验证 Provider、预览、应用和恢复", async ({
   page,
 }) => {
   const name = "DeepSeek Harness 桌面端";
@@ -133,7 +171,9 @@ test("声明模型连接能力的新 Agent 复用列表入口和模型服务恢�
   await expect(current).toHaveText("dsh · native");
 });
 
-test("模型详情可把所选模型接入 DSH 并回读当前连接", async ({ page }) => {
+test("模型详情可把所选模型接入 DeepSeek Harness 并回读当前连接", async ({
+  page,
+}) => {
   const name = "DeepSeek Harness 桌面端";
   const modelDetail = "#/providers/_model%3Amodel-000";
   await page.goto(
@@ -158,7 +198,7 @@ test("模型详情可把所选模型接入 DSH 并回读当前连接", async ({ 
   await expect(page.getByText(`已接入 ${name}`)).toBeVisible();
 });
 
-test("DSH 官方账号从同一选择器读取登录状态、切换并恢复默认模型", async ({
+test("DeepSeek Harness 官方账号从同一选择器读取登录状态、切换并恢复默认模型", async ({
   page,
 }) => {
   const name = "DeepSeek Harness 桌面端";

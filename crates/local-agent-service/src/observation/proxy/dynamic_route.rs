@@ -72,8 +72,18 @@ pub(super) async fn resolve_dynamic_route(
         crate::observation::dynamic_turn::evidence
     };
     let responses = binding.client_protocol == "responses";
+    let chat_wire = ingress.chat || binding.client_protocol == "chat-completions";
+    if context.binding.agent_id == "hermes"
+        && let Some(obj) = ingress.parsed.as_object_mut()
+    {
+        // Hermes sends reasoning_effort / reasoning / store by default; model service and
+        // dynamic gateway slots run in portable non-thinking mode without server-side storage.
+        obj.remove("reasoning_effort");
+        obj.remove("reasoning");
+        obj.remove("store");
+    }
     let mut chat_continuation = None;
-    let mut projection = if ingress.chat {
+    let mut projection = if chat_wire {
         match crate::observation::dynamic_turn::chat_projection(&mut ingress.parsed) {
             Ok((body, continuation)) => {
                 chat_continuation = Some(continuation);
@@ -130,7 +140,7 @@ pub(super) async fn resolve_dynamic_route(
         let id = context.binding.id.clone();
         let local = ingress.client.is_none();
         let model = context.service.as_ref().map(|_| alias);
-        let requested_output = if ingress.chat {
+        let requested_output = if chat_wire {
             ingress
                 .parsed
                 .get("max_tokens")
@@ -363,10 +373,16 @@ pub(super) async fn resolve_dynamic_route(
         .service
         .as_ref()
         .map(|s| s.capabilities.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            let mut caps = local_agent_core::model_services::Capabilities::default();
+            if context.binding.agent_id == "hermes" {
+                caps.context_window = 64_000;
+            }
+            caps
+        });
     let request_stream = ingress.parsed["stream"] == true;
     let analysis = projection.as_mut().unwrap_or(&mut ingress.parsed);
-    if (responses || ingress.chat) && analysis.get("max_tokens").is_none() {
+    if (responses || chat_wire) && analysis.get("max_tokens").is_none() {
         analysis["max_tokens"] = serde_json::json!(caps.max_output_tokens);
     }
     if let Err(message) = crate::observation::dynamic_turn::prepare(analysis, &caps) {
@@ -674,7 +690,7 @@ pub(super) async fn resolve_dynamic_route(
                 body.remove(field);
             }
         }
-    } else if ingress.chat {
+    } else if chat_wire {
         ingress.parsed["max_tokens"] = max_output_tokens;
         if !caps.tools
             && let Some(body) = ingress.parsed.as_object_mut()
@@ -684,7 +700,10 @@ pub(super) async fn resolve_dynamic_route(
             }
         }
     }
-    if !caps.thinking && (!responses || selected.version.provider.protocol != "responses") {
+    if !caps.thinking
+        && (!responses || selected.version.provider.protocol != "responses")
+        && (!chat_wire || selected.version.provider.protocol != "chat-completions")
+    {
         ingress.parsed["thinking"] = serde_json::json!({"type":"disabled"});
     }
     let account = selected

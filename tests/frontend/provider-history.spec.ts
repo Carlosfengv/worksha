@@ -242,6 +242,37 @@ test("source, date and independent Agent filters scope totals and unknown calls 
     });
 });
 
+test("unified provider history keeps its source and totals after reload", async ({
+  page,
+}) => {
+  await openHistory(
+    page,
+    "/tests/frontend/tables.html?mode=provider-history#/providers",
+  );
+  const source = page.getByRole("combobox", {
+    name: "供应商调用来源",
+    exact: true,
+  });
+  await source.click();
+  await page.getByRole("option", { name: "统一来源", exact: true }).click();
+  await expect(page).toHaveURL(/source=unified/);
+  const summary = page.getByLabel("供应商调用汇总");
+  await expect(summary).toContainText("20");
+  await page.reload();
+  await expect(source).toHaveText("统一来源");
+  await expect(summary).toContainText("20");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.scopeQueries
+            .filter((q) => q.feature === "provider-usage")
+            .at(-1)?.query.source,
+      ),
+    )
+    .toBe("unified");
+});
+
 test("failed refresh retains a marked snapshot, and a different provider never receives cached totals", async ({
   page,
 }) => {

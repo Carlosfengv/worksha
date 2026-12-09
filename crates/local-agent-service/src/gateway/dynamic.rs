@@ -81,7 +81,7 @@ pub fn configured_endpoint(state: &AppState, b: &Binding) -> String {
     format!(
         "{}{}",
         endpoint(state, b),
-        if ["opencode", "codex"].contains(&b.agent_id.as_str()) {
+        if ["opencode", "codex", "hermes"].contains(&b.agent_id.as_str()) {
             "/v1"
         } else {
             ""
@@ -98,7 +98,7 @@ pub(crate) fn client(state: &AppState, b: &Binding) -> Provider {
     p.model = routing::ALIAS.into();
     p.models = vec![];
     p.disabled_models = vec![];
-    p.endpoint = if b.agent_id == "codex" {
+    p.endpoint = if ["codex", "hermes"].contains(&b.agent_id.as_str()) {
         configured_endpoint(state, b)
     } else {
         endpoint(state, b)
@@ -112,7 +112,7 @@ pub(crate) fn client(state: &AppState, b: &Binding) -> Provider {
 fn client_protocol(agent: &str) -> &'static str {
     match agent {
         "codex" => "responses",
-        routing::chat::AGENT => "chat-completions",
+        "hermes" | routing::chat::AGENT => "chat-completions",
         _ => "messages",
     }
 }
@@ -121,7 +121,7 @@ pub async fn connect(State(state): State<AppState>, Json(draft): Json<BindingDra
         if !CONNECTION_AGENTS.contains(&draft.agent_id.as_str()) {
             return Err(providers::error(ConfigError::new(
                 "unsupported",
-                "动态接入当前支持 Claude Code、OpenCode 与 Codex",
+                "动态接入当前支持 Claude Code、OpenCode、Codex 与 Hermes Agent",
             )));
         }
         providers::require_supported(&draft.agent_id).map_err(providers::error)?;
@@ -443,7 +443,11 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
             && request.method() == axum::http::Method::GET
             && path == format!("{prefix}codex/models.json");
         let protocol = client_protocol(&b.agent_id);
-        let wire_path = if chat { "chat/completions" } else { protocol };
+        let wire_path = if protocol == "chat-completions" {
+            "chat/completions"
+        } else {
+            protocol
+        };
         if !catalog
             && !codex_catalog
             && (request.method() != axum::http::Method::POST
@@ -557,33 +561,51 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
     }
     if let Some(query) = query {
         let entries = service.as_ref().map(|s| s.catalog()).unwrap_or_else(|| {
-            vec![(
-                routing::ALIAS.into(),
-                "Local Agent · 动态模型".into(),
-                Default::default(),
-            )]
+            let mut caps = model_services::Capabilities::default();
+            if b.agent_id == "hermes" {
+                caps.context_window = 64_000;
+            }
+            vec![(routing::ALIAS.into(), "Local Agent · 动态模型".into(), caps)]
         });
+        let client_id_for = |entry: &str| {
+            service.as_ref().map_or_else(
+                || model_services::client_model_id(&b.agent_id, entry),
+                |s| s.client_model_id_for(&b.agent_id, entry),
+            )
+        };
         let after = query.after_id.as_deref();
         let start = after
             .and_then(|id| {
-                entries.iter().position(|(entry, _, _)| {
-                    model_services::client_model_id(&b.agent_id, entry) == id
-                })
+                entries
+                    .iter()
+                    .position(|(entry, _, _)| client_id_for(entry) == id)
             })
             .map_or(0, |i| i + 1);
         if after.is_some() && start == 0 {
             return (StatusCode::BAD_REQUEST, "模型目录游标无效").into_response();
         }
+        let openai_catalog =
+            key_version.is_some() || client_protocol(&b.agent_id) == "chat-completions";
         let data: Vec<_> = entries
             .iter()
             .skip(start)
             .take(query.limit)
             .map(|(id, name, capabilities)| {
-                if key_version.is_some() {
-                    return json!({"id":id,"object":"model","created":0,"owned_by":"local-agent"});
+                let client_id = client_id_for(id);
+                if openai_catalog {
+                    return json!({
+                        "id": client_id,
+                        "name": name,
+                        "display_name": name,
+                        "object": "model",
+                        "created": 0,
+                        "owned_by": "local-agent",
+                        "context_length": capabilities.context_window,
+                        "max_output_tokens": capabilities.max_output_tokens,
+                    });
                 }
                 json!({
-                    "id": model_services::client_model_id(&b.agent_id, id),
+                    "id": client_id,
                     "display_name": name,
                     "type": "model",
                     "description": format!(
@@ -598,7 +620,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
                 })
             })
             .collect();
-        if key_version.is_some() {
+        if openai_catalog {
             return Json(json!({"object":"list","data":data})).into_response();
         }
         return Json(json!({"first_id":data.first().map(|v|&v["id"]),"last_id":data.last().map(|v|&v["id"]),"has_more":start+data.len()<entries.len(),"data":data})).into_response();
@@ -625,6 +647,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
     let (agent, product) = match b.agent_id.as_str() {
         "claude-desktop" => ("claude".into(), Some("claude-code-desktop".into())),
         "claude" => (b.agent_id, Some("claude-code-cli".into())),
+        "hermes" => (b.agent_id, Some("hermes".into())),
         _ if routing::agent_connection_digest(&b.agent_id, &b.scope).is_some() => (
             b.agent_id
                 .split_once(':')

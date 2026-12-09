@@ -43,7 +43,7 @@ export function Totals({
       <dl className="grid grid-cols-2 gap-5 xl:grid-cols-4">
         <Fact label="会话" value={String(totals.sessionCount)} />
         <Fact
-          label="Token · 已知"
+          label="逐响应 Token · 已知"
           value={compactNumber(totals.usage.totalTokens)}
           exact={number(totals.usage.totalTokens)}
         />
@@ -53,6 +53,11 @@ export function Totals({
         />
         <Fact label="监听端口" value={number(listener)} />
       </dl>
+      {totals.cumulativeTokens != null && (
+        <p className="text-label text-fg-muted">
+          会话累计 Token {number(totals.cumulativeTokens)} · 无逐次调用明细
+        </p>
+      )}
       <p className="text-label text-fg-muted">
         {totals.modelCalls} 个模型响应
         {totals.usageMissingCalls > 0

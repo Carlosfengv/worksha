@@ -27,7 +27,7 @@ fn response(r: Result<Value>) -> ApiResult {
         let message = match error.code {
             "stale_snapshot" => "配置、连接或授权已变化，请重新选择文件并预览。",
             "result_pending" => "原操作结果待核查；保留备份，未创建重复操作。",
-            "unverified_connector" => "DSH 连接器尚未通过指定实例验证，当前不会连接。",
+            "unverified_connector" => "DeepSeek Harness 连接器尚未通过指定实例验证，当前无法连接。",
             _ => crate::plugin_host::external::message(error.code),
         };
         (status, Json(json!({"code":error.code,"message":message})))

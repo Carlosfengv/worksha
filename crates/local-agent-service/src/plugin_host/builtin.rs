@@ -10,6 +10,11 @@ use std::{collections::BTreeSet, sync::Arc};
 #[cfg(test)]
 mod tests;
 
+// Built-in plugins that graduated from opt-in to default-enabled may still appear
+// in persisted `opted_in_plugin_ids` of existing user databases; accept them on
+// startup and subsequent updates without falling back to recovery mode.
+const GRADUATED_OPT_IN_PLUGINS: &[&str] = &["io.localagent.builtin.source.hermes"];
+
 pub(super) fn selected(
     plugins: &[Arc<dyn BuiltinPlugin>],
     composition: &Composition,
@@ -37,9 +42,10 @@ pub(super) fn selected(
         ));
     }
     if composition.opted_in_plugin_ids.iter().any(|id| {
-        !plugins
-            .iter()
-            .any(|plugin| plugin.opt_in() && plugin.descriptor().id == id)
+        !plugins.iter().any(|plugin| {
+            plugin.descriptor().id == id
+                && (plugin.opt_in() || GRADUATED_OPT_IN_PLUGINS.contains(&id.as_str()))
+        })
     }) {
         return Err(PluginError::new(
             "invalid_input",

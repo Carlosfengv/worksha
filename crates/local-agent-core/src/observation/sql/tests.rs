@@ -2041,6 +2041,7 @@ fn large_history_bounded_decode_and_deep_page_benchmark() {
     eprintln!("model_warm_read={:?}", t.elapsed());
     let q = super::super::OverviewQuery {
         agent: None,
+        provider: None,
         range: 24,
         metric: "tokens".into(),
         dimension: "model".into(),

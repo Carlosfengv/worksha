@@ -78,7 +78,9 @@ test("typing and clearing a replacement Key updates provenance and pending-recor
   await expect(page.getByText(/已获取 2 个模型/)).toBeVisible();
   await key(page).fill("disposable-edit-replacement-key");
   await expect(page.getByText(/已获取 2 个模型/)).toHaveCount(0);
-  await expect(page.getByText(/新 API Key 尚未保存/)).toBeVisible();
+  await expect(
+    page.getByText("当前共 2 个可选模型。", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText("凭据结果待核查", { exact: true })).toBeVisible();
   await expect(fetchModels(page)).toBeDisabled();
   await expect(save(page)).toBeDisabled();
@@ -145,7 +147,9 @@ test("a replacement input cannot present the previous Key's freshly fetched cata
   await expect(page.getByText(/已获取 2 个模型/)).toBeVisible();
   await key(page).fill("disposable-edit-unsaved-key");
   await expect(page.getByText(/已获取 2 个模型/)).toHaveCount(0);
-  await expect(page.getByText(/新 API Key 尚未保存/)).toBeVisible();
+  await expect(
+    page.getByText("当前共 2 个可选模型。", { exact: true }),
+  ).toBeVisible();
   await key(page).fill("");
   await expect(page.getByText(/已获取 2 个模型/)).toBeVisible();
   await save(page).click();

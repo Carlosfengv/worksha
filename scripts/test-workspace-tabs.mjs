@@ -34,7 +34,7 @@ test("single-stack navigation tracks collection queries and clears detail titles
 });
 
 test("sectionForPage maps sub-pages to their unified sidebar sections", () => {
-  assert.equal(sectionForPage("mcp"), "requests");
+  assert.equal(sectionForPage("mcp"), "mcp");
   assert.equal(sectionForPage("lan-gateway"), "model-services");
   assert.equal(sectionForPage("iam"), "settings");
   assert.equal(sectionForPage("providers"), "providers");

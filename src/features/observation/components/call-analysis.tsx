@@ -4,9 +4,11 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { ChartTooltip, Grid, YAxis } from "@/components/ui/chart-core";
+import { ChartTooltip, Grid, XAxis, YAxis } from "@/components/ui/chart-core";
 import { Bar, BarChart, BarXAxis } from "@/components/ui/bar-chart";
+import { Line, LineChart } from "@/components/ui/line-chart";
 import { SegmentedBar } from "@/components/ui/chart-primitives";
+import { TabItem, Tabs, TabsList } from "@/components/ui/tabs";
 import {
   Table,
   TableBody,
@@ -19,7 +21,7 @@ import type { AnalysisValue, CallAnalysis } from "@/features/observation/types";
 import { date, number } from "@/features/sessions/display";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 import { chartColor, compactNumber } from "@/shared/lib/format";
 import { summaryMoney } from "@/shared/lib/money";
 import { DISPLAY_LOCALE, DISPLAY_TIME_ZONE } from "@/shared/lib/date-time";
@@ -44,6 +46,7 @@ export function displayValue(
   return compact ? compactNumber(value) : number(value);
 }
 const groupedTailColor = chartColor("其他");
+const emptyAnalysisValues: AnalysisValue[] = [];
 
 function chartGroups(groups: AnalysisValue[]) {
   const count = groups.length <= 6 ? groups.length : 5;
@@ -56,7 +59,7 @@ function chartGroups(groups: AnalysisValue[]) {
 }
 
 function groupHref(analysis: CallAnalysis, id: string) {
-  const { agent, dimension, metric, source } = analysis.query;
+  const { agent, provider, dimension, metric, source } = analysis.query;
   const query = new URLSearchParams({
     source,
     metric,
@@ -66,7 +69,8 @@ function groupHref(analysis: CallAnalysis, id: string) {
     end: analysis.asOf,
     [dimension]: id,
   });
-  if (dimension === "model" && agent) query.set("agent", agent);
+  if (dimension !== "agent" && agent) query.set("agent", agent);
+  if (dimension !== "provider" && provider) query.set("provider", provider);
   return `#/requests?${query}`;
 }
 
@@ -76,8 +80,14 @@ export const CallAnalysisCharts = memo(function CallAnalysisCharts({
   analysis: CallAnalysis;
 }) {
   const { agentNames } = useAgentDirectory();
+  const [chartStyle, setChartStyle] = useState<"line" | "bar">("line");
   const { dimension, metric, source, range } = analysis.query;
-  const values = dimension === "agent" ? analysis.agents : analysis.models;
+  const values =
+    dimension === "agent"
+      ? analysis.agents
+      : dimension === "provider"
+        ? (analysis.providers ?? emptyAnalysisValues)
+        : analysis.models;
   const ranked = useMemo(
     () =>
       [...values].sort(
@@ -91,6 +101,7 @@ export const CallAnalysisCharts = memo(function CallAnalysisCharts({
       analysis.buckets.map((bucket) => {
         const values: Record<string, unknown> = {
           start: bucket.start,
+          date: new Date(bucket.start),
           total: bucket.value,
         };
         groups.forEach((g, i) => {
@@ -107,43 +118,63 @@ export const CallAnalysisCharts = memo(function CallAnalysisCharts({
     [analysis, groups],
   );
   const label = metricLabels[metric];
-  const groupLabel = dimension === "agent" ? "Agent" : "模型";
+  const groupLabel =
+    dimension === "agent"
+      ? "Agent"
+      : dimension === "provider"
+        ? "Provider"
+        : "模型";
   const name = (id: string | null) =>
     id === null
       ? "其余分组"
       : dimension === "agent" && Object.hasOwn(agentNames, id)
         ? agentNames[id]
-        : id;
+        : (values.find((v) => v.id === id)?.label ?? id);
   const formatBucket = (start: string) =>
     new Date(start).toLocaleString(DISPLAY_LOCALE, {
       timeZone: DISPLAY_TIME_ZONE,
-      ...(range === 168
+      ...(range >= 168
         ? { month: "numeric", day: "numeric" }
         : { hour: "2-digit", minute: "2-digit" }),
     });
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-label text-fg-muted">
-        <p>
-          {metric === "calls" && source !== "gateway"
-            ? source === "native"
-              ? "已识别模型响应"
-              : "观测记录"
-            : `已知${label}`}{" "}
-          <strong
-            className="font-medium text-fg-default tabular-nums"
-            title={displayValue(analysis.total, metric)}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-label text-fg-muted">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <p>
+            {metric === "calls" && source !== "gateway"
+              ? source === "native"
+                ? "已识别模型响应"
+                : "观测记录"
+              : `已知${label}`}{" "}
+            <strong
+              className="font-medium text-fg-default tabular-nums"
+              title={displayValue(analysis.total, metric)}
+            >
+              {displayValue(analysis.total, metric, true)}
+            </strong>
+          </p>
+          <p>
+            {analysis.samples} 条已记录
+            {analysis.provisional > 0 && ` · ${analysis.provisional} 条进行中`}
+            {analysis.missing > 0 &&
+              ` · ${analysis.missing} 条${metric === "cost" ? "费用未知 / 部分" : "用量缺失"}`}
+          </p>
+          <p className="text-fg-subtle">更新于 {date(analysis.asOf)}</p>
+        </div>
+        {chart.length >= 2 && (
+          <Tabs
+            value={chartStyle}
+            onValueChange={(value) => setChartStyle(value as "line" | "bar")}
+            variant="segment"
+            color="default"
           >
-            {displayValue(analysis.total, metric, true)}
-          </strong>
-        </p>
-        <p>
-          {analysis.samples} 条已记录
-          {analysis.provisional > 0 && ` · ${analysis.provisional} 条进行中`}
-          {analysis.missing > 0 &&
-            ` · ${analysis.missing} 条${metric === "cost" ? "费用未知 / 部分" : "用量缺失"}`}
-        </p>
-        <p className="text-fg-subtle">更新于 {date(analysis.asOf)}</p>
+            <TabsList aria-label="趋势图表样式">
+              <TabItem value="line" label="曲线" />
+              <TabItem value="bar" label="柱状" />
+            </TabsList>
+          </Tabs>
+        )}
       </div>
       {analysis.query.metric === "cost" && analysis.cost && (
         <p className="text-label text-fg-muted" aria-label="费用构成">
@@ -176,59 +207,122 @@ export const CallAnalysisCharts = memo(function CallAnalysisCharts({
           chart.some((bucket) => bucket.total !== null) &&
           groups.length > 0 ? (
             <div className="h-48">
-              <BarChart
-                data={chart}
-                xDataKey="start"
-                stacked
-                aspectRatio="auto"
-                className="h-full"
-                margin={{ top: 8, right: 20, left: 48, bottom: 36 }}
-                animationDuration={0}
-                yDomain={[0, "dataMax"]}
-              >
-                <Grid numTicksRows={3} />
-                <BarXAxis maxLabels={4} formatLabel={formatBucket} />
-                <YAxis
-                  numTicks={3}
-                  formatValue={(value) => displayValue(value, metric, true)}
-                />
-                {groups.map((group, index) => (
-                  <Bar
-                    key={group.id === null ? "tail" : `group:${group.id}`}
-                    dataKey={`g${index}`}
-                    fill={
-                      group.id === null
-                        ? groupedTailColor
-                        : chartColor(group.id)
-                    }
-                    animate={false}
+              {chartStyle === "line" && chart.length >= 2 ? (
+                <LineChart
+                  data={chart}
+                  xDataKey="date"
+                  aspectRatio="auto"
+                  className="h-full"
+                  margin={{ top: 8, right: 20, left: 48, bottom: 32 }}
+                  animationDuration={0}
+                  yDomain={[0, "dataMax"]}
+                >
+                  <Grid numTicksRows={3} />
+                  <XAxis
+                    numTicks={4}
+                    formatDate={(d) => formatBucket(d.toISOString())}
                   />
-                ))}
-                <ChartTooltip
-                  showDatePill={false}
-                  showDots={false}
-                  content={({ point }) => (
-                    <div className="space-y-1 p-2 text-label">
-                      <p>{date(point.start as string)}</p>
-                      <p>
-                        已知总量{" "}
-                        {displayValue(point.total as number | null, metric)}
-                      </p>
-                      {groups.map((group, index) => (
-                        <p
-                          key={group.id === null ? "tail" : `group:${group.id}`}
-                        >
-                          {name(group.id)}{" "}
-                          {displayValue(
-                            point[`g${index}`] as number | null,
-                            metric,
-                          )}
+                  <YAxis
+                    numTicks={3}
+                    formatValue={(value) => displayValue(value, metric, true)}
+                  />
+                  {groups.map((group, index) => (
+                    <Line
+                      key={group.id === null ? "tail" : `group:${group.id}`}
+                      dataKey={`g${index}`}
+                      stroke={
+                        group.id === null
+                          ? groupedTailColor
+                          : chartColor(group.id)
+                      }
+                      strokeWidth={2}
+                      animate={false}
+                      fadeEdges={false}
+                    />
+                  ))}
+                  <ChartTooltip
+                    showDatePill={false}
+                    content={({ point }) => (
+                      <div className="space-y-1 p-2 text-label">
+                        <p>{date(point.start as string)}</p>
+                        <p>
+                          已知总量{" "}
+                          {displayValue(point.total as number | null, metric)}
                         </p>
-                      ))}
-                    </div>
-                  )}
-                />
-              </BarChart>
+                        {groups.map((group, index) => (
+                          <p
+                            key={
+                              group.id === null ? "tail" : `group:${group.id}`
+                            }
+                          >
+                            {name(group.id)}{" "}
+                            {displayValue(
+                              point[`g${index}`] as number | null,
+                              metric,
+                            )}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  />
+                </LineChart>
+              ) : (
+                <BarChart
+                  data={chart}
+                  xDataKey="start"
+                  stacked
+                  aspectRatio="auto"
+                  className="h-full"
+                  margin={{ top: 8, right: 20, left: 48, bottom: 36 }}
+                  animationDuration={0}
+                  yDomain={[0, "dataMax"]}
+                >
+                  <Grid numTicksRows={3} />
+                  <BarXAxis maxLabels={4} formatLabel={formatBucket} />
+                  <YAxis
+                    numTicks={3}
+                    formatValue={(value) => displayValue(value, metric, true)}
+                  />
+                  {groups.map((group, index) => (
+                    <Bar
+                      key={group.id === null ? "tail" : `group:${group.id}`}
+                      dataKey={`g${index}`}
+                      fill={
+                        group.id === null
+                          ? groupedTailColor
+                          : chartColor(group.id)
+                      }
+                      animate={false}
+                    />
+                  ))}
+                  <ChartTooltip
+                    showDatePill={false}
+                    showDots={false}
+                    content={({ point }) => (
+                      <div className="space-y-1 p-2 text-label">
+                        <p>{date(point.start as string)}</p>
+                        <p>
+                          已知总量{" "}
+                          {displayValue(point.total as number | null, metric)}
+                        </p>
+                        {groups.map((group, index) => (
+                          <p
+                            key={
+                              group.id === null ? "tail" : `group:${group.id}`
+                            }
+                          >
+                            {name(group.id)}{" "}
+                            {displayValue(
+                              point[`g${index}`] as number | null,
+                              metric,
+                            )}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  />
+                </BarChart>
+              )}
             </div>
           ) : (
             <ConnectionEmpty
@@ -320,7 +414,9 @@ export const CallAnalysisCharts = memo(function CallAnalysisCharts({
               <p>
                 {analysis.query.source === "native"
                   ? "原生记录按响应时间统计，不代表完整请求量。"
-                  : "仅统计经网关的请求，按开始时间统计；重试按已有幂等标识关联。"}
+                  : analysis.query.source === "unified"
+                    ? "合并统计网关逻辑请求与已授权原生响应；按响应 ID 精确关联的记录仅计一次。"
+                    : "仅统计经网关的请求，按开始时间统计；重试按已有幂等标识关联。"}
               </p>
               <p>
                 来源未知的记录单独列出，共享会话与用量不重复相加。占比按已知总量计算。

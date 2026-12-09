@@ -189,6 +189,31 @@ fn codex_thread_id_is_independent_of_the_cache_affinity_header() {
 }
 
 #[test]
+fn hermes_session_headers_are_scoped_and_reject_conflicts() {
+    let body = json!({});
+    let id = "20260408_120000_abcd1234";
+    assert_eq!(
+        native_session("hermes", &headers(&[("x-hermes-session-id", id)]), &body),
+        Some(format!("hermes:{id}"))
+    );
+    assert_eq!(
+        native_session("hermes", &headers(&[("x-session-id", id)]), &body),
+        Some(format!("hermes:{id}"))
+    );
+    for h in [
+        headers(&[
+            ("x-hermes-session-id", id),
+            ("x-session-id", "other_session"),
+        ]),
+        headers(&[("x-hermes-session-id", id), ("x-hermes-session-id", id)]),
+        headers(&[("x-hermes-session-id", "bad/session")]),
+        headers(&[("x-hermes-session-id", "")]),
+    ] {
+        assert!(native_session("hermes", &h, &body).is_none());
+    }
+}
+
+#[test]
 fn upstream_diagnostics_are_fixed_categories_and_never_echo_secrets() {
     for (message, expected) in [
         ("missing reasoning_content", "思考内容"),

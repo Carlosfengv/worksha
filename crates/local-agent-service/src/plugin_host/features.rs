@@ -157,6 +157,9 @@ pub(crate) fn owned(inner: Arc<dyn BuiltinPlugin>, owner: &'static str) -> Arc<d
     Arc::new(Support { inner, owner })
 }
 impl BuiltinPlugin for Support {
+    fn opt_in(&self) -> bool {
+        self.inner.opt_in()
+    }
     fn descriptor(&self) -> PluginDescriptor {
         let mut descriptor = self.inner.descriptor();
         descriptor.requires.push(key(self.owner));

@@ -1,6 +1,22 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./provider-overview-harness";
 
+test("quota history displays verified account samples in subscription detail", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/provider-overview.html?mode=quota-history");
+  await page.getByRole("row").filter({ hasText: "Codex 订阅" }).click();
+  const history = page.getByRole("region", {
+    name: "订阅额度历史",
+    exact: true,
+  });
+  await expect(
+    history.getByRole("figure", { name: "额度历史用量图" }),
+  ).toBeVisible();
+  await expect(history).toContainText("同一账号");
+  await expect(history).toContainText("已用 60% · 剩余 40%");
+});
+
 test("upstream account quota follows the exact provider and account version", async ({
   page,
 }) => {
@@ -164,7 +180,9 @@ test("Provider list shows every account's core statistics before selection with 
   const queries = await page.evaluate(
     () => window.providerOverviewFixture.usageQueries,
   );
-  expect(queries).toEqual([{ source: "gateway", days: 7 }]);
+  expect(queries).toEqual([
+    { source: "gateway", days: 7, subscriptionUsage: true },
+  ]);
   await api.click();
   await expect(overview).toContainText("11.934522 CNY · 估算 / 18 次未知");
   await expect(overview).toContainText("291");
@@ -195,6 +213,9 @@ test("native subscription is selectable without an API binding and never shows A
   await expect(overview).toContainText("80% / 20%");
   await expect(overview).toContainText("0% / 100%");
   await expect(overview.getByRole("figure")).toBeVisible();
+  await expect(row.getByRole("cell").nth(3)).toHaveText("未能归属");
+  await expect(overview).toContainText("同家族近 7 天原生观测 Token");
+  await expect(overview.getByText("37", { exact: true })).toBeVisible();
   await expect(overview).not.toContainText("近 7 天费用");
   // Accessible chart timestamps may contain "8.52"; check the actual money
   // sentinels, including their currencies, rather than an arbitrary substring.
@@ -202,8 +223,36 @@ test("native subscription is selectable without an API binding and never shows A
   await expect(overview).not.toContainText("11.934522 CNY");
   expect(
     await page.evaluate(() => window.providerOverviewFixture.usageQueries),
-  ).toEqual([{ source: "gateway", days: 7 }]);
+  ).toEqual([{ source: "gateway", days: 7, subscriptionUsage: true }]);
 });
+
+for (const proof of ["both", "partial", "none"]) {
+  test(`订阅连接只汇总一次，账户按调用证据展示 ${proof}`, async ({ page }) => {
+    await page.goto(
+      `/tests/frontend/provider-overview.html?subscriptionUsage=${proof}`,
+    );
+    const overview = page.getByRole("region", {
+      name: "Provider 用量概览",
+      exact: true,
+    });
+    await expect(overview.getByText(/连接合计 100 Token/)).toHaveCount(1);
+    const account = (id: string) =>
+      overview.getByRole("row").filter({ hasText: `订阅账户 ${id}` });
+    await expect(account("A").getByRole("cell").nth(3)).toHaveText(
+      proof === "both"
+        ? "10"
+        : proof === "partial"
+          ? "10 · 归属不完整"
+          : "未能归属",
+    );
+    await expect(account("B").getByRole("cell").nth(3)).toHaveText(
+      proof === "both" ? "90" : "未能归属",
+    );
+    for (const id of ["A", "B"]) {
+      await expect(account(id).getByRole("cell").nth(2)).toHaveText("—");
+    }
+  });
+}
 
 test("account switching keeps currencies and zero separate, and expiry suppresses subscription forecast", async ({
   page,

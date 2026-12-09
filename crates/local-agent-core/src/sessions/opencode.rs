@@ -690,6 +690,7 @@ fn scan_checked(
                 }
             }
             IndexedFile {
+                subagents: Default::default(),
                 fact_calls: super::domain_facts::CallIndex::new(&parsed.calls),
                 activity_messages: Default::default(),
                 context: parsed.context.usage_summary(),

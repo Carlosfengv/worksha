@@ -155,6 +155,8 @@ providersApi.providerUsage = async () => {
 };
 mockIPC(async (name, args) => {
   control.calls.push({ name, args: structuredClone(args) });
+  if (name === "get_accounts")
+    return { accounts: [], asOf: new Date().toISOString() };
   if (name === "get_provider_write_protocol")
     return {
       version: 1,

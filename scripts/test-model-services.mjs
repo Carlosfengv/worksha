@@ -14,6 +14,7 @@ const home = path.join(directory, "home");
 mkdirSync(path.join(home, ".claude"), { recursive: true });
 mkdirSync(path.join(home, ".config/opencode"), { recursive: true });
 mkdirSync(path.join(home, ".codex"), { recursive: true });
+mkdirSync(path.join(home, ".hermes"), { recursive: true });
 const desktop = path.join(home, "Library/Application Support/Claude-3p/configLibrary");
 const desktopProfile = randomUUID();
 mkdirSync(desktop, { recursive: true });
@@ -27,8 +28,9 @@ const originals = {
   opencode: opencodeComment + JSON.stringify({ provider: { untouched: { npm: "@ai-sdk/anthropic" } }, mcp: { keep: { type: "local", command: ["fixture"] } }, keep: true }) + "\n",
   "claude-desktop": JSON.stringify({ coworkEgressAllowedHosts: ["example.invalid"] }) + "\n",
   codex: "# preserved\nmodel = 'original'\n[mcp_servers.keep]\ncommand = 'fixture'\n",
+  hermes: "# preserved hermes\nmodel:\n  provider: openrouter\n  default: original\nmcp_servers:\n  keep:\n    command: fixture\n",
 };
-const files = { claude: path.join(home, ".claude/settings.json"), opencode: path.join(home, ".config/opencode/opencode.jsonc"), "claude-desktop": path.join(desktop, desktopProfile + ".json"), codex: path.join(home, ".codex/config.toml") };
+const files = { claude: path.join(home, ".claude/settings.json"), opencode: path.join(home, ".config/opencode/opencode.jsonc"), "claude-desktop": path.join(desktop, desktopProfile + ".json"), codex: path.join(home, ".codex/config.toml"), hermes: path.join(home, ".hermes/config.yaml") };
 for (const agent of Object.keys(files)) writeFileSync(files[agent], originals[agent], { mode: 0o600 });
 function readOpenCodeFixture() {
   const text = readFileSync(files.opencode, "utf8");
@@ -208,6 +210,58 @@ try {
   writeFileSync(files.codex, codexConfig.replace(codexCatalogLine + "\n", ""));
   assert.equal((await api("/api/model-services")).attachments.find(a => a.agentId === "codex").directorySyncRequired, true);
   writeFileSync(files.codex, codexConfig);
+  const hermesConfig = readFileSync(files.hermes, "utf8");
+  assert(hermesConfig.startsWith("# preserved hermes\n"));
+  assert(hermesConfig.includes("mcp_servers:\n  keep:\n    command: fixture"));
+  assert(hermesConfig.includes('default: "local-agent-default"'));
+  assert(hermesConfig.includes('api_mode: "chat_completions"'));
+  assert(hermesConfig.includes('display_name: "Coding · 默认"'));
+  assert(hermesConfig.includes('"B":'));
+  assert(hermesConfig.includes('display_name: "B"'));
+  assert(hermesConfig.includes("context_length: 96000"));
+  assert(hermesConfig.includes("max_tokens: 8192"));
+  const hermesBaseUrl = hermesConfig.match(/^\s{2}base_url:\s*"([^"]+)"/m)[1];
+  const hermesApiKey = hermesConfig.match(/^\s{4}api_key:\s*"([^"]+)"/m)[1];
+  const hermesModelsResp = await fetch(hermesBaseUrl + "/models", { headers: { Authorization: `Bearer ${hermesApiKey}` } });
+  assert.equal(hermesModelsResp.status, 200);
+  const hermesModels = await hermesModelsResp.json();
+  assert.equal(hermesModels.object, "list");
+  assert.equal(hermesModels.data.length, 3);
+  const hermesB = hermesModels.data.find(item => item.id === "B");
+  assert(hermesB, "Hermes /v1/models exposes readable model name as id");
+  assert.equal(hermesB.name, "B");
+  assert.equal(hermesB.display_name, "B");
+  assert.equal(hermesB.context_length, 96000);
+  assert.equal(hermesB.max_output_tokens, 8192);
+  for (const [requestedModel, expectedModel, hermesSession] of [
+    ["local-agent-default", "a", "hermes_ms_default"],
+    ["B", "b", "hermes_ms_named"],
+    [`local-agent-model-${models[1].id}`, "b", "hermes_ms_explicit"],
+  ]) {
+    const hermesReply = await fetch(hermesBaseUrl + "/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${hermesApiKey}`, "Content-Type": "application/json", "x-hermes-session-id": hermesSession },
+      body: JSON.stringify({
+        model: requestedModel,
+        reasoning_effort: "medium",
+        store: true,
+        tools: [{ type: "function", function: { name: "ping_now" } }],
+        messages: [{ role: "user", content: `hermes model service ping ${requestedModel}` }],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const hermesText = await hermesReply.text();
+    assert.equal(hermesReply.status, 200, hermesText);
+    const hermesJson = JSON.parse(hermesText);
+    assert.equal(hermesJson.object, "chat.completion");
+    assert.equal(hermesJson.model, expectedModel);
+    assert.equal(hermesJson.choices[0].message.content, "OK");
+    if (expectedModel === "a") {
+      assert.equal(seen.at(-1).thinking, "disabled");
+    } else {
+      assert.equal(seen.at(-1).thinking, undefined);
+    }
+  }
   assert.equal((await api("/api/model-services")).attachments.find(a => a.agentId === "codex").directorySyncRequired, false);
   for (const agentId of Object.keys(files)) {
     const provider = sources[1];
@@ -340,10 +394,10 @@ try {
       agentId, expectedRevision: config.revision, serviceId: target.id, expectedServiceRevision: target.revision,
     });
   };
-  for (const agent of ["opencode", "claude", "claude-desktop"]) {
+  for (const agent of ["opencode", "claude", "claude-desktop", "hermes"]) {
     const preview = await prepareService(agent, alternate);
     assert.equal(hash(files[agent]), installedHashes[agent], "Preview keeps installed configuration");
-    assert.equal(preview.removedProviderGroups, agent === "opencode" ? 1 : undefined);
+    assert.equal(preview.removedProviderGroups, agent === "opencode" || agent === "hermes" ? 1 : undefined);
     await api(`/api/provider-switches/${preview.id}/apply`, {});
     if (agent === "opencode") {
       const config = readOpenCodeFixture();
@@ -354,6 +408,13 @@ try {
         ["Alternate · 默认", "Alternate model"].sort());
       assert.equal(readFileSync(opencodeBasePath, "utf8"), opencodeBase);
       const old = (await api("/api/model-services")).attachments.find(a => a.bindingId === transactions.opencode.routing.id);
+      assert.equal(old.referenced, false);
+    } else if (agent === "hermes") {
+      const text = readFileSync(files.hermes, "utf8");
+      const groups = [...text.matchAll(/^  (local_agent_[\da-f]+):$/gm)].map(match => match[1]);
+      assert.equal(groups.length, 1);
+      assert(text.includes("Alternate"));
+      const old = (await api("/api/model-services")).attachments.find(a => a.bindingId === transactions.hermes.routing.id);
       assert.equal(old.referenced, false);
     } else {
       const config = JSON.parse(readFileSync(files[agent], "utf8"));

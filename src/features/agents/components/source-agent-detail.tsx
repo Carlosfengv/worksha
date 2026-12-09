@@ -11,9 +11,9 @@ import {
 } from "@/features/domain/published-sources";
 import { domainDirectoryResource } from "@/features/domain/queries";
 import { fullPluginsApi } from "@/features/plugins/api";
+import { sourceCatalogEntries } from "@/features/plugins/bundled-sources";
 import { fullPluginDirectoryResource } from "@/features/plugins/queries";
 import { SourceAccessControls } from "@/features/plugins/source-access-controls";
-import { PluginUpload } from "@/features/plugins/upload";
 import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import type { AgentDiscovery } from "@/shared/types/agent";
@@ -64,11 +64,12 @@ export function SourceAgentDetail({
   const connectionHref = agentDetailHref(agent.id, "connection");
   const bundled = agent.pluginId === bundledDshAgent.pluginId;
   const catalog = useSharedRead(fullPluginDirectoryResource, !!agent.pluginId);
-  const packages = catalog.error
-    ? []
-    : (catalog.data?.items ?? []).filter(
-        (item) => item.manifest.id === agent.pluginId,
-      );
+  const packages =
+    catalog.error || !catalog.data
+      ? []
+      : sourceCatalogEntries(catalog.data.items).filter(
+          (item) => item.manifest.id === agent.pluginId,
+        );
   const current =
     packages.find((item) => item.enabled) ??
     (packages.length === 1 ? packages[0] : undefined);
@@ -244,17 +245,17 @@ export function SourceAgentDetail({
                   <p className="text-label text-fg-muted">
                     要在首页查看直连任务，请在 DeepSeek Harness
                     的桌面配置中安装并启用只读桥接（bridge
-                    文件夹）。在本应用安装并启用会话来源后，选择桥接导出的
+                    文件夹）。启用会话来源后，选择桥接导出的
                     facts.jsonl，并确认允许展示。
                   </p>
-                  <div className="flex flex-wrap gap-2">
-                    <PluginUpload
-                      hideFileUpload
-                      showDshBridge
-                      disabled={busy}
-                      onUploaded={reload}
-                    />
-                  </div>
+                  <Button
+                    size="sm"
+                    variant="tertiary"
+                    disabled={busy}
+                    onClick={() => void run(fullPluginsApi.openDshBridges)}
+                  >
+                    打开 DeepSeek Harness 桥接文件夹
+                  </Button>
                 </>
               )}
               {(error || catalog.error) && (
@@ -284,7 +285,9 @@ export function SourceAgentDetail({
                   ) : (
                     <Button
                       variant="tertiary"
-                      disabled={busy || !current.publisherTrusted}
+                      disabled={
+                        busy || (current.installed && !current.publisherTrusted)
+                      }
                       onClick={() =>
                         void run(() =>
                           fullPluginsApi.change({

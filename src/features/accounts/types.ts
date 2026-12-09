@@ -40,6 +40,21 @@ export type RoutingQuotaStatus =
   | "unknown";
 
 export interface BillingAccount {
+  quotaHistory?: {
+    state: "ready" | "empty" | "unavailable";
+    samples: {
+      windowId: string;
+      windowLabel: string;
+      resetsAt: number | null;
+      observedAt: string;
+      usedPercent: number | null;
+      remainingPercent: number | null;
+      plan: string | null;
+      identityVerified: boolean;
+      scope: "account" | "credential" | "source";
+      segment: number | null;
+    }[];
+  };
   id: string;
   name: string;
   accountType: "subscription" | "api";

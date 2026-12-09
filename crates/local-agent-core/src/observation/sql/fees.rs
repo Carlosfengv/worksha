@@ -586,15 +586,7 @@ CREATE INDEX IF NOT EXISTS temp.fee_native_response_current ON fee_native(family
         let raw:Option<String>=self.db.query_row("SELECT a.raw FROM fee_native n JOIN fees f ON f.id=n.attempt JOIN attempts a ON a.id=n.attempt WHERE n.id=?1 AND n.association='response_id' AND n.conflict=0",[id],|r|r.get(0)).optional().map_err(fail)?;
         Ok(if let Some(raw) = raw {
             let r: ModelObservation = serde_json::from_str(&raw).map_err(fail)?;
-            provider_cost::calculate(
-                Some(&r.endpoint),
-                r.model.as_deref(),
-                Some(&r.started_at),
-                &r.status,
-                &r.usage,
-                r.reported_cost.as_ref(),
-                r.ended_at.as_deref(),
-            )
+            provider_cost::observed(&r)
         } else {
             provider_cost::Cost::unknown("native_price_unconfirmed")
         })
@@ -608,18 +600,7 @@ CREATE INDEX IF NOT EXISTS temp.fee_native_response_current ON fee_native(family
         while let Some(row) = rows.next().map_err(fail)? {
             let raw: String = row.get(1).map_err(fail)?;
             let r: ModelObservation = serde_json::from_str(&raw).map_err(fail)?;
-            result.insert(
-                row.get(0).map_err(fail)?,
-                provider_cost::calculate(
-                    Some(&r.endpoint),
-                    r.model.as_deref(),
-                    Some(&r.started_at),
-                    &r.status,
-                    &r.usage,
-                    r.reported_cost.as_ref(),
-                    r.ended_at.as_deref(),
-                ),
-            );
+            result.insert(row.get(0).map_err(fail)?, provider_cost::observed(&r));
         }
         Ok(result)
     }

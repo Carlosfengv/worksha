@@ -71,6 +71,14 @@ pub(crate) async fn restart_agent_provider(
     agent_product_id: String,
 ) -> Result<Value, String> {
     uuid::Uuid::parse_str(&transaction_id).map_err(|_| "配置事务 ID 无效")?;
+    if agent_product_id == "hermes" {
+        RESTARTING
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| "已有 Agent 重启操作，请等待完成。")?;
+        let _guard = RestartGuard;
+        let context = backend.context()?;
+        return restart_hermes(&context, &transaction_id).await;
+    }
     let (agent, bundle) = desktop(&agent_product_id)?;
     RESTARTING
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -154,6 +162,293 @@ pub(crate) async fn restart_agent_provider(
         .origin_request(reqwest::Method::POST, &format!("{path}/launched"), None)
         .await
         .map_err(|e| format!("配置已写入并已请求启动，但状态记录未完成：{e}。请重新读取。"))
+}
+
+const SYSTEM_BASE_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
+fn push_unique_path(paths: &mut Vec<std::path::PathBuf>, dir: std::path::PathBuf) {
+    if !paths.contains(&dir) {
+        paths.push(dir);
+    }
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            meta.is_file()
+        }
+    })
+}
+
+fn hermes_search_path(binary: Option<&std::path::Path>) -> std::ffi::OsString {
+    let mut dirs = Vec::new();
+    let mut inherited_system = Vec::new();
+    if let Some(binary) = binary {
+        if let Some(parent) = binary.parent() {
+            push_unique_path(&mut dirs, parent.to_path_buf());
+        }
+        if let Some(parent) = std::fs::canonicalize(binary)
+            .ok()
+            .and_then(|resolved| resolved.parent().map(std::path::Path::to_path_buf))
+        {
+            push_unique_path(&mut dirs, parent);
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths).filter(|dir| dir.is_absolute()) {
+            if dir
+                .to_str()
+                .is_some_and(|text| SYSTEM_BASE_DIRS.contains(&text))
+            {
+                push_unique_path(&mut inherited_system, dir);
+            } else {
+                push_unique_path(&mut dirs, dir);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let home = std::path::PathBuf::from(home);
+        for rel in [
+            ".local/bin",
+            ".hermes/hermes-agent/venv/bin",
+            ".hermes/bin",
+            ".cargo/bin",
+        ] {
+            push_unique_path(&mut dirs, home.join(rel));
+        }
+    }
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+        push_unique_path(&mut dirs, std::path::PathBuf::from(dir));
+    }
+    for dir in inherited_system {
+        push_unique_path(&mut dirs, dir);
+    }
+    for dir in SYSTEM_BASE_DIRS {
+        push_unique_path(&mut dirs, std::path::PathBuf::from(dir));
+    }
+    std::env::join_paths(&dirs).unwrap_or_default()
+}
+
+async fn find_hermes_binary() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        let home = std::path::PathBuf::from(home);
+        push_unique_path(&mut candidates, home.join(".local/bin/hermes"));
+        push_unique_path(
+            &mut candidates,
+            home.join(".hermes/hermes-agent/venv/bin/hermes"),
+        );
+        push_unique_path(&mut candidates, home.join(".hermes/bin/hermes"));
+    }
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+        push_unique_path(
+            &mut candidates,
+            std::path::PathBuf::from(dir).join("hermes"),
+        );
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths).filter(|dir| dir.is_absolute()) {
+            push_unique_path(&mut candidates, dir.join("hermes"));
+        }
+    }
+    let executables: Vec<_> = candidates
+        .into_iter()
+        .filter(|path| is_executable_file(path))
+        .collect();
+    for candidate in &executables {
+        let mut command = tokio::process::Command::new(candidate);
+        command
+            .arg("--version")
+            .env("PATH", hermes_search_path(Some(candidate)))
+            .current_dir("/")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(mut child) = command.spawn()
+            && let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(3), child.wait()).await
+            && status.success()
+        {
+            return Some(candidate.clone());
+        }
+    }
+    executables.into_iter().next()
+}
+
+async fn run_hermes_gateway(binary: &std::path::Path, action: &str) -> Result<(), String> {
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .args(["gateway", action])
+        .env("PATH", hermes_search_path(Some(binary)))
+        .current_dir("/")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|_| format!("无法执行 hermes gateway {action}"))?;
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .map_err(|_| format!("执行 hermes gateway {action} 超时"))?
+        .map_err(|_| format!("等待 hermes gateway {action} 结束失败"))?;
+    if !status.success() {
+        return Err(format!("hermes gateway {action} 返回非零退出码"));
+    }
+    Ok(())
+}
+
+async fn signal_hermes_pids(signal: &str, pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let mut args = vec!["-s".to_owned(), signal.to_owned()];
+    args.extend(pids.iter().map(u32::to_string));
+    if let Ok(mut child) = tokio::process::Command::new("/bin/kill")
+        .args(&args)
+        .current_dir("/")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    }
+}
+
+async fn wait_hermes_exit(limit: Duration) -> Result<bool, String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if processes::read_hermes().await?.pids.is_empty() {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn restart_hermes(
+    context: &ConnectionContext,
+    transaction_id: &str,
+) -> Result<Value, String> {
+    let path = format!("/api/provider-switches/{transaction_id}");
+    let checked = context
+        .request(reqwest::Method::POST, &format!("{path}/check"), None)
+        .await?;
+    let transaction: Transaction =
+        serde_json::from_value(checked).map_err(|_| "配置事务内容无效")?;
+    validate_scope(&transaction, "hermes", transaction_id)?;
+
+    let initial = processes::read_hermes().await?;
+    let was_gateway_running = initial.gateway_running;
+    let hermes_bin = find_hermes_binary().await;
+
+    if !initial.pids.is_empty() {
+        if let Ok(snapshot) = context
+            .request(reqwest::Method::GET, "/api/snapshot", None)
+            .await
+            && snapshot["agentConnections"]["items"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["agentId"] == "hermes"))
+                .and_then(|item| item["activeRequests"].as_u64())
+                .is_some_and(|active| active > 0)
+        {
+            return Err(
+                "本机网关仍有 Hermes Agent 的请求未结束，尚未停止进程或写入配置。请等待当前回复完成后重试。"
+                    .into(),
+            );
+        }
+        if was_gateway_running && let Some(binary) = &hermes_bin {
+            let _ = run_hermes_gateway(binary, "stop").await;
+            let _ = wait_hermes_exit(Duration::from_secs(3)).await?;
+        }
+        let remaining = processes::read_hermes().await?;
+        if !remaining.pids.is_empty() {
+            signal_hermes_pids("TERM", &remaining.pids).await;
+            let _ = wait_hermes_exit(Duration::from_secs(6)).await?;
+        }
+        let stubborn = processes::read_hermes().await?;
+        if !stubborn.pids.is_empty() {
+            signal_hermes_pids("KILL", &stubborn.pids).await;
+            if !wait_hermes_exit(Duration::from_secs(3)).await? {
+                return Err("Hermes Agent 进程未能完全退出，配置尚未写入。请稍后重试。".into());
+            }
+        }
+    }
+
+    let applied = context
+        .request(reqwest::Method::POST, &format!("{path}/apply"), None)
+        .await;
+    if let Err(error) = applied {
+        let readback = context
+            .origin_request(reqwest::Method::GET, "/api/provider-status", None)
+            .await
+            .ok();
+        match readback
+            .as_ref()
+            .and_then(|status| transaction_state(status, transaction_id))
+        {
+            Some("applied") => (),
+            Some("pending" | "conflict" | "cancelled") => {
+                let restarted = if was_gateway_running && let Some(binary) = &hermes_bin {
+                    run_hermes_gateway(binary, "start").await.is_ok()
+                } else {
+                    false
+                };
+                return Err(format!(
+                    "配置应用未完成：{}。{}",
+                    reason(&error),
+                    if restarted {
+                        "已恢复原 Hermes Gateway 运行，请重新读取配置"
+                    } else {
+                        "请重新读取配置，必要时手动启动 Hermes"
+                    }
+                ));
+            }
+            _ => {
+                return Err(
+                    "无法确认配置写入结果，尚未自动重启 Hermes。请重新读取事务状态后再操作；备份仍保留。"
+                        .into(),
+                );
+            }
+        }
+    }
+
+    let checked_value = context
+        .request(reqwest::Method::POST, &format!("{path}/check"), None)
+        .await
+        .map_err(|e| {
+            format!(
+                "配置已写入，但重启前核对未完成：{}。请核对后手动启动 Hermes。",
+                reason(&e)
+            )
+        })?;
+    let checked: Transaction = serde_json::from_value(checked_value.clone())
+        .map_err(|_| "重启前回读内容不可核对，未自动启动 Hermes；请核查原后台。")?;
+    validate_applied(&checked, "hermes", transaction_id)?;
+
+    if was_gateway_running && let Some(binary) = &hermes_bin {
+        run_hermes_gateway(binary, "start").await.map_err(|e| {
+            format!("配置已写入，但 Hermes Gateway 自动启动失败（{e}）。请手动执行 hermes gateway start；备份仍保留。")
+        })?;
+        return context
+            .origin_request(reqwest::Method::POST, &format!("{path}/launched"), None)
+            .await
+            .map_err(|e| {
+                format!("配置已写入并已重启 Hermes Gateway，但状态记录未完成：{e}。请重新读取。")
+            });
+    }
+
+    Ok(checked_value)
 }
 
 #[derive(Clone, Copy)]

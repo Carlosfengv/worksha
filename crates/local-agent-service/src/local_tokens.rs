@@ -237,7 +237,7 @@ fn verified(
         let current = store.model_service(&service.id)?;
         crate::model_services::verify_snapshot(store, manager, &current)?;
     } else if request.purpose == Purpose::FixedRoute
-        && ["codex", "opencode", "claude-desktop"].contains(&request.agent_id.as_str())
+        && ["codex", "opencode", "claude-desktop", "hermes"].contains(&request.agent_id.as_str())
     {
         manager
             .require_model_verifications(&request.provider, request.provider.enabled_model_ids())?;

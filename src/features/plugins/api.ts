@@ -78,14 +78,6 @@ export const pluginUploadsApi = {
       await command<unknown>("inspect_plugin_upload"),
     );
   },
-  async inspectBundledDsh() {
-    return parsePluginUploadReview(
-      await command<unknown>("inspect_bundled_dsh_package"),
-    );
-  },
-  async openDshBridges() {
-    await command<void>("open_bundled_dsh_bridges");
-  },
 };
 export function parseProviderCatalogState(value: unknown) {
   return parseSchema<ProviderCatalogState>(providerCatalogStateSchema, value);
@@ -153,6 +145,9 @@ import type {
 } from "../../../contracts/plugins/sources/types";
 
 export const fullPluginsApi = {
+  async openDshBridges() {
+    await command<void>("open_bundled_dsh_bridges");
+  },
   async list() {
     return parseSchema<FullCatalog>(
       fullCatalogSchema,

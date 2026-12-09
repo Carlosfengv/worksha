@@ -34,8 +34,8 @@ fn declared_mode(config: &NativeConfig) -> &'static str {
     if config.state != "ready" || ["external", "profile"].contains(&config.mode.as_str()) {
         return "unknown";
     }
-    // OpenCode's native catalog includes third-party providers and local proxies.
-    if config.agent_id == "opencode" {
+    // OpenCode and Hermes native catalogs include third-party providers and local proxies.
+    if ["opencode", "hermes"].contains(&config.agent_id.as_str()) {
         return if config.model.is_some() || config.endpoint.is_some() {
             "direct"
         } else {
@@ -153,6 +153,7 @@ pub fn snapshot(state: &AppState) -> Connections {
             let product = match config.agent_id.as_str() {
                 "claude" => "claude-code-cli",
                 "claude-desktop" => "claude-code-desktop",
+                "hermes" => "hermes",
                 _ => "",
             };
             let active_requests = if ["codex", "opencode"].contains(&config.agent_id.as_str()) {
@@ -215,6 +216,11 @@ mod tests {
         config.agent_id = "opencode".into();
         config.model = Some("privatemode-ai/model".into());
         assert_eq!(declared_mode(&config), "direct");
+        config.agent_id = "hermes".into();
+        assert_eq!(declared_mode(&config), "direct");
+        config.model = None;
+        config.endpoint = None;
+        assert_eq!(declared_mode(&config), "unknown");
         config.mode = "external".into();
         assert_eq!(declared_mode(&config), "unknown");
         config.mode = "api".into();

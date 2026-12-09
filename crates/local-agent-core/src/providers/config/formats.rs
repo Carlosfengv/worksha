@@ -28,6 +28,9 @@ pub(in crate::providers) fn preserve_service_selection(
     if agent == "opencode" {
         return preserve_opencode_service(before, after, catalog, endpoint);
     }
+    if agent == "hermes" {
+        return super::super::hermes_config::preserve_service(before, after, catalog, endpoint);
+    }
     let old: Value = serde_json::from_slice(before)
         .map_err(|_| ConfigError::new("invalid_config", "原模型服务配置无法读取"))?;
     let mut next: Value = serde_json::from_slice(after)
@@ -280,6 +283,9 @@ pub(super) fn service_models(
     if agent == "codex" {
         return codex_models(bytes, provider);
     }
+    if agent == "hermes" {
+        return super::super::hermes_config::service_models(bytes, provider, catalog);
+    }
     let entries = catalog.catalog();
     if agent == "opencode" {
         let group = super::super::desktop_clients::opencode_group(&provider.id);
@@ -462,9 +468,10 @@ pub struct NativeConfig {
 pub fn path(home: &Path, agent: &str) -> Result<PathBuf, ConfigError> {
     match agent {
         "opencode" | "claude-desktop" => super::super::desktop_clients::path(home, agent),
+        "hermes" => super::super::hermes_config::path(home),
         "claude" => Ok(home.join(".claude/settings.json")),
         "codex" => Ok(home.join(".codex/config.toml")),
-        _ => fail("unsupported", "当前仅支持 Claude Code 和 Codex"),
+        _ => fail("unsupported", "不支持此 Agent 的配置适配"),
     }
 }
 pub(crate) fn parse_json(bytes: Option<&[u8]>) -> Result<Value, ConfigError> {
@@ -537,6 +544,9 @@ pub(crate) fn routing_endpoint(raw: &str) -> Result<String, ConfigError> {
 pub fn inspect(home: &Path, agent: &str) -> NativeConfig {
     if ["opencode", "claude-desktop"].contains(&agent) {
         return super::super::desktop_clients::inspect(home, agent);
+    }
+    if agent == "hermes" {
+        return super::super::hermes_config::inspect(home);
     }
     let location = path(home, agent).unwrap();
     let mut result=NativeConfig { agent_id:agent.into(),path:location.to_string_lossy().into(),state:"ready".into(),revision:None,
@@ -661,6 +671,9 @@ pub fn render(
 ) -> Result<Vec<u8>, ConfigError> {
     if ["opencode", "claude-desktop"].contains(&agent) {
         return super::super::desktop_clients::render(agent, before, provider, helper);
+    }
+    if agent == "hermes" {
+        return super::super::hermes_config::render(before, provider);
     }
     if agent == "claude" {
         let mut d = parse_json(before)?;

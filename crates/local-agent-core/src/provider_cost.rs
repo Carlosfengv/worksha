@@ -81,10 +81,11 @@ impl Cost {
     }
 }
 
-/// Provider pages use the independently published CNY tariff. Other consumers
-/// keep their existing USD estimates; no amount is converted between currencies.
-pub fn for_provider(row: &crate::observation::ModelObservation) -> Cost {
-    let mut cost = calculate(
+pub fn observed(row: &crate::observation::ModelObservation) -> Cost {
+    if row.subscription_usage_scope.is_some() {
+        return Cost::unknown("subscription_quota");
+    }
+    calculate(
         Some(&row.endpoint),
         row.model.as_deref(),
         Some(&row.started_at),
@@ -92,7 +93,13 @@ pub fn for_provider(row: &crate::observation::ModelObservation) -> Cost {
         &row.usage,
         row.reported_cost.as_ref(),
         row.ended_at.as_deref(),
-    );
+    )
+}
+
+/// Provider pages use the independently published CNY tariff. Other consumers
+/// keep their existing USD estimates; no amount is converted between currencies.
+pub fn for_provider(row: &crate::observation::ModelObservation) -> Cost {
+    let mut cost = observed(row);
     if cost.reason == Some("missing_usage") {
         // Classify only recorded, recognized gateway outcomes. Do not expose
         // arbitrary upstream error text or infer that a failed call was free.

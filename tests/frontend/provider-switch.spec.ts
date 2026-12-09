@@ -101,13 +101,14 @@ test("Agent list selects a model service without changing the current connection
 }) => {
   await page.goto("/tests/frontend/provider-switch.html?list=1");
   const table = page.getByRole("table");
-  await expect(table.getByRole("row")).toHaveCount(13);
+  await expect(table.getByRole("row")).toHaveCount(14);
   for (const name of [
     "Claude Code 桌面端",
     "Codex CLI",
     "Codex 桌面端",
     "OpenCode CLI",
     "OpenCode Desktop",
+    "Hermes Agent",
   ]) {
     await page
       .getByRole("combobox", { name: `${name} 模型连接`, exact: true })

@@ -362,9 +362,33 @@ impl Encoder {
         self.registry = tools;
         self
     }
+    fn chat_chunk(
+        &self,
+        delta: Option<Value>,
+        finish_reason: Option<&str>,
+        usage: Option<Value>,
+    ) -> String {
+        let choices = match delta {
+            Some(delta) => json!([{"index": 0, "delta": delta, "finish_reason": finish_reason}]),
+            None => json!([]),
+        };
+        let mut chunk = json!({
+            "id": format!("chatcmpl_{}", self.id),
+            "object": "chat.completion.chunk",
+            "created": chrono::Utc::now().timestamp(),
+            "model": self.model,
+            "choices": choices,
+        });
+        if let Some(usage) = usage {
+            chunk["usage"] = usage;
+        }
+        format!("data: {chunk}\n\n")
+    }
     pub fn start(&mut self) -> String {
         if self.protocol == "messages" {
             self.event("message_start",json!({"message":{"id":self.id,"type":"message","role":"assistant","model":self.model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}))
+        } else if self.protocol == "chat-completions" {
+            self.chat_chunk(Some(json!({"role": "assistant"})), None, None)
         } else {
             let mut v = self
                 .answer
@@ -394,7 +418,7 @@ impl Encoder {
             self.reasoning_started = true;
             if self.protocol == "messages" {
                 out += &self.event("content_block_start", json!({"index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}));
-            } else {
+            } else if self.protocol != "chat-completions" {
                 out += &self.event(
                     "response.output_item.added",
                     json!({"output_index":0,"item":item}),
@@ -409,6 +433,8 @@ impl Encoder {
                 "content_block_delta",
                 json!({"index":0,"delta":{"type":"thinking_delta","thinking":text}}),
             )
+        } else if self.protocol == "chat-completions" {
+            self.chat_chunk(Some(json!({"reasoning_content": text})), None, None)
         } else {
             let item = super::deepseek::item(
                 self.answer.reasoning_scope.as_deref().unwrap(),
@@ -427,6 +453,9 @@ impl Encoder {
             return String::new();
         }
         self.reasoning_closed = true;
+        if self.protocol == "chat-completions" {
+            return String::new();
+        }
         let scope = self.answer.reasoning_scope.as_deref().unwrap();
         if self.protocol == "messages" {
             let marker = super::deepseek::marker(scope);
@@ -454,7 +483,7 @@ impl Encoder {
                     "content_block_start",
                     json!({"index":i,"content_block":{"type":"text","text":""}}),
                 );
-            } else {
+            } else if self.protocol != "chat-completions" {
                 out+=&self.event("response.output_item.added",json!({"output_index":i,"item":{"id":format!("msg_{}",self.id),"type":"message","role":"assistant","status":"in_progress","content":[]}}));
                 out+=&self.event("response.content_part.added",json!({"output_index":i,"item_id":format!("msg_{}",self.id),"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}));
             }
@@ -466,6 +495,8 @@ impl Encoder {
                 "content_block_delta",
                 json!({"index":i,"delta":{"type":"text_delta","text":text}}),
             )
+        } else if self.protocol == "chat-completions" {
+            self.chat_chunk(Some(json!({"content": text})), None, None)
         } else {
             self.event("response.output_text.delta",json!({"output_index":i,"item_id":format!("msg_{}",self.id),"content_index":0,"delta":text}))
         };
@@ -484,7 +515,7 @@ impl Encoder {
                     "content_block_start",
                     json!({"index":i,"content_block":{"type":"text","text":""}}),
                 );
-            } else {
+            } else if self.protocol != "chat-completions" {
                 out += &self.event("response.output_item.added",json!({"output_index":i,"item":{"id":format!("refusal_{}",self.id),"type":"message","role":"assistant","status":"in_progress","content":[]}}));
                 out += &self.event("response.content_part.added",json!({"output_index":i,"item_id":format!("refusal_{}",self.id),"content_index":0,"part":{"type":"refusal","refusal":""}}));
             }
@@ -496,6 +527,8 @@ impl Encoder {
                 "content_block_delta",
                 json!({"index":i,"delta":{"type":"text_delta","text":text}}),
             )
+        } else if self.protocol == "chat-completions" {
+            self.chat_chunk(Some(json!({"refusal": text})), None, None)
         } else {
             self.event("response.refusal.delta",json!({"output_index":i,"item_id":format!("refusal_{}",self.id),"content_index":0,"delta":text}))
         };
@@ -560,6 +593,21 @@ impl Encoder {
             let t = self.answer.tools[pos].clone();
             if self.protocol == "messages" {
                 out+=&self.event("content_block_start",json!({"index":i,"content_block":{"type":"tool_use","id":t["id"],"name":self.registry.name(t["function"]["name"].as_str().ok_or("工具名称无效")?),"input":{}}}));
+            } else if self.protocol == "chat-completions" {
+                let name = self
+                    .registry
+                    .name(t["function"]["name"].as_str().ok_or("工具名称无效")?);
+                let initial_args = t["function"]["arguments"].as_str().unwrap_or("");
+                out += &self.chat_chunk(
+                    Some(json!({"tool_calls": [{
+                        "index": pos,
+                        "id": t["id"],
+                        "type": "function",
+                        "function": {"name": name, "arguments": initial_args}
+                    }]})),
+                    None,
+                    None,
+                );
             } else {
                 let item=self.registry.response_item(json!({"type":"function_call","id":format!("fc_{}_{}",self.id,pos),"call_id":t["id"],"name":t["function"]["name"],"arguments":"","status":"in_progress"}))?;
                 out += &self.event(
@@ -577,11 +625,18 @@ impl Encoder {
         } else {
             args
         };
-        if !args.is_empty() {
+        let sent_in_open = self.protocol == "chat-completions" && new_tool;
+        if !args.is_empty() && !sent_in_open {
             out += &if self.protocol == "messages" {
                 self.event(
                     "content_block_delta",
                     json!({"index":i,"delta":{"type":"input_json_delta","partial_json":args}}),
+                )
+            } else if self.protocol == "chat-completions" {
+                self.chat_chunk(
+                    Some(json!({"tool_calls": [{"index": pos, "function": {"arguments": args}}]})),
+                    None,
+                    None,
                 )
             } else if !self.registry.is_custom(
                 self.answer.tools[pos]["function"]["name"]
@@ -696,6 +751,18 @@ impl Encoder {
     fn finish(&mut self) -> Result<String> {
         self.answer.validate()?;
         let result = self.answer.render(&self.protocol, &self.id, &self.model)?;
+        if self.protocol == "chat-completions" {
+            let finish_reason = result["choices"][0]["finish_reason"]
+                .as_str()
+                .unwrap_or("stop");
+            let mut out = self.chat_chunk(Some(json!({})), Some(finish_reason), None);
+            if let Some(usage) = result.get("usage").filter(|u| !u.is_null()) {
+                out += &self.chat_chunk(None, None, Some(usage.clone()));
+            }
+            out += "data: [DONE]\n\n";
+            self.finished = true;
+            return Ok(out);
+        }
         let mut out = String::new();
         for (i, kind) in self.order.clone().iter().enumerate() {
             let i = i + usize::from(self.reasoning_started);
@@ -801,6 +868,11 @@ impl Encoder {
     pub fn error(&mut self) -> String {
         if self.protocol == "messages" {
             self.event("error",json!({"error":{"type":"api_error","message":"上游中断或返回尚不可转换的内容；本次输出不完整，请查看请求日志"}}))
+        } else if self.protocol == "chat-completions" {
+            format!(
+                "data: {}\n\n",
+                json!({"error":{"type":"api_error","message":"上游中断或返回尚不可转换的内容；本次输出不完整，请查看请求日志"}})
+            )
         } else {
             self.event("response.failed",json!({"response":{"id":self.id,"object":"response","status":"failed","error":{"code":"protocol_conversion_failed","message":"上游中断或内容尚不可转换"}}}))
         }

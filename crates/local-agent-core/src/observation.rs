@@ -82,6 +82,9 @@ mod observed_service {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelObservation {
+    /// Opaque evidence captured from the subscription credential selected for this attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_usage_scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_rate_sample: Option<crate::sessions::activity_performance::RateSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,6 +361,8 @@ impl ObservationStore {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OverviewQuery {
     pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub range: u16,
     pub metric: String,
     pub dimension: String,
@@ -375,9 +380,13 @@ impl OverviewQuery {
             .agent
             .as_deref()
             .is_some_and(|a| !directory.valid_filter(a))
-            || ![6, 12, 24, 168].contains(&self.range)
+            || self
+                .provider
+                .as_ref()
+                .is_some_and(|key| key.is_empty() || key.len() > 1024)
+            || ![6, 12, 24, 168, 720].contains(&self.range)
             || !["calls", "tokens", "cost"].contains(&self.metric.as_str())
-            || !["agent", "model"].contains(&self.dimension.as_str())
+            || !["agent", "model", "provider"].contains(&self.dimension.as_str())
             || !["native", "gateway", "unified"].contains(&self.source.as_str())
         {
             return Err("调用分析筛选无效".into());
@@ -453,6 +462,7 @@ pub struct Analysis {
     pub window_start: String,
     pub query: OverviewQuery,
     pub total: Option<f64>,
+    pub known_tokens: Option<f64>,
     pub samples: usize,
     pub reported: usize,
     pub missing: usize,
@@ -509,6 +519,7 @@ pub fn analyze(
     let seconds = match query.range {
         6 | 12 => 1800,
         24 => 3600,
+        720 => 86400,
         _ => 21600,
     };
     let end = as_of.timestamp_millis();
@@ -521,6 +532,7 @@ pub fn analyze(
     let mut models = BTreeMap::<String, Sum>::new();
     let mut missing_time = 0;
     let mut provisional = 0;
+    let mut known_tokens = None;
     for row in rows {
         if !crate::agents::matches_group(query.agent.as_deref(), &row.agent) {
             continue;
@@ -536,6 +548,9 @@ pub fn analyze(
         };
         if time < start || time >= end {
             continue;
+        }
+        if let Some(tokens) = row.tokens {
+            *known_tokens.get_or_insert(0.0) += tokens as f64;
         }
         let value = match query.metric.as_str() {
             "calls" => Some(1.0),
@@ -608,6 +623,7 @@ pub fn analyze(
         },
         query,
         total: totals.value(),
+        known_tokens: known_tokens.or((totals.samples == 0).then_some(0.0)),
         samples: totals.samples,
         reported: totals.reported,
         missing: totals.missing,
@@ -709,6 +725,7 @@ mod tests {
         let rows = [cli, desktop, unknown];
         let mut query = OverviewQuery {
             agent: Some("claude-code-cli".into()),
+            provider: None,
             range: 24,
             metric: "calls".into(),
             dimension: "agent".into(),
@@ -742,6 +759,7 @@ mod tests {
     }
     pub(super) fn request(now: DateTime<Utc>) -> ModelObservation {
         ModelObservation {
+            subscription_usage_scope: None,
             last_rate_sample: None,
             routing: None,
             activity_message: None,
@@ -848,6 +866,7 @@ mod tests {
         running.status = "in_progress".into();
         let q = OverviewQuery {
             agent: None,
+            provider: None,
             range: 24,
             metric: "calls".into(),
             dimension: "agent".into(),
@@ -910,6 +929,7 @@ mod tests {
         ];
         let query = OverviewQuery {
             agent: None,
+            provider: None,
             range: 24,
             metric: "tokens".into(),
             dimension: "model".into(),
@@ -941,6 +961,7 @@ mod tests {
         let a = analyze(
             OverviewQuery {
                 agent: None,
+                provider: None,
                 range: 24,
                 metric: "tokens".into(),
                 dimension: "agent".into(),

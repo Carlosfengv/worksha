@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openRecentActivities } from "./overview-helpers";
+import { openActivityTopology, openRecentActivities } from "./overview-helpers";
 import type {} from "./activity-fixture";
 
 const feed = (page: Page) =>
@@ -20,6 +20,7 @@ test("reasoning and tool arguments stream before the conclusion, and continuatio
   page,
 }) => {
   await load(page, "table-metrics-output-reasoning");
+  await openActivityTopology(page);
   const row = feed(page).getByRole("row").filter({ hasText: "实时请求指标" });
   const summary = page.getByRole("region", {
     name: "实时任务汇总",

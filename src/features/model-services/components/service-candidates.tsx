@@ -81,6 +81,9 @@ export function ServiceCandidates({
           >
             {service.name}
           </a>
+          <Badge status="neutral" size="sm" className="shrink-0 font-mono">
+            rev#{service.revision}
+          </Badge>
           <Badge
             size="sm"
             status={fallbackActive ? "info" : "neutral"}
@@ -246,6 +249,48 @@ export function ServiceCandidates({
           })}
         </TableBody>
       </Table>
+      <footer className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border-subtle bg-card px-3.5 py-2 text-label text-fg-muted">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {policy?.rules && policy.rules.length > 0 ? (
+            <>
+              <Badge size="sm" status="info">
+                条件规则 {policy.rules.length} 条
+              </Badge>
+              {policy.rules.slice(0, 3).map((rule) => (
+                <span
+                  key={rule.id}
+                  className="rounded border border-border-subtle bg-surface-raised px-1.5 py-0.5 text-label text-fg-default"
+                >
+                  {rule.name}
+                </span>
+              ))}
+              {policy.rules.length > 3 && (
+                <span className="text-fg-subtle">
+                  +{policy.rules.length - 3}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-fg-subtle">按主备候选顺序调度</span>
+          )}
+          {policy?.enabled && (
+            <span className="font-mono text-fg-subtle tabular-nums">
+              · 最多尝试 {policy.maxAttempts} 次 · 时限 {policy.deadlineSeconds}
+              s · 冷却 {policy.cooldownSeconds}s
+              {policy.fallbackOnRateLimit ? " · 429 自动切换" : ""}
+              {policy.fallbackAcrossModels ? " · 允许跨模型回退" : ""}
+            </span>
+          )}
+          {policy?.accountPools && policy.accountPools.length > 0 && (
+            <Badge size="sm" status="neutral">
+              账户池 {policy.accountPools.length}
+            </Badge>
+          )}
+        </div>
+        <span className="text-fg-subtle">
+          仅在输出提交前回退，流式正文开始后保留原目标
+        </span>
+      </footer>
     </section>
   );
 }

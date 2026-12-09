@@ -5,7 +5,7 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
   const table = page
     .getByLabel("插件中心列表", { exact: true })
     .getByRole("table");
-  await expect(table.getByRole("row")).toHaveCount(6);
+  await expect(table.getByRole("row")).toHaveCount(8);
   await expect(table).toContainText("系统自带");
   await expect(table).toContainText("用户上传");
   const detail = page.getByRole("complementary", { name: "插件详情" });
@@ -24,7 +24,7 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
     "true",
   );
   await categories.getByRole("tab", { name: "系统模块" }).click();
-  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table.getByRole("row")).toHaveCount(5);
   await expect(detail).toHaveCount(0);
   await expect(table).not.toContainText("用户上传");
   await categories.getByRole("tab", { name: "路由策略" }).click();
@@ -32,7 +32,7 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
   await expect(policy).not.toHaveAttribute("aria-selected", "true");
   await expect(table).toContainText("反向候选排序");
   await categories.getByRole("tab", { name: "数据源与槽位" }).click();
-  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table.getByRole("row")).toHaveCount(4);
   await expect(table).toContainText("完整只读历史");
   await categories.getByRole("tab", { name: "全部" }).click();
   await page.getByRole("combobox", { name: "插件来源", exact: true }).click();
@@ -89,38 +89,101 @@ test("校验拒绝或用户取消不能触发安装和运行", async ({ page }) 
     expect(await page.evaluate(() => window.centerCalls)).toEqual(["inspect"]);
   }
 });
-test("干净实例从随附包接入 DSH，仍需确认安装并另选会话文件", async ({
-  page,
-}) => {
+test("DeepSeek Harness 从系统模块开关启停，文件授权独立", async ({ page }) => {
+  const name = "DeepSeek Harness 桌面端";
   await page.goto("/tests/frontend/plugin-center.html?mode=bundled-dsh");
-  const install = page.getByRole("button", {
-    name: "安装随附 DSH",
-    exact: true,
-  });
-  await install.click();
-  const review = page.getByRole("dialog");
-  await expect(review).toContainText("DSH 桌面端 · 1.2.0");
-  await expect(review).toContainText("来源：随应用提供");
+  await page.getByRole("tab", { name: "系统模块" }).click();
+  const row = page.getByRole("row").filter({ hasText: name });
+  const toggle = row.getByRole("switch");
+  await expect(row).toContainText("系统自带");
+  await expect(row).toContainText("已停用");
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByRole("button", { name: /安装随附/ })).toHaveCount(0);
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
+
+  await toggle.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(`确认启用「${name}」`);
+  await dialog.getByRole("button", { name: "确认操作" }).click();
+  await expect(toggle).toBeChecked();
+  await expect(row).toContainText("数据文件待配置");
+  await expect(row.getByRole("link", { name: "打开功能" })).toHaveAttribute(
+    "href",
+    /#\/agents\/.*\?tab=connection/,
+  );
+
+  await row.press("Enter");
+  const details = page.getByLabel("插件数据详情");
+  await expect(details.getByRole("link", { name: "连接与观测" })).toBeVisible();
   await expect(
-    review.getByRole("button", { name: "安装并启用" }),
-  ).toBeDisabled();
+    details.getByRole("button", { name: "选择数据文件" }),
+  ).toHaveCount(0);
+
+  await toggle.click();
+  await expect(dialog).toContainText(`确认停用「${name}」`);
+  await dialog.getByRole("button", { name: "确认操作" }).click();
+  await expect(toggle).not.toBeChecked();
   expect(await page.evaluate(() => window.centerCalls)).toEqual([
-    "inspect:bundled-dsh",
-  ]);
-  await review.getByRole("checkbox").check();
-  await review.getByRole("button", { name: "安装并启用" }).click();
-  await expect(review).toHaveCount(0);
-  await expect(install).toHaveCount(0);
-  const dsh = page.getByRole("row").filter({ hasText: "DSH 桌面端" });
-  await expect(dsh.getByRole("switch")).toBeChecked();
-  await expect(dsh).toContainText("数据文件待配置");
-  expect(await page.evaluate(() => window.centerCalls)).toEqual([
-    "inspect:bundled-dsh",
-    "source:install",
     "source:enable",
+    "source:disable",
   ]);
 });
-test("DSH 和原生 Agent 共用列表和详情，模型连接入口独立于会话来源", async ({
+
+test("Hermes 默认关闭，沿用系统模块启停与 Agent 详情入口", async ({ page }) => {
+  await page.goto("/tests/frontend/plugin-center.html");
+  await page.getByRole("tab", { name: "系统模块" }).click();
+  const row = page.getByRole("row").filter({ hasText: "Hermes Agent" });
+  const toggle = row.getByRole("switch");
+  await expect(row).toContainText("系统自带");
+  await expect(toggle).not.toBeChecked();
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
+  await toggle.click();
+  const dialog = page.getByRole("dialog", { name: "确认启用「Hermes Agent」" });
+  await dialog.getByRole("button", { name: "确认变更" }).click();
+  await expect(toggle).toBeChecked();
+  await expect(row.getByRole("link", { name: "打开功能" })).toHaveAttribute(
+    "href",
+    "#/agents/hermes?tab=connection",
+  );
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([
+    "builtin:change",
+  ]);
+});
+
+test("Hermes 从本机 Agents 直接授权读取和撤销", async ({ page }) => {
+  await page.goto(
+    "/tests/frontend/plugin-center.html?mode=agent-parity-hermes",
+  );
+  await expect(page.getByText("暂不支持切换")).toHaveCount(0);
+  await page.getByRole("link", { name: "详情 Hermes Agent" }).click();
+  await page.getByRole("tab", { name: "连接与观测" }).click();
+  await expect(
+    page.getByRole("tab", { name: "调用", exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByRole("tab", { name: "记忆", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "选择数据文件" })).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: "读取本机会话" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "读取 Hermes Agent 本机会话",
+  });
+  await expect(dialog).toContainText("/fixture/.hermes/state.db");
+  await expect(dialog).toContainText("/fixture/.hermes/profiles/*/state.db");
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
+  await dialog.getByRole("button", { name: "开始读取" }).click();
+  await page.getByRole("button", { name: "停止读取" }).click();
+  await expect(
+    page.getByRole("button", { name: "读取本机会话" }),
+  ).toBeEnabled();
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([
+    "native:hermes:authorize",
+    "native:hermes:revoke",
+  ]);
+});
+test("DeepSeek Harness 和原生 Agent 共用列表和详情，模型连接入口独立于会话来源", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/plugin-center.html?mode=agent-parity");
@@ -153,9 +216,7 @@ test("DSH 和原生 Agent 共用列表和详情，模型连接入口独立于会
   await expect(page.getByRole("tab", { name: "Sessions" })).toBeVisible();
   const connection = page.getByRole("tab", { name: "连接与观测" });
   await connection.click();
-  await expect(page.getByRole("button", { name: "安装随附 DSH" })).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("button", { name: /安装随附/ })).toHaveCount(0);
   await expect(
     page.getByRole("link", { name: "管理来源插件" }),
   ).toHaveAttribute("href", "#/plugins?scene=agents");
@@ -164,7 +225,9 @@ test("DSH 和原生 Agent 共用列表和详情，模型连接入口独立于会
   ).toBeEnabled();
   expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
 });
-test("DSH 已启用的会话来源仍可在自身详情授权", async ({ page }) => {
+test("DeepSeek Harness 已启用的会话来源仍可在自身详情授权", async ({
+  page,
+}) => {
   await page.goto(
     "/tests/frontend/plugin-center.html?mode=agent-parity-source#/agents/net.worksha.dsh-desktop%3Adesktop?tab=connection",
   );
@@ -198,7 +261,9 @@ test("DSH 已启用的会话来源仍可在自身详情授权", async ({ page })
     "source:authorize-file",
   ]);
 });
-test("DSH 已安装多个停用版本时在插件中心选择要启用的版本", async ({ page }) => {
+test("DeepSeek Harness 已安装多个停用版本时在插件中心选择要启用的版本", async ({
+  page,
+}) => {
   await page.goto(
     "/tests/frontend/plugin-center.html?mode=agent-parity-versions",
   );
@@ -212,9 +277,7 @@ test("DSH 已安装多个停用版本时在插件中心选择要启用的版本"
   await expect(
     page.getByRole("link", { name: "管理来源插件" }),
   ).toHaveAttribute("href", "#/plugins?scene=agents");
-  await expect(page.getByRole("button", { name: "安装随附 DSH" })).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("button", { name: /安装随附/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "启用会话来源" })).toHaveCount(
     0,
   );

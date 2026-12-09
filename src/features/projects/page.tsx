@@ -11,7 +11,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { Input } from "@/components/ui/input";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
 import { useIcon } from "@/lib/icon-context";
 import {
@@ -29,13 +28,21 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import { TabItem, TabPanel, Tabs, TabsList } from "@/components/ui/tabs";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { projectsApi } from "@/features/projects/api";
 import { date, number } from "@/features/sessions/display";
 
 import { ProjectCalls } from "./components/project-calls";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
-import { useCallback, useDeferredValue, useState } from "react";
+import { useCallback, useState } from "react";
 import { GitChanges, Writes } from "./components/changes";
 import { CurrentActivity } from "./components/current-activity";
 import { ProjectDirectoryAccess } from "./components/directory-access";
@@ -75,8 +82,11 @@ export function ProjectsPage({
   const agent = initialAgent ?? "all";
   const scope = initialScope ?? "workspace";
   const [days, setDays] = useState("all");
-  const [search, setSearch] = useState("");
-  const query = useDeferredValue(search);
+  const [provider, setProvider] = useState<string>();
+  const changeProvider = (id?: string) => {
+    setProvider(id || undefined);
+    setLimit(40);
+  };
   const [limit, setLimit] = useState(40);
   const visibilityBase = JSON.stringify(data?.hiddenProjects ?? []);
   const [visibility, setVisibility] = useState<{
@@ -96,8 +106,8 @@ export function ProjectsPage({
     const filter = {
       scope,
       agent: agent === "all" ? undefined : agent,
+      provider,
       days: days === "all" ? undefined : Number(days),
-      query: selectedId ? undefined : query,
     };
     let result = await projectsApi.projects(filter);
     while (result.nextCursor && (selectedId || result.items.length < limit)) {
@@ -108,9 +118,18 @@ export function ProjectsPage({
       result = { ...next, items: [...result.items, ...next.items] };
     }
     return result;
-  }, [agent, scope, days, query, limit, selectedId]);
+  }, [agent, scope, days, provider, limit, selectedId]);
   const list = usePollingResource(
-    `projects:${scope}:${agent}:${days}:${query}:${limit}:${sourceKey}:${visibilityKey}`,
+    JSON.stringify([
+      "projects",
+      scope,
+      agent,
+      days,
+      provider,
+      limit,
+      sourceKey,
+      visibilityKey,
+    ]),
     loader,
     Boolean(data),
   );
@@ -119,12 +138,22 @@ export function ProjectsPage({
       projectsApi.project(selectedId!, {
         scope,
         agent: agent === "all" ? undefined : agent,
+        provider,
         days: days === "all" ? undefined : Number(days),
       }),
-    [selectedId, days, agent, scope],
+    [selectedId, days, provider, agent, scope],
   );
   const detail = usePollingResource(
-    `project:${selectedId}:${scope}:${agent}:${days}:${sourceKey}:${visibilityKey}`,
+    JSON.stringify([
+      "project",
+      selectedId,
+      scope,
+      agent,
+      days,
+      provider,
+      sourceKey,
+      visibilityKey,
+    ]),
     detailLoader,
     Boolean(selectedId && data && !selectedHidden),
   );
@@ -171,6 +200,7 @@ export function ProjectsPage({
       />
     );
   const current = detail.data;
+  const providerOptions = list.data?.providerOptions ?? [];
   const options = new Map((list.data?.items ?? []).map((p) => [p.id, p]));
   if (
     current &&
@@ -240,7 +270,6 @@ export function ProjectsPage({
           <Select
             value={scope}
             onValueChange={(value) => {
-              setSearch("");
               setLimit(40);
               window.location.hash = projectListLink(agent, value);
             }}
@@ -252,6 +281,40 @@ export function ProjectsPage({
               <SelectItem value="all">全部会话目录</SelectItem>
             </SelectContent>
           </Select>
+          {(() => {
+            const items = [{ id: "", label: "全部供应商" }, ...providerOptions];
+            if (provider && !items.some(({ id }) => id === provider))
+              items.push({ id: provider, label: provider });
+            return (
+              <div className="w-44 min-w-0">
+                <Combobox<string>
+                  items={items.map(({ id }) => id)}
+                  value={provider ?? ""}
+                  limit={200}
+                  itemToStringLabel={(id) =>
+                    items.find((item) => item.id === id)?.label ?? id
+                  }
+                  onValueChange={(id) => changeProvider(id || undefined)}
+                >
+                  <ComboboxInput
+                    aria-label="项目供应商"
+                    placeholder="全部供应商"
+                    triggerAriaLabel="搜索项目供应商"
+                  />
+                  <ComboboxContent>
+                    <ComboboxEmpty>无匹配供应商</ComboboxEmpty>
+                    <ComboboxList>
+                      {(id: string) => (
+                        <ComboboxItem key={id} value={id}>
+                          {items.find((item) => item.id === id)?.label}
+                        </ComboboxItem>
+                      )}
+                    </ComboboxList>
+                  </ComboboxContent>
+                </Combobox>
+              </div>
+            );
+          })()}
           <Select value={agent} onValueChange={changeAgent}>
             <SelectTrigger aria-label="项目 Agent" />
             <SelectContent>
@@ -333,16 +396,6 @@ export function ProjectsPage({
                       scope,
                     }}
                   />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={current.project.locationState !== "available"}
-                    onClick={() => {
-                      window.location.hash = `/tasks?tab=new&project=${encodeURIComponent(current.project.id)}`;
-                    }}
-                  >
-                    在此项目发任务
-                  </Button>
                   <HideProject
                     project={current.project}
                     onChanged={visibilityChanged}
@@ -413,12 +466,67 @@ export function ProjectsPage({
                   project={current.project}
                   onFilter={changeAgent}
                 />
+                {current.project.providers &&
+                  current.project.providers.length > 0 && (
+                    <section
+                      aria-labelledby="project-provider-usage"
+                      className="space-y-2"
+                    >
+                      <h3
+                        id="project-provider-usage"
+                        className="text-title font-medium"
+                      >
+                        项目按供应商用量
+                      </h3>
+                      <Table aria-label="原生响应的供应商用量">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>供应商</TableHead>
+                            <TableHead className="text-right">
+                              模型响应
+                            </TableHead>
+                            <TableHead className="text-right">
+                              已知 Token
+                            </TableHead>
+                            <TableHead className="text-right">
+                              用量未知
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {current.project.providers.map((item) => (
+                            <TableRow key={item.id}>
+                              <TableCell>
+                                <Button
+                                  size="sm"
+                                  variant="link"
+                                  onClick={() => changeProvider(item.id)}
+                                >
+                                  {item.label}
+                                </Button>
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {number(item.modelCalls)}
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {number(item.usage.totalTokens)}
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {number(item.usageMissingCalls)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </section>
+                  )}
                 <CurrentActivity detail={current} />
                 <ProjectCalls
-                  key={`${selectedId}:${agent}:${days}:${sourceKey}`}
+                  key={`${selectedId}:${agent}:${days}:${provider}:${sourceKey}`}
                   projectId={selectedId}
                   agent={agent}
                   days={days}
+                  provider={provider}
                   sourceKey={sourceKey}
                 />
                 {current.listeners.items.length > 0 && (
@@ -516,22 +624,13 @@ export function ProjectsPage({
         )
       ) : (
         <>
-          <Input
-            aria-label="搜索项目名称或目录"
-            placeholder="搜索项目名称或目录"
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-              setLimit(40);
-            }}
-          />
           {list.data && (
             <>
               <div className="flex flex-wrap justify-between gap-2 text-label text-fg-muted">
                 <span>
                   {list.data.total} 个项目 · {list.data.summary.sessionCount}{" "}
-                  个会话 · {number(list.data.summary.usage.totalTokens)} 已知
-                  Token
+                  个会话 · {number(list.data.summary.usage.totalTokens)}{" "}
+                  已知逐响应 Token
                 </span>
                 <span>
                   更新于 {date(list.data.asOf)}
@@ -543,6 +642,12 @@ export function ProjectsPage({
                     : ""}
                 </span>
               </div>
+              {list.data.summary.cumulativeTokens != null && (
+                <p className="text-label text-fg-muted">
+                  会话累计 Token {number(list.data.summary.cumulativeTokens)} ·
+                  无逐次调用明细
+                </p>
+              )}
               {list.data.summary.usageUnknownSessions > 0 && (
                 <p className="text-label text-fg-subtle">
                   {list.data.summary.usageUnknownSessions} 个会话用量不完整
@@ -564,11 +669,9 @@ export function ProjectsPage({
                   ? "项目读取未完成"
                   : list.loading
                     ? "正在关联项目…"
-                    : search
-                      ? "没有匹配的项目"
-                      : scope === "workspace"
-                        ? "当前范围没有常规项目"
-                        : "尚未关联项目"
+                    : scope === "workspace"
+                      ? "当前范围没有常规项目"
+                      : "尚未关联项目"
               }
               description={
                 list.error
@@ -617,8 +720,8 @@ export function ProjectsPage({
                 项目来自会话工作目录。常规项目不含临时与验证目录；原始会话仍保留。
               </p>
               <p>
-                日期按会话开始时间筛选，修改按发生时间筛选。Token
-                按模型响应去重。
+                会话按开始时间筛选。逐响应 Token
+                按模型调用时间筛选并去重。修改按发生时间筛选。
               </p>
               <p>
                 Git 与端口显示项目当前状态，不按历史日期筛选，也不归属某个

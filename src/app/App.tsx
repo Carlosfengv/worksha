@@ -13,6 +13,7 @@ import { pageRegistry } from "./builtin-plugins";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { isDesktopRuntime } from "@/shared/lib/desktop-command";
 import { createReadResource } from "@/shared/lib/read-resource";
+import { accountsResource } from "@/features/accounts/queries";
 import {
   builtinPluginResource,
   pluginDirectoryResource,
@@ -119,6 +120,10 @@ function Workspace() {
   const { data: appVersion } = useSharedRead(
     appVersionResource,
     isDesktopRuntime(),
+  );
+  const { data: sidebarAccounts } = useSharedRead(
+    accountsResource,
+    isDesktopRuntime() && Boolean(data),
   );
   const builtin = useSharedRead(builtinPluginResource);
   const uploaded = useSharedRead(pluginDirectoryResource);
@@ -564,6 +569,24 @@ function Workspace() {
     (plugin) => plugin.runtimeActive,
   ).length;
   const totalBuiltinCount = builtin.data?.host.plugins.length;
+  const navCounts = useMemo<Partial<Record<string, number>>>(() => {
+    if (!data) return {};
+    const observedSessions = data.sessionSources.reduce(
+      (sum, source) => sum + (source.sessionCount || 0),
+      0,
+    );
+    const activeAgents = data.agents.filter(
+      (agent) => agent.connected || agent.found,
+    ).length;
+    const configuredProviders = data.providers.filter(
+      (provider) => provider.configured,
+    ).length;
+    return {
+      sessions: observedSessions,
+      agents: activeAgents,
+      providers: configuredProviders,
+    };
+  }, [data]);
   const iamEnabled = featureAvailable("iam");
 
   const activeExtension = route.extensionPlugin
@@ -666,6 +689,9 @@ function Workspace() {
                   appVersion={appVersion ?? undefined}
                   activeBuiltinCount={activeBuiltinCount}
                   totalBuiltinCount={totalBuiltinCount}
+                  navCounts={navCounts}
+                  snapshot={data}
+                  accounts={sidebarAccounts?.accounts}
                   iamEnabled={iamEnabled}
                   status={status}
                   hasData={Boolean(data)}

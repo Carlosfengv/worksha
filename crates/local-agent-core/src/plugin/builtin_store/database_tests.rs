@@ -88,7 +88,7 @@ fn evicted_receipts_remain_unknown_and_old_retries_cannot_reapply_or_revoke_new_
     );
     assert_eq!(
         store.native_sources().unwrap(),
-        ["claude", "codex", "opencode"]
+        ["claude", "codex", "hermes", "opencode"]
     );
     assert_eq!(
         store
@@ -303,7 +303,7 @@ fn locked_and_full_transactions_preserve_state_consent_and_receipts() {
     assert!(store.connection.is_autocommit());
     assert_eq!(
         store.native_sources().unwrap(),
-        ["claude", "codex", "opencode"]
+        ["claude", "codex", "hermes", "opencode"]
     );
     assert_eq!(
         store

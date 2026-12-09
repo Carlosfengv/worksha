@@ -51,7 +51,15 @@ pub(super) async fn send_upstream(
     let remote_session = remote.as_ref().and(ingress.session_id.clone());
     let id = gate.id;
     let recording = ingress.parts.extensions.get::<Recording>().cloned();
+    let subscription_usage_scope = binding.credential.as_ref().and_then(|_| {
+        let account = routing
+            .as_ref()
+            .and_then(|route| route.service.as_ref())
+            .and_then(|selected| selected.upstream_account.as_ref());
+        local_agent_core::providers::subscription::usage_scope(&binding.provider, account)
+    });
     let row = ModelObservation {
+        subscription_usage_scope,
         last_rate_sample: None,
         routing,
         activity_message: wire.activity_message.take(),

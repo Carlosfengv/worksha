@@ -144,6 +144,10 @@ fn publish(
     lease: Option<local_agent_core::plugin::PluginLease>,
 ) -> ApiResult {
     let changed = || err("读取期间配置已改变，已丢弃旧账户结果");
+    let _composition = (account.account_type == "subscription")
+        .then(|| state.readonly.configuration())
+        .transpose()
+        .map_err(|_| err("内置组合状态暂不可用"))?;
     let codex_manager = flight
         .codex_generation
         .as_ref()
@@ -264,6 +268,21 @@ fn publish(
                 }
                 _ => (),
             }
+        }
+        if account.account_type == "subscription"
+            && let Some(source) = account.source_kind
+            && lease
+                .as_ref()
+                .is_some_and(|lease| lease.ensure_active().is_ok())
+            && let Err(message) = super::quota_history::record(
+                &billing.directory,
+                &account.id,
+                source,
+                account.read_scope.as_deref(),
+                &billing.cache[&account.id].snapshot,
+            )
+        {
+            eprintln!("{message}");
         }
         Ok(())
     });

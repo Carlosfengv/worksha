@@ -10,7 +10,6 @@ import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { Button } from "@/components/ui/button";
 import { PageActions, PageBody } from "@/components/ui/page-layout";
-import { Tabs, TabPanel } from "@/components/ui/tabs";
 import {
   Accordion,
   AccordionItem,
@@ -24,23 +23,52 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import { date } from "@/features/sessions/display";
+import { ExtensionSlot } from "@/features/plugins/extension-slot";
+import { PublishedSources } from "@/features/domain/published-sources";
 import { observationApi } from "./api";
-import {
-  calendarRange,
-  requestParams,
-  requestsViewHref,
-} from "./request-display";
+import { calendarRange, requestsViewHref } from "./request-display";
 import type { RequestDashboard, RequestQuery } from "./request-types";
+import type {
+  InvocationKind,
+  InvocationRange,
+  InvocationSource,
+} from "./invocation-log-data";
 import { RequestToolbar } from "./components/request-toolbar";
 import { RequestMetrics } from "./components/request-metrics";
 import { RequestTrends } from "./components/request-trends";
-import { RequestsTable } from "./components/requests-table";
 import { RequestSources } from "./components/request-sources";
 import { RequestHeatmap } from "./components/request-heatmap";
 import { RequestDetail } from "./components/request-detail";
 import { UnifiedInvocationLog } from "./components/unified-invocation-log";
 import { InvocationHeader } from "./components/invocation-header";
-import { PublishedSources } from "@/features/domain/published-sources";
+
+function parseKind(value: string | null): "all" | InvocationKind {
+  if (
+    value === "model" ||
+    value === "mcp" ||
+    value === "skill" ||
+    value === "tool"
+  )
+    return value;
+  return "all";
+}
+
+function parseSource(value: string | null): InvocationSource {
+  if (value === "native" || value === "gateway" || value === "linked")
+    return value;
+  return "unified";
+}
+
+function parseRange(value: string | null): InvocationRange {
+  if (
+    value === "today" ||
+    value === "7" ||
+    value === "30" ||
+    value === "custom"
+  )
+    return value;
+  return "all";
+}
 
 export function RequestsPage({
   selectedId,
@@ -54,6 +82,7 @@ export function RequestsPage({
   canReadMcp?: boolean;
 }) {
   const params = useMemo(() => new URLSearchParams(routeSearch), [routeSearch]);
+  const trendsView = params.get("tab") === "trends";
   const range = params.get("range") ?? "today";
   const query = useMemo<RequestQuery>(() => {
     const q: RequestQuery = { source: "unified" };
@@ -89,20 +118,9 @@ export function RequestsPage({
   const unifiedView = query.source === "unified";
   const unit = unifiedView ? "观测记录" : nativeView ? "模型响应记录" : "请求";
   const bodyRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const returnFocus = useRef<string | undefined>(undefined);
   const exporting = useRef(false);
-  const callsView = params.get("tab") === "calls";
-  const epoch = useBackendReadEpoch(!selectedId && !callsView);
-  const [readingPaused, setReadingPaused] = useState(false);
-  const view = params.get("tab") === "trends" ? "analysis" : "records";
-  const setView = (view: string) => {
-    window.location.hash = requestsViewHref(
-      window.location.hash.split("?")[1] ?? "",
-      view === "analysis" ? "trends" : "records",
-    );
-  };
+  const epoch = useBackendReadEpoch(!selectedId && trendsView);
   const [interval, setIntervalSeconds] = useState("5");
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{
@@ -119,28 +137,20 @@ export function RequestsPage({
   const key = JSON.stringify([query, range]);
   const data = state.key === key ? state.data : null;
   const error = state.key === key ? state.error : null;
+
   useLayoutEffect(() => {
     if (!selectedId) return;
-    returnFocus.current = selectedId;
     bodyRef.current?.scrollTo(0, 0);
     titleRef.current?.focus({ preventScroll: true });
   }, [selectedId]);
-  useLayoutEffect(() => {
-    if (selectedId || !data || !returnFocus.current) return;
-    const link = listRef.current?.querySelector<HTMLAnchorElement>(
-      `a[data-request-id="${CSS.escape(returnFocus.current)}"]`,
-    );
-    if (link) {
-      link.focus();
-      link.scrollIntoView({ block: "nearest" });
-      returnFocus.current = undefined;
-    }
-  }, [data, selectedId]);
+
   const change = useCallback(
     (patch: Record<string, string | undefined>) => {
       const next = new URLSearchParams(params);
       next.delete("snapshot");
       next.delete("cursor");
+      if (next.get("tab") === "calls" || next.get("tab") === "records")
+        next.delete("tab");
       if ((patch.range ?? next.get("range")) !== "custom") {
         next.delete("start");
         next.delete("end");
@@ -149,13 +159,13 @@ export function RequestsPage({
         if (v === undefined) next.delete(k);
         else next.set(k, v);
       }
-      if (next.get("source") === "native") next.delete("provider");
-      window.location.hash = `/requests?${next}`;
+      window.location.hash = next.size ? `/requests?${next}` : "/requests";
     },
     [params],
   );
+
   useEffect(() => {
-    if (selectedId || callsView) return;
+    if (selectedId || !trendsView) return;
     let alive = true,
       running = false;
     const load = async () => {
@@ -193,19 +203,7 @@ export function RequestsPage({
       interval !== "0" && !query.snapshot
         ? window.setInterval(
             () => {
-              const rect = listRef.current?.getBoundingClientRect();
-              const reading =
-                !!rect &&
-                rect.height > 0 &&
-                rect.top < window.innerHeight &&
-                rect.bottom > 0;
-              setReadingPaused(reading);
-              if (
-                !exporting.current &&
-                !document.hidden &&
-                document.hasFocus() &&
-                !reading
-              )
+              if (!exporting.current && !document.hidden && document.hasFocus())
                 void load();
             },
             Number(interval) * 1000,
@@ -215,20 +213,13 @@ export function RequestsPage({
       alive = false;
       if (timer) window.clearInterval(timer);
     };
-  }, [key, query, range, revision, interval, selectedId, epoch, callsView]);
-  const requestHref = useCallback(
-    (id: string) => {
-      const search = data
-        ? requestParams(data.query, range, data.snapshot, query.cursor)
-        : routeSearch;
-      return `#/requests/${encodeURIComponent(id)}?${search}`;
-    },
-    [data, query.cursor, range, routeSearch],
-  );
+  }, [key, query, range, revision, interval, selectedId, epoch, trendsView]);
+
   const refresh = () => {
     if (query.snapshot) change({});
     else setRevision((n) => n + 1);
   };
+
   if (selectedId)
     return (
       <PageBody ref={bodyRef} className="relative p-4 lg:p-6">
@@ -241,45 +232,47 @@ export function RequestsPage({
         />
       </PageBody>
     );
-  const navigation = (
-    <InvocationHeader
-      active={callsView ? "calls" : view === "analysis" ? "trends" : "records"}
-      requestSearch={routeSearch}
-      canReadSessions={canReadSessionCalls}
-      canReadMcp={canReadMcp}
-    />
-  );
-  if (callsView)
+
+  if (!trendsView) {
     return (
-      <>
-        {navigation}
-        <UnifiedInvocationLog
-          key={JSON.stringify([
-            query.agent,
-            query.session,
-            query.project,
-            query.source,
-          ])}
-          agent={query.agent}
-          sessionId={query.session}
-          sessionTitle={params.get("sessionTitle") ?? undefined}
-          project={query.project}
-          initialSource={
-            query.source === "native" || query.source === "gateway"
-              ? query.source
-              : "unified"
-          }
-          returnHref={requestsViewHref(routeSearch, "calls").slice(1)}
-          canReadSessionCalls={canReadSessionCalls}
-          onClearScope={() =>
-            change({ session: undefined, sessionTitle: undefined })
-          }
-        />
-      </>
+      <UnifiedInvocationLog
+        kind={parseKind(params.get("kind"))}
+        agent={query.agent}
+        sessionId={query.session}
+        sessionTitle={params.get("sessionTitle") ?? undefined}
+        project={query.project}
+        range={parseRange(params.get("range"))}
+        start={query.start}
+        end={query.end}
+        result={query.result}
+        provider={query.provider}
+        model={query.model}
+        issue={query.issue}
+        client={query.client}
+        clientScope={query.clientScope}
+        search={query.search}
+        initialSource={parseSource(params.get("source"))}
+        onFilterChange={change}
+        returnHref={requestsViewHref(routeSearch, "logs").slice(1)}
+        canReadSessionCalls={canReadSessionCalls}
+        canReadMcp={canReadMcp}
+        onClearScope={() =>
+          change({ session: undefined, sessionTitle: undefined })
+        }
+        renderHeader={(actions) => (
+          <InvocationHeader
+            active="logs"
+            requestSearch={routeSearch}
+            actions={actions}
+          />
+        )}
+      />
     );
+  }
+
   return (
     <>
-      {navigation}
+      <InvocationHeader active="trends" requestSearch={routeSearch} />
       <PageBody
         ref={bodyRef}
         className="relative max-w-none space-y-2 px-4 py-2"
@@ -398,153 +391,44 @@ export function RequestsPage({
                   </Button>
                 </>
               )}
-              {view === "records" &&
-                !query.result &&
-                !!data.summary.statuses.failed && (
-                  <Button
-                    size="sm"
-                    variant="tertiary"
-                    onClick={() => change({ result: "failed" })}
-                  >
-                    失败 {data.summary.statuses.failed}
-                  </Button>
-                )}
             </div>
             {data.sourceError && <p role="alert">{data.sourceError}</p>}
-            <Tabs
-              value={view}
-              onValueChange={setView}
-              variant="underline"
-              color="default"
-            >
-              <TabPanel value="analysis" className="space-y-6 pt-4">
-                <RequestMetrics
-                  summary={data.summary}
-                  nativeView={nativeView}
-                  unifiedView={unifiedView}
-                  onResult={(result) => {
-                    change({ result });
-                    setView("records");
-                  }}
-                  onIssue={(issue) => {
-                    change({ issue });
-                    setView("records");
-                  }}
-                />
-                <RequestTrends
-                  data={data}
-                  onChange={change}
-                  onBucket={(start, end) => {
-                    change({ range: "custom", start, end });
-                    setView("records");
-                  }}
-                  onGroup={(id) => {
-                    change({ [data.query.dimension ?? "agent"]: id });
-                    setView("records");
-                  }}
-                />
-                <RequestHeatmap
-                  data={data}
-                  onDay={(start, end) => {
-                    change({ range: "custom", start, end });
-                    setView("records");
-                  }}
-                  onAllDates={() => change({ range: "all" })}
-                />
-              </TabPanel>
-              <TabPanel value="records" className="space-y-3 pt-3">
-                {readingPaused && interval !== "0" && !query.snapshot && (
-                  <p className="text-label text-fg-muted">阅读时暂停自动刷新</p>
-                )}
-                <div ref={listRef} className="min-w-0">
-                  <RequestsTable
-                    key={query.source}
-                    nativeView={nativeView}
-                    rows={data.items}
-                    requestHref={requestHref}
-                    sort={data.query.sort ?? "time"}
-                    descending={data.query.descending ?? true}
-                    onSort={(sort, descending) =>
-                      change({ sort, descending: String(descending) })
-                    }
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-label text-fg-muted">
-                    本页 {data.items.length} 条 ·{" "}
-                    {query.cursor ? "当前为历史分页" : "第一页"}
-                  </p>
-                  <div className="flex gap-2">
-                    {query.cursor && (
-                      <Button
-                        variant="tertiary"
-                        onClick={() => {
-                          const next = requestParams(
-                            data.query,
-                            range,
-                            data.snapshot,
-                          );
-                          window.location.hash = `/requests?${next}`;
-                        }}
-                      >
-                        返回第一页
-                      </Button>
-                    )}
-                    {data.nextCursor && (
-                      <Button
-                        variant="tertiary"
-                        onClick={() => {
-                          window.location.hash = `/requests?${requestParams(data.query, range, data.snapshot, data.nextCursor!)}`;
-                        }}
-                      >
-                        下一页请求
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                {data.total === 0 && (
-                  <div className="space-y-2">
-                    <p className="text-body text-fg-muted">
-                      {query.source === "linked"
-                        ? "当前范围没有按响应 ID 精确匹配的记录。仍可分别查看网关请求和原生响应。"
-                        : `当前范围没有已记录的${unit}。请调整筛选，并查看来源授权与读取状态。`}
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {query.source === "linked" && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => change({ source: "gateway" })}
-                        >
-                          查看网关请求
-                        </Button>
-                      )}
-                      {range !== "all" && (
-                        <Button
-                          size="sm"
-                          variant="tertiary"
-                          onClick={() => change({ range: "all" })}
-                        >
-                          查看全部日期
-                        </Button>
-                      )}
-                      {!nativeView &&
-                        (data.sourceReport?.native.requests ?? 0) > 0 && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              change({ source: "native", provider: undefined })
-                            }
-                          >
-                            查看原生响应
-                          </Button>
-                        )}
-                    </div>
-                  </div>
-                )}
-              </TabPanel>
-            </Tabs>
+            <div className="space-y-6 pt-2">
+              <RequestMetrics
+                summary={data.summary}
+                nativeView={nativeView}
+                unifiedView={unifiedView}
+                providerLabel={
+                  query.provider
+                    ? (data.providers.find(({ id }) => id === query.provider)
+                        ?.label ?? query.provider)
+                    : undefined
+                }
+                onResult={(result) => change({ result, tab: undefined })}
+                onIssue={(issue) => change({ issue, tab: undefined })}
+              />
+              <RequestTrends
+                data={data}
+                onChange={change}
+                onBucket={(start, end) =>
+                  change({ range: "custom", start, end, tab: undefined })
+                }
+                onGroup={(id) => {
+                  if (!id) return;
+                  change({
+                    [data.query.dimension ?? "agent"]: id,
+                    tab: undefined,
+                  });
+                }}
+              />
+              <RequestHeatmap
+                data={data}
+                onDay={(start, end) =>
+                  change({ range: "custom", start, end, tab: undefined })
+                }
+                onAllDates={() => change({ range: "all" })}
+              />
+            </div>
             <Accordion className="w-full" type="multiple">
               <AccordionItem value="coverage">
                 <AccordionTrigger>记录范围与统计口径</AccordionTrigger>
@@ -574,7 +458,7 @@ export function RequestsPage({
               <RequestSources
                 source={query.source ?? "unified"}
                 report={data?.sourceReport}
-                onChange={(source) => change({ source, provider: undefined })}
+                onChange={(source) => change({ source })}
               />
               <PublishedSources mode="requests" productId={query.agent} />
             </AccordionContent>
@@ -584,4 +468,3 @@ export function RequestsPage({
     </>
   );
 }
-import { ExtensionSlot } from "@/features/plugins/extension-slot";

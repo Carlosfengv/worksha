@@ -30,14 +30,11 @@ test("actual inventory reads remembered external and builtin sources only throug
   const result = await state(page);
   expect(result.reads.map((r) => r.kind)).toEqual(["external", "builtin"]);
   expect(result.legacy).toBe(0);
-  expect(
-    result.calls.every((c) =>
-      [
-        "get_provider_write_protocol",
-        "perform_provider_catalog_source",
-      ].includes(c.name),
-    ),
-  ).toBe(true);
+  expect([...new Set(result.calls.map((call) => call.name))].sort()).toEqual([
+    "get_accounts",
+    "get_provider_write_protocol",
+    "perform_provider_catalog_source",
+  ]);
   expect(result.reads[0].token).toBe("b".repeat(64));
 });
 for (const kind of [

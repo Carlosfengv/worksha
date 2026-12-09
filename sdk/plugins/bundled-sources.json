@@ -1,0 +1,7 @@
+{
+  "net.worksha.dsh-desktop": {
+    "resource": "dsh/dsh-desktop.laplug",
+    "digest": "c280258faefd8686eb854c3905f0e9bae1de723b9b2cf604ef55e584ecc49527",
+    "signingKey": "2ab5d5467ca6d439f11a1b77c0b2e6f80dbc6e63bb7fad47add2331c1d0d4233"
+  }
+}

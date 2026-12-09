@@ -1998,3 +1998,84 @@ fn permanent_gateway_slot_hot_switches_between_direct_and_model_services_safely(
         0,
     );
 }
+
+#[test]
+fn hermes_model_ids_expose_readable_names_and_resolve_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let p_a = source(&store, false);
+    let id1 = "11111111-1111-4111-8111-111111111111".to_string();
+    let id2 = "22222222-2222-4222-8222-222222222222".to_string();
+    let id3 = "33333333-3333-4333-8333-333333333333".to_string();
+    let mk = |id: &str, name: &str, ctx: u32, out: u32| ModelDraft {
+        id: id.into(),
+        name: name.into(),
+        provider_id: p_a.id.clone(),
+        model: "a".into(),
+        child: None,
+        capabilities: Capabilities {
+            context_window: ctx,
+            max_output_tokens: out,
+            tools: true,
+            thinking: false,
+            input_modalities: vec!["text".into()],
+        },
+    };
+    let service = store
+        .save_model_service(ServiceDraft {
+            id: uuid::Uuid::new_v4().to_string(),
+            revision: 0,
+            name: "Coding".into(),
+            default_model_id: id1.clone(),
+            models: vec![
+                mk(&id1, "DeepSeek: V3", 128_000, 8_192),
+                mk(&id2, "Shared Name", 64_000, 4_096),
+                mk(&id3, "Shared Name", 32_000, 4_096),
+            ],
+            routing_policy: RoutingPolicy::default(),
+        })
+        .unwrap();
+    let (_, attachment) = store
+        .create_model_service_binding(
+            "hermes",
+            "/tmp/hermes-config.yaml",
+            &uuid::Uuid::new_v4().to_string(),
+            &service,
+        )
+        .unwrap();
+    let alias1 = format!("local-agent-model-{id1}");
+    let alias2 = format!("local-agent-model-{id2}");
+    let alias3 = format!("local-agent-model-{id3}");
+    assert_eq!(attachment.client_model_id_for("hermes", ALIAS), ALIAS);
+    assert_eq!(
+        attachment.client_model_id_for("hermes", &alias1),
+        "DeepSeek- V3"
+    );
+    assert_eq!(
+        attachment.client_model_id_for("hermes", &alias2),
+        "Shared Name (22222222)"
+    );
+    assert_eq!(
+        attachment.client_model_id_for("hermes", &alias3),
+        "Shared Name (33333333)"
+    );
+    assert_eq!(
+        attachment
+            .alias_for_client_model("hermes", "DeepSeek- V3")
+            .as_deref(),
+        Some(alias1.as_str())
+    );
+    assert_eq!(
+        attachment
+            .alias_for_client_model("hermes", &alias1)
+            .as_deref(),
+        Some(alias1.as_str())
+    );
+    assert_eq!(
+        attachment
+            .alias_for_client_model("hermes", "Shared Name (33333333)")
+            .as_deref(),
+        Some(alias3.as_str())
+    );
+    assert_eq!(attachment.alias_for_client_model("hermes", "unknown"), None);
+}

@@ -19,12 +19,18 @@ import { fullPluginsApi } from "./api";
 import { SourceAccessControls } from "./source-access-controls";
 import { PackageFacts } from "./plugin-facts";
 import {
+  bundledSourceAgentHref,
+  matchesBundledSource,
+  sourceCatalogEntries,
+  sourcePluginName,
+  type SourceCatalogEntry,
+} from "./bundled-sources";
+import {
   fullPluginDirectoryResource,
   pluginDirectoryResource,
 } from "./queries";
 import type {
   Review,
-  Status,
   StateAction,
 } from "../../../contracts/plugins/sources/types";
 
@@ -36,13 +42,13 @@ const actions: Record<StateAction, string> = {
   "revoke-grants": "撤销资源授权",
   "revoke-publisher": "撤销发布者信任",
 };
-const columns: ColumnDef<Status>[] = [
+const columns: ColumnDef<SourceCatalogEntry>[] = [
   {
     id: "name",
     header: "完整只读来源",
     cell: ({ row }) => (
       <div className="max-w-64 whitespace-normal break-words">
-        <p>{row.original.manifest.displayName}</p>
+        <p>{row.original.name}</p>
         <p className="text-label text-fg-muted">
           {row.original.manifest.version}
         </p>
@@ -83,10 +89,16 @@ export function FullPluginManager({
     action: StateAction;
   } | null>(null);
   const items = useMemo(
-    () => (resource.error ? [] : (resource.data?.items ?? [])),
-    [resource.error, resource.data],
+    () =>
+      resource.error || !resource.data
+        ? []
+        : sourceCatalogEntries(resource.data.items).filter(
+            ({ installed }) => detailsOnly || installed,
+          ),
+    [detailsOnly, resource.error, resource.data],
   );
   const current = items.find((p) => p.digest === selected);
+  const systemSource = !!current && matchesBundledSource(current);
   const pagination = useTablePagination(items.length, 10);
   const { table } = useDataTable({
     data: items,
@@ -177,9 +189,9 @@ export function FullPluginManager({
                 ? "truncate pe-8 text-body font-medium"
                 : "text-title font-medium"
             }
-            title={`${current.manifest.displayName} · ${current.manifest.version}`}
+            title={`${current.name} · ${current.manifest.version}`}
           >
-            {current.manifest.displayName} · {current.manifest.version}
+            {current.name} · {current.manifest.version}
           </h3>
           <p className="break-all text-label text-fg-muted">
             发布者：{current.manifest.publisher}
@@ -215,14 +227,22 @@ export function FullPluginManager({
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            {(
-              [
-                current.runtimeActive ? "disable" : "enable",
-                "revoke-grants",
-                "rollback",
-                "remove",
-                "revoke-publisher",
-              ] as StateAction[]
+            {systemSource && (
+              <Button variant="tertiary" asChild>
+                <a href={bundledSourceAgentHref(current.manifest)}>
+                  连接与观测
+                </a>
+              </Button>
+            )}
+            {(current.installed
+              ? ([
+                  current.runtimeActive ? "disable" : "enable",
+                  "revoke-grants",
+                  "rollback",
+                  "remove",
+                  "revoke-publisher",
+                ] as const)
+              : (["enable"] as const)
             ).map((action) => (
               <Button
                 key={action}
@@ -232,7 +252,7 @@ export function FullPluginManager({
                   setConfirmation({
                     pluginId: current.manifest.id,
                     digest: current.digest,
-                    name: current.manifest.displayName,
+                    name: current.name,
                     action,
                   })
                 }
@@ -241,12 +261,14 @@ export function FullPluginManager({
               </Button>
             ))}
           </div>
-          <SourceAccessControls
-            status={current}
-            busy={busy}
-            run={run}
-            onConsentChanged={() => void resource.invalidate()}
-          />
+          {!systemSource && (
+            <SourceAccessControls
+              status={current}
+              busy={busy}
+              run={run}
+              onConsentChanged={() => void resource.invalidate()}
+            />
+          )}
           {current.manifest.capabilities.includes("agent.connection@1") && (
             <p className="text-label text-fg-muted">
               模型连接需要另行授权。可在 Agents
@@ -269,7 +291,7 @@ export function FullPluginManager({
           {review && (
             <div className="max-h-96 space-y-3 overflow-y-auto">
               <p>
-                {review.manifest.displayName} · {review.manifest.version}
+                {sourcePluginName(review)} · {review.manifest.version}
               </p>
               <p className="break-all text-label text-fg-muted">
                 发布者：{review.manifest.publisher}

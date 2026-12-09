@@ -172,9 +172,18 @@ for (const purpose of ["fixed_route", "model_service"] as const) {
       recovery(page).getByText(/原编号已阻止后续创建/),
     ).toBeVisible();
     await expect(dialog(page).getByText(/新的模型验证失败/)).toBeVisible();
-    expect(
-      (await snapshot(page)).calls.filter((v) => v.name.startsWith("prepare_")),
-    ).toHaveLength(1);
+    await expect(
+      page.getByText("原准备请求失败，请核查原编号", { exact: true }),
+    ).toHaveCount(0);
+    const preparations = (await snapshot(page)).calls.filter((call) =>
+      call.name.startsWith("prepare_"),
+    );
+    if (purpose === "model_service") {
+      // Service probes report warnings and retry preparation with the original identity.
+      expect(preparations).toEqual([preparations[0], preparations[0]]);
+    } else {
+      expect(preparations).toHaveLength(1);
+    }
   });
 }
 test("a cancellation reply from a closed draft cannot erase a new draft's error", async ({

@@ -16,7 +16,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { availableProviderModelIds } from "@/features/providers/catalog";
@@ -31,6 +37,64 @@ import {
 import { AccountPoolPicker } from "./account-pool-picker";
 
 type Member = ModelServiceDraft["models"][number];
+
+const CONTEXT_WINDOW_PRESETS = [
+  { label: "32K", value: 32_000 },
+  { label: "64K", value: 64_000 },
+  { label: "128K", value: 128_000 },
+  { label: "200K", value: 200_000 },
+  { label: "256K", value: 256_000 },
+  { label: "1M", value: 1_000_000 },
+  { label: "2M", value: 2_000_000 },
+] as const;
+
+const MAX_OUTPUT_PRESETS = [
+  { label: "4K", value: 4_096 },
+  { label: "8K", value: 8_192 },
+  { label: "16K", value: 16_384 },
+  { label: "32K", value: 32_768 },
+  { label: "64K", value: 65_536 },
+] as const;
+
+const BINARY_TOKEN_LABELS = new Map<number, string>([
+  [2_048, "2K"],
+  [4_096, "4K"],
+  [8_192, "8K"],
+  [16_384, "16K"],
+  [32_768, "32K"],
+  [65_536, "64K"],
+  [131_072, "128K"],
+  [262_144, "256K"],
+  [1_048_576, "1M"],
+]);
+
+function formatTokenShort(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "未设置";
+  const binary = BINARY_TOKEN_LABELS.get(value);
+  if (binary) return `${binary} tokens`;
+  if (value >= 1_000_000) {
+    const millions = value / 1_000_000;
+    const text = Number.isInteger(millions)
+      ? String(millions)
+      : millions.toFixed(2).replace(/\.?0+$/, "");
+    return `${text}M tokens`;
+  }
+  if (value >= 1_000) {
+    const thousands = value / 1_000;
+    const text = Number.isInteger(thousands)
+      ? String(thousands)
+      : thousands.toFixed(1).replace(/\.0$/, "");
+    return `${text}K tokens`;
+  }
+  return `${Math.trunc(value)} tokens`;
+}
+
+function formatTokenSummary(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "未设置";
+  const short = formatTokenShort(value);
+  if (value < 1_000) return short;
+  return `${short}（${value.toLocaleString("zh-CN")} tokens）`;
+}
 
 export function MemberConfigDialog({
   open,
@@ -242,49 +306,194 @@ export function MemberConfigDialog({
                 />
               )}
 
-            <div className="grid gap-3.5 md:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="service-context">
-                  上下文窗口（Token）
-                </FieldLabel>
-                <Input
-                  id="service-context"
-                  type="number"
-                  min={2048}
-                  max={2000000}
-                  value={member.capabilities.contextWindow}
-                  disabled={locked || !!child}
-                  onChange={(e) =>
-                    onUpdate({
-                      capabilities: {
-                        ...member.capabilities,
-                        contextWindow: Number(e.target.value),
-                      },
-                    })
-                  }
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="service-output">
-                  最大输出（Token）
-                </FieldLabel>
-                <Input
-                  id="service-output"
-                  type="number"
-                  min={16}
-                  max={65536}
-                  value={member.capabilities.maxOutputTokens}
-                  disabled={locked || !!child}
-                  onChange={(e) =>
-                    onUpdate({
-                      capabilities: {
-                        ...member.capabilities,
-                        maxOutputTokens: Number(e.target.value),
-                      },
-                    })
-                  }
-                />
-              </Field>
+            <div className="space-y-3.5 rounded-lg border border-border-subtle bg-surface-base p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-body font-medium text-fg-default">
+                  模型容量上限
+                </span>
+                <span className="text-label text-fg-subtle">
+                  单位：tokens（1K = 1,000 / 1,024）
+                </span>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="service-context">
+                    上下文窗口（Token）
+                  </FieldLabel>
+                  <div className="relative">
+                    <Input
+                      id="service-context"
+                      type="number"
+                      min={2048}
+                      max={2000000}
+                      step={1000}
+                      className="pr-16 tabular-nums"
+                      value={member.capabilities.contextWindow}
+                      disabled={locked || !!child}
+                      aria-invalid={
+                        !Number.isInteger(member.capabilities.contextWindow) ||
+                        member.capabilities.contextWindow < 2048 ||
+                        member.capabilities.contextWindow > 2000000
+                      }
+                      onChange={(e) =>
+                        onUpdate({
+                          capabilities: {
+                            ...member.capabilities,
+                            contextWindow: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-label text-fg-subtle">
+                      tokens
+                    </span>
+                  </div>
+                  <div
+                    className="flex flex-wrap gap-1.5 pt-0.5"
+                    role="group"
+                    aria-label="常用上下文窗口预设"
+                  >
+                    {CONTEXT_WINDOW_PRESETS.map((preset) => {
+                      const active =
+                        member.capabilities.contextWindow === preset.value;
+                      return (
+                        <Button
+                          key={preset.value}
+                          type="button"
+                          size="xs"
+                          variant={active ? "primary" : "secondary"}
+                          disabled={locked || !!child}
+                          aria-pressed={active}
+                          onClick={() => {
+                            const nextOutput =
+                              member.capabilities.maxOutputTokens >=
+                              preset.value
+                                ? (MAX_OUTPUT_PRESETS.slice()
+                                    .reverse()
+                                    .find((item) => item.value < preset.value)
+                                    ?.value ?? Math.max(16, preset.value - 1))
+                                : member.capabilities.maxOutputTokens;
+                            onUpdate({
+                              capabilities: {
+                                ...member.capabilities,
+                                contextWindow: preset.value,
+                                maxOutputTokens: nextOutput,
+                              },
+                            });
+                          }}
+                        >
+                          {preset.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <FieldDescription>
+                    当前 {formatTokenSummary(member.capabilities.contextWindow)}
+                    ；支持 2,048 – 2,000,000 tokens
+                  </FieldDescription>
+                  {(!Number.isInteger(member.capabilities.contextWindow) ||
+                    member.capabilities.contextWindow < 2048 ||
+                    member.capabilities.contextWindow > 2000000) && (
+                    <FieldError match>
+                      上下文窗口需为 2,048 – 2,000,000 之间的整数 tokens
+                    </FieldError>
+                  )}
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="service-output">
+                    最大输出（Token）
+                  </FieldLabel>
+                  <div className="relative">
+                    <Input
+                      id="service-output"
+                      type="number"
+                      min={16}
+                      max={65536}
+                      step={1024}
+                      className="pr-16 tabular-nums"
+                      value={member.capabilities.maxOutputTokens}
+                      disabled={locked || !!child}
+                      aria-invalid={
+                        !Number.isInteger(
+                          member.capabilities.maxOutputTokens,
+                        ) ||
+                        member.capabilities.maxOutputTokens < 16 ||
+                        member.capabilities.maxOutputTokens > 65536 ||
+                        member.capabilities.maxOutputTokens >=
+                          member.capabilities.contextWindow
+                      }
+                      onChange={(e) =>
+                        onUpdate({
+                          capabilities: {
+                            ...member.capabilities,
+                            maxOutputTokens: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-label text-fg-subtle">
+                      tokens
+                    </span>
+                  </div>
+                  <div
+                    className="flex flex-wrap gap-1.5 pt-0.5"
+                    role="group"
+                    aria-label="常用最大输出预设"
+                  >
+                    {MAX_OUTPUT_PRESETS.map((preset) => {
+                      const active =
+                        member.capabilities.maxOutputTokens === preset.value;
+                      const exceedsContext =
+                        preset.value >= member.capabilities.contextWindow;
+                      return (
+                        <Button
+                          key={preset.value}
+                          type="button"
+                          size="xs"
+                          variant={active ? "primary" : "secondary"}
+                          disabled={locked || !!child || exceedsContext}
+                          aria-pressed={active}
+                          onClick={() =>
+                            onUpdate({
+                              capabilities: {
+                                ...member.capabilities,
+                                maxOutputTokens: preset.value,
+                              },
+                            })
+                          }
+                        >
+                          {preset.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <FieldDescription>
+                    当前{" "}
+                    {formatTokenSummary(member.capabilities.maxOutputTokens)}
+                    ；支持 16 – 65,536 tokens，须小于上下文窗口
+                  </FieldDescription>
+                  {(!Number.isInteger(member.capabilities.maxOutputTokens) ||
+                    member.capabilities.maxOutputTokens < 16 ||
+                    member.capabilities.maxOutputTokens > 65536 ||
+                    member.capabilities.maxOutputTokens >=
+                      member.capabilities.contextWindow) && (
+                    <FieldError match>
+                      最大输出需为 16 – 65,536 之间的整数
+                      tokens，且小于上下文窗口
+                    </FieldError>
+                  )}
+                </Field>
+              </div>
+              {child ? (
+                <p className="text-label text-fg-muted">
+                  子服务成员的上下文窗口与最大输出自动取子服务内所有候选模型的共同下限。
+                </p>
+              ) : (
+                <p className="text-label text-fg-subtle">
+                  提示：Hermes Agent 要求上下文窗口至少为 64K（64,000
+                  tokens）；若服务包含多个成员，默认入口将取全部成员的共同下限。
+                </p>
+              )}
             </div>
 
             <Switch

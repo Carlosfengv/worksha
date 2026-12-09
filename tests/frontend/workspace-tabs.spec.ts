@@ -7,6 +7,7 @@ test("a session row previews in the reader and its title opens the session detai
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto("/tests/frontend/tables.html?mode=activity#/sessions");
+  await page.getByRole("button", { name: "展开阅读器", exact: true }).click();
   const table = page.getByRole("region", { name: "会话记录" });
   const title = table.getByRole("link", { name: "修复登录", exact: true });
   await expect(title).toBeVisible();
@@ -37,7 +38,6 @@ test("closing the session reader exposes the prototype columns in order", async 
   await expect(
     page.getByRole("tablist", { name: "会话状态" }).getByRole("tab"),
   ).toHaveText(["全部", "进行中", "已结束"]);
-  await page.getByRole("button", { name: "收起阅读器", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "会话记录" }).getByRole("columnheader"),
   ).toHaveText([
@@ -55,6 +55,7 @@ test("returning from call history restores the session search and preview", asyn
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto("/tests/frontend/tables.html?mode=activity#/sessions");
+  await page.getByRole("button", { name: "展开阅读器", exact: true }).click();
   const search = page.getByRole("textbox", { name: "搜索会话" });
   await search.fill("整理");
   const row = page
@@ -81,7 +82,7 @@ test("the session call view opens an inspector from a log row", async ({
   await page.getByRole("link", { name: "请求与调用日志", exact: true }).click();
   await expect(
     page.getByRole("tablist", { name: "调用类型筛选" }).getByRole("tab"),
-  ).toHaveText(["全部记录", "模型请求", "MCP 调用", "Skill", "工具执行"]);
+  ).toHaveText(["全部", "模型", "MCP", "Skill", "工具"]);
   const table = page.getByRole("region", { name: "调用日志表" });
   await expect(table.getByRole("columnheader")).toHaveText([
     "时间",
@@ -108,7 +109,7 @@ test("the session call view opens an inspector from a log row", async ({
     )
     .toBeLessThanOrEqual(1);
 
-  await page.getByRole("tab", { name: "MCP 调用", exact: true }).click();
+  await page.getByRole("tab", { name: "MCP", exact: true }).click();
   const row = table.getByRole("row").nth(1);
   await row.click({ position: { x: 16, y: 14 } });
   await expect(row).toHaveAttribute("aria-selected", "true");
@@ -125,7 +126,7 @@ test("the session call view opens an inspector from a log row", async ({
   await expect(
     detail.getByRole("heading", { name: "Fixture MCP.read" }),
   ).toBeVisible();
-  await expect(page).toHaveURL(/#\/requests\?tab=calls$/);
+  await expect(page).toHaveURL(/#\/requests\?kind=mcp&source=native$/);
   await page.getByRole("button", { name: "收起详情栏" }).click();
   await expect(detail).toHaveCount(0);
   await expect(row).toHaveAttribute("aria-selected", "true");
@@ -226,10 +227,8 @@ test("narrow log detail closes to the same selected and focused row", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 720, height: 560 });
-  await page.goto(
-    "/tests/frontend/tables.html?mode=projects-page#/requests?tab=calls",
-  );
-  await page.getByRole("tab", { name: "MCP 调用", exact: true }).click();
+  await page.goto("/tests/frontend/tables.html?mode=projects-page#/requests");
+  await page.getByRole("tab", { name: "MCP", exact: true }).click();
   const row = page
     .getByRole("region", { name: "调用日志表" })
     .getByRole("row", { name: /Fixture MCP\.read/ });
@@ -253,6 +252,10 @@ test("single-stack navigation opens details immediately, keeps the sidebar visib
   const bound = await layout.boundingBox();
   for (const id of ["req-1", "req-2", "req-3"]) {
     await page.locator(`[data-request-id="${id}"]`).click();
+    await page
+      .getByRole("complementary", { name: "调用详情" })
+      .getByRole("link", { name: "展开完整详情" })
+      .click();
     await expect(page).toHaveURL(new RegExp(`requests/${id}`));
     await expect(
       page.getByRole("complementary", { name: "应用导航" }),
@@ -280,6 +283,10 @@ test("single-stack detail views preserve a native drag region and unmount prior 
 }) => {
   await page.goto(start);
   await page.locator('[data-request-id="req-1"]').click();
+  await page
+    .getByRole("complementary", { name: "调用详情" })
+    .getByRole("link", { name: "展开完整详情" })
+    .click();
   await expect(page).toHaveURL(/requests\/req-1/);
   await expect
     .poll(() => page.evaluate(() => window.workspaceReads["req-1"] ?? 0))
@@ -288,6 +295,10 @@ test("single-stack detail views preserve a native drag region and unmount prior 
 
   await page.getByRole("button", { name: /← 请求与调用日志/ }).click();
   await page.locator('[data-request-id="req-2"]').click();
+  await page
+    .getByRole("complementary", { name: "调用详情" })
+    .getByRole("link", { name: "展开完整详情" })
+    .click();
   await expect(page).toHaveURL(/requests\/req-2/);
 
   for (const width of [1280, 960]) {
@@ -309,6 +320,10 @@ test("linked sessions navigate directly and Back returns to the originating requ
 }) => {
   await page.goto(start);
   await page.locator('[data-request-id="req-1"]').click();
+  await page
+    .getByRole("complementary", { name: "调用详情" })
+    .getByRole("link", { name: "展开完整详情" })
+    .click();
   await expect(page).toHaveURL(/requests\/req-1/);
   await page.getByRole("link", { name: "打开关联会话" }).click();
   await expect(page).toHaveURL(/sessions\/workspace-linked-session/);
@@ -338,27 +353,29 @@ test("the standalone LAN gateway opens when model-services is disabled", async (
   ).toBeVisible();
 });
 
-test("the default call log shares view links and omits disabled MCP navigation", async ({
+test("the default call log uses single-layer view links and sidebar omits disabled MCP", async ({
   page,
 }) => {
   await page.goto(
-    "/tests/frontend/tables.html?mode=workspace&disabledBuiltin=builtin.mcp#/requests?tab=calls",
+    "/tests/frontend/tables.html?mode=workspace&disabledBuiltin=builtin.mcp#/requests",
   );
   const views = page.getByRole("navigation", {
     name: "请求与调用视图",
     exact: true,
   });
+  await expect(views.getByRole("link")).toHaveText([
+    "调用日志",
+    "趋势与热力图",
+  ]);
   await expect(
-    views.getByRole("link", { name: "会话调用", exact: true }),
-  ).toBeVisible();
-  await expect(
-    views.getByRole("link", { name: "MCP 工具目录", exact: true }),
+    page
+      .getByRole("navigation", { name: "供给与连接", exact: true })
+      .getByRole("link", { name: "MCP 工具目录", exact: true }),
   ).toHaveCount(0);
   await views.getByRole("link", { name: "趋势与热力图", exact: true }).click();
   await expect(page).toHaveURL(/tab=trends/);
-  await expect(
-    views.getByRole("link", { name: "模型请求", exact: true }),
-  ).toBeVisible();
+  await views.getByRole("link", { name: "调用日志", exact: true }).click();
+  await expect(page).toHaveURL(/#\/requests$/);
 });
 
 test("supplier connection filters survive navigation and the add form guards its draft", async ({
@@ -522,12 +539,18 @@ test("request filters remain within the first 172 pixels of the viewport", async
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(start);
   const toolbar = page.locator("[data-request-toolbar]");
+  await expect(toolbar).toBeVisible();
   await expect(
-    toolbar.getByRole("slider", { name: "请求时间分布" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "MCP 工具目录", exact: true }),
+    page
+      .getByRole("navigation", { name: "供给与连接", exact: true })
+      .getByRole("link", { name: "MCP 工具目录", exact: true }),
   ).toBeVisible();
   const bounds = (await toolbar.boundingBox())!;
   expect(bounds.y + bounds.height).toBeLessThanOrEqual(172);
+  await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
+  await expect(
+    toolbar.getByRole("slider", { name: "请求时间分布" }),
+  ).toBeVisible();
+  const trendsBounds = (await toolbar.boundingBox())!;
+  expect(trendsBounds.y + trendsBounds.height).toBeLessThanOrEqual(172);
 });

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openRecentActivities } from "./overview-helpers";
+import { openActivityTopology, openRecentActivities } from "./overview-helpers";
 import type {} from "./fixtures/tables/activity";
 
 test("DSH direct activity reaches the primary feed, running count and recent activity", async ({
@@ -14,6 +14,7 @@ test("DSH direct activity reaches the primary feed, running count and recent act
   const summary = page.getByRole("region", { name: "实时任务汇总" });
   await expect(row).toContainText("执行中");
   await openRecentActivities(page);
+  await openActivityTopology(page);
   await expect(row.getByRole("cell").nth(1)).toHaveText("来源未提供");
   await expect(row.getByRole("cell").nth(2)).toHaveText("来源未提供");
   await expect(summary).toContainText("含 1 个 Agent 上报的 Session");
@@ -95,6 +96,7 @@ for (const source of [
     const summary = page.getByRole("region", { name: "实时任务汇总" });
     await expect(row).toContainText("执行中");
     await openRecentActivities(page);
+    await openActivityTopology(page);
     const elapsed = row.locator("[data-activity-elapsed]");
     await expect(elapsed).toHaveText(/^\d+ 秒$/);
     await expect(row).toContainText(/0\.850? 秒/);

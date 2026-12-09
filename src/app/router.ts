@@ -3,7 +3,7 @@ import type { Page } from "./types";
 
 export const homeSections = [
   ["观测", ["overview", "sessions", "requests", "projects"]],
-  ["供给与连接", ["agents", "providers", "model-services"]],
+  ["供给与连接", ["agents", "providers", "model-services", "mcp"]],
 ] as const;
 
 export type HomeSection = (typeof homeSections)[number][1][number];
@@ -35,7 +35,6 @@ export function normalizeHash(href: string): string {
 }
 
 export function sectionForPage(page: Page): Page {
-  if (page === "mcp") return "requests";
   if (page === "lan-gateway") return "model-services";
   if (page === "iam") return "settings";
   return page;

@@ -1327,6 +1327,199 @@ fn codex_mirrors_and_cumulative_usage_do_not_inflate_counts() {
     assert_eq!(call.duration_ms, Some(1500));
     assert_eq!(call.status, "returned");
 }
+
+#[test]
+fn claude_subagent_usage_updates_with_the_child_without_replacing_the_parent() {
+    let home = tempfile::tempdir().unwrap();
+    let timestamp = "2026-10-17T10:00:00Z";
+    let response = |id: &str, tokens: u64, sidechain: bool, body: &str| {
+        json!({"type":"assistant","timestamp":timestamp,"sessionId":"parent","isSidechain":sidechain,
+            "uuid":format!("row-{id}"),"message":{
+                "id":id,"model":"fixture-model","content":[{"type":"text","text":body}],
+                "usage":{"input_tokens":tokens-2,"output_tokens":2},
+            },
+        })
+    };
+    let parent = write_rows(
+        home.path(),
+        "claude",
+        "parent",
+        &[
+            json!({"type":"user","timestamp":timestamp,"sessionId":"parent","uuid":"main-user","message":{"content":"main question"}}),
+            response("main-model", 10, false, "main response"),
+        ],
+    );
+    let parent_stamp = stamp(&parent).unwrap();
+    let children = parent.with_extension("").join("subagents");
+    fs::create_dir_all(&children).unwrap();
+    let child = children.join("agent-fixture.jsonl");
+    let mut file = fs::File::create(&child).unwrap();
+    writeln!(file, "{}", response("main-model", 10, true, "mirror body")).unwrap();
+    writeln!(file, "{}", response("child-first", 20, true, "child body")).unwrap();
+    let sessions = NativeSessions::new(home.path().into(), &["claude".into()]);
+    let verify = |count, tokens| {
+        sessions.refresh().unwrap();
+        let list = sessions.query(SessionQuery::default()).unwrap();
+        assert_eq!(list.total, 1);
+        assert_eq!(list.items[0].source_path, parent.to_str().unwrap());
+        assert_eq!(list.items[0].model_calls, count);
+        assert_eq!(list.items[0].usage.total_tokens, Some(tokens));
+        let (usage, _, _) = sessions.usage_records("claude").unwrap();
+        assert_eq!(usage.len(), count);
+        assert_eq!(
+            usage
+                .iter()
+                .map(|row| row.usage.total_tokens.unwrap())
+                .sum::<u64>(),
+            tokens
+        );
+        let conversation = sessions.conversation("claude:parent", None, None).unwrap();
+        let texts: Vec<_> = conversation
+            .items
+            .iter()
+            .filter_map(|row| row.text.as_deref())
+            .collect();
+        assert_eq!(texts, vec!["main question", "main response"]);
+        assert_eq!(conversation.session.usage.total_tokens, Some(tokens));
+    };
+    verify(2, 30);
+    writeln!(
+        file,
+        "{}",
+        response("child-second", 30, true, "new child body")
+    )
+    .unwrap();
+    assert_eq!(stamp(&parent), Some(parent_stamp));
+    verify(3, 60);
+    verify(3, 60);
+}
+
+#[test]
+fn codex_response_model_precedes_turn_context() {
+    let home = tempfile::tempdir().unwrap();
+    let timestamp = "2026-10-17T10:00:00Z";
+    write_rows(
+        home.path(),
+        "codex",
+        "response-models",
+        &[
+            json!({"type":"session_meta","timestamp":timestamp,"payload":{"id":"response-models"}}),
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "response_id":"without-context","model":"explicit-model","usage":{"input_tokens":2,"output_tokens":1},
+            }}),
+            json!({"type":"turn_context","timestamp":timestamp,"payload":{"turn_id":"turn-1","model":"turn-model"}}),
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "turn_id":"turn-1","response_id":"switch","model":"response-model","usage":{"input_tokens":3,"output_tokens":1},
+            }}),
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "turn_id":"turn-1","response_id":"fallback","usage":{"input_tokens":4,"output_tokens":1},
+            }}),
+            json!({"type":"turn_context","timestamp":timestamp,"payload":{"turn_id":"turn-2","model":"later-model"}}),
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "turn_id":"turn-1","response_id":"switch","usage":{"input_tokens":3,"output_tokens":1},
+            }}),
+        ],
+    );
+    let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
+    sessions.refresh().unwrap();
+    let (records, _, _) = sessions.usage_records("codex").unwrap();
+    let models: Vec<_> = records
+        .iter()
+        .map(|record| record.model.as_deref())
+        .collect();
+    assert_eq!(
+        models,
+        vec![
+            Some("explicit-model"),
+            Some("response-model"),
+            Some("turn-model")
+        ],
+    );
+}
+
+#[test]
+fn codex_cumulative_snapshots_are_separate_from_response_usage() {
+    let home = tempfile::tempdir().unwrap();
+    let timestamp = "2026-10-17T10:00:00Z";
+    let token_count = json!({"type":"event_msg","timestamp":timestamp,"payload":{
+        "type":"token_count","info":{"total_token_usage":{"input_tokens":40,"output_tokens":10}},
+    }});
+    write_rows(
+        home.path(),
+        "codex",
+        "mixed-usage",
+        &[
+            json!({"type":"session_meta","timestamp":timestamp,"payload":{"id":"mixed-usage"}}),
+            token_count.clone(),
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "response_id":"first","usage":{"input_tokens":10,"output_tokens":2},
+            }}),
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "response_id":"second","usage":{"input_tokens":6,"output_tokens":2},
+                "thread_token_usage":{"input_tokens":40,"output_tokens":10},
+            }}),
+            token_count,
+        ],
+    );
+    let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
+    sessions.refresh().unwrap();
+    let listing = sessions.query(SessionQuery::default()).unwrap();
+    let session = &listing.items[0];
+    assert_eq!(session.usage_quality, "native_cumulative");
+    assert_eq!(session.usage.total_tokens, Some(50));
+    assert_eq!(session.model_calls, 2);
+    let (records, _, _) = sessions.usage_records("codex").unwrap();
+    let totals: Vec<_> = records
+        .iter()
+        .map(|record| record.usage.total_tokens)
+        .collect();
+    assert_eq!(totals, vec![Some(12), Some(8)]);
+}
+
+#[test]
+fn codex_cumulative_only_snapshots_do_not_create_model_calls() {
+    let home = tempfile::tempdir().unwrap();
+    let timestamp = "2026-10-17T10:00:00Z";
+    let snapshots = [
+        (
+            "token-count-only",
+            json!({"type":"event_msg","timestamp":timestamp,"payload":{
+                "type":"token_count","info":{
+                    "last_token_usage":{"input_tokens":2,"output_tokens":1},
+                    "total_token_usage":{"input_tokens":40,"output_tokens":10},
+                },
+            }}),
+        ),
+        (
+            "thread-snapshot-only",
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "thread_token_usage":{"input_tokens":40,"output_tokens":10},
+            }}),
+        ),
+    ];
+    for (id, snapshot) in snapshots {
+        write_rows(
+            home.path(),
+            "codex",
+            id,
+            &[
+                json!({"type":"session_meta","timestamp":timestamp,"payload":{"id":id}}),
+                snapshot,
+            ],
+        );
+    }
+    let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
+    sessions.refresh().unwrap();
+    let listing = sessions.query(SessionQuery::default()).unwrap();
+    assert_eq!(listing.total, 2);
+    for session in listing.items {
+        assert_eq!(session.usage_quality, "native_cumulative");
+        assert_eq!(session.usage.total_tokens, Some(50));
+        assert_eq!(session.model_calls, 0);
+    }
+    assert!(sessions.usage_records("codex").unwrap().0.is_empty());
+}
+
 #[test]
 fn consent_disconnect_and_namespaces_bound_read_access() {
     let dir = tempfile::tempdir().unwrap();
@@ -1541,11 +1734,15 @@ fn symlinks_are_never_followed_and_source_consent_persists_without_content() {
     let store = crate::Store::open(data.path()).unwrap();
     assert_eq!(
         store.native_sources().unwrap(),
-        vec!["claude", "codex", "opencode"]
+        vec!["claude", "codex", "hermes", "opencode"]
     );
     store.save_native_source("claude", false).unwrap();
-    assert_eq!(store.native_sources().unwrap(), vec!["codex", "opencode"]);
+    assert_eq!(
+        store.native_sources().unwrap(),
+        vec!["codex", "hermes", "opencode"]
+    );
     store.save_native_source("codex", false).unwrap();
+    store.save_native_source("hermes", false).unwrap();
     store.save_native_source("opencode", true).unwrap();
     assert_eq!(store.native_sources().unwrap(), vec!["opencode"]);
     assert!(store.save_native_source("unknown", true).is_err());

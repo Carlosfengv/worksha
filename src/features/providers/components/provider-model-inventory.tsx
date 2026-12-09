@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
+import { TabItem, Tabs, TabsList } from "@/components/ui/tabs";
 import {
   InputGroup,
   InputGroupAddon,
@@ -15,7 +17,9 @@ import {
 } from "@/components/ui/select";
 import { useIcon } from "@/lib/icon-context";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
-import { useSharedQuery } from "@/shared/hooks/use-shared-read";
+import { useSharedQuery, useSharedRead } from "@/shared/hooks/use-shared-read";
+import { isDesktopRuntime } from "@/shared/lib/desktop-command";
+import { accountsResource } from "@/features/accounts/queries";
 import type { AgentConnections, AgentDiscovery } from "@/shared/types/agent";
 import { providerUsageResource } from "../queries";
 import { providerModelIds } from "../catalog";
@@ -75,6 +79,9 @@ export function ProviderModelInventory({
   });
   const [search, setSearch] = useState("");
   const [providerId, setProviderId] = useState("all");
+  const [category, setCategory] = useState<
+    "all" | "cloud" | "local" | "custom"
+  >("all");
   const [availability, setAvailability] = useState("all");
   const configured = useMemo(
     () => providers.filter((p) => p.configured),
@@ -125,6 +132,13 @@ export function ProviderModelInventory({
     filters,
     active && !!modelId && sources.length > 0,
   );
+  const accounts = useSharedRead(
+    accountsResource,
+    active && !modelId && isDesktopRuntime(),
+  );
+  const subscriptionAccounts = (accounts.data?.accounts ?? []).filter(
+    (account) => account.accountType === "subscription",
+  );
   const rows = useMemo(
     () => modelInventory(sources, catalogs, usage.data),
     [sources, catalogs, usage.data],
@@ -140,6 +154,7 @@ export function ProviderModelInventory({
           (row) =>
             (selectedProvider === "all" ||
               row.provider.id === selectedProvider) &&
+            (category === "all" || row.provider.category === category) &&
             (availability === "all" || row.state === availability) &&
             (!query ||
               `${row.model.id} ${row.model.name} ${row.provider.name}`
@@ -147,9 +162,17 @@ export function ProviderModelInventory({
                 .includes(query)),
         ),
       ),
-    [rows, selectedProvider, availability, query],
+    [rows, selectedProvider, category, availability, query],
   );
   const total = new Set(rows.map((row) => row.model.id)).size;
+  const enabledModels = new Set(
+    rows.filter((row) => row.state === "已启用").map((row) => row.model.id),
+  ).size;
+  const localModels = new Set(
+    rows
+      .filter((row) => row.provider.category === "local")
+      .map((row) => row.model.id),
+  ).size;
   if (!configured.length && !modelId)
     return (
       <div className="space-y-3">
@@ -304,6 +327,59 @@ export function ProviderModelInventory({
   }
   return (
     <section aria-label="模型查找" className="min-w-0 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs
+            value={category}
+            onValueChange={(value) =>
+              setCategory(value as "all" | "cloud" | "local" | "custom")
+            }
+            variant="segment"
+            color="default"
+          >
+            <TabsList aria-label="供给池分类筛选">
+              <TabItem value="all" label="全部来源" />
+              <TabItem value="cloud" label="云端 API" />
+              <TabItem value="local" label="本机推理" />
+              <TabItem value="custom" label="自定义兼容" />
+            </TabsList>
+          </Tabs>
+          <Badge status="info" size="sm">
+            已启用 {enabledModels} / {total} 模型
+          </Badge>
+          {localModels > 0 && (
+            <Badge status="success" size="sm">
+              本机推理 {localModels}
+            </Badge>
+          )}
+          {subscriptionAccounts.map((account) => {
+            const win = account.snapshot?.windows.find(
+              (item) =>
+                item.remainingPercent !== null || item.usedPercent !== null,
+            );
+            const remaining =
+              win?.remainingPercent ??
+              (win?.usedPercent != null
+                ? Math.max(0, 100 - win.usedPercent)
+                : null);
+            return (
+              <Badge key={account.id} status="neutral" size="sm">
+                订阅 · {account.name}
+                {remaining != null ? ` (剩 ${Math.round(remaining)}%)` : ""}
+              </Badge>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="ghost" size="xs" asChild>
+            <a href="#/providers?tab=quotas">官方订阅与额度 →</a>
+          </Button>
+          <Button variant="tertiary" size="xs" asChild>
+            <a href="#/model-services">配置路由服务 →</a>
+          </Button>
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center gap-2">
         <InputGroup size="sm" className="w-full flex-1 basis-64">
           <InputGroupAddon>
@@ -356,7 +432,12 @@ export function ProviderModelInventory({
       </p>
       {groups.length ? (
         <ProviderModelTable
-          key={JSON.stringify([query, selectedProvider, availability])}
+          key={JSON.stringify([
+            query,
+            selectedProvider,
+            category,
+            availability,
+          ])}
           groups={groups}
           status={status}
           storeId={storeId}

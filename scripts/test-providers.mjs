@@ -111,7 +111,14 @@ const upstream = http.createServer((req, res) => {
                 {
                   type: "message",
                   content: [
-                    { type: "output_text", text: "probe-response-sentinel" },
+                    {
+                      type: "output_text",
+                      text: JSON.stringify(body.input ?? "").includes(
+                        "hermes-gateway-ping",
+                      )
+                        ? "hermes-gateway-reply"
+                        : "probe-response-sentinel",
+                    },
                   ],
                 },
               ],
@@ -200,7 +207,7 @@ try {
     status.runtimes.every((r) => r.reason === "隔离临时目录测试进程状态"),
     "Test requires the isolated in-memory vault service; refusing to create credentials",
   );
-  assert.equal(status.configs.length, 4);
+  assert.equal(status.configs.length, 5);
   assert.equal(status.transactions.length, 0);
   assert(
     status.configs
@@ -593,7 +600,7 @@ try {
   assert.equal(readFileSync(claudePath, "utf8"), originalClaude);
   await request(`/api/provider-switches/${adapted.id}/cancel`, {});
   // Publishing a Provider group requires independent verification of every enabled model.
-  for (const agentId of ["opencode","claude-desktop","codex"]) {
+  for (const agentId of ["opencode","claude-desktop","codex","hermes"]) {
   let nativePath=path.join(home,".config/opencode/opencode.json");
   const originalDesktop=JSON.stringify({inferenceProvider:"gateway",inferenceGatewayBaseUrl:"http://127.0.0.1:9/original",managedMcpServers:[{name:"keep"}]});
   if(agentId==="claude-desktop") {
@@ -605,6 +612,7 @@ try {
     writeFileSync(nativePath,originalDesktop);
   }
   if(agentId==="codex") nativePath=codexPath;
+  if(agentId==="hermes") nativePath=path.join(home,".hermes/config.yaml");
   const originalGroupConfig=existsSync(nativePath)?readFileSync(nativePath,"utf8"):null;
   const groupId=`custom-${randomUUID()}`;
   await save({...provider,id:groupId,revision:0,model:"group-a",models:["group-a","group-b","disabled"],disabledModels:["disabled"]});
@@ -624,6 +632,29 @@ try {
     assert.deepEqual(localCatalog.models.map(({ slug, priority }) => [slug, priority]), [["group-a", 0], ["group-b", 1]]);
     const catalog=await fetch(groupTransaction.routing.localEndpoint+"/codex/models.json?client_version=0.163.0",{headers:{Authorization:`Bearer ${requests.at(-1).auth?.slice(7)??""}`}});
     assert.equal(catalog.status,401,"upstream credentials cannot authenticate the local catalog");
+  } else if(agentId==="hermes") {
+    const yaml = readFileSync(nativePath, "utf8");
+    assert(yaml.includes('api_mode: "chat_completions"'));
+    assert(yaml.includes('default: "group-a"'));
+    assert(yaml.includes('"group-a": {}'));
+    assert(yaml.includes('"group-b": {}'));
+    assert(yaml.includes(groupTransaction.routing.localEndpoint));
+    const localKey = JSON.parse(yaml.match(/api_key:\s*(".*")/)[1]);
+    const catalogRes = await fetch(groupTransaction.routing.localEndpoint + "/models", {
+      headers: { Authorization: `Bearer ${localKey}` },
+    });
+    assert.equal(catalogRes.status, 200);
+    const catalogJson = await catalogRes.json();
+    assert.deepEqual(catalogJson.data.map(m => m.id), ["group-a", "group-b"]);
+    const replyRes = await fetch(groupTransaction.routing.localEndpoint + "/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${localKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "group-b", messages: [{ role: "user", content: "hermes-gateway-ping" }], stream: false }),
+    });
+    assert.equal(replyRes.status, 200);
+    const replyJson = await replyRes.json();
+    assert.equal(replyJson.object, "chat.completion");
+    assert.equal(replyJson.choices[0].message.content, "hermes-gateway-reply");
   } else {
   const groupedConfig=JSON.parse(readFileSync(nativePath,"utf8"));
   if(agentId==="opencode") {
@@ -642,7 +673,7 @@ try {
   }
   const groupRestore=await request(`/api/provider-switches/${groupTransaction.id}/restore`,{});
   await request(`/api/provider-switches/${groupRestore.id}/apply`,{});
-  if(agentId==="opencode") assert(!existsSync(nativePath),"restoring previously absent OpenCode config must remove only the generated config");
+  if(agentId==="opencode" || agentId==="hermes") assert(!existsSync(nativePath),"restoring previously absent config must remove only the generated config");
   else assert.equal(readFileSync(nativePath,"utf8"),originalGroupConfig,"restore must recover the exact shared config or desktop Profile");
   }
   let custom = {

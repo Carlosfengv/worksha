@@ -167,6 +167,7 @@ export function ProviderConfigControl({
     "codex-desktop",
     "opencode",
     "opencode-desktop",
+    "hermes",
   ].includes(agentProductId);
   const [feedback, setFeedback] = useState<{
     transactionId: string;
@@ -299,9 +300,14 @@ export function ProviderConfigControl({
             : "完成后将重新读取切换与恢复记录。",
     });
     try {
+      const restartProduct =
+        agentProductId ||
+        (transactions.find((item) => item.id === id)?.agentId === "hermes"
+          ? "hermes"
+          : "");
       const result =
         action === "restart"
-          ? await providersApi.restartAgentProvider(id, agentProductId)
+          ? await providersApi.restartAgentProvider(id, restartProduct)
           : await providersApi.providerSwitchAction(id, action);
       setRestart(null);
       setFeedback({
@@ -455,10 +461,17 @@ export function ProviderConfigControl({
   const converted =
     !!draft &&
     !!chosen &&
-    chosen.protocol !== (draft.agentId === "codex" ? "responses" : "messages");
+    chosen.protocol !==
+      (draft.agentId === "codex"
+        ? "responses"
+        : draft.agentId === "hermes"
+          ? "chat-completions"
+          : "messages");
   const publishesCatalog =
     !usingDynamic &&
-    ["opencode", "claude-desktop", "codex"].includes(draft?.agentId ?? "");
+    ["opencode", "claude-desktop", "codex", "hermes"].includes(
+      draft?.agentId ?? "",
+    );
   const modelsToVerify =
     !chosen || !model
       ? []
@@ -647,7 +660,9 @@ export function ProviderConfigControl({
                         {agentName(config.agentId)}
                       </span>
                     </Button>
-                    {["claude", "opencode"].includes(config.agentId) &&
+                    {["claude", "opencode", "hermes"].includes(
+                      config.agentId,
+                    ) &&
                       !activeGatewaySlotFor(status, config) && (
                         <Button
                           variant="tertiary"

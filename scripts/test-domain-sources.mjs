@@ -445,6 +445,7 @@ try {
   await boot();
   const capabilities = await api("/api/domain/capabilities");
   const nativeSourceIds = ["claude", "codex", "opencode"];
+  const sessionSourceIds = ["claude", "codex", "hermes", "opencode"];
   const entriesByCapability = Object.groupBy(
     capabilities.entries,
     (entry) => entry.provider.capability.name,
@@ -472,7 +473,7 @@ try {
       "domain.mcp-source": ["claude", "codex", "native", "opencode"],
       "domain.memory-source": nativeSourceIds,
       "domain.request-source": ["gateway", "native"],
-      "domain.session-source": nativeSourceIds,
+      "domain.session-source": sessionSourceIds,
     },
   );
   assert(
@@ -485,16 +486,16 @@ try {
   const directory = await api("/api/domain/directory");
   assert.deepEqual(
     directory.catalog.sources.map((source) => source.id).sort(),
-    nativeSourceIds,
+    sessionSourceIds,
   );
-  assert.equal(directory.catalog.products.length, 6);
+  assert.equal(directory.catalog.products.length, 7);
   assert(
     directory.catalog.sources.every(
       (source) =>
         source.status.enabled && source.status.authorization === "authorized",
     ),
   );
-  for (const agentId of nativeSourceIds)
+  for (const agentId of sessionSourceIds)
     await api("/api/session-sources", { agentId, enabled: false }, 200, "PUT");
   const unavailable = await page(query(["codex", "opencode"]));
   assert.equal(unavailable.coverage, "unavailable");

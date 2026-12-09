@@ -8,8 +8,6 @@ export interface McpPageProps {
   initialModel?: string;
   initialProject?: string;
   refreshToken?: string | number;
-  canReadRequests?: boolean;
-  canReadSessions?: boolean;
 }
 
 export function createMcpPlugin(
@@ -21,13 +19,13 @@ export function createMcpPlugin(
     pages: [
       {
         id: "mcp",
-        label: "MCP",
+        label: "MCP 工具目录",
         icon: "doc-thinking-steps",
         footer: false,
         ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
-        render: ({ data, route, pageRefresh, featureAvailable }) => (
+        render: ({ data, route, pageRefresh }) => (
           <McpPage
             selectedId={route.objectId}
             initialAgent={route.agent}
@@ -35,8 +33,6 @@ export function createMcpPlugin(
             initialModel={route.model}
             initialProject={route.project}
             refreshToken={`${pageRefresh}:${JSON.stringify(data?.hiddenProjects ?? [])}`}
-            canReadRequests={featureAvailable("requests")}
-            canReadSessions={featureAvailable("sessions")}
           />
         ),
       },

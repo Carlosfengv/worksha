@@ -185,9 +185,20 @@ impl History {
         self.prune_usage_positions(kind, None)?;
         Ok(())
     }
+    fn provider_payloads(&self, from: &str, source: &str) -> String {
+        let table = self.usage_table("provider", source == "native");
+        if source == "unified" {
+            let native = self.usage_table("provider", true);
+            format!("(SELECT p.*,coalesce(g.provider_record,n.provider_record) provider_record FROM {from} p
+                LEFT JOIN attempts g ON substr(p.id,1,2)='g:' AND g.id=substr(p.id,3)
+                LEFT JOIN {native} n ON substr(p.id,1,2)='n:' AND n.id=substr(p.id,3))")
+        } else {
+            format!("(SELECT p.*,a.provider_record FROM {from} p JOIN {table} a ON a.id=p.id)")
+        }
+    }
     fn provider_calls(
         &self,
-        table: &str,
+        source: &str,
         version: &str,
         offset: usize,
         selection: Option<&str>,
@@ -207,12 +218,22 @@ impl History {
                 execute(&self.db, &format!("INSERT OR IGNORE INTO provider_positions SELECT ?1,{offset}+row_number() OVER(ORDER BY time_text DESC,id)-1,id FROM (SELECT id,time_text FROM {selection} ORDER BY time_text DESC,id LIMIT 40 OFFSET {offset})"),[version]).map_err(fail)?;
             }
         }
+        let positions = format!(
+            "(SELECT * FROM provider_positions WHERE version={} AND pos>={offset} AND pos<{offset}+40)",
+            quote(version)
+        );
+        let payloads = self.provider_payloads(&positions, source);
+        let record = "json_remove(CASE WHEN json_extract(a.provider_record,'$.providerId') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM configured_providers c WHERE c.id=json_extract(a.provider_record,'$.providerId')) THEN json_set(a.provider_record,'$.providerId',NULL,'$.attribution','removed_provider') ELSE a.provider_record END,'$._stats')";
+        let record = if source == "unified" {
+            format!(
+                "json_set({record},'$.source',CASE substr(a.id,1,2) WHEN 'g:' THEN 'gateway' ELSE 'native' END)"
+            )
+        } else {
+            record.into()
+        };
         aggregates::list(
             &self.db,
-            &format!(
-                "SELECT json_remove(CASE WHEN json_extract(a.provider_record,'$.providerId') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM configured_providers c WHERE c.id=json_extract(a.provider_record,'$.providerId')) THEN json_set(a.provider_record,'$.providerId',NULL,'$.attribution','removed_provider') ELSE a.provider_record END,'$._stats') FROM provider_positions p JOIN {table} a ON a.id=p.id WHERE p.version={} AND p.pos>={offset} AND p.pos<{offset}+40 ORDER BY p.pos",
-                quote(version)
-            ),
+            &format!("SELECT {record} FROM {payloads} a ORDER BY a.pos"),
         )
     }
     fn provider_groups(
@@ -382,14 +403,20 @@ impl History {
             )
             .map_err(fail)?;
         }
-        let table = self.usage_table("provider", q.source == "native");
+        let unified = q.source == "unified";
         let clock = self.usage_kind_clock("provider", q.source == "native")?;
+        let native_clock = unified
+            .then(|| self.usage_kind_clock("provider", true))
+            .transpose()?;
+        let relation_clock = unified.then(|| self.request_epoch()).transpose()?;
         let cache_key = encode(&(&q.source, &q.agent, q.days, &q.provider_id, &q.model))?;
         let fingerprint = format!(
             "{:x}",
             Sha256::digest(encode(&(
                 &cache_key,
                 clock,
+                native_clock,
+                relation_clock,
                 &self.evidence,
                 configured.iter().map(|p| &p.id).collect::<Vec<_>>()
             ))?)
@@ -417,7 +444,7 @@ impl History {
                 let offset = cursor(q.cursor.as_deref(), &cache.version, total, 40)?;
                 let mut result = cache.value.clone();
                 result["calls"] = value(&self.provider_calls(
-                    table,
+                    &q.source,
                     &cache.version,
                     offset,
                     cache.selection.as_deref(),
@@ -438,18 +465,38 @@ impl History {
         let agent = q
             .agent
             .as_ref()
-            .map(|s| format!("agent_matches({},agent,product)", quote(s)))
+            .map(|s| format!("agent_matches({},f.agent,f.product)", quote(s)))
             .unwrap_or("1".into());
         let facts = self.usage_facts("provider", q.source == "native")?;
         // A flattened view scopes narrow facts; it never writes full payloads
         // or copies every statistic again when the user changes a filter.
-        let work = format!(
-            "(SELECT source_order,id,time,time_text,f.provider original_provider,CASE WHEN EXISTS(SELECT 1 FROM configured_providers p WHERE p.id=f.provider) THEN provider END provider,model,stats,latency,ttft,digest,removed_digest FROM {facts} f WHERE {agent})"
+        let columns = "f.time,f.time_text,f.provider original_provider,CASE WHEN EXISTS(SELECT 1 FROM configured_providers p WHERE p.id=f.provider) THEN f.provider END provider,f.model,f.stats,f.latency,f.ttft,f.digest,f.removed_digest";
+        let gateway = format!(
+            "(SELECT f.source_order,f.id raw_id,'g:'||f.id id,{columns},NULL matched_attempt FROM {facts} f WHERE {agent})"
         );
+        let work = if unified {
+            let native = self.usage_facts("provider", true)?;
+            format!("(SELECT * FROM {gateway} UNION ALL
+                SELECT f.source_order,f.id,'n:'||f.id,{columns},CASE WHEN r.association='response_id' THEN r.attempt_match END
+                FROM {native} f JOIN current c ON c.kind='native' AND c.id=f.id JOIN record_meta r ON r.v=c.v WHERE {agent})")
+        } else {
+            format!("(SELECT f.source_order,f.id,{columns} FROM {facts} f WHERE {agent})")
+        };
         self.db.execute_batch(&format!("DROP VIEW IF EXISTS provider_work;CREATE TEMP VIEW provider_work AS SELECT * FROM {work};")).map_err(fail)?;
         let time = "time";
         let in_time = time_range(time, q.days, now, true);
-        let scoped = format!("(SELECT * FROM {work} WHERE {in_time})");
+        let selected_work = |in_time: &str, predicate: &str| {
+            let fold = if unified {
+                format!(
+                    "AND (n.matched_attempt IS NULL OR NOT EXISTS(SELECT 1 FROM {gateway} g
+                    WHERE g.raw_id=n.matched_attempt AND {in_time}))"
+                )
+            } else {
+                String::new()
+            };
+            format!("(SELECT n.* FROM {work} n WHERE {in_time} AND {predicate} {fold})")
+        };
+        let scoped = selected_work(&in_time, "1");
         // Partial sample indexes prove a native history has no timing evidence
         // without scanning every authorized row for every provider/model group.
         // Any real sample keeps the original scoped percentile calculation.
@@ -568,13 +615,13 @@ impl History {
                 }
             })
             .unwrap_or("0".into());
-        let selected_scope = format!("(SELECT * FROM {scoped} WHERE {select})");
+        let selected_scope = selected_work(&in_time, &select);
         let model = q
             .model
             .as_ref()
             .map(|m| format!("coalesce(model,'')={}", quote(m)))
             .unwrap_or("1".into());
-        let selected = format!("(SELECT * FROM {selected_scope} WHERE {model})");
+        let selected = selected_work(&in_time, &format!("{select} AND {model}"));
         let compact_select = q
             .provider_id
             .as_deref()
@@ -601,7 +648,7 @@ impl History {
             &format!("SELECT json_quote(model) FROM {option_scope} GROUP BY model ORDER BY model"),
         )?;
         let selected_total = if let Some(id) = &q.provider_id {
-            if q.model.is_none() {
+            if q.model.is_none() && !unified {
                 provider_total((id != "_unknown").then_some(id.as_str()))
             } else {
                 let mut total = stats_column(&self.db, &compact_selected, "stats", empty.clone())?;
@@ -652,8 +699,9 @@ impl History {
             )
         } else {
             // Gateway cursors retain their established byte-level contract.
+            let payloads = self.provider_payloads(&selected, &q.source);
             format!(
-                "(SELECT s.id,CASE WHEN s.provider IS NULL AND json_extract(a.provider_record,'$.providerId') IS NOT NULL THEN json_set(a.provider_record,'$.providerId',NULL,'$.attribution','removed_provider') ELSE a.provider_record END value FROM {selected} s JOIN {table} a ON a.id=s.id)"
+                "(SELECT id,CASE WHEN provider IS NULL AND json_extract(provider_record,'$.providerId') IS NOT NULL THEN json_set(provider_record,'$.providerId',NULL,'$.attribution','removed_provider') ELSE provider_record END value FROM {payloads})"
             )
         };
         let version = version(&self.db, &version_scope, &key)?;
@@ -675,7 +723,7 @@ impl History {
         // Native cursors are validated against the complete scoped digest. Seek
         // only the visible page instead of sorting/writing every historical ID.
         let selection = (q.source == "native").then_some(selected.clone());
-        let calls = self.provider_calls(table, &version, offset, selection.as_deref())?;
+        let calls = self.provider_calls(&q.source, &version, offset, selection.as_deref())?;
         let missing_from = format!(
             "(SELECT * FROM provider_work WHERE {} AND {model} AND {time} IS NULL)",
             if q.provider_id.is_some() {
@@ -741,6 +789,73 @@ impl History {
         }
         Ok(result)
     }
+
+    pub fn subscription_token_usage(
+        &self,
+        providers: &[crate::Provider],
+        scopes: &[provider_usage::SubscriptionScope],
+        provider_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Value, String> {
+        let ids: Vec<_> = providers
+            .iter()
+            .filter(|p| {
+                p.configured
+                    && crate::providers::subscription::minimax_plan(p)
+                    && provider_id.is_none_or(|id| id == p.id)
+            })
+            .map(|p| &p.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(json!({"connections":[],"accounts":[]}));
+        }
+        let keys = ids.iter().map(|id| quote(id)).collect::<Vec<_>>().join(",");
+        let range = time_range("instant_ms(time_text)", Some(7), now, true);
+        let groups = aggregates::list(&self.db, &format!(
+            "WITH candidates AS (
+                SELECT json_extract(a.raw,'$.providerId') provider,
+                       json_extract(a.raw,'$.subscriptionUsageScope') scope,
+                       json_extract(a.raw,'$.startedAt') time_text,
+                       json_extract(a.provider_record,'$._stats') stats
+                FROM attempts a WHERE a.provider_record IS NOT NULL
+             ), selected AS MATERIALIZED (
+                SELECT provider,scope,stats FROM candidates WHERE provider IN ({keys}) AND {range}
+             ), grouped AS (
+                SELECT provider,NULL scope,stats_sum(stats) stats FROM selected GROUP BY provider
+                UNION ALL
+                SELECT provider,scope,stats_sum(stats) stats FROM selected WHERE scope IS NOT NULL GROUP BY provider,scope
+             )
+             SELECT json_object('providerId',provider,'scope',scope,'totals',json_object(
+                'calls',json_extract(stats,'$.calls'),'usage',json_extract(stats,'$.usage'),
+                'reported',json_extract(stats,'$.reported'))) FROM grouped"
+        ))?;
+        let scopes: HashMap<_, _> = scopes
+            .iter()
+            .map(|scope| (scope.key.as_str(), scope))
+            .collect();
+        let connections: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                let totals = groups
+                    .iter()
+                    .find(|group| group["providerId"] == *id && group["scope"].is_null())
+                    .map(|group| group["totals"].clone())
+                    .unwrap_or_else(|| json!({"calls":0,"usage":Usage::default(),"reported":{}}));
+                json!({"providerId":id,"totals":totals})
+            })
+            .collect();
+        let accounts: Vec<_> = groups
+            .into_iter()
+            .filter_map(|group| {
+                let scope = scopes.get(group["scope"].as_str()?)?;
+                (group["providerId"] == scope.provider_id).then(|| json!({
+                "accountId":scope.account_id,"providerId":scope.provider_id,"totals":group["totals"]
+            }))
+            })
+            .collect();
+        Ok(json!({"connections":connections,"accounts":accounts}))
+    }
+
     fn provider_percentiles(&self, from: &str, total: &mut Value) -> Result<(), String> {
         for (path, key, samples) in [
             ("latency", "latencyP95Ms", "latencySamples"),

@@ -31,6 +31,465 @@ pub(super) fn catalog(files: usize, calls: usize) -> crate::projects::ProjectCat
 }
 
 #[test]
+fn client_profiles_group_one_frozen_family_after_response_matching() {
+    for (gateway_product, native_product) in
+        [(Some("codex-desktop"), None), (None, Some("codex-desktop"))]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObservationStore::open(dir.path()).unwrap();
+        let mut history = History::open(dir.path()).unwrap();
+        let mut catalog = catalog(1, 1);
+        let at = DateTime::parse_from_rfc3339("2026-10-21T03:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let call = &mut Arc::make_mut(&mut catalog.calls.chunks[0])[0];
+        call.agent_id = "codex".into();
+        call.agent_product_id = native_product.map(str::to_owned);
+        call.timestamp = Some("2026-10-21T02:00:01Z".into());
+        let mut gateway = row(0);
+        gateway.agent_id = "codex".into();
+        gateway.agent_product_id = gateway_product.map(str::to_owned);
+        gateway.response_id = call.response_id.clone();
+        gateway.session_id = Some(call.session_id.clone());
+        gateway.usage = call.usage.clone().unwrap();
+        store.save(&gateway).unwrap();
+        history.refresh(&[]).unwrap();
+        history
+            .sync_native_catalog("paired".into(), &HashMap::new(), &catalog.calls)
+            .unwrap();
+        let q = requests::Query {
+            source: Some("unified".into()),
+            agent: Some("codex".into()),
+            client_profiles: Some(true),
+            start: Some("2026-10-15T16:00:00Z".into()),
+            end: Some(at.to_rfc3339()),
+            ..Default::default()
+        };
+        let page = |history: &mut History| {
+            let report = history.source_report(&q, at, vec![], None).unwrap();
+            history.request_page(&q, at, report, None).unwrap()
+        };
+        let paired = page(&mut history);
+        let profiles = paired["clientProfiles"].as_array().unwrap();
+        assert_eq!(paired["summary"]["requests"], 1);
+        assert_eq!(paired["summary"]["usage"]["totalTokens"], 12);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0]["id"], "codex-desktop");
+        assert_eq!(profiles[0]["summary"]["requests"], 1);
+        assert_eq!(profiles[0]["meanTtftMs"], 200.0);
+        assert_eq!(
+            profiles[0]["models"],
+            json!([
+                {"id":"deepseek-flash","label":"deepseek-flash","value":12}
+            ])
+        );
+
+        let mut independent = catalog.calls[0].clone();
+        independent.id = "independent".into();
+        independent.response_id = None;
+        independent.agent_product_id = None;
+        Arc::make_mut(&mut catalog.calls.chunks[0]).push(independent);
+        history
+            .sync_native_catalog("independent".into(), &HashMap::new(), &catalog.calls)
+            .unwrap();
+        let mixed = page(&mut history);
+        let profiles = mixed["clientProfiles"].as_array().unwrap();
+        assert_eq!(mixed["summary"]["requests"], 2);
+        assert_eq!(mixed["summary"]["usage"]["totalTokens"], 24);
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0]["id"], "codex-desktop");
+        assert_eq!(profiles[0]["summary"]["requests"], 1);
+        assert_eq!(profiles[1]["id"], "codex-unknown");
+        assert_eq!(profiles[1]["summary"]["requests"], 1);
+        assert_eq!(profiles[1]["nativeResponses"], 1);
+    }
+}
+
+#[test]
+fn provider_filter_measures_its_attempts_and_freezes_the_complete_retry_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    let mut a = row(0);
+    a.logical_id = Some("model-service-retry".into());
+    a.routing = Some(serde_json::from_value(json!({"bindingId":"binding","routeVersionId":"route-a","providerRevision":1,"boundary":"new_user_turn","service":{"serviceId":"service","serviceVersionId":"version","serviceName":"Fixture","modelId":"model-a","modelName":"A","requestedAlias":"local-agent-default","mode":"default","capabilities":{"contextWindow":32000,"maxOutputTokens":8192,"tools":true,"thinking":false,"inputModalities":["text"]}}})).unwrap());
+    a.provider = "Provider A".into();
+    a.provider_id = Some("a".into());
+    a.model = Some("model-a".into());
+    a.status = "error".into();
+    a.usage = Usage {
+        input_tokens: Some(8),
+        cached_input_tokens: Some(2),
+        output_tokens: Some(2),
+        total_tokens: Some(10),
+        ..Default::default()
+    };
+    let mut b = row(1);
+    b.logical_id = a.logical_id.clone();
+    b.routing = a.routing.clone();
+    b.agent_product_id.clone_from(&a.agent_product_id);
+    b.provider_id = Some("b".into());
+    b.provider = "Provider B".into();
+    b.model = Some("model-b".into());
+    b.usage = Usage {
+        input_tokens: Some(80),
+        cached_input_tokens: Some(40),
+        output_tokens: Some(10),
+        total_tokens: Some(90),
+        ..Default::default()
+    };
+    store.save_batch(&[a.clone(), b.clone()]).unwrap();
+    history.refresh(&[]).unwrap();
+    let mut q = requests::Query {
+        source: Some("unified".into()),
+        metric: Some("tokens".into()),
+        dimension: Some("provider".into()),
+        ..Default::default()
+    };
+    let initial = history.request_page(&q, now(), Value::Null, None).unwrap();
+    assert_eq!(initial["summary"]["usage"]["totalTokens"], 100);
+    assert_eq!(initial["groups"][0]["value"], 90.0);
+    assert_eq!(initial["groups"][1]["value"], 10.0);
+    let overview_query = crate::observation::OverviewQuery {
+        source: "unified".into(),
+        agent: None,
+        provider: None,
+        dimension: "provider".into(),
+        metric: "tokens".into(),
+        range: 720,
+    };
+    let overview = history.analysis(&overview_query, now()).unwrap();
+    assert_eq!(overview["knownTokens"], 100);
+    assert_eq!(overview["buckets"].as_array().unwrap().len(), 30);
+    assert_eq!(overview["providers"][1]["value"], 10.0);
+    let filtered_overview = history
+        .analysis(
+            &crate::observation::OverviewQuery {
+                provider: Some("a".into()),
+                ..overview_query
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(filtered_overview["knownTokens"], 10);
+    for (provider, tokens, cache) in [(&a, 10, 0.25), (&b, 90, 0.5)] {
+        q.provider = Some(requests::provider_key(provider));
+        let report = history.source_report(&q, now(), vec![], None).unwrap();
+        let page = history.request_page(&q, now(), report, None).unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["summary"]["usage"]["totalTokens"], tokens);
+        assert_eq!(page["summary"]["cacheRatio"], cache);
+        assert_eq!(page["groups"][0]["label"], provider.provider);
+        assert_eq!(page["groups"][0]["value"], tokens as f64);
+        assert_eq!(page["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["attempts"].as_array().unwrap().len(), 2);
+        assert_eq!(page["items"][0]["usage"]["totalTokens"], 100);
+    }
+    q.provider = Some(requests::provider_key(&a));
+    let extra = (10..50)
+        .map(|i| {
+            let mut entry = a.clone();
+            entry.id = format!("extra-{i}");
+            entry.logical_id = None;
+            entry
+        })
+        .collect::<Vec<_>>();
+    store.save_batch(&extra).unwrap();
+    history.refresh(&[]).unwrap();
+    let page = history.request_page(&q, now(), Value::Null, None).unwrap();
+    assert_eq!(page["total"], 41);
+    assert_eq!(page["summary"]["usage"]["totalTokens"], 410);
+    q.snapshot = page["snapshot"].as_str().map(str::to_owned);
+    q.cursor = page["nextCursor"].as_str().map(str::to_owned);
+    let mut newer = a.clone();
+    newer.id = "late".into();
+    newer.logical_id = None;
+    store.save(&newer).unwrap();
+    history.refresh(&[]).unwrap();
+    let next = history.request_page(&q, now(), Value::Null, None).unwrap();
+    assert_eq!(next["total"], 41);
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    assert_eq!(next["summary"], page["summary"]);
+    let mut timeless = b.clone();
+    timeless.id = "timeless-b".into();
+    timeless.logical_id = None;
+    timeless.started_at = String::new();
+    store.save(&timeless).unwrap();
+    history.refresh(&[]).unwrap();
+    let missing_a = history
+        .analysis(
+            &crate::observation::OverviewQuery {
+                source: "gateway".into(),
+                agent: None,
+                provider: Some("a".into()),
+                dimension: "provider".into(),
+                metric: "tokens".into(),
+                range: 720,
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(missing_a["missingTime"], 0);
+    let missing_b = history
+        .analysis(
+            &crate::observation::OverviewQuery {
+                source: "gateway".into(),
+                agent: None,
+                provider: Some("b".into()),
+                dimension: "provider".into(),
+                metric: "tokens".into(),
+                range: 720,
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(missing_b["missingTime"], 1);
+}
+
+#[test]
+fn request_groups_project_and_session_keep_distinct_records_in_one_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    let mut c = catalog(2, 1);
+    let mut contexts = HashMap::new();
+    for i in 0..2 {
+        let call = &mut Arc::make_mut(&mut c.calls.chunks[i])[0];
+        call.model = Some("model".into());
+        call.usage = Some(Usage {
+            total_tokens: Some((i + 1) as u64 * 10),
+            ..Default::default()
+        });
+        contexts.insert(
+            call.session_id.clone(),
+            requests::Context {
+                session_id: call.session_id.clone(),
+                title: format!("Session {i}"),
+                project_id: Some(format!("project:{i}")),
+                project_name: Some(format!("Project {i}")),
+            },
+        );
+    }
+    history
+        .sync_native_catalog("two-projects".into(), &contexts, &c.calls)
+        .unwrap();
+    for source in ["native", "unified"] {
+        for (dimension, ids) in [
+            ("project", ["project:0", "project:1"]),
+            ("session", ["session-0", "session-1"]),
+        ] {
+            let q = requests::Query {
+                source: Some(source.into()),
+                metric: Some("tokens".into()),
+                dimension: Some(dimension.into()),
+                ..Default::default()
+            };
+            let page = history.request_page(&q, now(), Value::Null, None).unwrap();
+            assert_eq!(page["summary"]["usage"]["totalTokens"], 30);
+            assert_eq!(page["groups"].as_array().unwrap().len(), 2);
+            assert_eq!(page["groups"][0]["id"], ids[1]);
+            assert_eq!(page["groups"][0]["value"], 20.0);
+            let bucket = page["buckets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["samples"] == 2)
+                .unwrap();
+            assert_eq!(bucket["groups"], page["groups"]);
+            for (id, tokens) in ids.into_iter().zip([10, 20]) {
+                let mut scoped = q.clone();
+                if dimension == "project" {
+                    scoped.project = Some(id.into());
+                } else {
+                    scoped.session = Some(id.into());
+                }
+                let drill = history
+                    .request_page(&scoped, now(), Value::Null, None)
+                    .unwrap();
+                assert_eq!(drill["total"], 1);
+                assert_eq!(drill["summary"]["usage"]["totalTokens"], tokens);
+            }
+        }
+    }
+}
+
+#[test]
+fn unified_provider_usage_folds_only_the_exact_attempt_in_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    let mut native = catalog(1, 2);
+    let calls = Arc::make_mut(&mut native.calls.chunks[0]);
+    for call in calls.iter_mut() {
+        call.agent_id = "codex".into();
+        call.timestamp = Some("2026-10-21T02:00:01Z".into());
+    }
+    calls[1].usage.as_mut().unwrap().total_tokens = Some(8);
+    let mut attempt = row(0);
+    attempt.agent_id = "codex".into();
+    attempt.agent_product_id = None;
+    attempt.response_id = calls[0].response_id.clone();
+    attempt.session_id = Some(calls[0].session_id.clone());
+    attempt.usage = calls[0].usage.clone().unwrap();
+    store.save(&attempt).unwrap();
+    history.refresh(&[]).unwrap();
+    history
+        .sync_native_catalog("paired".into(), &HashMap::new(), &native.calls)
+        .unwrap();
+    history.sync_native_provider(&native, &[]).unwrap();
+    let q = provider_usage::Query {
+        source: "unified".into(),
+        agent: Some("codex".into()),
+        days: Some(7),
+        ..Default::default()
+    };
+    let page = history
+        .provider_usage(q.clone(), &[], "asof".into(), "ready".into(), now())
+        .unwrap();
+    assert_eq!(page["summary"]["calls"], 2);
+    assert_eq!(page["summary"]["usage"]["totalTokens"], 20);
+    let detail = history
+        .provider_usage(
+            provider_usage::Query {
+                provider_id: Some("_unknown".into()),
+                ..q.clone()
+            },
+            &[],
+            "asof".into(),
+            "ready".into(),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(detail["totalCalls"], 2);
+    assert_eq!(detail["calls"][0]["source"], "native");
+    assert_eq!(detail["calls"][1]["source"], "gateway");
+    let configured: crate::Provider = serde_json::from_value(json!({
+        "id": attempt.provider_id.as_deref().unwrap(),
+        "name": "Configured Gateway",
+        "vendor": "openai",
+        "endpoint": "https://api.openai.com/v1",
+        "protocol": "responses",
+        "model": "gpt-5",
+        "configured": true
+    }))
+    .unwrap();
+    let configured_page = history
+        .provider_usage(
+            q.clone(),
+            std::slice::from_ref(&configured),
+            "asof".into(),
+            "ready".into(),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(configured_page["summary"]["calls"], 2);
+    assert_eq!(configured_page["summary"]["usage"]["totalTokens"], 20);
+    assert_eq!(configured_page["providers"][0]["totals"]["calls"], 1);
+    assert_eq!(
+        configured_page["providers"][0]["totals"]["usage"]["totalTokens"],
+        12
+    );
+    assert_eq!(configured_page["unattributed"]["calls"], 1);
+    assert_eq!(configured_page["unattributed"]["usage"]["totalTokens"], 8);
+    let unknown_detail = history
+        .provider_usage(
+            provider_usage::Query {
+                provider_id: Some("_unknown".into()),
+                ..q.clone()
+            },
+            std::slice::from_ref(&configured),
+            "asof".into(),
+            "ready".into(),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(unknown_detail["totalCalls"], 1);
+    assert_eq!(unknown_detail["selected"]["calls"], 1);
+    assert_eq!(unknown_detail["selected"]["usage"]["totalTokens"], 8);
+    assert_eq!(unknown_detail["calls"][0]["source"], "native");
+    let mut duplicate = attempt;
+    duplicate.id = "duplicate-response".into();
+    store.save(&duplicate).unwrap();
+    history.refresh(&[]).unwrap();
+    history.refresh_native().unwrap();
+    let ambiguous = history
+        .provider_usage(q, &[], "asof".into(), "ready".into(), now())
+        .unwrap();
+    assert_eq!(ambiguous["summary"]["calls"], 4);
+    assert_eq!(ambiguous["summary"]["usage"]["totalTokens"], 44);
+}
+
+#[test]
+fn subscription_tokens_require_attempt_time_account_evidence() {
+    use crate::providers::{subscription, upstream_accounts::AccountRef};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    let mut provider: crate::Provider = serde_json::from_value(json!({
+        "id":"minimax-fixture","name":"MiniMax Fixture","vendor":"minimax-plan",
+        "endpoint":"https://api.minimax.io/v1","protocol":"chat-completions","model":"fixture",
+        "configured":true,"credentialRef":"fixture-reference"
+    }))
+    .unwrap();
+    let mut rows = Vec::new();
+    let mut scopes = Vec::new();
+    for (index, id, tokens) in [(0, "a", 10), (1, "b", 90)] {
+        provider.credential_ref = Some(format!("credential-ref-{id}"));
+        let account = AccountRef {
+            id: id.into(),
+            revision: 1,
+        };
+        let key = subscription::usage_scope(&provider, Some(&account)).unwrap();
+        let mut attempt = row(index);
+        attempt.provider_id = Some(provider.id.clone());
+        attempt.subscription_usage_scope = Some(key.clone());
+        attempt.usage.total_tokens = Some(tokens);
+        rows.push(attempt);
+        scopes.push(provider_usage::SubscriptionScope {
+            account_id: id.into(),
+            provider_id: provider.id.clone(),
+            key,
+        });
+    }
+    let at = DateTime::parse_from_rfc3339("2026-10-21T03:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let providers = [provider];
+    let read = |history: &mut History, rows: &[ModelObservation]| {
+        store.save_batch(rows).unwrap();
+        history.refresh(&[]).unwrap();
+        history
+            .subscription_token_usage(&providers, &scopes, None, at)
+            .unwrap()
+    };
+    let both = read(&mut history, &rows);
+    assert_eq!(both["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        both["connections"][0]["totals"]["usage"]["totalTokens"],
+        100
+    );
+    for (id, tokens) in [("a", 10), ("b", 90)] {
+        let account = both["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|value| value["accountId"] == id)
+            .unwrap();
+        assert_eq!(account["totals"]["usage"]["totalTokens"], tokens);
+    }
+    rows[1].subscription_usage_scope = None;
+    rows[1].revision += 1;
+    let partial = read(&mut history, &rows);
+    assert_eq!(partial["connections"], both["connections"]);
+    assert_eq!(partial["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(partial["accounts"][0]["accountId"], "a");
+    rows[0].subscription_usage_scope = None;
+    rows[0].revision += 1;
+    let unknown = read(&mut history, &rows);
+    assert_eq!(unknown["connections"], both["connections"]);
+    assert_eq!(unknown["accounts"], json!([]));
+}
+
+#[test]
 fn unified_requests_filter_each_side_before_folding_and_freeze_the_result() {
     let dir = tempfile::tempdir().unwrap();
     let store = ObservationStore::open(dir.path()).unwrap();
@@ -152,6 +611,7 @@ fn unified_requests_filter_each_side_before_folding_and_freeze_the_result() {
 
     let analysis = super::super::super::OverviewQuery {
         agent: None,
+        provider: None,
         range: 6,
         source: "unified".into(),
         dimension: "model".into(),
@@ -774,6 +1234,7 @@ fn native_file_append_only_mutates_changed_response_rows_and_preserves_progress_
     };
     let a = crate::observation::OverviewQuery {
         source: "native".into(),
+        provider: None,
         agent: Some("claude".into()),
         range: 24,
         metric: "tokens".into(),

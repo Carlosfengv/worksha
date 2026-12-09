@@ -273,7 +273,11 @@ fn builtin_agents_memory_is_read_only_shared_and_requires_consent() {
         &["codex".into(), "claude".into(), "opencode".into()],
     );
     let mut codex_id = String::new();
-    for (agent, _, family, _) in crate::agents::PRODUCTS.iter().copied() {
+    for (agent, _, family, _) in crate::agents::PRODUCTS
+        .iter()
+        .copied()
+        .filter(|(_, _, family, _)| matches!(*family, "claude" | "codex" | "opencode"))
+    {
         let snapshot = sessions.memory(agent, None, &HashSet::new()).unwrap();
         assert!(!snapshot.files.is_empty());
         assert!(snapshot.selected.is_none());
@@ -293,6 +297,14 @@ fn builtin_agents_memory_is_read_only_shared_and_requires_consent() {
             assert_eq!(snapshot.shared_agents.len(), 2);
         }
     }
+    sessions.set_enabled("hermes", true).unwrap();
+    assert_eq!(
+        sessions
+            .memory("hermes", None, &HashSet::new())
+            .unwrap_err()
+            .code,
+        "unsupported"
+    );
     assert_eq!(
         fs::read_to_string(home.path().join(".codex/memories/MEMORY.md")).unwrap(),
         "api_key=abcdefghijklmno\nnotes"

@@ -112,12 +112,14 @@ export function AgentServiceControl({
   const config = status?.configs.find((c) => c.agentId === agentId);
   const activeSlot =
     status && config ? activeGatewaySlotFor(status, config) : undefined;
+  const hermesRestart = agentId === "hermes" || agentProductId === "hermes";
   const desktopRestart = [
     "claude-code-desktop",
     "codex-desktop",
     "opencode",
     "opencode-desktop",
   ].includes(agentProductId);
+  const canAutoRestart = desktopRestart || hermesRestart;
   const attachment = catalog?.attachments.find(
     (a) => a.agentId === agentId && a.attached,
   );
@@ -142,7 +144,7 @@ export function AgentServiceControl({
           t.before.path === config.path &&
           t.state === "applied" &&
           (t.routing?.localEndpoint === config.endpoint ||
-            (agentId === "opencode" &&
+            (["opencode", "hermes"].includes(agentId) &&
               t.routing &&
               `${t.routing.localEndpoint}/v1` === config.endpoint)),
       )
@@ -185,7 +187,6 @@ export function AgentServiceControl({
     setForceSync(false);
     setSyncFallbackNeeded(false);
     setVerificationSummary(null);
-    setError(null);
     onDialogClose?.();
   };
   const open = (service: ModelService, sync = false) => {
@@ -362,10 +363,19 @@ export function AgentServiceControl({
     if (!target || busy) return;
     setBusy(true);
     setError(null);
+    if (kind === "restart") {
+      setProgress(
+        hermesRestart
+          ? "正在自动停止运行中的 Hermes 进程、写入配置并按需重启 Gateway…"
+          : "正在安全退出客户端、写入配置并重启…",
+      );
+    }
     try {
+      const restartProduct =
+        agentProductId || (agentId === "hermes" ? "hermes" : "");
       const result =
         kind === "restart"
-          ? await providersApi.restartAgentProvider(target.id, agentProductId)
+          ? await providersApi.restartAgentProvider(target.id, restartProduct)
           : await providersApi.providerSwitchAction(target.id, kind);
       setTransaction(result);
       changed();
@@ -376,9 +386,14 @@ export function AgentServiceControl({
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
+      setProgress("");
     }
   };
-  if (!["claude", "opencode", "claude-desktop", "codex"].includes(agentId))
+  if (
+    !["claude", "opencode", "claude-desktop", "codex", "hermes"].includes(
+      agentId,
+    )
+  )
     return dialogOnly ? null : (
       <span className="text-label text-fg-muted">暂不支持切换</span>
     );
@@ -442,10 +457,55 @@ export function AgentServiceControl({
                     改用目录同步（需重启）
                   </Button>
                 )}
+                {hermesRestart &&
+                  transaction?.state === "pending" &&
+                  error.includes("Hermes Agent 进程") && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={busy}
+                      onClick={() => void action("restart")}
+                    >
+                      一键停止旧进程并写入
+                    </Button>
+                  )}
               </AlertDescription>
             </Alert>
           )}
           <ServiceVerificationAlert summary={verificationSummary} />
+          {agentId === "hermes" &&
+            choice &&
+            commonCapabilities(choice).contextWindow < 64_000 && (
+              <Alert status="warning" role="alert">
+                <AlertTitle>
+                  Hermes Agent 要求上下文窗口至少为 64K（64,000 tokens）
+                </AlertTitle>
+                <AlertDescription className="space-y-2">
+                  <p>
+                    当前服务「{choice.name}」的默认入口共同下限为{" "}
+                    {commonCapabilities(choice).contextWindow.toLocaleString(
+                      "zh-CN",
+                    )}{" "}
+                    tokens（低于 64,000 tokens 的成员：
+                    {choice.models
+                      .filter((m) => m.capabilities.contextWindow < 64_000)
+                      .map((m) => m.name)
+                      .join("、")}
+                    ）。接入后 Hermes
+                    会拒绝调用，请先在模型服务中将这些成员的上下文窗口调整至 ≥
+                    64K tokens。
+                  </p>
+                  <Button size="sm" variant="secondary" asChild>
+                    <a
+                      href={`#/model-services/${encodeURIComponent(choice.id)}`}
+                      onClick={() => closeDialog()}
+                    >
+                      去调整模型上下文窗口
+                    </a>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
           {hotSwitched && (
             <Alert status="default" role="status">
               <AlertTitle>固定入口已热更新</AlertTitle>
@@ -482,8 +542,14 @@ export function AgentServiceControl({
                 <DetailListValue>
                   原配置加密备份已保存。
                   {transaction.state === "applied"
-                    ? "请重新启动客户端，在新会话中选择模型。调用期间请保持 Local Agent 运行。"
-                    : "确认写入后，按原方式重新启动客户端。关闭此窗口会保留待应用事务，可在连接页继续。"}
+                    ? hermesRestart
+                      ? transaction.activation?.state === "launch_requested"
+                        ? "已自动重启 Hermes Gateway，新配置立即生效；后续切换模型服务支持免重启热切换。"
+                        : "已自动清理旧进程并写入配置，重新打开 Hermes 即可使用；后续切换模型服务支持免重启热切换。"
+                      : "请重新启动客户端，在新会话中选择模型。调用期间请保持 Local Agent 运行。"
+                    : hermesRestart
+                      ? "点击「一键应用并重启」将自动停止运行中的 Hermes 进程（含后台 Gateway）、写入配置并按需重启。"
+                      : "确认写入后，按原方式重新启动客户端。关闭此窗口会保留待应用事务，可在连接页继续。"}
                 </DetailListValue>
               </DetailListItem>
               <DetailListItem>
@@ -534,18 +600,18 @@ export function AgentServiceControl({
               {transaction ? (
                 <>
                   <Button
-                    variant={desktopRestart ? "neutral" : "primary"}
+                    variant={canAutoRestart ? "neutral" : "primary"}
                     loading={busy}
                     onClick={() => void action("apply")}
                   >
-                    写入配置
+                    {hermesRestart ? "仅写入配置" : "写入配置"}
                   </Button>
-                  {desktopRestart && (
+                  {canAutoRestart && (
                     <Button
                       loading={busy}
                       onClick={() => void action("restart")}
                     >
-                      确认重启并生效
+                      {hermesRestart ? "一键应用并重启" : "确认重启并生效"}
                     </Button>
                   )}
                 </>
@@ -600,9 +666,20 @@ export function AgentServiceControl({
             {pending.targetName}。继续完成，或撤销后选择其他服务。
             {!pendingAttachment && " 该预览可在配置备份与恢复中查看。"}
             <div className="mt-2 flex flex-wrap gap-2">
+              {hermesRestart && (
+                <Button
+                  size="sm"
+                  loading={busy}
+                  disabled={busy || unavailable}
+                  onClick={() => void action("restart", pending)}
+                >
+                  一键应用并重启
+                </Button>
+              )}
               {pendingAttachment && (
                 <Button
                   size="sm"
+                  variant={hermesRestart ? "secondary" : "primary"}
                   disabled={busy || unavailable}
                   onClick={() => open(pendingAttachment.installed)}
                 >
@@ -692,9 +769,28 @@ export function AgentServiceControl({
                 默认入口{" "}
                 {commonCapabilities(
                   attachment?.installed ?? current,
-                ).contextWindow.toLocaleString()}{" "}
-                Token；指定模型保持选择。同轮工具续调和重试保持原路由。
+                ).contextWindow.toLocaleString("zh-CN")}{" "}
+                tokens 上下文 /{" "}
+                {commonCapabilities(
+                  attachment?.installed ?? current,
+                ).maxOutputTokens.toLocaleString("zh-CN")}{" "}
+                tokens
+                最大输出；指定模型保持选择。同轮工具续调和重试保持原路由。
               </p>
+              {agentId === "hermes" &&
+                commonCapabilities(attachment?.installed ?? current)
+                  .contextWindow < 64_000 && (
+                  <Alert status="warning" role="alert">
+                    <AlertTitle>
+                      上下文窗口低于 Hermes 最低要求（64K）
+                    </AlertTitle>
+                    <AlertDescription>
+                      Hermes Agent 要求模型上下文窗口至少为 64,000
+                      tokens。请先在模型服务中将所有成员调至 ≥
+                      64K，再点击下方「同步模型目录」。
+                    </AlertDescription>
+                  </Alert>
+                )}
               <Button
                 variant="secondary"
                 disabled={busy || unavailable || !!pending}

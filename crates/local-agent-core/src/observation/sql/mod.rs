@@ -571,15 +571,7 @@ impl History {
         }
         let record = provider_usage::gateway_records(vec![row.clone()], &[]).remove(0);
         let provider = usage::provider_record(&record)?;
-        let model_cost = crate::provider_cost::calculate(
-            Some(&row.endpoint),
-            row.model.as_deref(),
-            Some(&row.started_at),
-            &row.status,
-            &row.usage,
-            row.reported_cost.as_ref(),
-            row.ended_at.as_deref(),
-        );
+        let model_cost = crate::provider_cost::observed(row);
         let model = usage::model_record(row, &model_cost)?;
         execute(
             &self.db,

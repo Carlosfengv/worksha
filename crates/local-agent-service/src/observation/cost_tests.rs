@@ -51,6 +51,7 @@ fn sql_overview_preserves_canonical_buckets_cost_missing_and_retry_timing() {
                     for metric in ["calls", "tokens", "cost"] {
                         let q = OverviewQuery {
                             agent: agent.map(str::to_owned),
+                            provider: None,
                             range,
                             metric: metric.into(),
                             dimension: dimension.into(),
@@ -60,7 +61,16 @@ fn sql_overview_preserves_canonical_buckets_cost_missing_and_retry_timing() {
                             analyze(q.clone(), &gateway_rows(&rows), now).unwrap(),
                         )
                         .unwrap();
-                        let got = sql.analysis(&q, now).unwrap();
+                        let mut got = sql.analysis(&q, now).unwrap();
+                        let options = got
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("providerOptions")
+                            .unwrap();
+                        assert_eq!(
+                            options.as_array().unwrap().len(),
+                            usize::from(source == "gateway")
+                        );
                         fn check(a: &serde_json::Value, b: &serde_json::Value) {
                             match (a, b) {
                                 (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
@@ -98,13 +108,19 @@ fn sql_overview_preserves_canonical_buckets_cost_missing_and_retry_timing() {
     sql.set_native_analysis(2, &[]).unwrap();
     let q = OverviewQuery {
         agent: None,
+        provider: None,
         range: 168,
         metric: "tokens".into(),
         dimension: "model".into(),
         source: "native".into(),
     };
+    let mut empty = sql.analysis(&q, now).unwrap();
     assert_eq!(
-        sql.analysis(&q, now).unwrap(),
+        empty.as_object_mut().unwrap().remove("providerOptions"),
+        Some(json!([]))
+    );
+    assert_eq!(
+        empty,
         serde_json::to_value(analyze(q, &[], now).unwrap()).unwrap()
     );
 }
@@ -154,6 +170,7 @@ fn overview_keeps_usd_while_provider_uses_cny_and_both_preserve_retry_unknowns()
     assert_eq!(grouped.len(), 4, "retry once, stable ID once");
     let query = OverviewQuery {
         agent: Some("opencode".into()),
+        provider: None,
         range: 24,
         metric: "cost".into(),
         dimension: "model".into(),
@@ -253,6 +270,7 @@ fn reused_retry_keys_do_not_merge_different_providers_or_sessions() {
     );
     let q = OverviewQuery {
         agent: Some("opencode".into()),
+        provider: None,
         range: 24,
         metric: "calls".into(),
         dimension: "agent".into(),

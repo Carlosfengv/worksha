@@ -259,6 +259,8 @@ pub struct ResetCredits {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSnapshot {
+    #[serde(skip)]
+    pub verified_history_scope: Option<String>,
     pub identity: Option<String>,
     pub plan: Option<String>,
     pub account_type: String,
@@ -279,6 +281,7 @@ pub struct AccountSnapshot {
 impl AccountSnapshot {
     pub fn new(kind: &str, source: &str) -> Self {
         Self {
+            verified_history_scope: None,
             identity: None,
             plan: None,
             account_type: kind.into(),

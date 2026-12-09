@@ -3,7 +3,8 @@ import type { Usage } from "@/shared/types/usage";
 import type { RoutingQuotaStatus } from "@/features/accounts/types";
 
 export interface ProviderUsageQuery {
-  source: "gateway" | "native";
+  subscriptionUsage?: boolean;
+  source: "gateway" | "native" | "unified";
   agent?: string;
   days?: number;
   providerId?: string;
@@ -52,10 +53,19 @@ export interface ProviderUsageTotals {
   ttftSamples: number;
 }
 export interface ProviderUsage {
+  subscriptionUsage?: {
+    connections: { providerId: string; totals: SubscriptionTokenTotals }[];
+    accounts: {
+      accountId: string;
+      providerId: string;
+      totals: SubscriptionTokenTotals;
+    }[];
+  };
   query: ProviderUsageQuery;
   asOf: string;
   sourceAsOf: string;
   sourceState: string;
+  nativeSourceError?: string | null;
   summary: ProviderUsageTotals;
   providers: { providerId: string; totals: ProviderUsageTotals }[];
   unattributed: ProviderUsageTotals;
@@ -69,6 +79,7 @@ export interface ProviderUsage {
   }[];
   calls: {
     id: string;
+    source?: "gateway" | "native";
     providerId: string | null;
     provider: string | null;
     attribution: string;
@@ -88,6 +99,11 @@ export interface ProviderUsage {
   nextCursor: string | null;
   missingTime: number;
 }
+
+type SubscriptionTokenTotals = Pick<
+  ProviderUsageTotals,
+  "calls" | "usage" | "reported"
+>;
 
 export interface Provider {
   id: string;

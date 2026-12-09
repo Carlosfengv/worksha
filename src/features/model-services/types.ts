@@ -26,6 +26,7 @@ export const routingAgents = [
   "opencode-cli",
   "opencode-desktop",
   "codex",
+  "hermes",
 ] as const;
 
 export interface RouteRule {
@@ -202,7 +203,7 @@ export interface ModelServiceCatalog {
   attachments: ServiceAttachment[];
 }
 export const defaultCapabilities = (): ModelCapabilities => ({
-  contextWindow: 32000,
+  contextWindow: 128000,
   maxOutputTokens: 8192,
   tools: true,
   thinking: false,

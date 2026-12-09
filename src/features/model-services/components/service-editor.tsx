@@ -162,20 +162,29 @@ const memberColumns: ColumnDef<MemberRow>[] = [
         row.original.model &&
         row.original.model !== displayName;
       return (
-        <div className="flex min-w-0 items-center gap-1.5">
-          <EntityMark
-            kind="model"
-            name={row.original.model || row.original.name}
-            size={14}
-          />
-          <span className="truncate font-medium text-fg-default">
-            {displayName}
-          </span>
-          {showId && (
-            <span className="truncate font-mono text-label text-fg-subtle">
-              {row.original.model}
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <EntityMark
+              kind="model"
+              name={row.original.model || row.original.name}
+              size={14}
+            />
+            <span className="truncate font-medium text-fg-default">
+              {displayName}
             </span>
-          )}
+            {showId && (
+              <span className="truncate font-mono text-label text-fg-subtle">
+                {row.original.model}
+              </span>
+            )}
+          </div>
+          <p className="truncate text-label text-fg-subtle tabular-nums">
+            上下文{" "}
+            {row.original.capabilities.contextWindow.toLocaleString("zh-CN")}{" "}
+            tokens · 输出{" "}
+            {row.original.capabilities.maxOutputTokens.toLocaleString("zh-CN")}{" "}
+            tokens
+          </p>
         </div>
       );
     },

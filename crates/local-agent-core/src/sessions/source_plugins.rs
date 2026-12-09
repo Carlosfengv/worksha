@@ -285,6 +285,9 @@ impl NativeSourcePlugins {
             Arc::new(super::domain_source::BuiltinSessionAdapter::wrap(Arc::new(
                 super::opencode::OpenCodeSource,
             ))),
+            Arc::new(super::domain_source::BuiltinSessionAdapter::wrap(Arc::new(
+                super::hermes::HermesSource,
+            ))),
         ]
     }
 

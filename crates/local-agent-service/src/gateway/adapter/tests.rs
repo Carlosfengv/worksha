@@ -498,3 +498,94 @@ async fn native_common_lifecycle_keeps_reasoning_scope_and_unknown_usage_errors(
         .unwrap();
     assert_eq!(adapter.finish().await.err().unwrap(), expected);
 }
+
+#[tokio::test]
+async fn chat_completions_client_renders_non_streaming_and_streaming_from_messages_and_responses() {
+    let registry = super::super::capabilities::builtin();
+    let chat_req = |stream| Open {
+        request: json!({
+            "model": "hermes-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": stream
+        }),
+        stream,
+    };
+
+    // Non-streaming Responses upstream -> Chat Completions client
+    let resp_provider = provider("responses");
+    let mut adapter = Native::new(
+        &resp_provider,
+        "chat-completions",
+        Tools::default(),
+        true,
+        true,
+    );
+    adapter.open(chat_req(false)).await.unwrap();
+    let upstream_reply = json!({
+        "id": "resp_1",
+        "object": "response",
+        "model": "upstream-model",
+        "status": "completed",
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "hello hermes"}]},
+            {"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": "{\"path\":\"a\"}"}
+        ],
+        "usage": {"input_tokens": 12, "output_tokens": 5}
+    });
+    adapter
+        .feed(&serde_json::to_vec(&upstream_reply).unwrap())
+        .await
+        .unwrap();
+    let Finished::Json(rendered) = adapter.finish().await.unwrap() else {
+        panic!("expected non-streaming JSON");
+    };
+    assert_eq!(rendered["object"], "chat.completion");
+    assert_eq!(rendered["choices"][0]["message"]["content"], "hello hermes");
+    assert_eq!(
+        rendered["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "read_file"
+    );
+    assert_eq!(rendered["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(rendered["usage"]["prompt_tokens"], 12);
+    assert_eq!(rendered["usage"]["completion_tokens"], 5);
+
+    // Streaming Messages upstream -> Chat Completions SSE client
+    let msg_provider = provider("messages");
+    let mut adapter = Native::new(
+        &msg_provider,
+        "chat-completions",
+        Tools::default(),
+        true,
+        true,
+    );
+    adapter.open(chat_req(true)).await.unwrap();
+    let mut output = adapter
+        .start_stream(
+            registry.resolve("messages").unwrap(),
+            registry.resolve("chat-completions").unwrap(),
+        )
+        .unwrap();
+    let sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":8,\"output_tokens\":0}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streamed\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"shell\",\"input\":{}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":4}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    );
+    let part = adapter.feed(sse.as_bytes()).await.unwrap();
+    assert!(part.complete);
+    for chunk in part.chunks {
+        output.extend(chunk);
+    }
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("\"object\":\"chat.completion.chunk\""));
+    assert!(text.contains("\"content\":\"streamed\""));
+    assert!(text.contains("\"name\":\"shell\""));
+    assert!(text.contains("\"finish_reason\":\"tool_calls\""));
+    assert!(text.contains("\"prompt_tokens\":8"));
+    assert!(text.contains("data: [DONE]\n\n"));
+}

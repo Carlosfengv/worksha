@@ -154,20 +154,26 @@ async fn blocking(
                     .projects
                     .detail(&visible, &id, query, &listeners)
                     .map_err(native_error)?;
-                crate::associated_costs::with_index(&state, &catalog, |costs| {
-                    let mut project = json_value(&detail.project)?.0;
-                    crate::associated_costs::project(
-                        &mut project,
-                        &detail.project,
-                        costs,
-                        detail.applied_filter.agent.as_deref(),
-                    )
-                    .map_err(error)?;
+                if detail.applied_filter.provider.is_some() {
                     let mut value = json_value(detail)?;
-                    value.0["project"] = project;
                     value.0["activities"] = activities;
-                    Ok(value)
-                })?
+                    value
+                } else {
+                    crate::associated_costs::with_index(&state, &catalog, |costs| {
+                        let mut project = json_value(&detail.project)?.0;
+                        crate::associated_costs::project(
+                            &mut project,
+                            &detail.project,
+                            costs,
+                            detail.applied_filter.agent.as_deref(),
+                        )
+                        .map_err(error)?;
+                        let mut value = json_value(detail)?;
+                        value.0["project"] = project;
+                        value.0["activities"] = activities;
+                        Ok(value)
+                    })?
+                }
             }
         } else {
             let page = state
@@ -175,30 +181,34 @@ async fn blocking(
                 .projects
                 .query(&visible, query, &listeners)
                 .map_err(native_error)?;
-            crate::associated_costs::with_index(&state, &catalog, |costs| {
-                let mut value = json_value(&page)?;
-                value.0["summary"]["associatedCosts"] = costs
-                    .summary(
-                        &page.selected_session_ids,
-                        page.applied_filter.agent.as_deref(),
-                    )
-                    .map_err(error)?;
-                for (item, data) in value.0["items"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .zip(&page.items)
-                {
-                    crate::associated_costs::project(
-                        item,
-                        data,
-                        costs,
-                        page.applied_filter.agent.as_deref(),
-                    )
-                    .map_err(error)?;
-                }
-                Ok(value)
-            })?
+            if page.applied_filter.provider.is_some() {
+                json_value(page)?
+            } else {
+                crate::associated_costs::with_index(&state, &catalog, |costs| {
+                    let mut value = json_value(&page)?;
+                    value.0["summary"]["associatedCosts"] = costs
+                        .summary(
+                            &page.selected_session_ids,
+                            page.applied_filter.agent.as_deref(),
+                        )
+                        .map_err(error)?;
+                    for (item, data) in value.0["items"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .zip(&page.items)
+                    {
+                        crate::associated_costs::project(
+                            item,
+                            data,
+                            costs,
+                            page.applied_filter.agent.as_deref(),
+                        )
+                        .map_err(error)?;
+                    }
+                    Ok(value)
+                })?
+            }
         };
         if authorization != crate::sessions::authorizations(&state)?
             || hidden != self::hidden(&state)?

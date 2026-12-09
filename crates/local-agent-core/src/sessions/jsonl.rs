@@ -2,6 +2,8 @@
 use super::source_plugins::{ReadOnlySessionSource, SourceContext, SourceScan};
 use super::*;
 use crate::plugin::{BuiltinPlugin, PluginDescriptor, PluginError, PluginResources};
+mod subagents;
+pub(super) use subagents::SubagentFiles;
 
 pub(super) struct JsonlSource(pub &'static str);
 impl BuiltinPlugin for JsonlSource {
@@ -109,6 +111,7 @@ impl ReadOnlySessionSource for JsonlSource {
         let mut seen = HashSet::new();
         let mut revision_delta = 0;
         let mut scanned = 0;
+        let mut subagent_budget = 10_000;
         for path in &paths {
             context.check()?;
             seen.insert(path.clone());
@@ -116,7 +119,14 @@ impl ReadOnlySessionSource for JsonlSource {
                 read_error = true;
                 continue;
             };
-            let unchanged = files.get(path).is_some_and(|f| f.stamp == stamp);
+            let mut subagents = if agent == "claude" {
+                SubagentFiles::discover(context.home, path, &mut subagent_budget)
+            } else {
+                SubagentFiles::default()
+            };
+            let unchanged = files
+                .get(path)
+                .is_some_and(|f| f.stamp == stamp && f.subagents == subagents);
             if !unchanged {
                 let parsed = context
                     .index_cache
@@ -132,6 +142,7 @@ impl ReadOnlySessionSource for JsonlSource {
                 context.check()?;
                 match parsed {
                     Ok(mut parsed) => {
+                        subagents.append_usage(context, &mut parsed)?;
                         if let Some(old) = files.get(path)
                             && old.summary.project_path == parsed.summary.project_path
                         {
@@ -161,6 +172,7 @@ impl ReadOnlySessionSource for JsonlSource {
                                 agent: agent.into(),
                                 path: path.clone(),
                                 stamp,
+                                subagents,
                                 database_revision: None,
                                 summary: parsed.summary,
                                 calls: Arc::new(parsed.calls),
@@ -295,7 +307,10 @@ fn read_conversation(
         context.home,
         &indexed.path,
         &indexed.agent,
-        Some(parser::Window { offset, anchor }),
+        Some(parser::Window {
+            offset,
+            anchor: anchor.filter(|id| !subagents::is_response_id(&indexed.summary.id, id)),
+        }),
         snapshot_bytes,
     )?;
     if expected_hash.is_some_and(|hash| hash != parsed.fingerprint) {
@@ -306,6 +321,17 @@ fn read_conversation(
     }
     if indexed.agent == "codex" {
         codex_attribution::conversation(&mut parsed, indexed);
+    }
+    if !indexed.subagents.is_empty()
+        && current_stamp == indexed.stamp
+        && snapshot_bytes == indexed.stamp.0
+    {
+        parsed.summary.model_calls = indexed.summary.model_calls;
+        parsed.summary.usage = indexed.summary.usage.clone();
+        parsed.summary.usage_quality = indexed.summary.usage_quality;
+        parsed.summary.cache_ratio = indexed.summary.cache_ratio;
+        parsed.summary.cache_samples = indexed.summary.cache_samples;
+        parsed.summary.partial |= indexed.summary.partial;
     }
     parsed.summary.project_id = indexed.summary.project_id.clone();
     parsed.summary.project_root = indexed.summary.project_root.clone();

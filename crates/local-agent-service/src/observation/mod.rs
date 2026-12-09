@@ -643,7 +643,7 @@ pub async fn overview(
         let native_authorization=if query.source=="native"{Some(crate::sessions::authorizations(&state)?)}else{None};
         let (mut analysis,stats,now,source)=state.observation.hub.query(|history|{
             history.use_directory(state.sessions.directory())?;
-            let source = if query.source == "unified" {
+            let source = if query.source != "gateway" {
                 Some(request_query::prepare_unified_sources(&state, history)?)
             } else {
                 None
@@ -702,15 +702,7 @@ fn gateway_rows(records: &[ModelObservation]) -> Vec<local_agent_core::observati
             (None, None) => None,
             (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
         };
-        item.cost.add(&local_agent_core::provider_cost::calculate(
-            Some(&r.endpoint),
-            r.model.as_deref(),
-            Some(&r.started_at),
-            &r.status,
-            &r.usage,
-            r.reported_cost.as_ref(),
-            r.ended_at.as_deref(),
-        ));
+        item.cost.add(&local_agent_core::provider_cost::observed(r));
         item.partial |= r.usage.total_tokens.is_none() || r.status != "success";
         item.provisional |= r.status == "in_progress";
     }

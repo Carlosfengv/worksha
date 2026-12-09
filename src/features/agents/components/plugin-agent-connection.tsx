@@ -32,7 +32,7 @@ import {
   probeServiceModels,
   type ServiceVerificationSummary,
 } from "@/features/model-services/verification";
-import { pluginUploadsApi } from "@/features/plugins/api";
+import { fullPluginsApi } from "@/features/plugins/api";
 import { providersApi } from "@/features/providers/api";
 import { availableProviderModelIds } from "@/features/providers/catalog";
 import {
@@ -500,9 +500,9 @@ export function PluginAgentConnection({
             variant="tertiary"
             size="sm"
             disabled={busy}
-            onClick={() => void run(pluginUploadsApi.openDshBridges)}
+            onClick={() => void run(fullPluginsApi.openDshBridges)}
           >
-            打开 DSH 桥接文件夹
+            打开 DeepSeek Harness 桥接文件夹
           </Button>
         </Alert>
       )}
@@ -664,9 +664,9 @@ export function PluginAgentConnection({
                     variant="tertiary"
                     size="sm"
                     disabled={busy}
-                    onClick={() => void run(pluginUploadsApi.openDshBridges)}
+                    onClick={() => void run(fullPluginsApi.openDshBridges)}
                   >
-                    打开 DSH 桥接文件夹
+                    打开 DeepSeek Harness 桥接文件夹
                   </Button>
                 )}
             </Alert>

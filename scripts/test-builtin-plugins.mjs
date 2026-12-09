@@ -144,6 +144,79 @@ const routeStatus = async (route, method, expected) => {
 const active = (value) =>
   value.host.plugins.filter((plugin) => plugin.runtimeActive);
 const pluginIds = (plugins) => plugins.map((plugin) => plugin.id).sort();
+const hermesPlugin = "io.localagent.builtin.source.hermes";
+const hermesStatus = async () =>
+  (await snapshot()).sessionSources.find((source) => source.agentId === "hermes");
+
+async function checkHermesLifecycle() {
+  const pathRoot = path.join(home, ".hermes");
+  const database = path.join(pathRoot, "state.db");
+  const directory = path.join(root, "hermes-data");
+  const query = "/api/sessions?agent=hermes";
+  const grant = { agentId: "hermes", enabled: true };
+  fs.mkdirSync(pathRoot);
+  const writer = new DatabaseSync(database);
+  try {
+    writer.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE sessions(id TEXT PRIMARY KEY, source TEXT NOT NULL, started_at REAL NOT NULL, title TEXT, input_tokens INTEGER, output_tokens INTEGER);
+      CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL);
+      CREATE INDEX idx_messages_session ON messages(session_id, timestamp);`);
+    const insert = (id, title) => {
+      const time = Date.now() / 1000;
+      writer.exec("BEGIN");
+      writer.prepare("INSERT INTO sessions VALUES (?, 'cli', ?, ?, 18, 7)").run(id, time, title);
+      const content = "\0json:" + JSON.stringify([{ type: "text", text: title }]);
+      writer.prepare("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, 'user', ?, ?)").run(id, content, time);
+      writer.exec("COMMIT");
+    };
+    const mainHash = () => createHash("sha256").update(fs.readFileSync(database)).digest("hex");
+    const initialHash = mainHash();
+    insert("initial", "Hermes offline initial session");
+    await start(false, directory);
+    const waitForSession = async (nativeId) => {
+      const deadline = Date.now() + 38000;
+      do {
+        const session = (await api(query)).items.find((item) => item.nativeId === nativeId);
+        if (session) return session;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      } while (Date.now() < deadline);
+      assert.fail(`Hermes 会话 ${nativeId} 未在后台刷新后出现`);
+    };
+
+    assert.equal((await hermesStatus()).runtimeActive, true);
+    assert.equal((await hermesStatus()).enabled, true);
+    const initial = await waitForSession("initial");
+    assert.equal(initial.usage.totalTokens, 25);
+    const detail = "/api/sessions/" + encodeURIComponent(initial.id);
+    assert.equal((await api(detail)).items[0].text, "Hermes offline initial session");
+    insert("updated", "Hermes offline WAL update");
+    const walHash = createHash("sha256").update(fs.readFileSync(database + "-wal")).digest("hex");
+    await waitForSession("updated");
+    assert.equal(mainHash(), initialHash);
+    assert.equal(createHash("sha256").update(fs.readFileSync(database + "-wal")).digest("hex"), walHash);
+    passed("Hermes 默认开启只读观测，读取正文，并通过后台周期自动发现 WAL 中新增会话");
+
+    await stop();
+    await start(false, directory);
+    assert.equal((await hermesStatus()).enabled, true);
+    assert.equal((await waitForSession("initial")).id, initial.id);
+    const disable = { profile: "desktop", disabledPluginIds: [hermesPlugin], optedInPluginIds: [] };
+    await change(await request(disable));
+    assert.equal((await hermesStatus()).runtimeActive, false);
+    assert.equal((await hermesStatus()).enabled, false);
+    assert.equal((await api("/api/session-sources", grant, 400, "PUT")).code, "plugin_disabled");
+    assert.equal((await api(query)).total, 0);
+    await api(detail, undefined, 404);
+    await change(await request({ profile: "desktop", disabledPluginIds: [], optedInPluginIds: [] }));
+    assert.equal((await hermesStatus()).runtimeActive, true);
+    assert.equal((await hermesStatus()).enabled, false);
+    await api("/api/session-sources", grant, 200, "PUT");
+    assert.equal((await waitForSession("initial")).id, initial.id);
+    passed("Hermes 重启后保留状态，停用插件立即清除可读历史，再启用需重新授权");
+  } finally {
+    writer.close();
+  }
+}
 try {
   await start();
   await api("/api/builtin-plugins", undefined, 401, "GET", {
@@ -193,12 +266,14 @@ try {
         plugin.capabilities.length,
     ),
   );
-  assert(
-    (await snapshot()).sessionSources.every(
-      (source) => source.enabled && source.runtimeActive,
-    ),
+  const hermes = current.host.plugins.find((plugin) => plugin.id === hermesPlugin);
+  assert(hermes && !hermes.optIn && hermes.runtimeActive);
+  assert.deepEqual(
+    (await snapshot()).sessionSources.filter((source) => source.enabled && source.runtimeActive)
+      .map((source) => source.agentId).sort(),
+    ["claude", "codex", "hermes", "opencode"],
   );
-  passed("生产共享目录登记默认关闭的项目插件，内置只读会话来源默认开启观测");
+  passed("目录登记默认关闭的项目与 Hermes 插件，原有三个内置会话来源保持默认开启");
   const before = await catalog();
   for (const input of [
     await request({
@@ -556,6 +631,8 @@ try {
     false,
   );
   passed("全新常驻服务默认后台组合，直接运行 Rust 二进制且无需界面进程");
+  await stop();
+  await checkHermesLifecycle();
   report.complete = true;
 } finally {
   await stop();

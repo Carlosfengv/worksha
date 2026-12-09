@@ -40,7 +40,7 @@ import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation"
 import { useIam } from "@/features/iam/context";
 import { IamResourceDetail } from "@/features/iam/resource-detail";
 import { GatewayMembers } from "@/features/iam/gateway-members";
-import { ServiceCandidates } from "./components/service-candidates";
+import { RoutingWorkbench } from "./components/routing-workbench";
 import { ServiceBindControl } from "./components/service-bind-control";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { modelServiceHref } from "./navigation";
@@ -228,22 +228,21 @@ export function ModelServicesPage({
         正在读取模型服务…
       </p>
     ) : catalog.data && (!catalog.error || serviceList.length > 0) ? (
-      <div
-        className="min-w-0 space-y-3"
-        role="region"
-        aria-label="模型服务列表"
-      >
-        {serviceList.map((service) => (
-          <ServiceCandidates
-            key={service.id}
-            service={service}
-            health={catalog.error ? undefined : catalog.data?.routingHealth}
-            providers={providers}
-            catalog={catalog.data}
-            onReload={() => void catalog.invalidate()}
-          />
-        ))}
-        {serviceList.length === 0 && (
+      serviceList.length > 0 ? (
+        <RoutingWorkbench
+          services={serviceList}
+          health={catalog.error ? undefined : catalog.data?.routingHealth}
+          providers={providers}
+          catalog={catalog.data}
+          onReload={() => void catalog.invalidate()}
+          onClone={(serviceId) => openDraft(serviceId)}
+        />
+      ) : (
+        <div
+          className="min-w-0 space-y-3"
+          role="region"
+          aria-label="模型服务列表"
+        >
           <ConnectionEmpty
             compact
             icon="list-checks"
@@ -254,8 +253,8 @@ export function ModelServicesPage({
                 : "点击右上角「新建路由组」，勾选模型即可组成主备自动切换链。"
             }
           />
-        )}
-      </div>
+        </div>
+      )
     ) : null;
   const openDraft = (from?: string) =>
     workspace.open(

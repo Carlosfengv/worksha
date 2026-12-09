@@ -76,6 +76,10 @@ export function AgentDetail({
   modelSelection?: ProviderModelSelection;
 }) {
   const [days, setDays] = useState("all");
+  const hasNativeMemory = agent.family !== "hermes";
+  const availableTabs = hasNativeMemory
+    ? tabs
+    : tabs.filter(({ id }) => id !== "memory");
   const [grouped, setGrouped] = useState(false);
   const epoch = useBackendReadEpoch();
   const queryKey = `${agent.id}:${days}:${source?.enabled}`;
@@ -89,6 +93,7 @@ export function AgentDetail({
     "claude-desktop",
     "codex",
     "opencode",
+    "hermes",
   ].includes(agent.configId);
   const loader = useCallback(
     (cursor?: string) =>
@@ -116,7 +121,7 @@ export function AgentDetail({
       : recent?.key === queryKey && recent.epoch === epoch
         ? recent.items
         : [];
-  const value = tabs.find(({ id }) => id === tab)?.id ?? "connection";
+  const value = availableTabs.find(({ id }) => id === tab)?.id ?? "connection";
   const connection = connectionView({
     agentId: agent.configId,
     productId: agent.id,
@@ -142,7 +147,7 @@ export function AgentDetail({
       <AgentDetailLayout
         agent={agent}
         description={sourceLabel(source)}
-        tabs={tabs}
+        tabs={availableTabs}
         value={value}
         canConfigure={canConfigure}
         refresh={refresh}
@@ -386,7 +391,9 @@ export function AgentDetail({
                 <DetailListItem>
                   <DetailListLabel>观测模式</DetailListLabel>
                   <DetailListValue>
-                    原生历史与活动；API 网关请求另行观测
+                    {agent.family === "hermes"
+                      ? "原生会话历史，授权后定期更新；API 网关请求另行观测"
+                      : "原生历史与活动；API 网关请求另行观测"}
                   </DetailListValue>
                 </DetailListItem>
                 <DetailListItem>

@@ -67,6 +67,12 @@ pub(super) fn native_session(
             "x-codex-session-id",
             "x-local-agent-session-id",
         ],
+        "hermes" => &[
+            "x-hermes-session-id",
+            "x-session-id",
+            "session_id",
+            "x-local-agent-session-id",
+        ],
         _ => return None,
     };
     let normalize = |raw: &str| -> Option<String> {
@@ -76,6 +82,13 @@ pub(super) fn native_session(
                 && suffix.len() <= 128
                 && suffix.bytes().all(|b| b.is_ascii_alphanumeric()))
             .then(|| format!("opencode:{raw}"))
+        } else if agent == "hermes" {
+            (!raw.is_empty()
+                && raw.len() <= 128
+                && raw
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+            .then(|| format!("hermes:{raw}"))
         } else {
             uuid::Uuid::parse_str(raw)
                 .ok()

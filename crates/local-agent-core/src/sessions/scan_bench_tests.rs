@@ -318,6 +318,7 @@ fn incremental_capacity(
         .analysis(
             &crate::observation::OverviewQuery {
                 agent: None,
+                provider: None,
                 range: 168,
                 metric: "tokens".into(),
                 dimension: "agent".into(),
@@ -741,6 +742,7 @@ fn refresh_capacity(
             .analysis(
                 &crate::observation::OverviewQuery {
                     source: "native".into(),
+                    provider: None,
                     agent: None,
                     range: 168,
                     metric: "tokens".into(),

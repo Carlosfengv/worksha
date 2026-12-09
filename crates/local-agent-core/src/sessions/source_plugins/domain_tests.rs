@@ -294,8 +294,8 @@ fn partial_unread_and_revoked_catalog_states_do_not_claim_current_data() {
     let home = tempfile::tempdir().unwrap();
     let native = NativeSessions::new(home.path().into(), &[]);
     let initial = native.domain_catalog().unwrap();
-    assert_eq!(initial.providers.len(), 3);
-    assert_eq!(initial.products.len(), 6);
+    assert_eq!(initial.providers.len(), 4);
+    assert_eq!(initial.products.len(), 7);
     assert_eq!(
         initial
             .sources
@@ -450,7 +450,12 @@ fn builtin_products_keep_complete_legacy_memory_metadata_preview_and_errors() {
         &["claude".into(), "codex".into(), "opencode".into()],
     );
     let hidden = std::collections::HashSet::new();
-    for (product, _, _, _) in crate::agents::PRODUCTS.iter().copied() {
+    for product in before
+        .directory()
+        .products()
+        .iter()
+        .map(|product| product.id.as_str())
+    {
         let original = before.memory(product, None, &hidden).unwrap();
         let ids = original
             .files

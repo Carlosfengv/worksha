@@ -32,6 +32,7 @@ import type { ConfigAgentId } from "@/shared/types/agent";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ProviderQuotaForecast } from "./provider-quota-forecast";
+import { SubscriptionQuotaHistory } from "./subscription-quota-history";
 import { ProviderBalanceEstimate } from "./provider-balance-estimate";
 import { ClaudeStatusLineControl } from "./claude-statusline";
 const stateLabel: Record<string, string> = {
@@ -636,6 +637,12 @@ export function AccountQuota({
                 ? "接入 Claude Code 状态栏后，等待会话提供额度窗口。API 会话可能没有订阅额度。"
                 : "尚未取得此账户的用量。读取时只查询账户信息，不发起模型推理。"}
             </div>
+          )}
+          {!resource.error && (
+            <SubscriptionQuotaHistory
+              key={`quota-history:${account.id}`}
+              history={account.quotaHistory}
+            />
           )}
           {providerId !== undefined &&
             account.accountType === "api" &&

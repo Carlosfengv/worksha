@@ -47,25 +47,20 @@ test("overview prioritizes live records and keyboard navigation while keeping hi
   await expect(page).toHaveURL(/sessions\/claude%3Aa/);
 });
 
-test("native requests adapt default columns and switch to analysis without losing filters", async ({
+test("native requests keep active filters and switch to analysis without losing filters", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(
     "/tests/frontend/requests.html#/requests?range=all&source=native&agent=codex-cli",
   );
-  const table = page.getByRole("region", { name: "原生响应", exact: true });
+  const table = page.getByRole("region", { name: "调用日志表", exact: true });
   await expect(table.getByRole("row")).toHaveCount(41);
-  await expect(table.getByRole("columnheader", { name: "TTFT" })).toHaveCount(
-    0,
-  );
   await expect(
-    table.getByRole("columnheader", { name: "缓存读取" }),
-  ).toBeVisible();
+    page.getByRole("combobox", { name: "调用来源", exact: true }),
+  ).toHaveText("原生");
   await expect(page.locator("[data-request-toolbar]")).toBeVisible();
-  await page.evaluate(() => {
-    window.location.hash += "&tab=trends";
-  });
+  await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "请求趋势分析", exact: true }),
   ).toBeVisible();

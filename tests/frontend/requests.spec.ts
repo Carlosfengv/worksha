@@ -63,30 +63,26 @@ test("request detail distinguishes an unconfirmed send from a skipped candidate"
 test("request overview, full count, frozen pages, detail and return retain scope", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
     "/tests/frontend/requests.html#/requests?range=all&source=gateway",
   );
-  await expect(
-    page.getByRole("region", { name: "请求", exact: true }).getByRole("row"),
-  ).toHaveCount(41);
-  await expect(
-    page.getByText("当前筛选 85 条", { exact: false }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "请求列表" }),
-  ).toBeInViewport();
+  const table = page.getByRole("region", { name: "调用日志表", exact: true });
+  await expect(table.getByRole("row")).toHaveCount(41);
+  await expect(page.getByText("共 85 条记录", { exact: false })).toBeVisible();
+  const summary = page.getByRole("group", { name: "模型调用 Token 汇总" });
+  await expect(summary).toContainText("仅汇总模型调用");
+  await expect(summary).toContainText("总 Token 120");
   await expect(page.getByRole("region", { name: "请求指标概览" })).toHaveCount(
     0,
   );
-  await page.getByRole("button", { name: "下一页请求" }).click();
-  await expect(page).toHaveURL(/snapshot=fixture-snapshot/);
-  await expect(
-    page.getByText("当前为历史分页", { exact: false }),
-  ).toBeVisible();
-  await page
-    .getByRole("link", { name: /^查看请求 / })
-    .first()
-    .click();
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(page.getByRole("button", { name: "上一页" })).toBeEnabled();
+  await expect(summary).toContainText("总 Token 120");
+  await expect(page.getByText("共 85 条记录", { exact: false })).toBeVisible();
+  await table.getByRole("row").nth(1).click();
+  const inspector = page.getByRole("complementary", { name: "调用详情" });
+  await inspector.getByRole("link", { name: "展开完整详情" }).click();
   await expect(page.getByRole("region", { name: "请求详情" })).toContainText(
     "request-040",
   );
@@ -98,28 +94,29 @@ test("request overview, full count, frozen pages, detail and return retain scope
   ).toBeVisible();
   await expect(page.getByText("轮次准入依据", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "返回请求列表" }).press("Enter");
-  await expect(page).toHaveURL(/cursor=fixture-snapshot/);
-  await expect(
-    page.getByText("当前为历史分页", { exact: false }),
-  ).toBeVisible();
+  await expect(page).toHaveURL(/source=gateway/);
+  await expect(page.getByText("共 85 条记录", { exact: false })).toBeVisible();
 });
 
 test("request page defaults to both sources and shows their selected representatives", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/requests.html#/requests?range=all");
+  await expect(
+    page.getByRole("combobox", { name: "调用来源", exact: true }),
+  ).toHaveText("全部来源");
+  await expect(page.getByText(/129 条记录/)).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => window.requestQueries[0]?.source))
+    .toBe("unified");
+  await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
   await openSources(page);
   await expect(page.getByRole("tab", { name: "全部来源" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
   await expect(page.getByText("当前筛选 129 条")).toBeVisible();
-  await expect(page.getByRole("columnheader", { name: "来源" })).toBeVisible();
-  await expect(page.getByText("网关 · 已关联", { exact: true })).toBeVisible();
   await expect(page.getByText("已折叠 1 条原生响应")).toBeVisible();
-  await expect
-    .poll(() => page.evaluate(() => window.requestQueries[0]?.source))
-    .toBe("unified");
 });
 
 test("gateway retry waterfall uses measured spans and links only the exact attempt", async ({
@@ -251,17 +248,19 @@ test("client diagnostics survive missing upstream evidence and unknown message r
   await expect(input).toContainText("角色未知的模型输入");
 });
 
-test("keyboard detail navigation restores the triggering record in a short window", async ({
+test("keyboard detail navigation opens and returns cleanly in a short window", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 720, height: 560 });
   await page.goto("/tests/frontend/requests.html#/requests?range=all");
-  const table = page.getByRole("region", { name: "请求", exact: true });
+  const table = page.getByRole("region", { name: "调用日志表", exact: true });
   await expect(table.getByRole("row")).toHaveCount(41);
-  const trigger = table.getByRole("link", { name: /^查看请求 / }).last();
+  const trigger = table.getByRole("row").nth(1);
   await trigger.focus();
   await expect(trigger).toBeInViewport();
   await trigger.press("Enter");
+  const drawer = page.getByRole("dialog", { name: "调用详情" });
+  await drawer.getByRole("link", { name: "展开完整详情" }).click();
 
   const title = page.getByRole("heading", { name: "请求详情", exact: true });
   await expect(title).toBeFocused();
@@ -272,9 +271,8 @@ test("keyboard detail navigation restores the triggering record in a short windo
   await expect(back).toBeInViewport();
   await page.keyboard.press("Enter");
 
-  await expect(page).toHaveURL(/snapshot=fixture-snapshot/);
-  await expect(trigger).toBeFocused();
-  await expect(trigger).toBeInViewport();
+  await expect(page).toHaveURL(/range=all/);
+  await expect(table).toBeVisible();
 });
 
 test("filters, model dimension, slow response and time drilldown preserve explicit scope", async ({
@@ -283,31 +281,30 @@ test("filters, model dimension, slow response and time drilldown preserve explic
   await page.goto(
     "/tests/frontend/requests.html#/requests?range=all&session=known-session",
   );
-  await expect(page.getByLabel("请求关联范围")).toContainText("known-session");
-  await page.getByRole("button", { name: "失败 1", exact: true }).click();
+  const sessionChip = page.getByRole("button", {
+    name: /移除筛选 · 会话 · /,
+  });
+  await expect(sessionChip).toBeVisible();
+  await page.getByRole("combobox", { name: "调用状态", exact: true }).click();
+  await page.getByRole("option", { name: "失败", exact: true }).click();
   await expect(page).toHaveURL(/result=failed/);
-  await page
-    .getByRole("button", { name: "查看全部请求（移除关联范围）" })
-    .click();
+  await sessionChip.click();
   await expect(page).not.toHaveURL(/session=/);
   await expect(page).toHaveURL(/result=failed/);
-  const search = page.getByPlaceholder(/^搜索请求或输入/);
-  const apply = page.getByRole("option", { name: "Apply filters" });
-  await search.click();
-  await search.fill("result:failed slow");
-  await apply.click();
+  const search = page.getByRole("textbox", { name: "搜索调用日志" });
+  await search.fill("slow");
+  await search.press("Enter");
   await expect(page).toHaveURL(/search=slow/);
   await expect
     .poll(() => page.evaluate(() => window.requestQueries.at(-1)?.search))
     .toBe("slow");
-  await search.click();
-  await search.fill("result:failed request-000");
-  await apply.click();
+  await search.fill("request-000");
+  await search.press("Enter");
   await expect(page).toHaveURL(/result=failed/);
   await expect(page).toHaveURL(/search=request-000/);
-  await expect(page.getByText("当前筛选 1 条", { exact: false })).toBeVisible();
+  await expect(page.getByText(/1 条记录/)).toBeVisible();
   await page.waitForTimeout(400);
-  await expect(page.getByText("当前筛选 1 条", { exact: false })).toBeVisible();
+  await expect(page.getByText(/1 条记录/)).toBeVisible();
   await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
   await page.getByLabel("拆分维度", { exact: true }).click();
   await page.getByRole("option", { name: "按模型", exact: true }).click();
@@ -316,6 +313,10 @@ test("filters, model dimension, slow response and time drilldown preserve explic
   await page.getByRole("button", { name: "查看此时段" }).first().click();
   await expect(page).toHaveURL(/range=custom/);
   await expect(page).toHaveURL(/start=/);
+  await expect(page).not.toHaveURL(/tab=trends/);
+  await expect(
+    page.getByRole("button", { name: /移除筛选 · 时段 · / }),
+  ).toBeVisible();
 });
 
 test("native export result is shown only for saved files and cancellation stays neutral", async ({
@@ -371,17 +372,14 @@ test("export pauses polling during destination selection and resumes after compl
     .toBeGreaterThan(during);
 });
 
-test("narrow screen and keyboard column controls avoid document overflow", async ({
+test("narrow screen avoids document overflow on the unified invocation log", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 720, height: 820 });
   await page.goto("/tests/frontend/requests.html#/requests?range=all");
   await expect(
-    page.getByRole("region", { name: "请求", exact: true }),
+    page.getByRole("region", { name: "调用日志表", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "选择显示列" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await page.keyboard.press("Escape");
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -392,30 +390,30 @@ test("narrow screen and keyboard column controls avoid document overflow", async
 test("native source keeps usable filters, labels response units and opens original evidence", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
     "/tests/frontend/requests.html#/requests?range=all&agent=codex-cli&provider=fixture",
   );
-  await openSources(page);
-  await page.getByRole("tab", { name: "原生响应", exact: true }).click();
+  await page.getByRole("combobox", { name: "调用来源", exact: true }).click();
+  await page.getByRole("option", { name: "原生", exact: true }).click();
   await expect(page).toHaveURL(/source=native/);
   await expect(page).toHaveURL(/agent=codex-cli/);
-  await expect(page).not.toHaveURL(/provider=/);
-  await expect(
-    page.getByText("当前筛选 45 条", { exact: false }),
-  ).toBeVisible();
+  await expect(page).toHaveURL(/provider=fixture/);
+  await expect
+    .poll(() => page.evaluate(() => window.requestQueries.at(-1)))
+    .toMatchObject({ source: "native", provider: "fixture" });
+  await expect(page.getByText(/45 条记录/)).toBeVisible();
   await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "请求指标概览" }),
   ).toContainText("逐条响应，不代表已确认 HTTP 请求");
-  await page.getByRole("link", { name: "模型请求", exact: true }).click();
-  await expect(
-    page
-      .getByRole("region", { name: "原生响应", exact: true })
-      .getByRole("row"),
-  ).toHaveCount(41);
+  await page.getByRole("link", { name: "调用日志", exact: true }).click();
+  const table = page.getByRole("region", { name: "调用日志表", exact: true });
+  await expect(table.getByRole("row")).toHaveCount(41);
+  await table.getByRole("row").nth(1).click();
   await page
-    .getByRole("link", { name: /^查看请求 / })
-    .first()
+    .getByRole("complementary", { name: "调用详情" })
+    .getByRole("link", { name: "展开完整详情" })
     .click();
   await openRouting(page);
   await expect(page.getByRole("region", { name: "原生证据" })).toContainText(
@@ -437,7 +435,9 @@ test("native source keeps usable filters, labels response units and opens origin
 test("linked view and export keep explicit source without presenting an additive total", async ({
   page,
 }) => {
-  await page.goto("/tests/frontend/requests.html#/requests?range=all");
+  await page.goto(
+    "/tests/frontend/requests.html#/requests?range=all&tab=trends",
+  );
   await openSources(page);
   await page
     .getByRole("button", { name: "跨来源统计与采集状态", exact: true })
@@ -467,21 +467,15 @@ test("no exact match keeps both underlying request sources accessible", async ({
   await page.goto(
     "/tests/frontend/requests.html?noExactMatch=1#/requests?range=all&source=linked",
   );
-  await openSources(page);
   await expect(
-    page.getByText("当前范围没有按响应 ID 精确匹配的记录。", { exact: false }),
+    page.getByText("当前范围没有按响应 ID 精确匹配的记录", { exact: false }),
   ).toBeVisible();
   await page.getByRole("button", { name: "查看网关请求" }).click();
-  await expect(page.getByRole("tab", { name: "网关请求" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await page.getByRole("tab", { name: "跨来源精确匹配" }).click();
+  await expect(page).toHaveURL(/source=gateway/);
+  await page.getByRole("combobox", { name: "调用来源", exact: true }).click();
+  await page.getByRole("option", { name: "已关联", exact: true }).click();
   await page.getByRole("button", { name: "查看原生响应" }).click();
-  await expect(page.getByRole("tab", { name: "原生响应" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(page).toHaveURL(/source=native/);
 });
 
 test("heatmap is collapsed by default, supports keyboard day drilldown and preserves source", async ({
@@ -508,9 +502,8 @@ test("heatmap is collapsed by default, supports keyboard day drilldown and prese
   await expect(page).toHaveURL(/range=custom/);
   await expect(page).toHaveURL(/source=native/);
   await expect(page).toHaveURL(/start=2026-10-19T00/);
-  await expect(
-    page.getByText("当前筛选 24 条", { exact: false }),
-  ).toBeVisible();
+  await expect(page).not.toHaveURL(/tab=trends/);
+  await expect(page.getByText(/24 条记录/)).toBeVisible();
 });
 
 test("source authorization state and heatmap fit narrow layouts", async ({
@@ -518,7 +511,7 @@ test("source authorization state and heatmap fit narrow layouts", async ({
 }) => {
   await page.setViewportSize({ width: 720, height: 820 });
   await page.goto(
-    "/tests/frontend/requests.html?noConsent=1#/requests?range=all&source=native",
+    "/tests/frontend/requests.html?noConsent=1#/requests?range=all&source=native&tab=trends",
   );
   await openSources(page);
   await expect(
@@ -526,7 +519,6 @@ test("source authorization state and heatmap fit narrow layouts", async ({
       "原生来源尚未授权。可在 Agents 的连接与观测中选择允许读取的来源。",
     ),
   ).toBeVisible();
-  await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
   await page.getByRole("button", { name: "用量热力图 · 最近 53 周" }).click();
   expect(
     await page.evaluate(

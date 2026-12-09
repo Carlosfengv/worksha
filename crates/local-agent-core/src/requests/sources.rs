@@ -73,24 +73,27 @@ pub fn native_records_iter<'a>(
         .filter(move |c| c.kind == "model" && seen.insert(c.id.as_str()))
         .map(|c| native_record(c.clone(), contexts))
 }
-fn native_record(c: CallSummary, contexts: &HashMap<String, Context>) -> Request {
-    let context = contexts.get(&c.session_id);
-    let usage = c.usage.unwrap_or_default();
-    let recorded_provider = c.provider.as_deref();
-    let provider_key = format!(
+pub(crate) fn native_provider(family: &str, recorded: Option<&str>) -> (String, String) {
+    let key = format!(
         "native-provider-{:x}",
         Sha256::digest(format!(
             "{}\0{}",
-            c.agent_id,
-            recorded_provider.unwrap_or("Provider 未报告")
+            family,
+            recorded.unwrap_or("Provider 未报告")
         ))
     );
-    let provider = c.provider.unwrap_or_else(|| {
+    let label = recorded.map(str::to_owned).unwrap_or_else(|| {
         let name = crate::agents::builtin_directory()
-            .source(&c.agent_id)
-            .map_or(c.agent_id.as_str(), |source| source.name.as_str());
+            .source(family)
+            .map_or(family, |source| source.name.as_str());
         format!("{name} 原生观测 · 上游未区分")
     });
+    (key, label)
+}
+fn native_record(c: CallSummary, contexts: &HashMap<String, Context>) -> Request {
+    let context = contexts.get(&c.session_id);
+    let usage = c.usage.unwrap_or_default();
+    let (provider_key, provider) = native_provider(&c.agent_id, c.provider.as_deref());
     let status = match c.status.as_str() {
         "error" | "failed" => "failed",
         "cancelled" => "cancelled",

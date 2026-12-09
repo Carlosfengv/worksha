@@ -160,15 +160,10 @@ impl IndexCache {
             .count()
     }
 }
-fn parse_indexed(
+pub(in crate::sessions) fn open_transcript(
     home: &Path,
     path: &Path,
-    agent: &str,
-    window: Option<Window<'_>>,
-    snapshot_bytes: Option<u64>,
-    mut continuation: Option<&mut Option<Continuation>>,
-    projects: Option<&mut ProjectCache>,
-) -> NativeResult<Parsed> {
+) -> NativeResult<(File, fs::Metadata)> {
     if !safe_path(home, path) {
         return Err(NativeError::new(
             "unauthorized",
@@ -182,7 +177,7 @@ fn parse_indexed(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file: File = options
+    let file = options
         .open(path)
         .map_err(|_| NativeError::new("unavailable", "原生会话文件无法读取，请检查来源权限"))?;
     let metadata = file
@@ -201,6 +196,19 @@ fn parse_indexed(
             return Err(NativeError::new("unsupported", "不读取共享硬链接会话文件"));
         }
     }
+    Ok((file, metadata))
+}
+
+fn parse_indexed(
+    home: &Path,
+    path: &Path,
+    agent: &str,
+    window: Option<Window<'_>>,
+    snapshot_bytes: Option<u64>,
+    mut continuation: Option<&mut Option<Continuation>>,
+    projects: Option<&mut ProjectCache>,
+) -> NativeResult<Parsed> {
+    let (mut file, metadata) = open_transcript(home, path)?;
     let fallback = path
         .file_stem()
         .unwrap_or_default()

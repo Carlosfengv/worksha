@@ -9,7 +9,7 @@ export const name = "worksha-readonly-bridge";
 export const inject = ["sessionController"];
 export function apply(ctx, config) {
   const directory = config?.outputDirectory ?? path.join(os.homedir(), ".local", "share", "local-agent", "dsh-desktop");
-  if (!path.isAbsolute(directory)) throw Error("The DSH export directory must be absolute");
+  if (!path.isAbsolute(directory)) throw Error("The DeepSeek Harness export directory must be absolute");
   const output = path.join(directory, "facts.jsonl");
   let closed = false, busy = false, queued = false, scheduled;
   const attempts = new Map();
@@ -36,7 +36,7 @@ export function apply(ctx, config) {
       const signal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(15000)]);
       stage = "list-sessions";
       const { items } = await ctx.sessionController.list({}, signal);
-      if (!Array.isArray(items) || items.length > 256) throw Error("DSH session list exceeds supported bound");
+      if (!Array.isArray(items) || items.length > 256) throw Error("DeepSeek Harness session list exceeds supported bound");
       const observedAt = new Date().toISOString();
       const records = [], projects = new Set();
       let historyErrors = 0;
@@ -61,7 +61,7 @@ export function apply(ctx, config) {
       }
       const generation = randomUUID();
       const text = [JSON.stringify({ snapshot: generation, records: records.length }), ...records.map((record) => JSON.stringify(record)), JSON.stringify({ commit: generation })].join("\n") + "\n";
-      if (records.length > 4096 || Buffer.byteLength(text) > 8 * 1024 * 1024) throw Error("DSH export exceeds source budget");
+      if (records.length > 4096 || Buffer.byteLength(text) > 8 * 1024 * 1024) throw Error("DeepSeek Harness export exceeds source budget");
       if (closed) return;
       stage = "write-export";
       const existing = await fs.lstat(output).catch((error) => { if (error.code !== "ENOENT") throw error; return null; });
@@ -79,7 +79,7 @@ export function apply(ctx, config) {
       await fs.writeFile(status, JSON.stringify({ version: "0.2.2-rc.1", observedAt, sessions: items.length, records: records.length, historyErrors, bytes: Buffer.byteLength(text), modelCalls: 0 }) + "\n", { mode: 0o600, flag: "wx" });
       await fs.rename(status, path.join(directory, "status.json"));
     } catch {
-      if (!closed) console.warn("worksha-readonly-bridge: DSH export failed at", stage);
+      if (!closed) console.warn("worksha-readonly-bridge: DeepSeek Harness export failed at", stage);
     } finally {
       busy = false;
       if (queued) {

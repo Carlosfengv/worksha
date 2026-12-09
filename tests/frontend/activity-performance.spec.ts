@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openRecentActivities } from "./overview-helpers";
+import { openActivityTopology, openRecentActivities } from "./overview-helpers";
 import type {} from "./activity-fixture";
 
 test("five-second rates give way to timestamped history and turn totals without entering the live sum", async ({
@@ -18,6 +18,7 @@ test("five-second rates give way to timestamped history and turn totals without 
     window.activityCase = "native-desktop-performance-live";
   });
   await openRecentActivities(page);
+  await openActivityTopology(page);
   await expect(row).toContainText("近5秒 24.0 Token/s");
   await expect(row).toContainText("出 1,200");
   await expect(row.getByTitle(/思考 800 tok/)).toHaveCount(1);
@@ -70,6 +71,7 @@ test("parallel totals exclude samples from a different window endpoint", async (
   await page.evaluate(() => {
     window.activityCase = "native-desktop-performance-parallel";
   });
+  await openActivityTopology(page);
   const summary = page.getByRole("region", {
     name: "实时任务汇总",
     exact: true,
@@ -89,6 +91,7 @@ test("gateway usage is counted once and historical gateway rates remain separate
     window.activityCase = "native-desktop-performance-gateway";
   });
   await openRecentActivities(page);
+  await openActivityTopology(page);
   const row = page
     .getByRole("region", { name: "当前活动列表", exact: true })
     .getByRole("row")

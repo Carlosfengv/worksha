@@ -78,16 +78,20 @@ impl Gateway {
         if local_agent_core::providers::subscription::minimax_plan(&p) {
             p.vendor = "custom".into();
         }
-        p.protocol = if route.agent == "codex" {
-            "responses"
-        } else {
-            "messages"
+        p.protocol = match route.agent.as_str() {
+            "codex" => "responses",
+            "hermes" => "chat-completions",
+            _ => "messages",
         }
         .into();
         p.endpoint = format!(
             "http://{}/gateway/{id}{}",
             self.host,
-            if route.agent == "codex" { "/v1" } else { "" }
+            if ["codex", "hermes"].contains(&route.agent.as_str()) {
+                "/v1"
+            } else {
+                ""
+            }
         );
         p.credential_ref = Some(route.local_credential_ref.clone());
         p.credential_label = Some("本机路由认证".into());
@@ -101,7 +105,7 @@ impl Gateway {
             .iter()
             .map(|(id, r)| {
                 let native_provider = match r.agent.as_str() {
-                    "opencode" => Some(format!(
+                    "opencode" | "hermes" => Some(format!(
                         "local_agent_{}",
                         &files::hash(r.provider.id.as_bytes())[..16]
                     )),
@@ -187,12 +191,13 @@ impl Gateway {
                 let route: Route = serde_json::from_slice(&bytes).map_err(|_| "路由记录损坏")?;
                 validate_source(&route.provider).map_err(|e| e.message)?;
                 if !route.models.is_empty()
-                    && (!["opencode", "claude-desktop", "codex"].contains(&route.agent.as_str())
+                    && (!["opencode", "claude-desktop", "codex", "hermes"]
+                        .contains(&route.agent.as_str())
                         || route.models != route.provider.enabled_model_ids())
                 {
                     return Err("路由模型分组与供应商快照不一致".into());
                 }
-                if !["claude", "codex", "opencode", "claude-desktop"]
+                if !["claude", "codex", "opencode", "claude-desktop", "hermes"]
                     .contains(&route.agent.as_str())
                     || uuid::Uuid::parse_str(&route.local_credential_ref).is_err()
                 {
@@ -228,7 +233,7 @@ impl Gateway {
             .lock()
             .map_err(|_| ConfigError::new("busy", "本地路由状态暂不可用"))?;
         Ok(routes.iter().find_map(|(id, route)| {
-            let suffix = if ["codex", "opencode"].contains(&agent) {
+            let suffix = if ["codex", "opencode", "hermes"].contains(&agent) {
                 "/v1"
             } else {
                 ""
@@ -241,7 +246,7 @@ impl Gateway {
     }
     pub fn route_models(agent: &str, provider: &Provider) -> Result<Vec<String>, ConfigError> {
         validate_source(provider)?;
-        let models = if ["opencode", "claude-desktop", "codex"].contains(&agent) {
+        let models = if ["opencode", "claude-desktop", "codex", "hermes"].contains(&agent) {
             provider.enabled_model_ids()
         } else {
             vec![]
@@ -267,10 +272,10 @@ impl Gateway {
         let rendered = self.client_provider(id, route);
         let routing = Routing {
             id: id.into(),
-            client_protocol: if route.agent == "codex" {
-                "responses"
-            } else {
-                "messages"
+            client_protocol: match route.agent.as_str() {
+                "codex" => "responses",
+                "hermes" => "chat-completions",
+                _ => "messages",
             }
             .into(),
             upstream_protocol: route.provider.protocol.clone(),
@@ -515,15 +520,22 @@ pub async fn capture(
             return reject();
         }
     }
-    let client = if route.agent != "codex" {
-        "messages"
+    let client = match route.agent.as_str() {
+        "codex" => "responses",
+        "hermes" => "chat-completions",
+        _ => "messages",
+    };
+    let wire_path = if client == "chat-completions" {
+        "v1/chat/completions"
+    } else if client == "responses" {
+        "v1/responses"
     } else {
-        "responses"
+        "v1/messages"
     };
     let catalog = request.method() == axum::http::Method::GET && path == "v1/models";
     if !catalog
         && !codex_catalog
-        && (request.method() != axum::http::Method::POST || path != format!("v1/{client}"))
+        && (request.method() != axum::http::Method::POST || path != wire_path)
     {
         return (StatusCode::NOT_FOUND, "此路由只接收指定 Agent 协议").into_response();
     }
@@ -588,6 +600,15 @@ pub async fn capture(
         if route.agent == "claude-desktop" {
             models.sort_by_key(|model| model != &route.provider.model);
         }
+        if route.agent == "hermes" {
+            let data: Vec<_> = models
+                .iter()
+                .map(|model| {
+                    serde_json::json!({"id":model,"object":"model","created":0,"owned_by":"local-agent"})
+                })
+                .collect();
+            return axum::Json(serde_json::json!({"object":"list","data":data})).into_response();
+        }
         let data: Vec<_> = models.iter().map(|model| {
             let id = if route.agent == "claude-desktop" {
                 if route.models.is_empty() { "claude-sonnet-5".into() }
@@ -633,6 +654,7 @@ pub async fn capture(
             agent_product_id: match route.agent.as_str() {
                 "claude-desktop" => Some("claude-code-desktop".into()),
                 "claude" => Some("claude-code-cli".into()),
+                "hermes" => Some("hermes".into()),
                 _ => None,
             },
             provider,

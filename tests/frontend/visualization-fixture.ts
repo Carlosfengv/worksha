@@ -53,7 +53,10 @@ export function visualizationAnalysis(query: OverviewQuery): CallAnalysis {
       { id: "unknown-model", value: null, missing: 4, samples: 4 },
     ],
     buckets: Array.from({ length: 24 }, (_, index) => {
-      const values = groups(query.dimension, index);
+      const values = groups(
+        query.dimension === "agent" ? "agent" : "model",
+        index,
+      );
       return {
         start: new Date(now - (24 - index) * step).toISOString(),
         end: new Date(now - (23 - index) * step).toISOString(),

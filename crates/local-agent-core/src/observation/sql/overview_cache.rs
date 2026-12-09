@@ -94,7 +94,7 @@ impl History {
                 .db
                 .query_row("SELECT seq FROM native_analysis_clock", [], |r| r.get(0))
                 .map_err(fail)?;
-            return encode(&seq);
+            return encode(&(seq, self.request_epoch()?));
         }
         let seq: i64 = self
             .db

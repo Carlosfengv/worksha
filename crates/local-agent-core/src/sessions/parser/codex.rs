@@ -111,6 +111,10 @@ impl Builder {
                         ts,
                         line,
                     );
+                    // New events inherit the turn model. A replay without a model preserves it.
+                    if let Some(model) = str_at(p, "model") {
+                        self.events[index].model = Some(safe_text(model, 200).0);
+                    }
                     if let Some(turn) = str_at(p, "turn_id") {
                         self.events[index].turn_id = turn.into();
                     }

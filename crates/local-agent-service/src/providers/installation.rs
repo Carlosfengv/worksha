@@ -2,6 +2,7 @@ use super::process::{cli_version, output};
 use local_agent_core::providers::{ConfigError, config};
 use semver::Version;
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     fs::{self, File},
     io::Read,
@@ -10,6 +11,7 @@ use std::{
 };
 
 const MAC_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+const SYSTEM_BASE_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const CODEX_BINARIES: &[&str] = &[
     "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
     "Contents/Resources/codex-cli/bin/codex",
@@ -40,35 +42,43 @@ impl Locations {
         system_bin: impl IntoIterator<Item = PathBuf>,
         nvm: Option<&Path>,
     ) -> Self {
-        let mut path: Vec<_> = std::env::split_paths(inherited)
-            .filter(|dir| dir.is_absolute())
-            .collect();
+        let mut path = Vec::new();
+        let mut inherited_system = Vec::new();
+        for dir in std::env::split_paths(inherited).filter(|dir| dir.is_absolute()) {
+            if is_system_base_dir(&dir) {
+                push_unique(&mut inherited_system, dir);
+            } else {
+                push_unique(&mut path, dir);
+            }
+        }
         let mut applications = Vec::new();
         if let Some(home) = home {
-            path.extend(
-                [
-                    ".local/bin",
-                    ".opencode/bin",
-                    ".bun/bin",
-                    ".npm/bin",
-                    ".npm-global/bin",
-                    ".volta/bin",
-                    ".asdf/shims",
-                    ".local/share/mise/shims",
-                    ".local/share/pnpm",
-                    "Library/pnpm",
-                    ".claude/local",
-                    ".codex/packages/standalone/current/bin",
-                ]
-                .map(|dir| home.join(dir)),
-            );
+            for dir in [
+                ".local/bin",
+                ".opencode/bin",
+                ".bun/bin",
+                ".npm/bin",
+                ".npm-global/bin",
+                ".volta/bin",
+                ".asdf/shims",
+                ".local/share/mise/shims",
+                ".local/share/pnpm",
+                "Library/pnpm",
+                ".claude/local",
+                ".codex/packages/standalone/current/bin",
+                ".hermes/hermes-agent/venv/bin",
+                ".hermes/bin",
+                ".cargo/bin",
+            ] {
+                push_unique(&mut path, home.join(dir));
+            }
             applications.push(home.join("Applications"));
         }
         let mut node_bins = Vec::new();
         if let Some(home) = home {
             let default_nvm = home.join(".nvm");
             let nvm = nvm.unwrap_or(&default_nvm);
-            path.push(nvm.join("current/bin"));
+            push_unique(&mut path, nvm.join("current/bin"));
             node_bins = fs::read_dir(nvm.join("versions/node"))
                 .into_iter()
                 .flatten()
@@ -81,21 +91,46 @@ impl Locations {
                 .collect();
             node_bins.sort_unstable_by(|a, b| b.0.cmp(&a.0));
             if let Some(default) = nvm_default(nvm, &node_bins) {
-                path.push(default);
+                push_unique(&mut path, default);
             }
         }
-        path.extend(system_bin);
-        path.extend(node_bins.into_iter().map(|(_, bin)| bin));
-        path.extend(["/usr/bin", "/bin"].map(PathBuf::from));
+        for dir in system_bin {
+            push_unique(&mut path, dir);
+        }
+        for (_, bin) in node_bins {
+            push_unique(&mut path, bin);
+        }
+        for dir in inherited_system {
+            push_unique(&mut path, dir);
+        }
+        for dir in SYSTEM_BASE_DIRS {
+            push_unique(&mut path, PathBuf::from(dir));
+        }
         applications.push(system_apps.to_owned());
         Self { path, applications }
     }
 
-    fn cli(&self, agent: &str) -> Option<PathBuf> {
-        self.path
-            .iter()
-            .map(|dir| dir.join(agent))
-            .find(|path| executable(path))
+    fn cli_candidates(&self, agent: &str) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for dir in &self.path {
+            let candidate = dir.join(agent);
+            if executable(&candidate) && seen.insert(candidate.clone()) {
+                out.push(candidate);
+            }
+        }
+        out
+    }
+
+    fn probe_first_cli(&self, agent: &str) -> Option<(PathBuf, Option<Version>)> {
+        let candidates = self.cli_candidates(agent);
+        let first = candidates.first()?.clone();
+        for candidate in candidates {
+            if let Some(version) = self.probe_cli(&candidate) {
+                return Some((candidate, Some(version)));
+            }
+        }
+        Some((first, None))
     }
 
     fn app(&self, name: &str) -> impl Iterator<Item = PathBuf> + '_ {
@@ -133,13 +168,32 @@ impl Locations {
     }
 
     fn probe_cli(&self, path: &Path) -> Option<Version> {
-        let search_path = std::env::join_paths(
-            path.parent()
-                .into_iter()
-                .chain(self.path.iter().map(PathBuf::as_path)),
-        )
-        .ok()?;
+        let mut dirs = Vec::new();
+        if let Some(parent) = path.parent() {
+            push_unique(&mut dirs, parent.to_path_buf());
+        }
+        if let Some(parent) = fs::canonicalize(path)
+            .ok()
+            .and_then(|resolved| resolved.parent().map(Path::to_path_buf))
+        {
+            push_unique(&mut dirs, parent);
+        }
+        for dir in &self.path {
+            push_unique(&mut dirs, dir.clone());
+        }
+        let search_path = std::env::join_paths(&dirs).ok()?;
         cli_version(path, &search_path).as_deref().and_then(parse)
+    }
+}
+
+fn is_system_base_dir(dir: &Path) -> bool {
+    dir.to_str()
+        .is_some_and(|text| SYSTEM_BASE_DIRS.contains(&text))
+}
+
+fn push_unique(paths: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !paths.contains(&dir) {
+        paths.push(dir);
     }
 }
 
@@ -187,17 +241,38 @@ fn executable(path: &Path) -> bool {
 
 pub(super) fn binary(agent: &str) -> Option<PathBuf> {
     let locations = Locations::current();
-    locations.cli(agent).or_else(|| {
-        (agent == "codex")
-            .then(|| locations.bundled_codex())
-            .flatten()
-    })
+    locations
+        .probe_first_cli(agent)
+        .map(|(path, _)| path)
+        .or_else(|| {
+            (agent == "codex")
+                .then(|| locations.bundled_codex())
+                .flatten()
+        })
 }
 
 fn parse(text: &str) -> Option<Version> {
     text.split_whitespace()
         .filter(|word| word.len() <= 80)
-        .find_map(|word| Version::parse(word.strip_prefix('v').unwrap_or(word)).ok())
+        .find_map(|word| {
+            let clean = word.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';'));
+            let trimmed = clean.strip_prefix('v').unwrap_or(clean);
+            if let Ok(version) = Version::parse(trimmed) {
+                return Some(version);
+            }
+            // Accept CalVer tokens with leading zeros such as 2026.04.08 or 2026.04.08+3.
+            let (core, rest) = trimmed
+                .split_once(['+', '-'])
+                .map_or((trimmed, ""), |(c, _)| (c, &trimmed[c.len()..]));
+            let mut parts = core.split('.');
+            let major = parts.next()?.parse::<u64>().ok()?;
+            let minor = parts.next()?.parse::<u64>().ok()?;
+            let patch = parts.next()?.parse::<u64>().ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            Version::parse(&format!("{major}.{minor}.{patch}{rest}")).ok()
+        })
 }
 
 fn bundle_version(app: &Path) -> Option<Version> {
@@ -225,8 +300,8 @@ pub(super) fn compatibility(agent: &str) -> Compatibility {
 fn detect(agent: &str, locations: &Locations) -> Compatibility {
     let installations: Vec<_> = match agent {
         "claude" => locations
-            .cli(agent)
-            .map(|path| ("Claude Code CLI", locations.probe_cli(&path)))
+            .probe_first_cli(agent)
+            .map(|(_, version)| ("Claude Code CLI", version))
             .into_iter()
             .collect(),
         "claude-desktop" => locations
@@ -236,8 +311,8 @@ fn detect(agent: &str, locations: &Locations) -> Compatibility {
             .into_iter()
             .collect(),
         "opencode" => locations
-            .cli(agent)
-            .map(|path| ("OpenCode CLI", locations.probe_cli(&path)))
+            .probe_first_cli(agent)
+            .map(|(_, version)| ("OpenCode CLI", version))
             .into_iter()
             .chain(
                 locations
@@ -247,20 +322,22 @@ fn detect(agent: &str, locations: &Locations) -> Compatibility {
             )
             .collect(),
         "codex" => {
-            let cli = locations.cli(agent);
+            let cli = locations.probe_first_cli(agent);
+            let cli_path = cli.as_ref().map(|(path, _)| path.as_path());
             let bundled = locations.bundled_codex().filter(|path| {
-                cli.as_deref() != Some(path)
-                    && cli
-                        .as_deref()
-                        .and_then(|cli| fs::canonicalize(cli).ok())
-                        .as_ref()
-                        != Some(path)
+                cli_path != Some(path)
+                    && cli_path.and_then(|cli| fs::canonicalize(cli).ok()).as_ref() != Some(path)
             });
-            cli.map(|path| ("Codex CLI", locations.probe_cli(&path)))
+            cli.map(|(_, version)| ("Codex CLI", version))
                 .into_iter()
                 .chain(bundled.map(|path| ("Codex 桌面端", locations.probe_cli(&path))))
                 .collect()
         }
+        "hermes" => locations
+            .probe_first_cli(agent)
+            .map(|(_, version)| ("Hermes Agent", version))
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     };
     assess(agent, installations)
@@ -277,6 +354,7 @@ fn assess(agent: &str, installations: Vec<(&str, Option<Version>)>) -> Compatibi
             "claude-desktop" => "Claude 桌面端",
             "codex" => "Codex",
             "opencode" => "OpenCode",
+            "hermes" => "Hermes Agent",
             _ => return Err(ConfigError::new("unsupported", "不支持此 Agent")),
         };
         config::builtin().resolve(agent)?;
@@ -431,5 +509,85 @@ mod tests {
             assert_eq!(detected.version.as_deref(), Some(version));
             detected.result.unwrap();
         }
+    }
+
+    #[test]
+    fn detects_hermes_cli_and_parses_calver_and_semver_versions() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let hermes_bin = home.join(".hermes/hermes-agent/venv/bin/hermes");
+        write(
+            &hermes_bin,
+            "#!/bin/sh\necho 'Hermes Agent v2026.04.08'\n",
+            0o700,
+        );
+        let locations = Locations::new(Some(home), OsStr::new(""), &home.join("system"), [], None);
+        let detected = detect("hermes", &locations);
+        assert_eq!(detected.version.as_deref(), Some("2026.4.8"));
+        detected.result.unwrap();
+        write(
+            &hermes_bin,
+            "#!/bin/sh\necho 'Hermes Agent (v2026.4.8+3.gabcdef)'\n",
+            0o700,
+        );
+        let detected = detect("hermes", &locations);
+        assert_eq!(detected.version.as_deref(), Some("2026.4.8+3.gabcdef"));
+        detected.result.unwrap();
+    }
+
+    #[test]
+    fn hermes_falls_back_past_broken_candidate_and_prefers_user_bins_over_system_usr_bin() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        // Simulate a broken earlier hermes candidate in inherited PATH (e.g. source script failing on Python 3.9)
+        let broken_dir = home.join("broken-first");
+        write(&broken_dir.join("hermes"), "#!/bin/sh\nexit 1\n", 0o700);
+        // Simulate a working ~/.local/bin/hermes that resolves its interpreter via PATH
+        let local_hermes = home.join(".local/bin/hermes");
+        write(&local_hermes, "#!/usr/bin/env fixture-python3\n", 0o700);
+        let homebrew = home.join("homebrew/bin");
+        write(
+            &homebrew.join("fixture-python3"),
+            "#!/bin/sh\necho 'v0.23.5'\n",
+            0o700,
+        );
+        // Simulate macOS LaunchServices inheriting /usr/bin:/bin ahead of custom dirs
+        let inherited =
+            std::env::join_paths([PathBuf::from("/usr/bin"), PathBuf::from("/bin"), broken_dir])
+                .unwrap();
+        let locations = Locations::new(
+            Some(home),
+            &inherited,
+            &home.join("system"),
+            [homebrew.clone()],
+            None,
+        );
+        let usr_bin_pos = locations
+            .path
+            .iter()
+            .position(|dir| dir == Path::new("/usr/bin"))
+            .unwrap();
+        let local_bin_pos = locations
+            .path
+            .iter()
+            .position(|dir| dir == &home.join(".local/bin"))
+            .unwrap();
+        let homebrew_pos = locations
+            .path
+            .iter()
+            .position(|dir| dir == &homebrew)
+            .unwrap();
+        assert!(local_bin_pos < usr_bin_pos);
+        assert!(homebrew_pos < usr_bin_pos);
+
+        let detected = detect("hermes", &locations);
+        assert_eq!(detected.version.as_deref(), Some("0.23.5"));
+        detected.result.unwrap();
+        let (chosen, version) = locations.probe_first_cli("hermes").unwrap();
+        assert_eq!(chosen, local_hermes);
+        assert_eq!(
+            version.as_ref().map(ToString::to_string).as_deref(),
+            Some("0.23.5")
+        );
     }
 }

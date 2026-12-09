@@ -22,3 +22,18 @@ body {
   background-image: radial-gradient(circle, var(--border) 0.5px, transparent 1px);
   background-size: calc(var(--spacing) * 4) calc(var(--spacing) * 4);
 }
+
+/* Gantt timeline waiting lane pattern built strictly from Zeron semantic tokens. */
+.gantt-waiting-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 3px,
+    var(--border-subtle) 3px,
+    var(--border-subtle) 5px
+  );
+}
+
+.tabular-metric {
+  font-variant-numeric: tabular-nums;
+}

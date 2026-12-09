@@ -11,6 +11,7 @@ mod catalog_operations;
 mod catalog_sources;
 pub use catalog_sources::CatalogSourceSnapshot;
 pub mod files;
+pub(crate) mod hermes_config;
 pub mod imports;
 pub mod local_tokens;
 mod metadata;
@@ -802,6 +803,10 @@ impl ProviderManager {
                 })
             })
     }
+    fn owns_hermes_group(&self, journal: &Journal, group: &str, route: &str, key: &str) -> bool {
+        self.applied_route_plans(journal, "hermes", |routing| routing.id == route)
+            .any(|plan| hermes_config::owns_in_plan(plan.after.as_deref(), group, key))
+    }
     fn owns_codex_group(
         &self,
         journal: &Journal,
@@ -938,7 +943,7 @@ impl ProviderManager {
         }
         if adapter.requires_inline_credential() {
             let p = rendered
-                .ok_or_else(|| ConfigError::new("invalid_provider", "OpenCode 需要供应商连接"))?;
+                .ok_or_else(|| ConfigError::new("invalid_provider", "此客户端需要供应商连接"))?;
             let key = self.secret(
                 p.credential_ref
                     .as_deref()
@@ -1003,6 +1008,11 @@ impl ProviderManager {
                 |group, route, key| self.owns_opencode_group(&j, group, route, key),
             )?;
             opencode_config::preserve_route_allowlist(&path, before.bytes.as_deref(), &mut after)?;
+            (removed > 0).then_some(removed)
+        } else if draft.agent_id == "hermes" {
+            let removed = hermes_config::prune_routes(&mut after, |group, route, key| {
+                self.owns_hermes_group(&j, group, route, key)
+            })?;
             (removed > 0).then_some(removed)
         } else if draft.agent_id == "codex" {
             let removed =

@@ -21,12 +21,14 @@ export function RequestMetrics({
   summary: s,
   nativeView = false,
   unifiedView = false,
+  providerLabel,
   onResult,
   onIssue,
 }: {
   summary: RequestSummary;
   nativeView?: boolean;
   unifiedView?: boolean;
+  providerLabel?: string;
   onResult: (status: string) => void;
   onIssue: (issue: string) => void;
 }) {
@@ -48,7 +50,7 @@ export function RequestMetrics({
         : `${s.statuses.failed ?? 0} 条最终失败 · ${s.statuses.recovered ?? 0} 条已恢复`,
     },
     {
-      label: "Token",
+      label: providerLabel ? `${providerLabel} 实际用量` : "Token",
       value: compactNumber(s.usage.totalTokens),
       exact: number(s.usage.totalTokens),
       note: `输入 ${compactNumber(s.usage.inputTokens)} · 输出 ${compactNumber(s.usage.outputTokens)}${s.usageMissing ? ` · ${s.usageMissing} 条缺失` : ""}`,

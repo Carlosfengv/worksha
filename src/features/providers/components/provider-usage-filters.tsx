@@ -14,10 +14,33 @@ export type UsageFilters = Pick<
 >;
 export function providerHistoryHref(id: string, filters: UsageFilters) {
   const params = new URLSearchParams();
-  if (filters.source === "native") params.set("source", filters.source);
-  if (filters.agent) params.set("agent", filters.agent);
-  if (filters.days) params.set("days", String(filters.days));
+  writeUsageFilters(params, filters);
+  if (filters.source === "gateway") params.delete("source");
   return `#/providers/${encodeURIComponent(id)}${params.size ? `?${params}` : ""}`;
+}
+
+export function readUsageFilters(params: URLSearchParams): UsageFilters {
+  const source = params.get("source");
+  const days = Number(params.get("days"));
+  return {
+    source: source === "native" || source === "unified" ? source : "gateway",
+    agent: params.get("agent") ?? undefined,
+    days: [1, 7, 30].includes(days) ? days : undefined,
+  };
+}
+
+export function writeUsageFilters(
+  params: URLSearchParams,
+  filters: UsageFilters,
+) {
+  for (const [key, value] of Object.entries({
+    source: filters.source,
+    agent: filters.agent,
+    days: filters.days,
+  })) {
+    if (value == null) params.delete(key);
+    else params.set(key, String(value));
+  }
 }
 export function ProviderUsageFilters({
   value,
@@ -39,6 +62,7 @@ export function ProviderUsageFilters({
         <SelectContent>
           <SelectItem value="gateway">网关请求</SelectItem>
           <SelectItem value="native">原生模型响应</SelectItem>
+          <SelectItem value="unified">统一来源</SelectItem>
         </SelectContent>
       </Select>
       <Select

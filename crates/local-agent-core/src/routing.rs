@@ -651,7 +651,7 @@ impl Store {
         credential: &str,
         provider: &Provider,
     ) -> Result<Binding, ConfigError> {
-        if !["claude", "opencode"].contains(&agent) {
+        if !["claude", "opencode", "hermes"].contains(&agent) {
             return fail("unsupported", "此 Agent 尚未支持单模型动态接入");
         }
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)

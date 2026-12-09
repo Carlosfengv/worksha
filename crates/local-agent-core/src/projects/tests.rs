@@ -116,6 +116,62 @@ fn model_call(
 }
 
 #[test]
+fn project_provider_totals_follow_response_time_in_older_sessions() {
+    let temp = tempdir().unwrap();
+    let mut older = session(
+        temp.path(),
+        &temp.path().join("repo"),
+        "codex",
+        "older",
+        None,
+    );
+    let at = Utc::now() - chrono::Duration::days(10);
+    older.created_at = Some(at.to_rfc3339());
+    let mut a = model_call(&older, "a", Some("codex-cli"), Some(10));
+    a.timestamp = Some(Utc::now().to_rfc3339());
+    a.provider = Some("Recorded A".into());
+    let mut b = model_call(&older, "b", Some("codex-cli"), Some(90));
+    b.timestamp.clone_from(&a.timestamp);
+    b.provider = Some("Recorded B".into());
+    let mut historical = a.clone();
+    historical.id = "historical".into();
+    historical.timestamp = Some(at.to_rfc3339());
+    let mut unknown_time = a.clone();
+    unknown_time.id = "unknown".into();
+    unknown_time.timestamp = None;
+    let id = session_identity(&older).unwrap().id;
+    let catalog = ProjectCatalog {
+        sessions: vec![older],
+        calls: vec![a, b, historical, unknown_time].into(),
+        writes: vec![],
+        revision: 1,
+        as_of: now(),
+        coverage: "native_history".into(),
+    };
+    let q = ProjectQuery {
+        days: Some(7),
+        agent: Some("codex-cli".into()),
+        ..Default::default()
+    };
+    let page = query(&catalog, q.clone(), &Default::default()).unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.summary.session_count, 0);
+    assert_eq!(page.summary.usage.total_tokens, Some(100));
+    assert_eq!(page.items[0].providers.len(), 2);
+    let only_a = ProjectQuery {
+        provider: Some(crate::requests::sources::native_provider("codex", Some("Recorded A")).0),
+        ..q
+    };
+    let filtered = query(&catalog, only_a.clone(), &Default::default()).unwrap();
+    assert_eq!(filtered.summary.model_calls, 1);
+    assert_eq!(filtered.summary.usage.total_tokens, Some(10));
+    assert_eq!(filtered.provider_options.len(), 2);
+    let detail = detail(&catalog, &id, only_a, &Default::default()).unwrap();
+    assert!(detail.sessions.is_empty());
+    assert_eq!(detail.project.providers[0].usage.total_tokens, Some(10));
+}
+
+#[test]
 fn hidden_projects_filter_catalogs_and_aliases_without_mutating_sessions_or_usage() {
     let tmp = tempdir().unwrap();
     let home = tmp.path().join("home");

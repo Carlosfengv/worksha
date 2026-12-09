@@ -12,11 +12,14 @@ import type {
   UpstreamAccount,
 } from "@/features/providers/types";
 import { pluginsApi } from "@/features/plugins/api";
+import { observationApi } from "@/features/observation/api";
+import { requestDashboard } from "./request-fixture";
 import "@/styles/globals.css";
 
 const params = new URLSearchParams(location.search);
 const mode = params.get("mode");
 const upstreamQuota = mode === "upstream-quota";
+const multiSubscription = params.has("subscriptionUsage");
 const accountDirectoryId = "upstream-quota-a";
 const subscriptionFailure =
   mode === "subscription-authorization" || mode === "subscription-unconfirmed";
@@ -24,7 +27,8 @@ const now = Date.now();
 const provider = {
   id: "api-a",
   name: subscriptionFailure ? "MiniMax M Plan 验收" : "MyDeepSeek",
-  vendor: subscriptionFailure ? "minimax-plan" : "deepseek",
+  vendor:
+    subscriptionFailure || multiSubscription ? "minimax-plan" : "deepseek",
   endpoint: "https://api.deepseek.com",
   protocol: "chat-completions" as const,
   configured: true,
@@ -145,6 +149,23 @@ if (subscriptionFailure) {
   apiAccount.snapshot = null;
 }
 if (mode === "expires") subscription.snapshot!.validForSeconds = 2;
+if (mode === "quota-history") {
+  subscription.quotaHistory = {
+    state: "ready",
+    samples: [1, 2, 3].map((index) => ({
+      windowId: "five",
+      windowLabel: "5 小时窗口",
+      observedAt: new Date(now - (4 - index) * 3600000).toISOString(),
+      resetsAt: now / 1000 + 3600,
+      usedPercent: 20 * index,
+      remainingPercent: 100 - 20 * index,
+      plan: "Pro",
+      identityVerified: true,
+      scope: "account",
+      segment: index === 3 ? 2 : 1,
+    })),
+  };
+}
 if (mode === "quota-unknown") {
   subscription.snapshot!.windows[0].remainingPercent = null;
   subscription.snapshot!.windows[0].resetsAt = null;
@@ -180,6 +201,14 @@ const fixture = (window.providerOverviewFixture = {
 });
 function billingRows(): BillingAccount[] {
   const rows = [apiAccount, otherAccount, subscription];
+  if (multiSubscription) {
+    return ["A", "B"].map((id) => ({
+      ...subscription,
+      id: `subscription-${id}`,
+      name: `订阅账户 ${id}`,
+      providerId: provider.id,
+    }));
+  }
   if (!upstreamQuota) return rows;
   const revision = fixture.quotaDirectoryRevision;
   const ready =
@@ -380,6 +409,12 @@ providersApi.providerUsage = async (query) => {
     });
   if (fixture.usageFailed) throw Error("调用统计读取失败");
   const totals = usageTotals(query.providerId === "api-b");
+  const tokenTotals = (tokens: number, calls: number) => ({
+    calls,
+    usage: { ...totals.usage, totalTokens: tokens },
+    reported: { totalTokens: calls },
+  });
+  const proof = params.get("subscriptionUsage");
   return {
     query:
       mode === "wrong-scope" && query.providerId == null
@@ -401,7 +436,58 @@ providersApi.providerUsage = async (query) => {
     totalCalls: 291,
     nextCursor: "page-2",
     missingTime: 0,
+    ...(query.subscriptionUsage &&
+      multiSubscription && {
+        subscriptionUsage: {
+          connections: [
+            { providerId: provider.id, totals: tokenTotals(100, 2) },
+          ],
+          accounts: [
+            ["A", 10],
+            ["B", 90],
+          ].flatMap(([id, tokens]) =>
+            proof === "both" || (proof === "partial" && id === "A")
+              ? [
+                  {
+                    accountId: `subscription-${id}`,
+                    providerId: provider.id,
+                    totals: tokenTotals(Number(tokens), 1),
+                  },
+                ]
+              : [],
+          ),
+        },
+      }),
   };
+};
+observationApi.requestDashboard = async (query) => {
+  if (query.agent !== "codex" || query.source !== "native")
+    throw Error("Expected native family scope");
+  const dashboard = requestDashboard(query, []);
+  dashboard.summary.usage.totalTokens = 37;
+  dashboard.sourceReport = {
+    gateway: dashboard.summary,
+    native: dashboard.summary,
+    linked: dashboard.summary,
+    matchedNative: 0,
+    unlinkedNative: 1,
+    ambiguousNative: 0,
+    usageConflicts: 0,
+    nativeMissingTime: 0,
+    collectors: [
+      {
+        agentId: "codex",
+        enabled: true,
+        status: "ready",
+        asOf: dashboard.asOf,
+        error: null,
+        skippedFiles: 0,
+      },
+    ],
+    sourceAsOf: dashboard.asOf,
+    scope: "fixture-historical-gateway",
+  };
+  return dashboard;
 };
 pluginsApi.list = async () => ({
   items: [],

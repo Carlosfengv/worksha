@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Accordion,
   AccordionContent,
@@ -61,7 +61,7 @@ import { systemAgentPlugins, type SystemFeature } from "./system-features";
 import { PackageFacts, PluginFacts } from "./plugin-facts";
 import type { StateAction } from "./types";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
-import { bundledDshManifest } from "./bundled-dsh";
+import { sourceCatalogEntries } from "./bundled-sources";
 import { pluginViewHref } from "./navigation";
 
 type ConfirmationInput = CenterUserState & { action?: StateAction };
@@ -94,8 +94,9 @@ export function PluginManager({
   const general = useSharedRead(pluginDirectoryResource);
   const platform = usePlatformDirectory(general.data);
   const source = useSharedRead(fullPluginDirectoryResource);
-  const hasDsh = source.data?.items.some(
-    (plugin) => plugin.manifest.id === bundledDshManifest.id,
+  const sourceEntries = useMemo(
+    () => sourceCatalogEntries(source.data?.items ?? []),
+    [source.data],
   );
   const builtinState = useSharedRead(builtinPluginResource);
   const features = [
@@ -135,10 +136,11 @@ export function PluginManager({
       input.kind === "plugin"
         ? general.data?.items
         : input.kind === "source"
-          ? source.data?.items
+          ? sourceEntries
           : policy.data?.packages;
-    const name = packages?.find(({ digest }) => digest === input.digest)
-      ?.manifest.displayName;
+    const source = packages?.find(({ digest }) => digest === input.digest);
+    const name =
+      source && ("name" in source ? source.name : source.manifest.displayName);
     setConfirmation({
       ...input,
       name: name ?? input.pluginId,
@@ -260,8 +262,6 @@ export function PluginManager({
             onUploaded={uploaded}
             disabled={busy || !!confirmation}
             onBusyChange={setBusy}
-            offerBundledDsh={!!source.data && !source.error && !hasDsh}
-            showDshBridge={initialScene === "agents" || !!hasDsh}
           />
           <Button
             variant="tertiary"
@@ -276,12 +276,6 @@ export function PluginManager({
       </PageContentHeader>
       <PageBody className="relative max-w-none space-y-3">
         <div className="space-y-2 px-3.5 pt-2 empty:hidden">
-          {initialScene === "agents" && (
-            <p className="text-label text-fg-muted">
-              在 DSH 启用随附的只读桥接后，打开下方的 DSH
-              插件详情，选择并授权导出的会话文件。
-            </p>
-          )}
           {general.data?.diagnostics?.archivedDatabases && (
             <Alert>
               <AlertTitle>旧插件数据库已保留备查</AlertTitle>
@@ -340,7 +334,7 @@ export function PluginManager({
                   origin={origin}
                   onOriginChange={setOrigin}
                   plugins={general.data?.items ?? []}
-                  sources={source.data?.items ?? []}
+                  sources={sourceEntries}
                   policies={policy.data?.packages ?? []}
                   loading={
                     loading ||

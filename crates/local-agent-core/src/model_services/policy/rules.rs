@@ -73,7 +73,12 @@ pub(super) fn validate(rules: &[RouteRule], models: &HashSet<String>) -> Result<
                 || rule.agent.as_deref().is_some_and(|agent| {
                     !matches!(
                         agent,
-                        "claude" | "opencode" | "opencode-cli" | "opencode-desktop" | "codex"
+                        "claude"
+                            | "opencode"
+                            | "opencode-cli"
+                            | "opencode-desktop"
+                            | "codex"
+                            | "hermes"
                     )
                 })
                 || rule

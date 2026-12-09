@@ -37,6 +37,7 @@ fn mixed_observation_capacity() {
     };
     let overview = crate::observation::OverviewQuery {
         agent: Some(native_agent.clone()),
+        provider: None,
         range: 6,
         metric: "calls".into(),
         dimension: "model".into(),

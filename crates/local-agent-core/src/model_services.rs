@@ -14,7 +14,8 @@ pub mod policy;
 pub use nested::{ChildServiceRef, NestedHop};
 use policy::RoutingPolicy;
 
-pub const CONNECTION_AGENTS: [&str; 4] = ["claude", "opencode", "claude-desktop", "codex"];
+pub const CONNECTION_AGENTS: [&str; 5] =
+    ["claude", "opencode", "claude-desktop", "codex", "hermes"];
 
 pub fn client_model_id(agent: &str, alias: &str) -> String {
     if agent == "claude-desktop" {
@@ -362,14 +363,94 @@ pub(crate) fn attach_binding(
     }
     Ok(saved)
 }
+fn sanitize_hermes_label(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.trim().chars() {
+        let mapped = if ch == ':' {
+            '-'
+        } else if ch.is_control() || ch.is_whitespace() {
+            ' '
+        } else {
+            ch
+        };
+        if mapped == ' ' {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+        if out.chars().count() >= 120 {
+            break;
+        }
+    }
+    out.trim().to_owned()
+}
+
 impl ServiceAttachment {
     pub fn is_single_alias(&self) -> bool {
         self.catalog_mode == "single_alias"
     }
 
+    pub fn hermes_model_id(&self, model: &ServiceModel) -> String {
+        let base_for = |item: &ServiceModel| {
+            let label = sanitize_hermes_label(&item.name);
+            if !label.is_empty() {
+                label
+            } else {
+                sanitize_hermes_label(&item.provider.model)
+            }
+        };
+        let base = base_for(model);
+        if base.is_empty() {
+            return model.alias();
+        }
+        let collides = base == crate::routing::ALIAS
+            || base.starts_with(MODEL_ALIAS_PREFIX)
+            || self
+                .installed
+                .models
+                .iter()
+                .filter(|other| other.id != model.id)
+                .any(|other| base_for(other) == base);
+        if collides {
+            let short = &model.id[..8.min(model.id.len())];
+            format!("{base} ({short})")
+        } else {
+            base
+        }
+    }
+
+    pub fn client_model_id_for(&self, agent: &str, alias: &str) -> String {
+        if agent == "hermes" {
+            if alias == crate::routing::ALIAS {
+                return crate::routing::ALIAS.to_owned();
+            }
+            if let Some(model) = self.installed_model(alias) {
+                return self.hermes_model_id(model);
+            }
+            return alias.to_owned();
+        }
+        client_model_id(agent, alias)
+    }
+
     pub fn alias_for_client_model(&self, agent: &str, model: &str) -> Option<String> {
         if self.is_single_alias() {
             return slot_alias_for_client_model(agent, model);
+        }
+        if agent == "hermes" {
+            if self.accepts(model) {
+                return Some(model.into());
+            }
+            return self
+                .installed
+                .models
+                .iter()
+                .find(|item| self.hermes_model_id(item) == model)
+                .map(ServiceModel::alias);
         }
         if agent != "claude-desktop" {
             return self.accepts(model).then(|| model.into());

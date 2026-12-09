@@ -134,7 +134,7 @@ const configs = list
     }))
   : [config];
 modelServicesApi.catalog = async () => ({
-  connectionAgents: ["claude", "opencode", "claude-desktop", "codex"],
+  connectionAgents: ["claude", "opencode", "claude-desktop", "codex", "hermes"],
   writeProtocol: {
     version: 1,
     storeId: "00000000-0000-4000-8000-000000000001",
