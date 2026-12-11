@@ -3,6 +3,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import {
@@ -24,6 +25,9 @@ import type {
   PluginInfo,
 } from "../../../contracts/plugins/builtin/types";
 import { builtinPluginsApi } from "./api";
+import { useOnboardingPreview } from "./agent-onboarding-dialog";
+import { OnboardingPathList } from "./onboarding-paths";
+import { sessionsApi } from "@/features/sessions/api";
 import { useIam } from "@/features/iam/context";
 import { IAM_PLUGIN_ID } from "@/features/iam/types";
 import { builtinChange, builtinReply } from "./builtin-contract";
@@ -320,14 +324,38 @@ export function BuiltinPluginManager({
     state: { pagination: pagination.value },
     onPaginationChange: pagination.onChange,
   });
-  const finish = async (request: CompositionChange) => {
+  const finish = async (
+    request: CompositionChange,
+    authorizeHermes = false,
+  ) => {
     forgetBuiltin(request);
+    let followUpError: string | null = null;
+    if (authorizeHermes) {
+      try {
+        await sessionsApi.setSessionSource("hermes", true);
+      } catch (reason) {
+        followUpError =
+          reason instanceof Error ? reason.message : String(reason);
+      }
+    }
     setConfirmation(null);
-    setNotice("插件变更已保存，当前状态见下表。来源读取授权仍单独管理。");
+    if (followUpError) {
+      setError(`Hermes Agent 已启用，但开启会话读取失败：${followUpError}`);
+    } else {
+      setNotice(
+        authorizeHermes
+          ? "Hermes Agent 已启用并已开启本机会话只读观测。"
+          : "插件变更已保存，当前状态见下表。来源读取授权仍单独管理。",
+      );
+    }
     await resource.invalidate();
     await refreshSnapshot?.();
   };
-  const submit = async (request: CompositionChange, retry = false) => {
+  const submit = async (
+    request: CompositionChange,
+    retry = false,
+    authorizeHermes = false,
+  ) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
@@ -343,7 +371,7 @@ export function BuiltinPluginManager({
       }
       requireBuiltinPending(request);
       await builtinPluginsApi.change(request);
-      await finish(request);
+      await finish(request, authorizeHermes);
     } catch (reason) {
       setConfirmation(null);
       if (
@@ -415,6 +443,19 @@ export function BuiltinPluginManager({
       review?.composition.removedPluginIds?.includes(plugin.id) &&
       !catalog?.composition.removedPluginIds?.includes(plugin.id),
   );
+  const enablingHermes = affected.some(
+    (plugin) =>
+      plugin.id === "io.localagent.builtin.source.hermes" &&
+      reviewSelection.has(plugin.id),
+  );
+  const [authorizeHermes, setAuthorizeHermes] = useState(false);
+  const hermesPreview = useOnboardingPreview(
+    { kind: "native", agentId: "hermes" },
+    enablingHermes,
+  );
+  useEffect(() => {
+    if (!enablingHermes) setAuthorizeHermes(false);
+  }, [enablingHermes]);
   return (
     <section
       aria-label={renderCatalog ? "插件运行管理" : "官方只读插件"}
@@ -668,6 +709,37 @@ export function BuiltinPluginManager({
                   与桌面端，并撤销读取授权。不会修改原生会话文件、登录凭据或模型配置。
                 </p>
               )}
+              {enablingHermes && (
+                <div className="space-y-2.5 rounded-lg border border-border p-3">
+                  <p className="text-label font-medium text-fg-default">
+                    Hermes Agent 默认只读路径预检
+                  </p>
+                  {hermesPreview.preview ? (
+                    <OnboardingPathList
+                      preview={hermesPreview.preview}
+                      loading={hermesPreview.loading}
+                      error={hermesPreview.error}
+                      onRecheck={() => void hermesPreview.reload()}
+                      compact
+                    />
+                  ) : (
+                    <p className="font-mono text-label text-fg-muted">
+                      ~/.hermes/state.db · ~/.hermes/profiles/*/state.db
+                    </p>
+                  )}
+                  <label className="flex items-start gap-2 text-label">
+                    <Checkbox
+                      checked={authorizeHermes}
+                      disabled={busy}
+                      onCheckedChange={(v) => setAuthorizeHermes(v === true)}
+                    />
+                    <span>
+                      同时授权只读本机会话（确认上述路径后一步完成接入，无需再跳转
+                      Agent 详情）
+                    </span>
+                  </label>
+                </div>
+              )}
               {catalog && !sameBase(review, catalog) && (
                 <p role="alert">功能状态已变化，请关闭弹层并重新核对。</p>
               )}
@@ -692,7 +764,8 @@ export function BuiltinPluginManager({
                 blocked
               }
               onClick={() => {
-                if (review) void submit(review);
+                if (review)
+                  void submit(review, false, enablingHermes && authorizeHermes);
               }}
             >
               确认变更

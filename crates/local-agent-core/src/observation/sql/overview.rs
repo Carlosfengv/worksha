@@ -180,7 +180,7 @@ impl History {
         q: &super::super::OverviewQuery,
         now: DateTime<Utc>,
     ) -> Result<Value, String> {
-        q.validate_with_directory(&self.directory)?;
+        q.validate_with_external(&self.directory, &self.external_agents)?;
         if let Some(result) = self.cached_analysis(q, now)? {
             return Ok(result);
         }

@@ -107,17 +107,17 @@ let lastSessionList:
   { scope: string; epoch: symbol; view: SessionListView } | undefined;
 
 export function SessionsPage(props: SessionProps) {
-  const sourceKey =
+  const nativeSourceKey =
     props.data?.sessionSources
       .map((s) => `${s.agentId}:${s.enabled}`)
       .join(",") ?? "offline";
-  if (
-    (props.initialUnified && props.initialDomainSource) ||
-    (!props.nativeOnly &&
-      !props.selectedId &&
-      !props.initialAgent &&
-      props.data?.agents.some((agent) => agent.sourceId && agent.connected))
-  )
+  const externalSourceKey =
+    props.data?.agents
+      .filter((agent) => agent.sourceId)
+      .map((agent) => `${agent.sourceId}:${agent.connected}`)
+      .join(",") ?? "";
+  const sourceKey = `${nativeSourceKey}|${externalSourceKey}`;
+  if (props.initialUnified && (props.initialDomainSource || !props.selectedId))
     return (
       <UnifiedWorkspace
         key={`${props.initialDomainSource ?? ""}:${props.selectedId ?? ""}`}
@@ -414,7 +414,9 @@ function SessionWorkspace({
   };
   const rowHref = useCallback(
     (session: NativeSession) =>
-      `#${linkFor(session.id, session.status === "observed" ? "requests" : undefined)}`,
+      session.externalSourceId
+        ? `#/sessions/${encodeURIComponent(session.id)}?scope=unified&source=${encodeURIComponent(session.externalSourceId)}`
+        : `#${linkFor(session.id, session.status === "observed" ? "requests" : undefined)}`,
     [linkFor],
   );
   const refresh = async () => {
@@ -599,13 +601,6 @@ function SessionWorkspace({
               </SelectContent>
             </Select>
             <ExtensionSlot points={["sessions.toolbar.actions"]} />
-            {data?.agents.some(
-              (agent) => agent.sourceId && agent.connected,
-            ) && (
-              <Button asChild variant="tertiary" size="sm">
-                <a href="#/sessions">查看全部来源</a>
-              </Button>
-            )}
             <Popover>
               <PopoverTrigger
                 render={
@@ -828,7 +823,13 @@ function SessionWorkspace({
             minSize="32%"
             className="flex flex-col"
           >
-            {activeSplitId && splitCanRead ? (
+            {activeSplitId && splitSession?.externalSourceId ? (
+              <UnifiedWorkspace
+                key={`${splitSession.externalSourceId}:${splitSession.id}`}
+                initialSource={splitSession.externalSourceId}
+                initialSession={splitSession.id}
+              />
+            ) : activeSplitId && splitCanRead ? (
               <ConversationReader
                 key={activeSplitId}
                 embedded

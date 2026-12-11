@@ -75,6 +75,11 @@ impl CallCatalog {
     pub fn clear(&mut self) {
         self.chunks.clear();
     }
+    pub fn extend_chunk(&mut self, calls: Vec<CallSummary>) {
+        if !calls.is_empty() {
+            self.chunks.push(Arc::new(calls));
+        }
+    }
     pub fn iter(&self) -> impl Iterator<Item = &CallSummary> {
         self.chunks.iter().flat_map(|c| c.iter())
     }

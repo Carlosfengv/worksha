@@ -199,6 +199,114 @@ fn claude_statusline_leaves_custom_and_externally_changed_settings_intact() {
     assert_eq!(fs::read(&path).unwrap(), replacement);
     assert_eq!(f.manager.claude_statusline().unwrap().state, "custom");
 }
+
+#[test]
+fn codex_managed_telemetry_preserves_existing_config_and_restores_cleanly() {
+    let f = fixture();
+    let path = f.home.join(".codex/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = "# user comment\nmodel = \"gpt-5\"\n[mcp_servers.demo]\ncommand = \"demo\"\n";
+    fs::write(&path, original).unwrap();
+
+    let initial = f.manager.codex_telemetry_config().unwrap();
+    assert_eq!(initial.state, "disabled");
+    assert!(!initial.has_existing_otel);
+
+    let spec = CodexOtelSpec {
+        port: 43180,
+        ca_path: "/tmp/local-agent/ca.pem".into(),
+        token: format!("worksha-otlp-{}", "a".repeat(64)),
+    };
+    let install = f
+        .manager
+        .prepare_codex_telemetry(Some(&initial.revision), Some(&spec))
+        .unwrap()
+        .expect("install tx");
+    f.manager.apply_codex_telemetry(&install.id).unwrap();
+
+    let installed = f.manager.codex_telemetry_config().unwrap();
+    assert_eq!(installed.state, "installed");
+    assert!(installed.has_existing_otel);
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(updated.contains("# user comment"));
+    assert!(updated.contains("model = \"gpt-5\""));
+    assert!(updated.contains("[mcp_servers.demo]"));
+    assert!(updated.contains("log_user_prompt = false"));
+    assert!(updated.contains("log_agent_responses = false"));
+    assert!(updated.contains("https://127.0.0.1:43180/v1/logs"));
+    // Auxiliary telemetry transactions stay out of provider routing history.
+    assert!(f.manager.status().unwrap().transactions.is_empty());
+
+    let disable = f
+        .manager
+        .prepare_codex_telemetry(None, None)
+        .unwrap()
+        .expect("disable tx");
+    f.manager.apply_codex_telemetry(&disable.id).unwrap();
+    let after_disable = fs::read_to_string(&path).unwrap();
+    assert!(after_disable.contains("# user comment"));
+    assert!(after_disable.contains("model = \"gpt-5\""));
+    assert!(after_disable.contains("[mcp_servers.demo]"));
+    assert!(!after_disable.contains("[otel]"));
+    assert_eq!(
+        f.manager.codex_telemetry_config().unwrap().state,
+        "disabled"
+    );
+}
+
+#[test]
+fn codex_managed_telemetry_refuses_custom_and_preserves_externally_edited_otel() {
+    let f = fixture();
+    let path = f.home.join(".codex/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let custom_toml = "model = \"gpt-5\"\n[otel]\nexporter = \"none\"\n";
+    fs::write(&path, custom_toml).unwrap();
+
+    let custom = f.manager.codex_telemetry_config().unwrap();
+    assert_eq!(custom.state, "custom");
+    assert!(custom.has_existing_otel);
+    let spec = CodexOtelSpec {
+        port: 43181,
+        ca_path: "/tmp/local-agent/ca.pem".into(),
+        token: format!("worksha-otlp-{}", "b".repeat(64)),
+    };
+    assert!(
+        f.manager
+            .prepare_codex_telemetry(Some(&custom.revision), Some(&spec))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom_toml);
+
+    // Fresh install when no config.toml exists yet, then external edit.
+    fs::remove_file(&path).unwrap();
+    let absent = f.manager.codex_telemetry_config().unwrap();
+    assert_eq!(absent.state, "disabled");
+    let install = f
+        .manager
+        .prepare_codex_telemetry(Some(&absent.revision), Some(&spec))
+        .unwrap()
+        .expect("install tx");
+    f.manager.apply_codex_telemetry(&install.id).unwrap();
+    assert_eq!(
+        f.manager.codex_telemetry_config().unwrap().state,
+        "installed"
+    );
+
+    let replaced_toml = "[otel]\nexporter = \"org-custom\"\n";
+    fs::write(&path, replaced_toml).unwrap();
+    assert_eq!(
+        f.manager.codex_telemetry_config().unwrap().state,
+        "replaced"
+    );
+    // Disabling does NOT delete externally edited [otel].
+    assert!(
+        f.manager
+            .prepare_codex_telemetry(None, None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), replaced_toml);
+}
 fn tree_bytes(path: &Path, all: &mut Vec<Vec<u8>>) {
     for item in fs::read_dir(path).unwrap().flatten() {
         if item.path().is_dir() {

@@ -237,6 +237,7 @@ impl Collector {
                 event_at: row.event_at,
                 turn_ttft_ms: row.ttft,
                 realtime: None,
+                telemetry: None,
                 stale: !["waiting_input", "cancelled", "error"].contains(&row.phase),
             })
             .collect()

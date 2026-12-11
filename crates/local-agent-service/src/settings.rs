@@ -106,6 +106,9 @@ pub(crate) async fn snapshot(State(state): State<AppState>) -> ApiResult {
     {
         let connection = crate::agent_connections::dsh_snapshot(&snapshot_state).await;
         items.push(serde_json::to_value(connection).map_err(|_| error("读取连接状态失败".into()))?);
+        if let Some(grok) = crate::agent_connections::grok_snapshot(&snapshot_state).await {
+            items.push(serde_json::to_value(grok).map_err(|_| error("读取连接状态失败".into()))?);
+        }
     }
     Ok(Json(value))
 }

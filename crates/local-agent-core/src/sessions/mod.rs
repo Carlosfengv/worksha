@@ -146,6 +146,12 @@ pub struct SessionQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<String>,
 }
+pub struct ExternalSessions<'a> {
+    pub items: Vec<SessionSummary>,
+    pub allowed_agents: &'a [String],
+    pub partial: bool,
+    pub revision: &'a str,
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CallQuery {
@@ -196,6 +202,55 @@ pub struct CallSummary {
     pub duration_ms: Option<u64>,
     pub tool_source: Option<opencode_mcp::ToolSource>,
     pub failure: Option<ModelFailure>,
+}
+
+impl CallSummary {
+    /// Construct a read-only model response record from an authorized external source fact.
+    /// External claims never supply a cross-source gateway correlation response ID.
+    #[allow(clippy::too_many_arguments)]
+    pub fn external_model(
+        id: String,
+        session_id: String,
+        session_title: String,
+        project_id: Option<String>,
+        project_name: Option<String>,
+        agent_id: String,
+        agent_product_id: Option<String>,
+        turn_id: String,
+        status: String,
+        timestamp: Option<String>,
+        model: Option<String>,
+        provider: Option<String>,
+        usage: Option<Usage>,
+        duration_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            response_id: None,
+            native_agent_product_id: agent_product_id.clone(),
+            agent_attribution: agent_product_id.as_ref().map(|_| "native_record"),
+            agent_product_id,
+            id,
+            session_id,
+            session_title,
+            project_id,
+            project_name,
+            agent_id,
+            turn_id,
+            kind: "model".into(),
+            name: "模型响应".into(),
+            status,
+            timestamp,
+            model,
+            provider,
+            model_response_id: None,
+            usage,
+            server: None,
+            tool_name: None,
+            duration_ms,
+            tool_source: None,
+            failure: None,
+        }
+    }
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -616,7 +671,7 @@ impl NativeSessions {
 
     pub fn query(&self, query: SessionQuery) -> NativeResult<Page<SessionSummary, SessionQuery>> {
         let state = self.lock()?;
-        self.query_locked(query, &state, None, &HashMap::new())
+        self.query_locked(query, &state, None, None, &HashMap::new())
     }
     /// The page and fee evidence share the same immutable file batches, even if
     /// the scanner publishes a new generation before the response is serialized.
@@ -628,7 +683,7 @@ impl NativeSessions {
         crate::projects::ProjectCatalog,
     )> {
         let state = self.lock()?;
-        let page = self.query_locked(query, &state, None, &HashMap::new())?;
+        let page = self.query_locked(query, &state, None, None, &HashMap::new())?;
         Ok((page, self.project_catalog_locked(&state)))
     }
     pub fn query_with_gateway(
@@ -639,16 +694,42 @@ impl NativeSessions {
         activity: &HashMap<String, &'static str>,
     ) -> NativeResult<Page<SessionSummary, SessionQuery>> {
         let state = self.lock()?;
-        self.query_locked(query, &state, Some((gateway, partial)), activity)
+        self.query_locked(query, &state, Some((gateway, partial)), None, activity)
+    }
+    pub fn query_with_gateway_and_external(
+        &self,
+        query: SessionQuery,
+        gateway: Vec<SessionSummary>,
+        partial: bool,
+        external: ExternalSessions<'_>,
+        activity: &HashMap<String, &'static str>,
+    ) -> NativeResult<Page<SessionSummary, SessionQuery>> {
+        let state = self.lock()?;
+        self.query_locked(
+            query,
+            &state,
+            Some((gateway, partial)),
+            Some(external),
+            activity,
+        )
     }
     fn query_locked(
         &self,
         query: SessionQuery,
         state: &Catalog,
         gateway: Option<(Vec<SessionSummary>, bool)>,
+        external: Option<ExternalSessions<'_>>,
         activity: &HashMap<String, &'static str>,
     ) -> NativeResult<Page<SessionSummary, SessionQuery>> {
-        self.validate_agent(query.agent.as_deref())?;
+        let external_agent_allowed = external.as_ref().is_some_and(|ext| {
+            query
+                .agent
+                .as_deref()
+                .is_some_and(|id| ext.allowed_agents.iter().any(|allowed| allowed == id))
+        });
+        if !external_agent_allowed {
+            self.validate_agent(query.agent.as_deref())?;
+        }
         if query
             .query
             .as_ref()
@@ -740,8 +821,9 @@ impl NativeSessions {
                         .contains(&needle))
                     && start.is_none_or(|s| {
                         f.summary
-                            .created_at
+                            .updated_at
                             .as_deref()
+                            .or(f.summary.created_at.as_deref())
                             .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
                             .is_some_and(|t| t.timestamp() >= s)
                     })
@@ -846,8 +928,9 @@ impl NativeSessions {
                         || observed.native_id.to_lowercase().contains(&needle))
                     && start.is_none_or(|cutoff| {
                         observed
-                            .created_at
+                            .updated_at
                             .as_deref()
+                            .or(observed.created_at.as_deref())
                             .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
                             .is_some_and(|t| t.timestamp() >= cutoff)
                     })
@@ -869,8 +952,51 @@ impl NativeSessions {
                 coverage
             };
         }
+        let external_revision = external.as_ref().map(|ext| ext.revision);
+        if let Some(external) = external {
+            let had_external = !external.items.is_empty();
+            for ext in external.items {
+                let ext_status = activity.get(&ext.id).copied().or(ext.activity_status);
+                let status_ok = match query.status.as_deref() {
+                    Some(status @ ("running" | "ended")) => ext_status == Some(status),
+                    _ => true,
+                };
+                if session_matches(query.agent.as_deref(), &ext)
+                    && status_ok
+                    && matches_project(&ext)
+                    && (model_needle.is_empty() || matches_model(ext.primary_model.as_deref()))
+                    && (needle.is_empty()
+                        || format!(
+                            "{} {} {} {}",
+                            ext.title,
+                            ext.project_path.as_deref().unwrap_or(""),
+                            ext.project_name.as_deref().unwrap_or(""),
+                            ext.native_id
+                        )
+                        .to_lowercase()
+                        .contains(&needle))
+                    && start.is_none_or(|cutoff| {
+                        ext.updated_at
+                            .as_deref()
+                            .or(ext.created_at.as_deref())
+                            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                            .is_some_and(|t| t.timestamp() >= cutoff)
+                    })
+                {
+                    items.push(ext);
+                }
+            }
+            if external.partial {
+                coverage = "partial";
+            } else if had_external && coverage == "not_connected" {
+                coverage = "native_history";
+            }
+        }
         for session in &mut items {
-            session.activity_status = activity.get(&session.id).copied();
+            session.activity_status = activity
+                .get(&session.id)
+                .copied()
+                .or(session.activity_status);
         }
         match query.sort.as_deref() {
             Some("tokens") => items.sort_by(|a, b| {
@@ -923,13 +1049,21 @@ impl NativeSessions {
             _ => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id))),
         }
         if include_gateway
+            || external_revision.is_some()
             || query.project.is_some()
             || query.model.is_some()
             || query.sort.is_some()
         {
             use std::hash::{Hash, Hasher};
             let mut hash = std::hash::DefaultHasher::new();
-            (&query.project, &query.model, &query.sort, &query.status).hash(&mut hash);
+            (
+                &query.project,
+                &query.model,
+                &query.sort,
+                &query.status,
+                external_revision,
+            )
+                .hash(&mut hash);
             for s in &items {
                 (&s.id, &s.updated_at, &s.title).hash(&mut hash);
             }
@@ -1224,6 +1358,7 @@ pub(crate) fn session_matches(filter: Option<&str>, session: &SessionSummary) ->
             session.has_unknown_client
         }
         Some(id) if id == session.agent_id => true,
+        Some(id) if session.external_source_id.as_deref() == Some(id) => true,
         Some(id) => session.agent_products.iter().any(|product| product == id),
         None => true,
     }

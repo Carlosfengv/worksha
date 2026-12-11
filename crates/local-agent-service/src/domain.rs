@@ -59,7 +59,7 @@ pub(crate) async fn project_visibility(
 }
 mod plugin_services;
 mod query;
-mod sources;
+pub(crate) mod sources;
 pub(crate) use plugin_services::{refresh_plugin_report, validate_plugin_report};
 
 /// Snapshot consumers use the same external product directory as domain queries.

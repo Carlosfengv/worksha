@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { IconProvider } from "@/lib/icon-context";
+import { AgentDirectoryProvider } from "@/shared/hooks/use-agent-directory";
 import { SessionsPage } from "@/features/sessions/page";
 import { AgentDetail } from "@/features/agents/components/agent-detail";
 import { createUiRegistry } from "@/app/plugin-registry";
@@ -93,6 +94,48 @@ function session(index: number): NativeSession {
   };
 }
 function page(query: SessionQuery): NativePage<NativeSession> {
+  if (params.has("externalSources") && query.includeGateway)
+    return {
+      items: [
+        session(0),
+        {
+          ...session(1),
+          id: "net.worksha.antigravity.source:conv-1",
+          nativeId: "conv-1",
+          agentId: "net.worksha.antigravity.source",
+          agentProductId: "net.worksha.antigravity.source:app",
+          agentProducts: ["net.worksha.antigravity.source:app"],
+          title: "Antigravity 测试对话",
+          primaryModel: "gemini-4-neon-high",
+          modelCalls: 2,
+          mcpCalls: 1,
+          toolCalls: 0,
+          messageCount: 0,
+          externalSourceId: "net.worksha.antigravity.source:antigravity",
+        },
+        {
+          ...session(2),
+          id: "dev.grok-build.cli:grok-1",
+          nativeId: "grok-1",
+          agentId: "dev.grok-build.cli",
+          agentProductId: "dev.grok-build.cli:cli",
+          agentProducts: ["dev.grok-build.cli:cli"],
+          title: "Grok CLI 测试对话",
+          primaryModel: "grok-4",
+          modelCalls: 1,
+          mcpCalls: 0,
+          toolCalls: 0,
+          messageCount: 0,
+          externalSourceId: "dev.grok-build.cli:source",
+        },
+      ],
+      total: 3,
+      nextCursor: null,
+      summary: null,
+      asOf: "2026-10-28T01:00:00Z",
+      coverage: "native_history",
+      missingCounts: 0,
+    };
   if (params.has("gateway") && query.includeGateway)
     return {
       items: [
@@ -259,7 +302,34 @@ const snapshot: Snapshot = {
   version: "fixture",
   databasePath: "/fixture/data",
   gatewayStatus: "ready",
-  agents: [],
+  agents: params.has("externalSources")
+    ? [
+        {
+          id: "net.worksha.antigravity.source:app",
+          family: "net.worksha.antigravity.source",
+          name: "Antigravity App",
+          configId: "",
+          found: true,
+          location: null,
+          connected: true,
+          readonly: true,
+          pluginId: "net.worksha.antigravity.source",
+          sourceId: "net.worksha.antigravity.source:antigravity",
+        },
+        {
+          id: "dev.grok-build.cli:cli",
+          family: "dev.grok-build.cli",
+          name: "Grok CLI",
+          configId: "",
+          found: true,
+          location: null,
+          connected: true,
+          readonly: true,
+          pluginId: "dev.grok-build.cli",
+          sourceId: "dev.grok-build.cli:source",
+        },
+      ]
+    : [],
   providers: [],
   settings: { captureContent: false, retentionDays: 30 },
   settingsRevision: 0,
@@ -291,37 +361,40 @@ function Harness() {
   const sessionRoute = registry.readRoute(route);
   return (
     <IconProvider>
-      <main className="flex h-screen flex-col">
-        {params.has("agent") ? (
-          <AgentDetail
-            agent={{
-              id: "claude-code-cli",
-              family: "claude",
-              name: "Fixture Agent",
-              configId: "fixture",
-              found: true,
-              location: null,
-              connected: false,
-            }}
-            source={snapshot.sessionSources[0]}
-            data={snapshot}
-            tab={
-              new URLSearchParams(route.split("?")[1]).get("tab") ?? "sessions"
-            }
-            refresh={async () => {}}
-          />
-        ) : (
-          <SessionsPage
-            data={snapshot}
-            navigate={() => {}}
-            selectedId={sessionRoute.objectId}
-            initialAgent={sessionRoute.agent}
-            initialView={sessionRoute.view}
-            anchor={sessionRoute.anchor}
-            returnTo={sessionRoute.returnTo}
-          />
-        )}
-      </main>
+      <AgentDirectoryProvider products={snapshot.agents}>
+        <main className="flex h-screen flex-col">
+          {params.has("agent") ? (
+            <AgentDetail
+              agent={{
+                id: "claude-code-cli",
+                family: "claude",
+                name: "Fixture Agent",
+                configId: "fixture",
+                found: true,
+                location: null,
+                connected: false,
+              }}
+              source={snapshot.sessionSources[0]}
+              data={snapshot}
+              tab={
+                new URLSearchParams(route.split("?")[1]).get("tab") ??
+                "sessions"
+              }
+              refresh={async () => {}}
+            />
+          ) : (
+            <SessionsPage
+              data={snapshot}
+              navigate={() => {}}
+              selectedId={sessionRoute.objectId}
+              initialAgent={sessionRoute.agent}
+              initialView={sessionRoute.view}
+              anchor={sessionRoute.anchor}
+              returnTo={sessionRoute.returnTo}
+            />
+          )}
+        </main>
+      </AgentDirectoryProvider>
     </IconProvider>
   );
 }

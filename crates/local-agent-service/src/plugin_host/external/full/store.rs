@@ -117,6 +117,7 @@ pub(super) struct Projection {
     pub encoded_bytes: usize,
     pub summary: d::facts::FactSummary,
     pub source_stamp: super::runtime::FileStamp,
+    pub source_fingerprint: Option<String>,
     pub captured_source: Option<super::runtime::SourceData>,
     pub reported_tasks: Arc<BTreeMap<String, super::activity::Task>>,
 }

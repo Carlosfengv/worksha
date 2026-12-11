@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Accordion,
   AccordionContent,
@@ -6,7 +6,9 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   PageActions,
   PageAside,
@@ -39,7 +41,10 @@ import {
   fullPluginDirectoryResource,
   builtinPluginResource,
 } from "./queries";
-import { pluginsApi, fullPluginsApi } from "./api";
+import { agentOnboardingApi, pluginsApi, fullPluginsApi } from "./api";
+import { useOnboardingPreview } from "./agent-onboarding-dialog";
+import { OnboardingPathList } from "./onboarding-paths";
+import type { OnboardingApplyResult } from "./onboarding-types";
 import { PluginControls } from "./controls";
 import { PluginOptionalDependencies } from "./optional-dependencies";
 import { PluginOperationHistory } from "./advanced-controls";
@@ -56,12 +61,13 @@ import {
   PluginUpload,
   type UploadedPluginIdentity,
 } from "./upload";
+import { PluginAuthoringDialog } from "./authoring-dialog";
 import { systemPluginPresentation } from "./scenarios";
 import { systemAgentPlugins, type SystemFeature } from "./system-features";
 import { PackageFacts, PluginFacts } from "./plugin-facts";
 import type { StateAction } from "./types";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
-import { sourceCatalogEntries } from "./bundled-sources";
+import { ANTIGRAVITY_PLUGIN_ID, sourceCatalogEntries } from "./bundled-sources";
 import { pluginViewHref } from "./navigation";
 
 type ConfirmationInput = CenterUserState & { action?: StateAction };
@@ -151,6 +157,48 @@ export function PluginManager({
   const confirmationAction =
     confirmation &&
     (confirmation.action ?? (confirmation.enabled ? "enable" : "disable"));
+  const bundledOnboardingKind: "antigravity" | "dsh" | null =
+    confirmation?.kind === "source" && confirmationAction === "enable"
+      ? confirmation.pluginId === ANTIGRAVITY_PLUGIN_ID
+        ? "antigravity"
+        : confirmation.pluginId === "net.worksha.dsh-desktop"
+          ? "dsh"
+          : null
+      : null;
+  const onboardingPreview = useOnboardingPreview(
+    bundledOnboardingKind ? { kind: bundledOnboardingKind } : null,
+    !!bundledOnboardingKind,
+  );
+  const [optInstallBridge, setOptInstallBridge] = useState(false);
+  const [optAuthorizeDefault, setOptAuthorizeDefault] = useState(false);
+  const [optEnableUnified, setOptEnableUnified] = useState(true);
+  const [optPersistWatch, setOptPersistWatch] = useState(true);
+  const [optPersistMetadata, setOptPersistMetadata] = useState(false);
+  const [onboardingResult, setOnboardingResult] =
+    useState<OnboardingApplyResult | null>(null);
+  useEffect(() => {
+    if (!bundledOnboardingKind) {
+      setOptInstallBridge(false);
+      setOptAuthorizeDefault(false);
+      setOptEnableUnified(true);
+      setOptPersistWatch(true);
+      setOptPersistMetadata(false);
+      setOnboardingResult(null);
+      return;
+    }
+    const preview = onboardingPreview.preview;
+    if (!preview) {
+      setOptInstallBridge(false);
+      setOptAuthorizeDefault(false);
+      return;
+    }
+    setOptInstallBridge(
+      bundledOnboardingKind === "antigravity" && preview.canInstallBridge,
+    );
+    setOptAuthorizeDefault(preview.canAuthorizeDefaultSource);
+    setOptEnableUnified(preview.canAuthorizeDefaultSource);
+    setOptPersistWatch(preview.canPersistWatch);
+  }, [bundledOnboardingKind, onboardingPreview.preview]);
   const refresh = async () => {
     await Promise.all([
       builtinPluginResource.invalidate(),
@@ -183,9 +231,31 @@ export function PluginManager({
         throw Error("后台连接或功能状态已变化，请重新读取插件并核对操作。");
       if (confirmation.kind === "plugin")
         await pluginsApi.change({ ...pkg, action });
-      else if (confirmation.kind === "source")
-        await fullPluginsApi.change({ package: pkg, action });
-      else {
+      else if (confirmation.kind === "source") {
+        if (
+          bundledOnboardingKind &&
+          (optInstallBridge || optAuthorizeDefault)
+        ) {
+          const outcome = await agentOnboardingApi.apply({
+            pluginId: pkg.pluginId,
+            digest: pkg.digest,
+            installBridge:
+              bundledOnboardingKind === "antigravity" && optInstallBridge,
+            authorizeDefaultSource: optAuthorizeDefault,
+            enableUnifiedDisplay: optAuthorizeDefault && optEnableUnified,
+            persistWatch:
+              optAuthorizeDefault && optEnableUnified && optPersistWatch,
+            persistMetadata:
+              optAuthorizeDefault && optEnableUnified && optPersistMetadata,
+          });
+          setOnboardingResult(outcome);
+          if (!outcome.completed) {
+            return;
+          }
+        } else {
+          await fullPluginsApi.change({ package: pkg, action });
+        }
+      } else {
         if (!storeId || storeId !== confirmation.storeId)
           throw Error("后台插件配置尚未读取，请刷新后重试。");
         await routingPolicyApi.perform({
@@ -263,6 +333,7 @@ export function PluginManager({
             disabled={busy || !!confirmation}
             onBusyChange={setBusy}
           />
+          <PluginAuthoringDialog disabled={busy || !!confirmation} />
           <Button
             variant="tertiary"
             size="sm"
@@ -635,7 +706,7 @@ export function PluginManager({
         open={!!confirmation}
         onOpenChange={(open) => !open && !busy && setConfirmation(null)}
       >
-        <DialogContent>
+        <DialogContent size={bundledOnboardingKind ? "lg" : undefined}>
           <DialogHeader>
             <DialogTitle>
               {confirmation && confirmationAction
@@ -643,9 +714,132 @@ export function PluginManager({
                 : "确认插件操作"}
             </DialogTitle>
             <DialogDescription>
-              启用时检查兼容性并初始化。停用或卸载后，此插件的入口和数据会从业务页面隐藏，原文件和账户保留。停用、卸载或撤权会撤销相关资源授权。撤销发布者信任也会影响该发布者的其他插件。
+              {bundledOnboardingKind
+                ? "确认后将启用随附插件；下方已预填本机默认路径，勾选后可同步完成桥接安装、快照授权与统一展示，所有授权均可随时单独撤销。"
+                : "启用时检查兼容性并初始化。停用或卸载后，此插件的入口和数据会从业务页面隐藏，原文件和账户保留。停用、卸载或撤权会撤销相关资源授权。撤销发布者信任也会影响该发布者的其他插件。"}
             </DialogDescription>
           </DialogHeader>
+          {bundledOnboardingKind && (
+            <div className="max-h-[55vh] space-y-3 overflow-y-auto pr-1">
+              <OnboardingPathList
+                preview={onboardingPreview.preview}
+                loading={onboardingPreview.loading}
+                error={onboardingPreview.error}
+                onRecheck={() => void onboardingPreview.reload()}
+              />
+              {onboardingPreview.preview && (
+                <div className="space-y-2 rounded-lg border border-border p-3">
+                  <p className="text-label font-medium text-fg-default">
+                    同步完成以下接入步骤（可取消勾选以仅启用插件）
+                  </p>
+                  {bundledOnboardingKind === "antigravity" && (
+                    <label className="flex items-start gap-2 text-label">
+                      <Checkbox
+                        checked={optInstallBridge}
+                        disabled={
+                          busy || !onboardingPreview.preview.canInstallBridge
+                        }
+                        onCheckedChange={(v) => setOptInstallBridge(v === true)}
+                      />
+                      <span>
+                        {onboardingPreview.preview.bridgeAlreadyInstalled
+                          ? "同步最新随附的 Antigravity 只读桥接插件"
+                          : "自动安装随附的 Antigravity 只读桥接插件"}
+                      </span>
+                    </label>
+                  )}
+                  <label className="flex items-start gap-2 text-label">
+                    <Checkbox
+                      checked={optAuthorizeDefault}
+                      disabled={
+                        busy ||
+                        !onboardingPreview.preview.canAuthorizeDefaultSource
+                      }
+                      onCheckedChange={(v) =>
+                        setOptAuthorizeDefault(v === true)
+                      }
+                    />
+                    <span>
+                      {bundledOnboardingKind === "antigravity"
+                        ? "初始化并授权读取默认只读快照（facts.jsonl）"
+                        : onboardingPreview.preview.defaultSourceReady
+                          ? "直接授权读取默认只读快照（facts.jsonl）"
+                          : "默认快照尚未生成（启用后可按指引安装桥接或手动选择文件）"}
+                    </span>
+                  </label>
+                  {optAuthorizeDefault && (
+                    <div className="space-y-2 pl-6">
+                      <label className="flex items-start gap-2 text-label">
+                        <Checkbox
+                          checked={optEnableUnified}
+                          disabled={busy}
+                          onCheckedChange={(v) =>
+                            setOptEnableUnified(v === true)
+                          }
+                        />
+                        <span>同时加入统一会话展示</span>
+                      </label>
+                      {optEnableUnified &&
+                        onboardingPreview.preview.canPersistWatch && (
+                          <label className="flex items-start gap-2 text-label">
+                            <Checkbox
+                              checked={optPersistWatch}
+                              disabled={busy}
+                              onCheckedChange={(v) =>
+                                setOptPersistWatch(v === true)
+                              }
+                            />
+                            <span>允许应用重启后继续自动读取并监听此文件</span>
+                          </label>
+                        )}
+                      {optEnableUnified && (
+                        <label className="flex items-start gap-2 text-label">
+                          <Checkbox
+                            checked={optPersistMetadata}
+                            disabled={busy}
+                            onCheckedChange={(v) =>
+                              setOptPersistMetadata(v === true)
+                            }
+                          />
+                          <span>保存会话元数据</span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {onboardingResult && !onboardingResult.completed && (
+                <Alert>
+                  <AlertTitle>部分步骤未能完成</AlertTitle>
+                  <AlertDescription>
+                    <ul className="mt-1 space-y-1">
+                      {onboardingResult.steps.map((step) => (
+                        <li
+                          key={step.id}
+                          className="flex flex-wrap items-center gap-1.5 text-label"
+                        >
+                          <Badge
+                            size="sm"
+                            status={
+                              step.status === "done" ? "success" : "warning"
+                            }
+                          >
+                            {step.status === "done" ? "已完成" : "失败"}
+                          </Badge>
+                          <span>{step.label}</span>
+                          {step.detail && (
+                            <span className="text-fg-muted">
+                              · {step.detail}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
+          )}
           {confirmation?.kind === "policy" &&
             (confirmationAction === "disable" ||
               confirmationAction === "remove") && (
@@ -656,7 +850,27 @@ export function PluginManager({
               插件目录或后台已变化，请关闭弹层并重新读取后核对。
             </p>
           )}
-          <DialogFooter>
+          <DialogFooter className="flex-wrap gap-2">
+            {bundledOnboardingKind && (
+              <Button
+                variant="tertiary"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void (
+                    bundledOnboardingKind === "antigravity"
+                      ? fullPluginsApi.openAntigravityBridge()
+                      : fullPluginsApi.openDshBridges()
+                  ).catch((reason) =>
+                    setError(
+                      reason instanceof Error ? reason.message : String(reason),
+                    ),
+                  )
+                }
+              >
+                打开桥接文件夹
+              </Button>
+            )}
             <Button
               variant="ghost"
               disabled={busy}

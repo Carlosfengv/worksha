@@ -5,9 +5,10 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
   const table = page
     .getByLabel("插件中心列表", { exact: true })
     .getByRole("table");
-  await expect(table.getByRole("row")).toHaveCount(8);
+  await expect(table.getByRole("row")).toHaveCount(9);
   await expect(table).toContainText("系统自带");
   await expect(table).toContainText("用户上传");
+  await expect(table).toContainText("Antigravity");
   const detail = page.getByRole("complementary", { name: "插件详情" });
   await expect(detail).toHaveCount(0);
   const policy = table.getByRole("row").filter({ hasText: "反向候选排序" });
@@ -24,7 +25,7 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
     "true",
   );
   await categories.getByRole("tab", { name: "系统模块" }).click();
-  await expect(table.getByRole("row")).toHaveCount(5);
+  await expect(table.getByRole("row")).toHaveCount(6);
   await expect(detail).toHaveCount(0);
   await expect(table).not.toContainText("用户上传");
   await categories.getByRole("tab", { name: "路由策略" }).click();
@@ -32,7 +33,7 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
   await expect(policy).not.toHaveAttribute("aria-selected", "true");
   await expect(table).toContainText("反向候选排序");
   await categories.getByRole("tab", { name: "数据源与槽位" }).click();
-  await expect(table.getByRole("row")).toHaveCount(4);
+  await expect(table.getByRole("row")).toHaveCount(5);
   await expect(table).toContainText("完整只读历史");
   await categories.getByRole("tab", { name: "全部" }).click();
   await page.getByRole("combobox", { name: "插件来源", exact: true }).click();
@@ -393,9 +394,67 @@ test("恢复模式可从插件中心取消原操作，恢复功能保留 Provide
   await expect(
     page.getByRole("switch", { name: "启用 Providers", exact: true }),
   ).not.toBeChecked();
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
   await expect(
     page.getByRole("switch", { name: "启用 Sessions", exact: true }),
   ).toBeChecked();
+});
+
+test("Antigravity 作为系统自带只读来源出现在系统模块且默认停用", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/plugin-center.html");
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
+  const row = page.getByRole("row").filter({ hasText: "Antigravity" });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("系统自带");
+  await expect(row).toContainText("已停用");
+  await expect(row.getByRole("switch")).not.toBeChecked();
+  await row.click();
+  const detail = page.getByRole("complementary", { name: "插件详情" });
+  await expect(detail).toContainText("Antigravity · 1.0.0");
+  await expect(detail).toContainText("发布者：net.worksha.antigravity");
+});
+
+test("Antigravity 开启弹层预填桥接与快照路径，确认后一步完成接入", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/plugin-center.html?mode=bundled-antigravity",
+  );
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
+  const row = page.getByRole("row").filter({ hasText: "Antigravity" });
+  await row.getByRole("switch").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("确认启用「Antigravity」");
+  await expect(dialog).toContainText(
+    "/fixture/.gemini/config/plugins/worksha-readonly-bridge",
+  );
+  await expect(dialog).toContainText(
+    "/fixture/.local/share/local-agent/antigravity/facts.jsonl",
+  );
+  await dialog.getByRole("button", { name: "确认操作", exact: true }).click();
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([
+    "onboarding:apply:net.worksha.antigravity.source:1:1:1:1",
+  ]);
+});
+
+test("Hermes Agent 开启弹层预检路径，勾选同步授权后一步完成启用与读取", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/plugin-center.html");
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
+  const row = page.getByRole("row").filter({ hasText: "Hermes Agent" });
+  await row.getByRole("switch").click();
+  const dialog = page.getByRole("dialog", { name: "确认启用「Hermes Agent」" });
+  await expect(dialog).toContainText("/fixture/.hermes/state.db");
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "确认变更", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([
+    "builtin:change",
+    "native:hermes:authorize",
+  ]);
 });
 
 test("从恢复模式单独启用项目时一同恢复其目录支撑", async ({ page }) => {
@@ -525,4 +584,59 @@ test("运行中任务阻止提交系统插件变更，不自动终止任务", as
     dialog.getByRole("button", { name: "确认变更", exact: true }),
   ).toBeDisabled();
   expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
+});
+test("开发插件弹窗展示随附文档与打包路径并支持复制 Prompt", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let copied = "";
+    Object.defineProperty(window, "__copiedPrompt", {
+      get: () => copied,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied = text;
+        },
+      },
+    });
+  });
+  await page.goto("/tests/frontend/plugin-center.html");
+  await page.getByRole("button", { name: "开发插件", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "使用外部 Agent 开发插件" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("回到插件中心点击「上传插件」");
+  const preview = dialog.getByLabel("插件开发 Prompt");
+  await expect(preview).toContainText("agent-playbook.md");
+  await expect(preview).toContainText("--plugin-sdk check");
+  await dialog
+    .getByRole("button", { name: "复制 Prompt", exact: true })
+    .click();
+  await expect(
+    dialog.getByRole("button", { name: "已复制 Prompt", exact: true }),
+  ).toBeVisible();
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copiedPrompt: string }).__copiedPrompt,
+  );
+  expect(copied).toContain(
+    "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/docs/agent-playbook.md",
+  );
+  expect(copied).toContain(
+    "/Applications/Local Agent.app/Contents/MacOS/local-agent-service",
+  );
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([
+    "authoring:kit",
+  ]);
+});
+test("缺少随附插件开发资料时展示明确错误并禁用复制", async ({ page }) => {
+  await page.goto("/tests/frontend/plugin-center.html?mode=authoring-error");
+  await page.getByRole("button", { name: "开发插件", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "使用外部 Agent 开发插件" });
+  await expect(dialog.getByRole("alert")).toContainText(
+    "缺少随附的插件开发文档与契约文件",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "复制 Prompt", exact: true }),
+  ).toBeDisabled();
 });

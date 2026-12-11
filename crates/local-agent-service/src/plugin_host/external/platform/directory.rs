@@ -70,6 +70,7 @@ fn table(purpose: DirectoryPurpose) -> &'static str {
     match purpose {
         DirectoryPurpose::SourceRead => "ext_source_directory_grants",
         DirectoryPurpose::LogSink => "ext_sink_grants",
+        DirectoryPurpose::JournalOutput => "ext_journal_configs",
     }
 }
 
@@ -79,12 +80,27 @@ pub(super) fn purposes(
     selection: &Selection,
 ) -> Result<Vec<DirectoryPurpose>> {
     let mut granted = Vec::new();
-    for purpose in [DirectoryPurpose::SourceRead, DirectoryPurpose::LogSink] {
-        let present: bool = db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM {} WHERE plugin_id = ?1 AND digest = ?2 AND host_revision = ?3 {})", table(purpose),
-                if matches!(purpose, DirectoryPurpose::LogSink) { " AND enabled = 1" } else { "" }),
-            params![plugin, selection.digest, selection.revision.to_string()], |row| row.get(0),
-        ).checked("invalid_record")?;
+    for purpose in [
+        DirectoryPurpose::SourceRead,
+        DirectoryPurpose::LogSink,
+        DirectoryPurpose::JournalOutput,
+    ] {
+        let extra = match purpose {
+            DirectoryPurpose::SourceRead => "",
+            DirectoryPurpose::LogSink => " AND enabled = 1",
+            DirectoryPurpose::JournalOutput => " AND custom_dir_path IS NOT NULL",
+        };
+        let present: bool = db
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE plugin_id = ?1 AND digest = ?2 AND host_revision = ?3{})",
+                    table(purpose),
+                    extra
+                ),
+                params![plugin, selection.digest, selection.revision.to_string()],
+                |row| row.get(0),
+            )
+            .checked("invalid_record")?;
         if present {
             granted.push(purpose);
         }
@@ -100,6 +116,9 @@ pub(super) fn revoke(db: &Connection, plugin: &str, purpose: DirectoryPurpose) -
             }
             DirectoryPurpose::LogSink => {
                 "UPDATE ext_sink_grants SET enabled = 0 WHERE plugin_id = ?1"
+            }
+            DirectoryPurpose::JournalOutput => {
+                "UPDATE ext_journal_configs SET custom_dir_path = NULL, custom_device = NULL, custom_inode = NULL WHERE plugin_id = ?1"
             }
         },
         [plugin],
@@ -118,6 +137,7 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
             matches!(definition.adapter, Some(AdapterDef::AgentAdapter { .. }))
         }
         DirectoryPurpose::LogSink => definition.log_sink.is_some(),
+        DirectoryPurpose::JournalOutput => definition.journal.is_some(),
     } {
         return Err(fail("permission_denied"));
     }
@@ -179,6 +199,18 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
                 params![plugin, request.digest, active.revision.to_string(), path, meta.dev() as i64, meta.ino() as i64,
                     format.as_str(), rotate.as_str(), serde_json::to_string(&sink.filter).checked("invalid_input")?],
             ).checked("unavailable")?;
+        }
+        DirectoryPurpose::JournalOutput => {
+            let def = definition.journal.ok_or(fail("invalid_input"))?;
+            super::journal::set_custom_directory(
+                &tx,
+                plugin,
+                &active,
+                &def,
+                path,
+                meta.dev() as i64,
+                meta.ino() as i64,
+            )?;
         }
     }
     PlatformStore::bump_revision(&tx, plugin)?;

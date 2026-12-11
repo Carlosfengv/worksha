@@ -90,6 +90,50 @@ fn call(id: &Value, name: &Value, args: Value) -> Value {
     json!({"id":id,"type":"function","function":{"name":name,"arguments":args}})
 }
 
+fn deepseek_chat(provider: &local_agent_core::Provider) -> bool {
+    if provider.protocol != "chat-completions" {
+        return false;
+    }
+    match provider.vendor.as_str() {
+        "deepseek" => true,
+        "" | "custom" => {
+            provider.id == "deepseek"
+                || local_agent_core::providers::validate_endpoint(&provider.endpoint).is_ok_and(
+                    |url| {
+                        url.scheme() == "https"
+                            && url.host_str() == Some("api.deepseek.com")
+                            && url.port().is_none()
+                            && matches!(
+                                url.path().trim_end_matches('/'),
+                                "" | "/v1" | "/chat/completions" | "/v1/chat/completions"
+                            )
+                    },
+                )
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn disable_same_protocol_chat_thinking(
+    provider: &local_agent_core::Provider,
+    body: &mut Value,
+) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if deepseek_chat(provider) || kimi_k26_chat(provider) {
+        obj.remove("reasoning_effort");
+        obj.remove("reasoning");
+        obj.insert("thinking".into(), json!({"type": "disabled"}));
+    } else if provider.protocol == "chat-completions"
+        && (provider.vendor == "ollama" || (provider.vendor.is_empty() && provider.id == "ollama"))
+    {
+        obj.remove("thinking");
+        obj.remove("reasoning");
+        obj.insert("reasoning_effort".into(), json!("none"));
+    }
+}
+
 fn kimi_k26_chat(provider: &local_agent_core::Provider) -> bool {
     if provider.protocol != "chat-completions" || provider.model != "kimi-k2.6" {
         return false;

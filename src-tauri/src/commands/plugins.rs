@@ -94,6 +94,101 @@ pub(crate) async fn open_bundled_dsh_bridges(app: tauri::AppHandle) -> Result<()
         .map_err(|_| "无法打开随附的 DeepSeek Harness 桥接文件夹".into())
 }
 #[tauri::command]
+pub(crate) async fn open_bundled_antigravity_bridge(app: tauri::AppHandle) -> Result<(), String> {
+    let path = app
+        .path()
+        .resolve("antigravity/bridge", BaseDirectory::Resource)
+        .map_err(|_| "无法定位随附的 Antigravity 桥接插件")?;
+    if !path.join("plugin.json").is_file() || !path.join("hooks.json").is_file() {
+        return Err("当前应用缺少随附的 Antigravity 桥接插件，请重新安装应用。".into());
+    }
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|_| "无法打开随附的 Antigravity 桥接插件文件夹".into())
+}
+
+fn resolve_service_binary() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let direct = dir.join(if cfg!(windows) {
+        "local-agent-service.exe"
+    } else {
+        "local-agent-service"
+    });
+    if direct.is_file() {
+        return Some(direct);
+    }
+    #[cfg(debug_assertions)]
+    {
+        let binaries = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
+        if let Ok(entries) = std::fs::read_dir(binaries) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with("local-agent-service"))
+                {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_plugin_sdk_paths(
+    app: &tauri::AppHandle,
+) -> Option<(
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+)> {
+    if let Ok(docs_dir) = app.path().resolve("plugin-sdk", BaseDirectory::Resource) {
+        let playbook = docs_dir.join("docs/agent-playbook.md");
+        let contracts = docs_dir.join("contracts/plugins");
+        let templates = docs_dir.join("templates");
+        if playbook.is_file() && contracts.join("manifest.schema.json").is_file() {
+            return Some((docs_dir, playbook, contracts, templates));
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        if let Some(root) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+            let docs_dir = root.join("sdk/plugins");
+            let playbook = docs_dir.join("docs/agent-playbook.md");
+            let contracts = root.join("contracts/plugins");
+            let templates = docs_dir.join("examples");
+            if playbook.is_file() && contracts.join("manifest.schema.json").is_file() {
+                return Some((docs_dir, playbook, contracts, templates));
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub(crate) async fn get_plugin_authoring_kit(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let (docs_dir, playbook_path, contracts_dir, templates_dir) = resolve_plugin_sdk_paths(&app)
+        .ok_or("当前应用缺少随附的插件开发文档与契约文件，请重新安装应用。")?;
+    let service_binary = resolve_service_binary()
+        .ok_or("当前应用缺少随附的本地服务工具（local-agent-service），请重新安装应用。")?;
+    Ok(serde_json::json!({
+        "appVersion": app.package_info().version.to_string(),
+        "hostApiVersion": local_agent_core::plugin::external::API_VERSION,
+        "witAbi": "local-agent:plugin@1.0.0",
+        "docsDir": docs_dir.to_string_lossy(),
+        "playbookPath": playbook_path.to_string_lossy(),
+        "contractsDir": contracts_dir.to_string_lossy(),
+        "templatesDir": templates_dir.to_string_lossy(),
+        "serviceBinaryPath": service_binary.to_string_lossy(),
+    }))
+}
+#[tauri::command]
 pub(crate) async fn inspect_plugin_package(
     app: tauri::AppHandle,
     backend: tauri::State<'_, Backend>,
@@ -403,6 +498,9 @@ pub(crate) async fn choose_plugin_directory_grant(
         }
         DirectoryPurpose::LogSink if plugin["definition"]["logSink"].is_object() => {
             "授权此插件向所选目录写入脱敏网关日志"
+        }
+        DirectoryPurpose::JournalOutput if plugin["definition"]["journal"].is_object() => {
+            "选择活动日志 Markdown 笔记保存目录"
         }
         _ => return Err("此插件未声明对应的目录能力".into()),
     };

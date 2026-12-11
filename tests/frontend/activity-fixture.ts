@@ -58,6 +58,9 @@ declare global {
       | "native-desktop-updated"
       | "native-desktop-thinking"
       | "native-desktop-reconnecting"
+      | "native-desktop-unavailable"
+      | "native-desktop-telemetry"
+      | "native-desktop-telemetry-completed"
       | "native-desktop-completed"
       | "native-desktop-waiting"
       | "native-desktop-first-token"
@@ -625,6 +628,46 @@ export function activityOverview(query: OverviewQuery): Overview {
     if (window.activityCase === "native-desktop-reconnecting") {
       a.realtime.state = "reconnecting";
       a.realtime.textTokensPerSecond = null;
+    }
+    if (
+      [
+        "native-desktop-unavailable",
+        "native-desktop-telemetry",
+        "native-desktop-telemetry-completed",
+      ].includes(window.activityCase)
+    ) {
+      a.phase =
+        window.activityCase === "native-desktop-telemetry-completed"
+          ? "waiting_input"
+          : "thinking";
+      a.realtime = {
+        state: "unavailable",
+        firstTokenMs: null,
+        firstTokenMissed: false,
+        firstTextMs: null,
+        firstOutputMs: null,
+        textTokensPerSecond: null,
+        averageTextTokensPerSecond: null,
+      };
+      if (window.activityCase === "native-desktop-telemetry") {
+        a.telemetry = {
+          ttftMs: 850,
+          tokensPerSecond: 64.5,
+          rateKind: "decode",
+          latestAt: now - 1000,
+          samples: 2,
+        };
+      }
+      if (window.activityCase === "native-desktop-telemetry-completed") {
+        a.turnTtftMs = 920;
+        a.telemetry = {
+          ttftMs: 850,
+          tokensPerSecond: 48,
+          rateKind: "throughput",
+          latestAt: now - 1000,
+          samples: 1,
+        };
+      }
     }
     if (window.activityCase === "native-desktop-completed") {
       a.phase = "waiting_input";

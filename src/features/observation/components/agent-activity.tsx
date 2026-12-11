@@ -172,6 +172,11 @@ function requestActivityRows(
       const nativeAverage = recordedNumber(
         a.realtime?.averageTextTokensPerSecond,
       );
+      const telemetryRate = measured.telemetryRate;
+      const telemetrySpeedKind =
+        measured.telemetryRateKind === "decode"
+          ? ("telemetry_decode" as const)
+          : ("telemetry_throughput" as const);
       const finished = ["waiting_input", "cancelled", "error"].includes(
         a.phase,
       );
@@ -199,33 +204,49 @@ function requestActivityRows(
         requestAt: request?.request.startedAt ?? null,
         speed: a.realtime
           ? finished
-            ? nativeAverage
-            : measured.speed
+            ? (nativeAverage ?? telemetryRate)
+            : (measured.speed ?? telemetryRate)
           : request?.request.status === "in_progress"
-            ? null
-            : (average ?? recordedNumber(request?.throughput)),
+            ? telemetryRate
+            : (average ?? recordedNumber(request?.throughput) ?? telemetryRate),
         ttft:
           measured.ttft ??
           measured.firstText ??
           recordedNumber(request?.request.ttftMs),
         speedKind: a.realtime
           ? finished
-            ? "average"
-            : "live"
+            ? nativeAverage != null
+              ? "average"
+              : telemetryRate != null
+                ? telemetrySpeedKind
+                : "average"
+            : measured.speed != null
+              ? "live"
+              : telemetryRate != null
+                ? telemetrySpeedKind
+                : "live"
           : request?.request.status === "in_progress"
-            ? "live"
+            ? telemetryRate != null
+              ? telemetrySpeedKind
+              : "live"
             : average != null
               ? "average"
-              : "throughput",
+              : recordedNumber(request?.throughput) != null
+                ? "throughput"
+                : telemetryRate != null
+                  ? telemetrySpeedKind
+                  : "throughput",
         outputRate: a.realtime?.outputTokensPerSecond !== undefined,
         ttftSource:
           reportedTtft != null
             ? "agent"
             : recordedNumber(a.realtime?.firstTokenMs) != null
               ? "native_token"
-              : measured.firstText != null
-                ? "native_text"
-                : "gateway",
+              : recordedNumber(a.telemetry?.ttftMs) != null
+                ? "native_telemetry"
+                : measured.firstText != null
+                  ? "native_text"
+                  : "gateway",
         nativeRealtime: a.realtime ?? null,
         metricRequest: request?.request ?? null,
         issue: request?.request.timingIssue ?? null,

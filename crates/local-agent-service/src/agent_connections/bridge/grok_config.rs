@@ -9,12 +9,33 @@ use toml_edit::{DocumentMut, Item, Table, TableLike, value};
 fn catalog_key(route: &str, model: &str) -> String {
     format!("{route}:{model}")
 }
-fn table_mut<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut dyn TableLike> {
+fn managed_route(key: &str) -> Option<&str> {
+    let (route, _) = key.split_once(':')?;
+    route
+        .strip_prefix("local-agent-")
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .map(|_| route)
+}
+fn table_mut<'a>(
+    doc: &'a mut DocumentMut,
+    name: &str,
+    implicit: bool,
+) -> Result<&'a mut dyn TableLike> {
     doc.as_table_mut()
         .entry(name)
-        .or_insert(Item::Table(Table::new()))
+        .or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(implicit);
+            Item::Table(table)
+        })
         .as_table_like_mut()
         .ok_or(fail("invalid_record"))
+}
+fn lock(root: &Path, lock_dir: &Path) -> Result<std::fs::File> {
+    files::private_dir(lock_dir).map_err(|_| fail("unavailable"))?;
+    let key = files::hash(root.as_os_str().as_encoded_bytes());
+    files::exclusive_lock(&lock_dir.join(format!("grok-config-{}.lock", &key[..16])))
+        .map_err(|_| fail("busy"))
 }
 
 struct Config {
@@ -47,13 +68,8 @@ impl Config {
         let selected = match default {
             Some(item) => {
                 let name = item.as_str().ok_or(fail("invalid_record"))?;
-                let (provider, model) = name
-                    .split_once(':')
-                    .filter(|(route, _)| {
-                        route
-                            .strip_prefix("local-agent-")
-                            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-                    })
+                let (provider, model) = managed_route(name)
+                    .and_then(|_| name.split_once(':'))
                     .unwrap_or(("grok-config", name));
                 Selection {
                     provider: provider.into(),
@@ -134,12 +150,12 @@ pub(super) fn read(root: &Path, route: Option<&str>) -> Result<Status> {
 }
 pub(super) fn apply(
     root: &Path,
+    lock_dir: &Path,
     before: &Status,
     profile: &Profile,
     token: &str,
 ) -> Result<Status> {
-    let _lock =
-        files::exclusive_lock(&root.join(".local-agent-model.lock")).map_err(|_| fail("busy"))?;
+    let _lock = lock(root, lock_dir)?;
     let mut config = Config::open(root)?;
     let now = config.status(Some(&profile.route))?;
     if now.revision != before.revision
@@ -149,7 +165,19 @@ pub(super) fn apply(
     {
         return Err(fail("stale_snapshot"));
     }
-    let models = table_mut(&mut config.doc, "model")?;
+    let keep_previous = before.selected.as_ref().map(|s| s.provider.as_str());
+    let models = table_mut(&mut config.doc, "model", true)?;
+    let stale: Vec<String> = models
+        .iter()
+        .filter_map(|(key, _)| {
+            managed_route(key)
+                .filter(|route| *route != profile.route && Some(*route) != keep_previous)
+                .map(|_| key.to_owned())
+        })
+        .collect();
+    for key in stale {
+        models.remove(&key);
+    }
     for model in &profile.models {
         let mut entry = Table::new();
         entry.insert("model", value(&model.id));
@@ -164,29 +192,33 @@ pub(super) fn apply(
         );
         models.insert(&catalog_key(&profile.route, &model.id), Item::Table(entry));
     }
-    table_mut(&mut config.doc, "models")?.insert(
+    table_mut(&mut config.doc, "models", false)?.insert(
         "default",
         value(catalog_key(&profile.route, &profile.default_model)),
     );
     config.save()?;
     read(root, Some(&profile.route))
 }
-pub(super) fn restore(root: &Path, profile: &Profile, previous: &Selection) -> Result<Status> {
-    let _lock =
-        files::exclusive_lock(&root.join(".local-agent-model.lock")).map_err(|_| fail("busy"))?;
+pub(super) fn restore(
+    root: &Path,
+    lock_dir: &Path,
+    profile: &Profile,
+    previous: &Selection,
+) -> Result<Status> {
+    let _lock = lock(root, lock_dir)?;
     let mut config = Config::open(root)?;
     let current = config.status(Some(&profile.route))?;
     if !current.matches(profile) || current.selected.as_ref() != Some(&profile.selection()) {
         return Err(fail("stale_snapshot"));
     }
-    let models = table_mut(&mut config.doc, "model")?;
+    let models = table_mut(&mut config.doc, "model", true)?;
     for model in &profile.models {
         models.remove(&catalog_key(&profile.route, &model.id));
     }
     if models.is_empty() {
         config.doc.remove("model");
     }
-    let settings = table_mut(&mut config.doc, "models")?;
+    let settings = table_mut(&mut config.doc, "models", false)?;
     match previous.provider.as_str() {
         "grok-default" => {
             settings.remove("default");

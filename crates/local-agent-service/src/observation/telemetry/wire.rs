@@ -108,7 +108,9 @@ fn normalize_codex(
         }
         "codex.websocket_request" => EventKind::WebsocketRequest,
         "codex.websocket_event" if failed => EventKind::WebsocketFailed,
-        "codex.sse_event" if !failed && item_kind == Some("response.completed") => {
+        "codex.sse_event" | "codex.websocket_event"
+            if !failed && item_kind == Some("response.completed") =>
+        {
             EventKind::StreamCompleted
         }
         "codex.sse_event"
@@ -325,6 +327,11 @@ fn string<'a>(attrs: &'a [KeyValue], key: &str) -> Option<&'a str> {
 fn number(attrs: &[KeyValue], key: &str) -> Option<u64> {
     match value(attrs, key)? {
         Value::IntValue(value) => u64::try_from(*value).ok(),
+        Value::DoubleValue(value)
+            if value.is_finite() && *value >= 0.0 && *value <= u64::MAX as f64 =>
+        {
+            Some(value.round() as u64)
+        }
         Value::StringValue(value) if value.len() <= 20 => value.parse().ok(),
         _ => None,
     }

@@ -333,6 +333,10 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
         state.clone(),
         runtime.clone(),
     ));
+    tokio::spawn(plugin_host::external::platform::run_journals(
+        state.clone(),
+        runtime.clone(),
+    ));
     if !options.persistent {
         let restore_state = state.clone();
         let lifecycle = runtime.clone();

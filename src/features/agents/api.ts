@@ -8,6 +8,13 @@ import type {
 
 export type TelemetryAgent = "codex" | "claude" | "opencode";
 
+export type CodexTelemetryConfig = {
+  configPath: string;
+  revision: string;
+  state: "disabled" | "installed" | "custom" | "replaced" | "invalid";
+  hasExistingOtel: boolean;
+};
+
 export type TelemetryStatus = {
   revision: number;
   enabled: boolean;
@@ -21,12 +28,32 @@ export type TelemetryStatus = {
     | "streaming"
     | "source_paused";
   lastReceivedMs: number | null;
+  config?: CodexTelemetryConfig | null;
+  configUpdated?: boolean;
+  configRemoved?: boolean;
+  needsRestart?: boolean;
 };
 
 export const agentsApi = {
   nativeTelemetry(agentId: TelemetryAgent): Promise<TelemetryStatus> {
     if (agentId === "opencode") return command("get_opencode_event_status", {});
     return command("get_native_telemetry", { agentId });
+  },
+  async setCodexManagedTelemetry(
+    enabled: boolean,
+    expectedRevision: number,
+    expectedConfigRevision?: string | null,
+  ) {
+    if (!enabled) invalidateCapabilityAccess();
+    try {
+      return await command<TelemetryStatus>("set_codex_managed_telemetry", {
+        enabled,
+        expectedRevision,
+        expectedConfigRevision: expectedConfigRevision ?? null,
+      });
+    } finally {
+      invalidateCapabilityAccess();
+    }
   },
   async changeNativeTelemetry(
     agentId: TelemetryAgent,

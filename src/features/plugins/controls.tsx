@@ -47,24 +47,48 @@ export function PermissionSummary({ manifest }: { manifest: Manifest }) {
             : "仅在明确启动后连接你选择的 MCP 服务。stdio 程序以当前用户权限运行；此界面不主动执行工具。"}
       </p>
     );
+  const readsAllGatewayLogs = manifest.permissions?.some(
+    (permission) => permission.kind === "gateway.logs.read-all",
+  );
+  const otherPermissions =
+    manifest.permissions?.filter(
+      (permission) => permission.kind !== "gateway.logs.read-all",
+    ) ?? [];
   return (
-    <ul className="space-y-2 text-label text-fg-muted">
-      {manifest.permissions?.map((permission, index) => (
-        <li key={index}>
-          {permission.kind === "source.content.read"
-            ? "读取你选择的单个 JSONL 文件，包括全部会话正文；不读取其他目录。"
-            : permission.kind === "connection.request"
-              ? `向你绑定的连接发送 GET ${permission.path}；不向插件提供原始凭据。`
-              : permission.kind === "domain.query"
-                ? permission.query === "object.summary@1"
-                  ? "在对象详情中读取单独授权的元数据摘要；具体字段、用途与版本须逐项确认。"
-                  : permission.query === "domain.summary"
-                    ? "通过宿主调用签名数据绑定所指定的会话来源，读取已授权的会话数量和用量；不读取正文或凭据。来源停用或撤权后立即失效。"
-                    : "读取当前数据目录最近 24 小时的网关汇总；不读取原生会话、正文或凭据。"
-                : "在宿主提供的扩展视图中显示内容。"}
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-3">
+      {readsAllGatewayLogs && (
+        <Alert status="warning">
+          <AlertTitle>
+            高权限申请：读取全部网关日志与已观测会话活动（跨所有 Agent）
+          </AlertTitle>
+          <AlertDescription>
+            此插件将跨所有 Agent
+            读取本机网关记录的全部请求活动，以及已开启只读观测的原生/外部会话记录（含官方订阅会话与摘要），用于在后台按你设置的频率调用选定模型或本机
+            Agent 生成 Markdown
+            活动日报/小时报/周报。安装启用后可随时停用或卸载。
+          </AlertDescription>
+        </Alert>
+      )}
+      {otherPermissions.length > 0 && (
+        <ul className="space-y-2 text-label text-fg-muted">
+          {otherPermissions.map((permission, index) => (
+            <li key={index}>
+              {permission.kind === "source.content.read"
+                ? "读取你选择的单个 JSONL 文件，包括全部会话正文；不读取其他目录。"
+                : permission.kind === "connection.request"
+                  ? `向你绑定的连接发送 GET ${permission.path}；不向插件提供原始凭据。`
+                  : permission.kind === "domain.query"
+                    ? permission.query === "object.summary@1"
+                      ? "在对象详情中读取单独授权的元数据摘要；具体字段、用途与版本须逐项确认。"
+                      : permission.query === "domain.summary"
+                        ? "通过宿主调用签名数据绑定所指定的会话来源，读取已授权的会话数量和用量；不读取正文或凭据。来源停用或撤权后立即失效。"
+                        : "读取当前数据目录最近 24 小时的网关汇总；不读取原生会话、正文或凭据。"
+                    : "在宿主提供的扩展视图中显示内容。"}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 type Confirmation = StateAction | "authorize-report";

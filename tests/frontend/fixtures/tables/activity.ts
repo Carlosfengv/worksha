@@ -26,6 +26,8 @@ declare global {
   interface Window {
     dshActivity?: "running" | "idle" | "expired" | "revoked";
     removeReportedSource?: boolean;
+    codexTelemetryMode?: "disabled" | "custom" | "waiting";
+    codexManagedCalls?: { enabled: boolean; expectedRevision: number }[];
   }
 }
 
@@ -134,6 +136,55 @@ export function installTableActivity({
     return dashboard;
   };
   agentsApi.memory = memoryFixture;
+  let codexTelemetryRevision = 0;
+  let codexTelemetryEnabled = false;
+  window.codexManagedCalls = [];
+  agentsApi.nativeTelemetry = async (agentId) => {
+    if (agentId !== "codex") {
+      return {
+        revision: 0,
+        enabled: false,
+        state: "disabled",
+        lastReceivedMs: null,
+      };
+    }
+    const mode = window.codexTelemetryMode;
+    const enabled = mode === "waiting" ? true : codexTelemetryEnabled;
+    const configState =
+      mode === "custom" ? "custom" : enabled ? "installed" : "disabled";
+    return {
+      revision: codexTelemetryRevision,
+      enabled,
+      state: enabled ? "waiting" : "disabled",
+      lastReceivedMs: null,
+      config: {
+        configPath: "/Users/fixture/.codex/config.toml",
+        revision: "codex-rev-1",
+        state: configState,
+        hasExistingOtel: configState !== "disabled",
+      },
+    };
+  };
+  agentsApi.setCodexManagedTelemetry = async (enabled, expectedRevision) => {
+    window.codexManagedCalls?.push({ enabled, expectedRevision });
+    codexTelemetryEnabled = enabled;
+    codexTelemetryRevision += 1;
+    return {
+      revision: codexTelemetryRevision,
+      enabled,
+      state: enabled ? "waiting" : "disabled",
+      lastReceivedMs: null,
+      configUpdated: enabled,
+      configRemoved: !enabled,
+      needsRestart: true,
+      config: {
+        configPath: "/Users/fixture/.codex/config.toml",
+        revision: "codex-rev-2",
+        state: enabled ? "installed" : "disabled",
+        hasExistingOtel: enabled,
+      },
+    };
+  };
   observationApi.overview = async (query) => {
     window.overviewReads.push(query);
     const data = activityOverview(query);

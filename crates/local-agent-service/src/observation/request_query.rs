@@ -5,13 +5,14 @@ use axum::{
     http::StatusCode,
 };
 use local_agent_core::{
+    domain as d,
     observation::sql::History,
     requests::{self, Context},
-    sessions::{NativeSessions, SourceStatus},
+    sessions::{CallSummary, NativeSessions, SourceStatus, Usage},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Sources {
     pub sources: Vec<SourceStatus>,
@@ -67,24 +68,216 @@ fn effective_sources(sessions: &NativeSessions) -> Result<Vec<SourceStatus>, Str
 pub(crate) fn native_metadata_key(sessions: &NativeSessions) -> Result<String, String> {
     let sources = effective_sources(sessions)?;
     let (revision, _) = sessions.catalog_status().map_err(|e| e.message)?;
-    source_key(revision, &sources)
+    source_key(revision, &sources, &[])
 }
 
-fn source_key(revision: u64, sources: &[SourceStatus]) -> Result<String, String> {
+fn source_key(
+    revision: u64,
+    sources: &[SourceStatus],
+    external_vectors: &[(String, String)],
+) -> Result<String, String> {
     serde_json::to_string(&(
         revision,
         sources
             .iter()
             .map(|s| (&s.agent_id, s.enabled, s.authorization_revision))
             .collect::<Vec<_>>(),
+        external_vectors,
     ))
     .map_err(|_| "来源版本不可用".into())
 }
+
+pub(crate) struct ExternalCatalog {
+    pub vectors: Vec<(String, String)>,
+    pub agents: HashSet<String>,
+    pub contexts: HashMap<String, Context>,
+    pub calls: Vec<CallSummary>,
+}
+
+fn convert_domain_usage(usage: &d::Usage) -> Option<Usage> {
+    let input_tokens = usage.input_tokens.as_ref().map(d::Decimal::value);
+    let output_tokens = usage.output_tokens.as_ref().map(d::Decimal::value);
+    let cached_input_tokens = usage.cached_input_tokens.as_ref().map(d::Decimal::value);
+    let cache_write_input_tokens = usage
+        .cache_write_input_tokens
+        .as_ref()
+        .map(d::Decimal::value);
+    let reasoning_output_tokens = usage
+        .reasoning_output_tokens
+        .as_ref()
+        .map(d::Decimal::value);
+    let total_tokens = usage
+        .total_tokens
+        .as_ref()
+        .map(d::Decimal::value)
+        .or_else(|| {
+            input_tokens
+                .zip(output_tokens)
+                .map(|(i, o)| i.saturating_add(o))
+        });
+    (input_tokens.is_some()
+        || output_tokens.is_some()
+        || cached_input_tokens.is_some()
+        || cache_write_input_tokens.is_some()
+        || reasoning_output_tokens.is_some()
+        || total_tokens.is_some())
+    .then_some(Usage {
+        input_tokens,
+        output_tokens,
+        cached_input_tokens,
+        cache_write_input_tokens,
+        reasoning_output_tokens,
+        total_tokens,
+    })
+}
+
+pub(crate) fn external_full_agents(state: &AppState) -> HashSet<String> {
+    let mut agents = HashSet::new();
+    let Ok(views) = state.plugins.full_source_views() else {
+        return agents;
+    };
+    for view in views {
+        if view.source.status.authorization != d::Authorization::Authorized {
+            continue;
+        }
+        agents.insert(view.plugin_id.clone());
+        for product in &view.products {
+            agents.insert(product.id.clone());
+        }
+    }
+    agents
+}
+
+pub(crate) fn external_full_catalog(state: &AppState) -> ExternalCatalog {
+    let mut out = ExternalCatalog {
+        vectors: Vec::new(),
+        agents: HashSet::new(),
+        contexts: HashMap::new(),
+        calls: Vec::new(),
+    };
+    let Ok(views) = state.plugins.full_source_views() else {
+        return out;
+    };
+    for view in views {
+        let Some(snapshot) = view.snapshot() else {
+            continue;
+        };
+        out.vectors.push((view.source.id.clone(), view.vector()));
+        out.agents.insert(view.plugin_id.clone());
+        for product in &view.products {
+            out.agents.insert(product.id.clone());
+        }
+        let default_product = view.products.first().map(|p| p.id.clone());
+        let provider_label = view
+            .products
+            .first()
+            .map(|p| p.display_name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| view.plugin_id.clone());
+        let hidden: HashSet<&str> = view.hidden_projects.iter().map(String::as_str).collect();
+        let mut projects: HashMap<&str, &str> = HashMap::new();
+        let mut sessions: HashMap<&str, (&str, Option<&str>)> = HashMap::new();
+        for fact in &snapshot.records {
+            match &fact.value {
+                d::facts::FactCandidate::Project(p) if !hidden.contains(fact.id.as_str()) => {
+                    projects.insert(fact.id.as_str(), p.name.as_str());
+                }
+                d::facts::FactCandidate::Session(s) => {
+                    let project_ref = s.project_ref.as_deref().filter(|id| !hidden.contains(*id));
+                    sessions.insert(fact.id.as_str(), (s.title.as_str(), project_ref));
+                }
+                _ => {}
+            }
+        }
+        for (&session_id, &(title, project_ref)) in &sessions {
+            let project_id = project_ref.map(str::to_owned);
+            let project_name = project_ref
+                .and_then(|id| projects.get(id).copied())
+                .map(str::to_owned);
+            out.contexts.insert(
+                session_id.to_owned(),
+                Context {
+                    session_id: session_id.to_owned(),
+                    title: title.to_owned(),
+                    project_id,
+                    project_name,
+                },
+            );
+        }
+        for fact in &snapshot.records {
+            let d::facts::FactCandidate::Response(resp) = &fact.value else {
+                continue;
+            };
+            let (session_title, project_ref) = sessions
+                .get(resp.session_ref.as_str())
+                .copied()
+                .unwrap_or(("", None));
+            let project_id = project_ref.map(str::to_owned);
+            let project_name = project_ref
+                .and_then(|id| projects.get(id).copied())
+                .map(str::to_owned);
+            let status = match resp.outcome {
+                d::facts::Outcome::Success => "returned",
+                d::facts::Outcome::Failure => "error",
+                d::facts::Outcome::Unknown => "recorded",
+            };
+            out.calls.push(CallSummary::external_model(
+                format!("ext:{}:{}", view.source.id, fact.id),
+                resp.session_ref.clone(),
+                session_title.to_owned(),
+                project_id,
+                project_name,
+                view.plugin_id.clone(),
+                resp.product_id.clone().or_else(|| default_product.clone()),
+                fact.id.clone(),
+                status.into(),
+                resp.occurred_at.clone(),
+                resp.model.clone(),
+                Some(provider_label.clone()),
+                convert_domain_usage(&resp.usage),
+                resp.duration_ms.as_ref().map(d::Decimal::value),
+            ));
+        }
+    }
+    out.vectors.sort();
+    out
+}
+
 pub(crate) fn prepare_sources(state: &AppState, history: &mut History) -> Result<Sources, String> {
+    prepare_sources_inner(state, history, false)
+}
+
+pub(crate) fn prepare_sources_with_external(
+    state: &AppState,
+    history: &mut History,
+) -> Result<Sources, String> {
+    prepare_sources_inner(state, history, true)
+}
+
+fn prepare_sources_inner(
+    state: &AppState,
+    history: &mut History,
+    include_external: bool,
+) -> Result<Sources, String> {
     history.use_directory(state.sessions.directory())?;
     let sources = effective_sources(&state.sessions)?;
     let (revision, as_of) = state.sessions.catalog_status().map_err(|e| e.message)?;
-    let key = source_key(revision, &sources)?;
+    let external = if include_external {
+        Some(external_full_catalog(state))
+    } else {
+        None
+    };
+    history.set_external_agents(
+        external
+            .as_ref()
+            .map(|e| e.agents.clone())
+            .unwrap_or_default(),
+    );
+    let key = source_key(
+        revision,
+        &sources,
+        external.as_ref().map_or(&[], |e| e.vectors.as_slice()),
+    )?;
     if !history.native_matches(&key) {
         let mut catalog = state.sessions.project_catalog().map_err(|e| e.message)?;
         let mut contexts = HashMap::new();
@@ -109,6 +302,10 @@ pub(crate) fn prepare_sources(state: &AppState, history: &mut History) -> Result
                 .iter()
                 .any(|s| s.enabled && s.agent_id == c.agent_id)
         });
+        if let Some(ext) = external {
+            contexts.extend(ext.contexts);
+            catalog.calls.extend_chunk(ext.calls);
+        }
         history.sync_native_catalog(key, &contexts, &catalog.calls)?;
     }
     history.refresh_native()?;
@@ -125,6 +322,16 @@ pub(crate) fn prepare_unified_sources(
     history: &mut History,
 ) -> Result<Sources, String> {
     match prepare_sources(state, history) {
+        Ok(sources) => Ok(sources),
+        Err(reason) => unavailable_sources(history, reason),
+    }
+}
+
+pub(crate) fn prepare_unified_sources_with_external(
+    state: &AppState,
+    history: &mut History,
+) -> Result<Sources, String> {
+    match prepare_sources_with_external(state, history) {
         Ok(sources) => Ok(sources),
         Err(reason) => unavailable_sources(history, reason),
     }
@@ -268,8 +475,9 @@ pub async fn dashboard(
     State(state): State<AppState>,
     Query(query): Query<requests::Query>,
 ) -> ApiResult {
+    let external_agents = external_full_agents(&state);
     query
-        .validate_with_directory(state.sessions.directory())
+        .validate_with_external(state.sessions.directory(), &external_agents)
         .map_err(error)?;
     crate::blocking::query(state.query_capacity.clone(), move || {
         if let Some(id) = &query.snapshot {
@@ -277,6 +485,7 @@ pub async fn dashboard(
                 .observation
                 .hub
                 .cached_query(|history| {
+                    history.set_external_agents(external_agents.clone());
                     let now = chrono::Utc::now();
                     let report = history.frozen_report(id)?;
                     check_consent(&state, &report)?;
@@ -292,9 +501,9 @@ pub async fn dashboard(
             .hub
             .query(|history| {
                 let source = if query.source.as_deref() == Some("unified") {
-                    prepare_unified_sources(&state, history)?
+                    prepare_unified_sources_with_external(&state, history)?
                 } else {
-                    prepare_sources(&state, history)?
+                    prepare_sources_with_external(&state, history)?
                 };
                 let now = chrono::Utc::now();
                 let report = history.source_report(&query, now, source.sources, source.as_of)?;
@@ -319,7 +528,7 @@ pub async fn detail(State(state): State<AppState>, Query(query): Query<DetailQue
     }
     crate::blocking::query(state.query_capacity.clone(), move ||{
         let result=state.observation.hub.query(|history|{
-            let source=prepare_sources(&state,history)?;
+            let source=prepare_sources_with_external(&state,history)?;
             let request=history.request_detail(&query.id)?;
             let route_trace = request.as_ref()
                 .filter(|row| row["source"] == "gateway")

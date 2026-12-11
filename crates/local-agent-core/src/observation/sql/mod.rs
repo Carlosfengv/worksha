@@ -33,6 +33,7 @@ use std::{
 pub struct History {
     request_projection: requests::domain_read::RequestProjection,
     pub(super) directory: std::sync::Arc<crate::agents::AgentDirectory>,
+    pub(super) external_agents: HashSet<String>,
     identity: std::fs::Metadata,
     content_epoch: super::content_epoch::ContentEpoch,
     pub(super) db: Connection,
@@ -95,6 +96,13 @@ fn execute(db: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlit
 
 impl History {
     /// Use the host's validated composition for both gateway and native filters.
+    pub fn set_external_agents(&mut self, agents: HashSet<String>) {
+        if self.external_agents != agents {
+            self.external_agents = agents;
+            self.analysis_cache.borrow_mut().clear();
+            self.timing_cache.borrow_mut().clear();
+        }
+    }
     pub fn use_directory(
         &mut self,
         directory: &crate::agents::AgentDirectory,
@@ -222,6 +230,7 @@ impl History {
         Ok(Self {
             request_projection,
             directory: std::sync::Arc::new(crate::agents::builtin_directory().clone()),
+            external_agents: HashSet::new(),
             identity,
             content_epoch,
             db,
@@ -843,6 +852,7 @@ impl History {
                 disk_scope: "gateway_metadata",
                 source_path: String::new(),
                 partial: false,
+                external_source_id: None,
             });
         }
         Ok((sessions, false))

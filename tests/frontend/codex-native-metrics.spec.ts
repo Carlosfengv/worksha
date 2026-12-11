@@ -263,3 +263,107 @@ test("completed native averages survive restart and an offline owner without bec
     feed.getByRole("row").filter({ hasText: "同会话上一条消息" }),
   ).toHaveCount(0);
 });
+
+test("unavailable desktop IPC degrades honestly and Codex OTLP telemetry supplies TTFT and rate", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
+  await openRecentActivities(page);
+  await openActivityTopology(page);
+  const feed = page.getByRole("region", { name: "当前活动列表", exact: true });
+  const row = feed.getByRole("row").filter({ hasText: "原生采集同一条消息" });
+  const summary = page.getByRole("region", {
+    name: "实时任务汇总",
+    exact: true,
+  });
+
+  await page.evaluate(() => {
+    window.activityCase = "native-desktop-unavailable";
+  });
+  await expect(row).toContainText("TTFT 待补报");
+  await expect(row).toContainText("完成后补报，或开启 Codex 原生遥测");
+  await expect(row).toContainText("原生实时未接入");
+  await expect(row).toContainText("桌面实时通道不可用，可开启 Codex 原生遥测");
+  await expect(row).not.toContainText("等待首 Token");
+  await expect(row).not.toContainText("原生重连中");
+
+  await page.evaluate(() => {
+    window.activityCase = "native-desktop-telemetry";
+  });
+  await expect(row).toContainText("0.850 秒");
+  await expect(row).toContainText("原生遥测 · 首个模型流");
+  await expect(row).toContainText("遥测 64.5 Token/s");
+  await expect(row).toContainText("解码速率 · 原生遥测");
+  await expect(summary).toContainText("0.850");
+
+  await page.evaluate(() => {
+    window.activityCase = "native-desktop-telemetry-completed";
+  });
+  await expect(row).toContainText("0.920 秒");
+  await expect(row).toContainText("Agent 上报 · 本轮");
+  await expect(row).toContainText("吞吐 48.0 Token/s");
+  await expect(row).toContainText("流吞吐 · 原生遥测");
+});
+
+test("Codex telemetry confirmation dialog explains modifying vs keeping config.toml and confirms before writing", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
+  await openRecentActivities(page);
+  await page.evaluate(() => {
+    window.activityCase = "native-desktop-unavailable";
+  });
+  const feed = page.getByRole("region", { name: "当前活动列表", exact: true });
+  await expect(
+    feed.getByRole("button", { name: "一键开启监测" }),
+  ).toBeVisible();
+
+  await feed.getByRole("button", { name: "一键开启监测" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("修改 config.toml（推荐）");
+  await expect(dialog).toContainText("不修改 config.toml（保持纯只读）");
+  await expect(dialog).toContainText("重启一次 ChatGPT / Codex 客户端");
+  await expect(dialog).toContainText("不提供生成速度（Token/s）");
+
+  // Choosing not to modify leaves config untouched.
+  await dialog.getByRole("button", { name: "暂不修改" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.codexManagedCalls?.length ?? 0)).toBe(
+    0,
+  );
+
+  // Confirming applies managed telemetry and updates guidance to restart client.
+  await feed.getByRole("button", { name: "一键开启监测" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "确认修改并开启" })
+    .click();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  expect(await page.evaluate(() => window.codexManagedCalls)).toEqual([
+    { enabled: true, expectedRevision: 0 },
+  ]);
+  await expect(feed).toContainText(
+    "已开启 Codex 指标监测，重启 ChatGPT / Codex 客户端后将自动显示 TTFT 与 Token/s。",
+  );
+});
+
+test("Codex telemetry confirmation blocks automatic overwrite when custom [otel] already exists", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
+  await openRecentActivities(page);
+  await page.evaluate(() => {
+    window.codexTelemetryMode = "custom";
+    window.activityCase = "native-desktop-unavailable";
+  });
+  const feed = page.getByRole("region", { name: "当前活动列表", exact: true });
+  await feed.getByRole("button", { name: "一键开启监测" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("检测到已有自定义 [otel] 配置");
+  await expect(
+    dialog.getByRole("button", { name: "确认修改并开启" }),
+  ).toBeDisabled();
+  await expect(
+    dialog.getByRole("button", { name: "手动导出配置片段" }),
+  ).toBeEnabled();
+});

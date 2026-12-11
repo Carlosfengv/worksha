@@ -282,3 +282,117 @@ fn reused_retry_keys_do_not_merge_different_providers_or_sessions() {
     assert_eq!(timing_stats(&input, &q, now).retry_groups_unmeasurable, 1);
     assert_eq!(timing_stats(&input, &q, now).success, 2);
 }
+
+#[test]
+fn overview_unifies_gateway_and_external_subscription_sources_as_providers() {
+    use local_agent_core::{
+        observation::{ObservationStore, sql::History},
+        sessions::{CallCatalog, CallSummary, Usage},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut gw = row("gw-1", "https://api.deepseek.com", "deepseek-flash");
+    gw.provider = "DeepSeek".into();
+    gw.provider_id = Some("deepseek".into());
+    gw.started_at = "2026-10-20T01:30:00Z".into();
+    gw.usage.total_tokens = Some(100);
+    store.save(&gw).unwrap();
+
+    let mut history = History::open(dir.path()).unwrap();
+    history.refresh(&[]).unwrap();
+
+    let mut external_agents = std::collections::HashSet::new();
+    external_agents.insert("dev.grok-build.cli".into());
+    external_agents.insert("dev.grok-build.cli:cli".into());
+    history.set_external_agents(external_agents);
+
+    let mut catalog = CallCatalog::default();
+    catalog.extend_chunk(vec![CallSummary::external_model(
+        "ext:dev.grok-build.cli:history:r1".into(),
+        "grok-s1".into(),
+        "Grok Session".into(),
+        None,
+        None,
+        "dev.grok-build.cli".into(),
+        Some("dev.grok-build.cli:cli".into()),
+        "r1".into(),
+        "returned".into(),
+        Some("2026-10-20T02:00:00Z".into()),
+        Some("grok-4.6".into()),
+        Some("Grok CLI".into()),
+        Some(Usage {
+            input_tokens: Some(200),
+            output_tokens: Some(50),
+            total_tokens: Some(250),
+            ..Default::default()
+        }),
+        None,
+    )]);
+    history
+        .sync_native_catalog("rev-1".into(), &HashMap::new(), &catalog)
+        .unwrap();
+
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-20T03:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    let unified_models = history
+        .analysis(
+            &OverviewQuery {
+                agent: None,
+                provider: None,
+                range: 24,
+                metric: "tokens".into(),
+                dimension: "model".into(),
+                source: "unified".into(),
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(unified_models["samples"], 2);
+    assert_eq!(unified_models["knownTokens"], 350.0);
+    assert_eq!(unified_models["models"].as_array().unwrap().len(), 2);
+
+    let unified_providers = history
+        .analysis(
+            &OverviewQuery {
+                agent: None,
+                provider: None,
+                range: 24,
+                metric: "tokens".into(),
+                dimension: "provider".into(),
+                source: "unified".into(),
+            },
+            now,
+        )
+        .unwrap();
+    let providers = unified_providers["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 2);
+    assert!(
+        providers
+            .iter()
+            .any(|p| p["label"] == "DeepSeek" && p["value"] == 100.0)
+    );
+    assert!(
+        providers
+            .iter()
+            .any(|p| p["label"] == "Grok CLI" && p["value"] == 250.0)
+    );
+
+    let grok_only = history
+        .analysis(
+            &OverviewQuery {
+                agent: Some("dev.grok-build.cli:cli".into()),
+                provider: None,
+                range: 24,
+                metric: "tokens".into(),
+                dimension: "model".into(),
+                source: "unified".into(),
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(grok_only["samples"], 1);
+    assert_eq!(grok_only["knownTokens"], 250.0);
+    assert_eq!(grok_only["models"][0]["id"], "grok-4.6");
+}

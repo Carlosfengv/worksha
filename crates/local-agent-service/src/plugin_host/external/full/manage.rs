@@ -194,6 +194,7 @@ impl Manager {
         } else {
             freshness
         };
+        let grok_supported = crate::grok::supported(&p.manifest.id, &p.digest);
         Ok(f::Status {
             manifest: p.manifest,
             digest: p.digest,
@@ -204,6 +205,7 @@ impl Manager {
             activation_epoch: s.epoch.into(),
             grant_revision: s.revision.into(),
             source_authorized,
+            grok_supported,
             grok_connected: source_authorized
                 && grant.as_ref().is_some_and(|g| {
                     g.grok && g.unified && g.persist_watch && g.connection.is_some()
@@ -251,12 +253,14 @@ impl Manager {
         if trusted.as_ref().is_some_and(|key| key != &p.signing_key) {
             return Err(fail("publisher_changed"));
         }
+        let grok_supported = crate::grok::supported(&p.manifest.id, &p.digest);
         let review = f::Review {
             package_ref: uuid::Uuid::new_v4().to_string(),
             digest: p.digest,
             manifest: p.manifest,
             signing_key: p.signing_key.clone(),
             trusted_publisher: trusted.as_ref() == Some(&p.signing_key),
+            grok_supported,
             compressed_bytes: (bytes.len() as u64).into(),
             expanded_bytes: p.expanded.into(),
         };

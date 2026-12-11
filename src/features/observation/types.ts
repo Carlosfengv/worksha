@@ -124,6 +124,14 @@ export interface ActivitySampling {
   reported: MessageUsage | null;
 }
 
+export interface NativeTelemetryMetrics {
+  ttftMs: number | null;
+  tokensPerSecond: number | null;
+  rateKind: "decode" | "throughput" | null;
+  latestAt: number | null;
+  samples: number;
+}
+
 export interface NativeActivity {
   messageUsage?: MessageUsage | null;
   realtime?: {
@@ -137,6 +145,7 @@ export interface NativeActivity {
     outputTokensPerSecond?: number | null;
     averageTextTokensPerSecond: number | null;
   } | null;
+  telemetry?: NativeTelemetryMetrics | null;
   messageId?: string | null;
   messageStartedAt?: string | null;
   userInput?: ActivityInput | null;

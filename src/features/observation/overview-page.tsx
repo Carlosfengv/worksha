@@ -68,6 +68,7 @@ import { LoopGuardAttention } from "./components/loop-guard-attention";
 import { OverviewLiveMetrics } from "./components/overview-live-metrics";
 import { OverviewTopology } from "./components/overview-topology";
 import { OverviewAgentDrawer } from "./components/overview-agent-drawer";
+import { GROK_PLUGIN_ID } from "@/features/plugins/bundled-sources";
 import { ProviderHealthPanel } from "./components/provider-health-panel";
 import { activityWindowSeconds } from "./session-activities";
 import { observationApi } from "./api";
@@ -152,7 +153,9 @@ export function OverviewPage({
   const directoryAgent = agents.find((item) => item.id === selectedAgent);
   const agent =
     directoryAgent || selectedAgent === "unknown" ? selectedAgent : "all";
-  const sourceAgentSelected = Boolean(directoryAgent?.sourceId);
+  const sourceAgentSelected =
+    Boolean(directoryAgent?.sourceId) &&
+    directoryAgent?.pluginId !== GROK_PLUGIN_ID;
   const observation = useOverview({
     agent: agent === "all" || sourceAgentSelected ? undefined : agent,
     range: Number(range),

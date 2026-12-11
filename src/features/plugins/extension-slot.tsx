@@ -20,6 +20,7 @@ import type {
 } from "../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "./api";
 import { CollectionBlock } from "./blocks/collection-block";
+import { MarkdownTreeBlock } from "./blocks/markdown-tree-block";
 import type { RecordValues } from "./blocks/record-form";
 import { PluginDetailSlots } from "./detail-slots";
 import { pluginViewHref } from "./navigation";
@@ -49,6 +50,7 @@ export function PlatformSlotContent({
   compact?: boolean;
 }) {
   const [cursors, setCursors] = useState<string[]>([]);
+  const [selectedNoteId, setSelectedNoteId] = useState<string>();
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -64,8 +66,9 @@ export function PlatformSlotContent({
         slotOrViewId: id,
         context: JSON.parse(serializedContext),
         cursor,
+        filter: selectedNoteId ? { noteId: selectedNoteId } : undefined,
       }),
-    [pluginId, digest, id, serializedContext, cursor],
+    [pluginId, digest, id, serializedContext, cursor, selectedNoteId],
   );
   const resource = usePollingResource(
     stableSerialize([
@@ -75,6 +78,7 @@ export function PlatformSlotContent({
       id,
       serializedContext,
       cursor ?? null,
+      selectedNoteId ?? null,
       plugin.grantRevision,
     ]),
     load,
@@ -210,6 +214,21 @@ export function PlatformSlotContent({
             {view.title}
           </a>
         </Button>
+      ) : view.kind === "markdown-tree" &&
+        plugin.definition?.journal &&
+        resource.data.journal ? (
+        <MarkdownTreeBlock
+          plugin={plugin}
+          view={view}
+          definition={plugin.definition.journal}
+          journal={resource.data.journal}
+          grantRevision={resource.data.grantRevision}
+          selectedNoteId={selectedNoteId}
+          onSelectNote={setSelectedNoteId}
+          onRefresh={async () => {
+            await resource.invalidate();
+          }}
+        />
       ) : plugin.definition?.logSink ? (
         <section className="space-y-3">
           <h3 className="text-title font-medium">{view.title}</h3>

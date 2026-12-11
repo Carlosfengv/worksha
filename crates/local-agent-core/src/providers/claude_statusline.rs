@@ -144,6 +144,7 @@ impl ProviderManager {
             Transaction {
                 local_token_operation: None,
                 claude_statusline: Some(change),
+                codex_telemetry: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 agent_id: "claude".into(),
                 state: "pending".into(),

@@ -18,6 +18,8 @@ import { domainApi } from "@/features/domain/api";
 import { domainDirectoryResource } from "@/features/domain/queries";
 import { fullPluginsApi } from "./api";
 import { SourceAccessControls } from "./source-access-controls";
+import { useOnboardingPreview } from "./agent-onboarding-dialog";
+import { OnboardingPathList } from "./onboarding-paths";
 import { PackageFacts } from "./plugin-facts";
 import {
   bundledSourceAgentHref,
@@ -81,6 +83,10 @@ export function FullPluginManager({
     selectedDigest ?? null,
   );
   const [review, setReview] = useState<Review | null>(null);
+  const grokInstallPreview = useOnboardingPreview(
+    { kind: "grok" },
+    !!review && isGrokSource(review),
+  );
   const [approve, setApprove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -310,6 +316,15 @@ export function FullPluginManager({
                   ? "安装并授权后，LocalAgent 会读取 Grok CLI 的本机会话正文、统一展示并在重启后继续同步。选择 Provider 并确认预览后，LocalAgent 会更新 Grok 的默认模型。可随时撤销授权。"
                   : "授权后读取所选 JSONL，包括会话正文。项目、会话、响应、活动和 MCP 事实按声明能力接受核查。"}
               </p>
+              {isGrokSource(review) && grokInstallPreview.preview && (
+                <OnboardingPathList
+                  preview={grokInstallPreview.preview}
+                  loading={grokInstallPreview.loading}
+                  error={grokInstallPreview.error}
+                  onRecheck={() => void grokInstallPreview.reload()}
+                  compact
+                />
+              )}
               {!isGrokSource(review) &&
                 review.manifest.capabilities.includes("agent.connection@1") && (
                   <p className="text-label">
@@ -353,10 +368,19 @@ export function FullPluginManager({
                   setSelected(installed.digest);
                   setReview(null);
                   if (isGrokSource(installed)) {
-                    await domainApi.connectGrok({
-                      pluginId: installed.manifest.id,
-                      digest: installed.digest,
-                    });
+                    try {
+                      await domainApi.connectGrok({
+                        pluginId: installed.manifest.id,
+                        digest: installed.digest,
+                      });
+                    } catch (reason) {
+                      await Promise.all([
+                        resource.invalidate(),
+                        pluginDirectoryResource.invalidate(),
+                        domainDirectoryResource.invalidate(),
+                      ]);
+                      throw reason;
+                    }
                   }
                 })
               }

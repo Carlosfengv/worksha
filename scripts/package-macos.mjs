@@ -79,6 +79,7 @@ try {
     path.join(staged, "Contents/Resources/local-agent-managed-upgrade"),
     "1\n",
   );
+  run("/bin/chmod", ["-R", "a+rX", path.join(staged, "Contents/Resources")]);
   run(process.execPath, [
     path.join(root, "scripts/sign-desktop.mjs"),
     "--app",

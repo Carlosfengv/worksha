@@ -220,6 +220,7 @@ fn live(
                 event_at: at.to_rfc3339(),
                 turn_ttft_ms: None,
                 realtime: None,
+                telemetry: None,
                 stale: false,
             };
             if latest.as_ref().is_none_or(|old| old.event_at < a.event_at) {

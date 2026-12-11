@@ -3,7 +3,8 @@
     "DirectoryPurpose": {
       "enum": [
         "source-read",
-        "log-sink"
+        "log-sink",
+        "journal-output"
       ],
       "type": "string"
     },
@@ -15,6 +16,25 @@
         "provider",
         "request",
         "account"
+      ],
+      "type": "string"
+    },
+    "JournalCadence": {
+      "enum": [
+        "1h",
+        "2h",
+        "4h",
+        "daily",
+        "weekly",
+        "manual"
+      ],
+      "type": "string"
+    },
+    "JournalTargetKind": {
+      "enum": [
+        "model-service",
+        "provider",
+        "local-agent"
       ],
       "type": "string"
     },
@@ -132,6 +152,92 @@
           },
           "required": [
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cadence": {
+              "$ref": "#/$defs/JournalCadence"
+            },
+            "kind": {
+              "const": "configure-journal",
+              "type": "string"
+            },
+            "targetId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "targetKind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JournalTargetKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "cadence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cadence": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JournalCadence"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "run-journal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "reset-journal-directory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "delete-journal-note",
+              "type": "string"
+            },
+            "noteId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "noteId"
           ],
           "type": "object"
         },

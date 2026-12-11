@@ -3,7 +3,8 @@
     "DirectoryPurpose": {
       "enum": [
         "source-read",
-        "log-sink"
+        "log-sink",
+        "journal-output"
       ],
       "type": "string"
     }

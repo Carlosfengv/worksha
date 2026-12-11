@@ -1,0 +1,5 @@
+{
+  "name": "worksha-readonly-bridge",
+  "version": "1.0.0",
+  "description": "Read-only session, activity, response, and MCP observability bridge from Google Antigravity to Worksha (Local Agent)."
+}

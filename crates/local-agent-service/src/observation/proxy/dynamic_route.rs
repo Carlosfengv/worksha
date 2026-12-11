@@ -700,12 +700,6 @@ pub(super) async fn resolve_dynamic_route(
             }
         }
     }
-    if !caps.thinking
-        && (!responses || selected.version.provider.protocol != "responses")
-        && (!chat_wire || selected.version.provider.protocol != "chat-completions")
-    {
-        ingress.parsed["thinking"] = serde_json::json!({"type":"disabled"});
-    }
     let account = selected
         .service
         .as_ref()
@@ -734,6 +728,16 @@ pub(super) async fn resolve_dynamic_route(
     } else {
         selected.version.provider
     };
+    if !caps.thinking {
+        if chat_wire && binding.provider.protocol == "chat-completions" {
+            crate::gateway::protocol::disable_same_protocol_chat_thinking(
+                &binding.provider,
+                &mut ingress.parsed,
+            );
+        } else if !responses || binding.provider.protocol != "responses" {
+            ingress.parsed["thinking"] = serde_json::json!({"type":"disabled"});
+        }
+    }
     binding.revision = u64::from_str_radix(
         &local_agent_core::providers::files::hash(selected.version.id.as_bytes())[..13],
         16,

@@ -3,9 +3,12 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use local_agent_core::sessions::{CallQuery, SessionQuery};
+use local_agent_core::domain as d;
+use local_agent_core::domain::facts::{ActivityPhase, FactCandidate, Outcome, ProjectCandidate};
+use local_agent_core::sessions::{CallQuery, ExternalSessions, SessionQuery, SessionSummary};
+use local_agent_core::usage::Usage;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 pub(crate) mod work;
 
 // Data generations can advance while a coherent read is in progress. Consent
@@ -63,21 +66,31 @@ pub(crate) async fn query_sessions(
                 .observation
                 .gateway_sessions()
                 .unwrap_or_else(|_| (Vec::new(), true));
+            let hidden = crate::projects::hidden(&state)?;
+            let external = external_sessions(&state, &hidden);
             let mut page = state
                 .sessions
-                .query_with_gateway(
+                .query_with_gateway_and_external(
                     query,
                     gateway,
                     partial || state.observation.history_query_partial(),
+                    ExternalSessions {
+                        items: external.items,
+                        allowed_agents: &external.allowed_agents,
+                        partial: external.partial,
+                        revision: &external.revision,
+                    },
                     &session_activity(&state),
                 )
                 .map_err(native_error)?;
-            let hidden = crate::projects::hidden(&state)?;
             for session in &mut page.items {
-                local_agent_core::projects::visibility::mark_session(session, &hidden);
+                if session.external_source_id.is_none() {
+                    local_agent_core::projects::visibility::mark_session(session, &hidden);
+                }
             }
             if authorization != authorizations(&state)?
                 || hidden != crate::projects::hidden(&state)?
+                || external.revision != external_revision(&state)
             {
                 return Err(native_error(local_agent_core::sessions::NativeError {
                     code: "stale_snapshot",
@@ -175,6 +188,368 @@ fn session_activity(state: &AppState) -> HashMap<String, &'static str> {
         }
     }
     activity
+}
+
+struct ExternalSessionBundle {
+    items: Vec<SessionSummary>,
+    allowed_agents: Vec<String>,
+    partial: bool,
+    revision: String,
+}
+
+fn domain_usage(usage: &d::Usage) -> Usage {
+    Usage {
+        input_tokens: usage.input_tokens.as_ref().map(d::Decimal::value),
+        output_tokens: usage.output_tokens.as_ref().map(d::Decimal::value),
+        cached_input_tokens: usage.cached_input_tokens.as_ref().map(d::Decimal::value),
+        cache_write_input_tokens: usage
+            .cache_write_input_tokens
+            .as_ref()
+            .map(d::Decimal::value),
+        reasoning_output_tokens: usage
+            .reasoning_output_tokens
+            .as_ref()
+            .map(d::Decimal::value),
+        total_tokens: usage.total_tokens.as_ref().map(d::Decimal::value),
+    }
+}
+
+fn usage_cache_ratio(usage: &Usage) -> Option<f64> {
+    let input = usage.input_tokens?;
+    let cached = usage.cached_input_tokens?;
+    if input == 0 {
+        return None;
+    }
+    Some((cached as f64 / input as f64).clamp(0.0, 1.0))
+}
+
+fn external_revision(state: &AppState) -> String {
+    let (views, problem) = crate::domain::sources::external_sources(state);
+    let vectors: Vec<_> = views
+        .iter()
+        .filter(|v| v.source().status.enabled)
+        .map(crate::domain::sources::SourceView::vector)
+        .collect();
+    serde_json::json!([vectors, problem]).to_string()
+}
+
+fn external_sessions(
+    state: &AppState,
+    hidden_global: &[local_agent_core::projects::visibility::HiddenProject],
+) -> ExternalSessionBundle {
+    let (views, problem) = crate::domain::sources::external_sources(state);
+    let mut partial = problem.is_some();
+    let mut allowed_agents = Vec::new();
+    let mut vectors = Vec::new();
+    let mut items = Vec::new();
+    let global_hidden: HashSet<&str> = hidden_global.iter().map(|h| h.id.as_str()).collect();
+    let now = chrono::Utc::now();
+
+    for view in &views {
+        if !view.source().status.enabled {
+            continue;
+        }
+        vectors.push(view.vector());
+        allowed_agents.push(view.plugin_id().to_owned());
+        allowed_agents.push(view.source().id.clone());
+        for product in view.products() {
+            allowed_agents.push(product.id.clone());
+        }
+
+        if view.source().status.authorization != d::Authorization::Authorized {
+            continue;
+        }
+        let source_state = view.state();
+        if source_state.coverage == d::Coverage::Unavailable {
+            partial = true;
+            continue;
+        }
+        if source_state.coverage == d::Coverage::Partial {
+            partial = true;
+        }
+
+        let source_id = view.source().id.clone();
+        let plugin_id = view.plugin_id().to_owned();
+        let default_product_id = view.products().first().map(|p| p.id.clone());
+
+        if let Some(snapshot) = view.fact_snapshot() {
+            let mut hidden_ids: HashSet<&str> = global_hidden.clone();
+            if let crate::domain::sources::SourceView::Full(full) = view {
+                for id in &full.hidden_projects {
+                    hidden_ids.insert(id.as_str());
+                }
+            }
+            type ResponseStat = (usize, usize, Option<(String, String)>, u64, u64, usize);
+            let mut projects: HashMap<&str, &ProjectCandidate> = HashMap::new();
+            let mut response_stats: HashMap<&str, ResponseStat> = HashMap::new();
+            let mut mcp_counts: HashMap<&str, usize> = HashMap::new();
+            let mut latest_activity: HashMap<&str, (i64, Option<&'static str>)> = HashMap::new();
+
+            for record in &snapshot.records {
+                match &record.value {
+                    FactCandidate::Project(project) => {
+                        projects.insert(record.id.as_str(), project);
+                        projects.insert(project.native_id.as_str(), project);
+                    }
+                    FactCandidate::Response(resp) => {
+                        let entry = response_stats
+                            .entry(resp.session_ref.as_str())
+                            .or_insert((0, 0, None, 0, 0, 0));
+                        entry.0 += 1;
+                        if resp.outcome == Outcome::Failure {
+                            entry.1 += 1;
+                        }
+                        if let Some(model) = &resp.model {
+                            let stamp = resp.occurred_at.clone().unwrap_or_default();
+                            if entry
+                                .2
+                                .as_ref()
+                                .is_none_or(|(prev_stamp, _)| stamp >= *prev_stamp)
+                            {
+                                entry.2 = Some((stamp, model.clone()));
+                            }
+                        }
+                        if let (Some(input), Some(cached)) = (
+                            resp.usage.input_tokens.as_ref().map(d::Decimal::value),
+                            resp.usage
+                                .cached_input_tokens
+                                .as_ref()
+                                .map(d::Decimal::value),
+                        ) && input > 0
+                        {
+                            entry.3 = entry.3.saturating_add(input);
+                            entry.4 = entry.4.saturating_add(cached);
+                            entry.5 += 1;
+                        }
+                    }
+                    FactCandidate::McpExecution(mcp) => {
+                        if let Some(session_ref) = &mcp.session_ref {
+                            *mcp_counts.entry(session_ref.as_str()).or_insert(0) += 1;
+                        }
+                    }
+                    FactCandidate::Activity(act) => {
+                        let Some(ms) = act
+                            .occurred_at
+                            .as_deref()
+                            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                            .map(|time| now.signed_duration_since(time).num_milliseconds())
+                            .filter(|ms| *ms >= 0)
+                        else {
+                            continue;
+                        };
+                        let status = match act.phase {
+                            ActivityPhase::Idle => Some("ended"),
+                            ActivityPhase::Running
+                            | ActivityPhase::Thinking
+                            | ActivityPhase::Generating
+                            | ActivityPhase::Tool
+                                if ms <= 30_000 =>
+                            {
+                                Some("running")
+                            }
+                            _ => None,
+                        };
+                        let current = latest_activity
+                            .entry(act.session_ref.as_str())
+                            .or_insert((i64::MAX, None));
+                        if ms < current.0 {
+                            *current = (ms, status);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            for record in &snapshot.records {
+                let FactCandidate::Session(session) = &record.value else {
+                    continue;
+                };
+                let project_hidden = session
+                    .project_ref
+                    .as_deref()
+                    .is_some_and(|id| hidden_ids.contains(id));
+                let project = session
+                    .project_ref
+                    .as_deref()
+                    .and_then(|id| projects.get(id).copied());
+                let resp = response_stats
+                    .get(record.id.as_str())
+                    .or_else(|| response_stats.get(session.native_id.as_str()));
+                let mcp_calls = mcp_counts
+                    .get(record.id.as_str())
+                    .or_else(|| mcp_counts.get(session.native_id.as_str()))
+                    .copied()
+                    .unwrap_or(0);
+                let activity_status = latest_activity
+                    .get(record.id.as_str())
+                    .or_else(|| latest_activity.get(session.native_id.as_str()))
+                    .and_then(|(_, status)| *status);
+                let usage = domain_usage(&session.usage);
+                let (model_calls, model_error_count, primary_model, cache_ratio, cache_samples) =
+                    if let Some((calls, errors, model, sum_in, sum_cached, samples)) = resp {
+                        let ratio = if *samples > 0 && *sum_in > 0 {
+                            Some((*sum_cached as f64 / *sum_in as f64).clamp(0.0, 1.0))
+                        } else {
+                            usage_cache_ratio(&usage)
+                        };
+                        (
+                            *calls,
+                            *errors,
+                            model.as_ref().map(|(_, m)| m.clone()),
+                            ratio,
+                            *samples,
+                        )
+                    } else {
+                        (0, 0, None, usage_cache_ratio(&usage), 0)
+                    };
+                let products = if session.product_ids.is_empty() {
+                    default_product_id.clone().into_iter().collect()
+                } else {
+                    session.product_ids.clone()
+                };
+                let agent_product_id =
+                    (!session.unknown_client && products.len() == 1).then(|| products[0].clone());
+                let usage_quality = if usage.total_tokens.is_some() {
+                    "native_cumulative"
+                } else {
+                    "unknown"
+                };
+
+                items.push(SessionSummary {
+                    project_hidden,
+                    id: record.id.clone(),
+                    native_id: session.native_id.clone(),
+                    agent_id: plugin_id.clone(),
+                    agent_product_id,
+                    agent_products: products,
+                    has_unknown_client: session.unknown_client,
+                    agent_version: None,
+                    title: session.title.clone(),
+                    title_source: "native_title".to_owned(),
+                    project_path: if project_hidden {
+                        None
+                    } else {
+                        project.and_then(|p| p.path_hint.clone())
+                    },
+                    project_name: if project_hidden {
+                        None
+                    } else {
+                        project.map(|p| p.name.clone())
+                    },
+                    project_id: session.project_ref.clone(),
+                    project_root: if project_hidden {
+                        None
+                    } else {
+                        project.and_then(|p| p.path_hint.clone())
+                    },
+                    git_remote: None,
+                    git_branch: None,
+                    primary_model,
+                    activity_status,
+                    gateway_observed: false,
+                    created_at: session.created_at.clone(),
+                    updated_at: session
+                        .updated_at
+                        .clone()
+                        .or_else(|| session.created_at.clone()),
+                    status: "imported",
+                    message_count: 0,
+                    turn_count: None,
+                    model_calls,
+                    model_error_count,
+                    latest_failure_id: None,
+                    tool_calls: 0,
+                    mcp_calls,
+                    skill_calls: 0,
+                    usage,
+                    usage_quality,
+                    cache_ratio,
+                    cache_samples,
+                    disk_bytes: 0,
+                    disk_allocated_bytes: None,
+                    disk_scope: "unreported",
+                    source_path: String::new(),
+                    partial: session.partial,
+                    external_source_id: Some(source_id.clone()),
+                });
+            }
+            continue;
+        }
+
+        let hidden_vec: Vec<String> = hidden_global.iter().map(|h| h.id.clone()).collect();
+        if let Ok((legacy_items, _)) =
+            view.sessions(&d::SessionFilter::default(), None, None, &hidden_vec)
+        {
+            for item in legacy_items {
+                let record = item.record;
+                let usage = domain_usage(&record.usage);
+                let cache_ratio = usage_cache_ratio(&usage);
+                let products = if record.product_ids.is_empty() {
+                    default_product_id.clone().into_iter().collect()
+                } else {
+                    record.product_ids
+                };
+                let agent_product_id =
+                    (!record.unknown_client && products.len() == 1).then(|| products[0].clone());
+                let usage_quality = if usage.total_tokens.is_some() {
+                    "native_cumulative"
+                } else {
+                    "unknown"
+                };
+                items.push(SessionSummary {
+                    project_hidden: false,
+                    id: record.id,
+                    native_id: record.native_id,
+                    agent_id: plugin_id.clone(),
+                    agent_product_id,
+                    agent_products: products,
+                    has_unknown_client: record.unknown_client,
+                    agent_version: None,
+                    title: record.title,
+                    title_source: "native_title".to_owned(),
+                    project_path: None,
+                    project_name: None,
+                    project_id: record.project_ref,
+                    project_root: None,
+                    git_remote: None,
+                    git_branch: None,
+                    primary_model: None,
+                    activity_status: None,
+                    gateway_observed: false,
+                    created_at: record.created_at.clone(),
+                    updated_at: record.updated_at.or(record.created_at),
+                    status: "imported",
+                    message_count: 0,
+                    turn_count: None,
+                    model_calls: 0,
+                    model_error_count: 0,
+                    latest_failure_id: None,
+                    tool_calls: 0,
+                    mcp_calls: 0,
+                    skill_calls: 0,
+                    usage,
+                    usage_quality,
+                    cache_ratio,
+                    cache_samples: 0,
+                    disk_bytes: 0,
+                    disk_allocated_bytes: None,
+                    disk_scope: "unreported",
+                    source_path: String::new(),
+                    partial: record.partial,
+                    external_source_id: Some(source_id.clone()),
+                });
+            }
+        } else {
+            partial = true;
+        }
+    }
+
+    ExternalSessionBundle {
+        items,
+        allowed_agents,
+        partial,
+        revision: serde_json::json!([vectors, problem]).to_string(),
+    }
 }
 
 pub(crate) fn routes() -> crate::routes::Routes {

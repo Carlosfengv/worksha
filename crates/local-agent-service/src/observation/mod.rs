@@ -527,6 +527,13 @@ impl Observation {
                     watch.error = Some(error);
                 }
             }
+            if proceed()
+                && self
+                    .native_collecting
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                self.telemetry.apply_codex_activity(&mut rows);
+            }
             if let Ok(mut native) = self.native.lock() {
                 if proceed()
                     && self
@@ -636,21 +643,39 @@ pub async fn overview(
     State(state): State<AppState>,
     Query(query): Query<OverviewQuery>,
 ) -> ApiResult {
+    let external_agents = request_query::external_full_agents(&state);
     query
-        .validate_with_directory(state.sessions.directory())
+        .validate_with_external(state.sessions.directory(), &external_agents)
         .map_err(error)?;
     crate::blocking::query(state.query_capacity.clone(), move ||{
         let native_authorization=if query.source=="native"{Some(crate::sessions::authorizations(&state)?)}else{None};
         let (mut analysis,stats,now,source)=state.observation.hub.query(|history|{
             history.use_directory(state.sessions.directory())?;
             let source = if query.source != "gateway" {
-                Some(request_query::prepare_unified_sources(&state, history)?)
+                Some(request_query::prepare_unified_sources_with_external(&state, history)?)
             } else {
+                history.set_external_agents(external_agents.clone());
                 None
             };
             if query.source=="native" {
-                let revision=state.sessions.revision().map_err(|e|e.message)?;
-                if !history.native_analysis_matches(revision){history.sync_native_analysis(&state.sessions.project_catalog().map_err(|e|e.message)?)?;}
+                let ext = request_query::external_full_catalog(&state);
+                let mut rev_hasher = sha2::Sha256::new();
+                use sha2::Digest;
+                rev_hasher.update(state.sessions.revision().map_err(|e|e.message)?.to_le_bytes());
+                for (id, vec) in &ext.vectors {
+                    rev_hasher.update(id.as_bytes());
+                    rev_hasher.update(b"\0");
+                    rev_hasher.update(vec.as_bytes());
+                    rev_hasher.update(b"\n");
+                }
+                let digest = rev_hasher.finalize();
+                let revision = u64::from_le_bytes(digest[..8].try_into().unwrap());
+                if !history.native_analysis_matches(revision) {
+                    let mut catalog = state.sessions.project_catalog().map_err(|e|e.message)?;
+                    catalog.revision = revision;
+                    catalog.calls.extend_chunk(ext.calls);
+                    history.sync_native_analysis(&catalog)?;
+                }
             }
             let now=chrono::Utc::now();
             Ok((history.analysis(&query,now)?,history.timing_stats(&query,now)?,now,source))

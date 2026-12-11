@@ -99,29 +99,6 @@ function buildProviderSegments(
     return `${formatRangeTime(from, rangeHours)} – ${formatRangeTime(to, rangeHours)}`;
   };
 
-  if (!provider.configured) {
-    return {
-      status: "unknown",
-      statusLabel: "未配置",
-      p50Text: null,
-      items: Array.from({ length: BUCKET_COUNT }, (_, idx) => {
-        const period = bucketPeriod(idx);
-        return {
-          id: `${provider.id}:empty:${idx}`,
-          status: "empty",
-          ariaLabel: `${provider.name} · ${period} · 未配置凭据`,
-          tooltip: buildTooltip(
-            period,
-            "empty",
-            "未配置",
-            "尚未配置有效凭据，未接入网关采样。",
-          ),
-        };
-      }),
-      note: "尚未配置有效凭据",
-    };
-  }
-
   const matched = (activities ?? []).filter(
     ({ request }) =>
       request.providerId === provider.id ||
@@ -291,16 +268,7 @@ export function ProviderHealthPanel({
   const Arrow = useIcon("arrow-right");
   const windowMs = Math.max(1, rangeHours) * 3_600_000;
   const startLabel = formatRangeTime(nowMs - windowMs, rangeHours);
-  const activeProviders = providers.filter(
-    (provider) =>
-      provider.configured ||
-      (gatewayActivities ?? []).some(
-        ({ request }) =>
-          request.providerId === provider.id ||
-          request.provider === provider.name ||
-          request.provider === provider.id,
-      ),
-  );
+  const activeProviders = providers.filter((provider) => provider.configured);
   const ordered = activeProviders.slice(0, 6);
 
   return (

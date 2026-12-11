@@ -43,7 +43,6 @@ impl Manager {
         let weak = Arc::downgrade(self);
         let id = query.plugin_id.clone();
         let task = tokio::spawn(async move {
-            let mut last_fingerprint = None;
             loop {
                 tokio::time::sleep(interval).await;
                 let Some(manager) = weak.upgrade() else {
@@ -55,21 +54,24 @@ impl Manager {
                 let Some(permit) = intake.acquire_for(None) else {
                     continue;
                 };
-                let Some((grant, stamp)) = manager.full.lock().ok().and_then(|host| {
-                    let grant = host.grants.get(&query.plugin_id).filter(|grant| {
-                        grant.lease == lease && host.active.get(&query.plugin_id) == Some(&lease)
-                    })?;
-                    let stamp = host
-                        .projections
-                        .get(&query.plugin_id)
-                        .filter(|p| {
+                let Some((grant, stamp, projected_fp)) =
+                    manager.full.lock().ok().and_then(|host| {
+                        let grant = host.grants.get(&query.plugin_id).filter(|grant| {
+                            grant.lease == lease
+                                && host.active.get(&query.plugin_id) == Some(&lease)
+                        })?;
+                        let projection = host.projections.get(&query.plugin_id).filter(|p| {
                             p.lease == lease
                                 && !host.failures.contains_key(&query.plugin_id)
                                 && (!grant.unified || p.captured_source.is_some())
-                        })
-                        .map(|p| p.source_stamp.clone());
-                    Some((grant.clone(), stamp))
-                }) else {
+                        });
+                        Some((
+                            grant.clone(),
+                            projection.map(|p| p.source_stamp.clone()),
+                            projection.and_then(|p| p.source_fingerprint.clone()),
+                        ))
+                    })
+                else {
                     break;
                 };
                 if live
@@ -81,25 +83,30 @@ impl Manager {
                     continue;
                 }
                 let current = if grant.grok {
+                    let check_grant = grant.clone();
                     super::super::run_sync(move || {
-                        runtime::stamp(&grant)?;
-                        crate::grok::history::fingerprint(&grant.path)
+                        runtime::stamp(&check_grant)?;
+                        crate::grok::history::fingerprint(&check_grant.path)
                     })
                     .await
                     .ok()
                 } else {
                     None
                 };
-                if stamp.is_some() && current.is_some() && current == last_fingerprint {
+                if grant.grok && stamp.is_some() && current.is_some() && current == projected_fp {
+                    if let Ok(mut host) = manager.full.lock()
+                        && let Some(projection) = host.projections.get_mut(&query.plugin_id)
+                        && projection.lease == lease
+                        && projection.source_fingerprint == current
+                    {
+                        projection.collected = std::time::Instant::now();
+                    }
                     continue;
                 }
                 // Every scan rechecks the source identity and lease before publish.
                 let refreshed = crate::plugin_host::intake::ACTIVE_JOB
                     .scope(Arc::new(permit), manager.full_refresh(query.clone()))
                     .await;
-                if refreshed.is_ok() {
-                    last_fingerprint = current;
-                }
                 if let Err(error) = refreshed
                     && matches!(
                         error.code,

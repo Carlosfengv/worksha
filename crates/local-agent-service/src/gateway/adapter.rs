@@ -170,7 +170,8 @@ impl ProtocolAdapter for Native {
         } else if self.managed && self.suppress_response_reasoning {
             if self.provider.protocol == "responses"
                 && (self.provider.category == "local"
-                    || protocol::ollama_responses_for_messages(&self.source, &self.provider))
+                    || self.provider.vendor == "ollama"
+                    || (self.provider.vendor.is_empty() && self.provider.id == "ollama"))
                 && request.get("reasoning").is_none()
             {
                 request["reasoning"] = serde_json::json!({"effort": "none"});

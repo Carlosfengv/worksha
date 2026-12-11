@@ -10,6 +10,7 @@ pub(crate) mod native_imports;
 pub(crate) mod native_telemetry;
 pub(crate) mod object_contributions;
 pub(crate) mod observation;
+pub(crate) mod onboarding;
 pub(crate) mod plugins;
 pub(crate) mod projects;
 pub(crate) mod provider_catalog;

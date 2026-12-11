@@ -314,6 +314,7 @@ pub(super) fn recent(
             event_at: event.to_rfc3339(),
             turn_ttft_ms: None,
             realtime: None,
+            telemetry: None,
             stale: phase == "processing"
                 && (!current
                     || assistant.is_some()

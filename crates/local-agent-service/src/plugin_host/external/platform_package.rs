@@ -20,7 +20,13 @@ pub(super) fn parse(
 ) -> Result<Option<PlatformDefinition>> {
     if !opted_in(manifest) {
         if manifest.capabilities.iter().any(|capability| {
-            [STORAGE, DIRECTORY_SOURCE, PROVIDER_ADAPTER].contains(&capability.as_str())
+            [
+                STORAGE,
+                DIRECTORY_SOURCE,
+                PROVIDER_ADAPTER,
+                ACTIVITY_JOURNAL,
+            ]
+            .contains(&capability.as_str())
         }) {
             return Err(fail("permission_denied"));
         }
@@ -51,10 +57,34 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
         .capabilities
         .iter()
         .any(|capability| capability == PROVIDER_ADAPTER);
+    let journal = manifest
+        .capabilities
+        .iter()
+        .any(|capability| capability == ACTIVITY_JOURNAL);
     if directory != matches!(definition.adapter, Some(AdapterDef::AgentAdapter { .. }))
         || provider != matches!(definition.adapter, Some(AdapterDef::ProviderAdapter))
+        || journal != definition.journal.is_some()
     {
         return Err(fail("permission_denied"));
+    }
+    if let Some(journal_def) = &definition.journal {
+        if journal_def.cadences.len() > 6
+            || journal_def.cadences.iter().collect::<BTreeSet<_>>().len()
+                != journal_def.cadences.len()
+            || (!journal_def.cadences.is_empty()
+                && !journal_def.cadences.contains(&journal_def.default_cadence))
+        {
+            return Err(fail("invalid_input"));
+        }
+        if let Some(prompt) = &journal_def.prompt_template
+            && (prompt.is_empty()
+                || prompt.len() > 4096
+                || prompt
+                    .chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')))
+        {
+            return Err(fail("invalid_input"));
+        }
     }
     if let Some(AdapterDef::AgentAdapter { source_mapper }) = &definition.adapter {
         super::platform::validate_mapper(source_mapper)?;
@@ -107,6 +137,10 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
             || (view.collection.is_some() && collection.is_none())
             || (view.kind == ViewKind::Kanban
                 && collection.is_none_or(|item| item.group_by.is_none()))
+            || (view.kind == ViewKind::MarkdownTree
+                && (definition.journal.is_none()
+                    || view.collection.is_some()
+                    || !view.actions.is_empty()))
             || view
                 .primary_field
                 .as_ref()

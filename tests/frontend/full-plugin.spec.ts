@@ -27,6 +27,31 @@ test("Grok connects at installation and syncs again without a second grant", asy
   );
 });
 
+test("Grok install refreshes catalog and keeps retry action when initial connect fails", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/full-plugin.html?grok&grok-connect-fail");
+  await page.getByRole("button", { name: "选择插件包", exact: true }).click();
+  await page
+    .getByRole("checkbox", { name: "我已核对并信任此发布者公钥" })
+    .check();
+  await page
+    .getByRole("button", { name: "安装并授权接入", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "未找到本机 Grok CLI 数据目录",
+  );
+  const retry = page.getByRole("button", {
+    name: "授权并接入 Grok CLI",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(
+    page.getByRole("button", { name: "立即同步会话", exact: true }),
+  ).toBeVisible();
+});
+
 test("complete source installation pins the reviewed key and keeps lifecycle grants separate", async ({
   page,
 }) => {

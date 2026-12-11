@@ -66,6 +66,8 @@ pub enum Permission {
     UiContribute,
     #[serde(rename = "domain.query")]
     DomainQuery { query: String },
+    #[serde(rename = "gateway.logs.read-all")]
+    GatewayLogsReadAll,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -63,6 +63,7 @@ fn activity(agent: &str) -> NativeActivity {
             output_tokens_per_second: Some(42.5),
             average_text_tokens_per_second: Some(21.0),
         }),
+        telemetry: None,
         stale: false,
     }
 }

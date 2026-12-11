@@ -442,6 +442,7 @@ impl Builder {
             disk_scope: "native_transcript_file",
             source_path: path.to_string_lossy().into(),
             partial: !warnings.is_empty(),
+            external_source_id: None,
         };
         if summary.updated_at.is_none() {
             summary.partial = true;

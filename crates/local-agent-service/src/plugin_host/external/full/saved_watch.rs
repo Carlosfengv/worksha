@@ -172,9 +172,6 @@ impl Manager {
             revision: selected.revision,
             publisher_revision: self.full_publisher_revision(&saved.publisher)?,
         };
-        if saved.grok && !crate::grok::supported(id, &saved.digest) {
-            return Err(fail("grant_revoked"));
-        }
         let grant = Grant {
             grok: saved.grok,
             lease: lease.clone(),

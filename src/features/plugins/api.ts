@@ -72,10 +72,59 @@ function parsePluginUploadReview(value: unknown): PluginUploadReview | null {
     };
   throw Error("当前应用不支持此插件，请检查插件标准与宿主版本。");
 }
+export type PluginAuthoringKit = {
+  appVersion: string;
+  hostApiVersion: string;
+  witAbi: string;
+  docsDir: string;
+  playbookPath: string;
+  contractsDir: string;
+  templatesDir: string;
+  serviceBinaryPath: string;
+};
+
+function parsePluginAuthoringKit(value: unknown): PluginAuthoringKit {
+  if (!object(value))
+    throw Error("插件开发资料路径响应无效，请重新打开应用后再试。");
+  const keys = [
+    "appVersion",
+    "hostApiVersion",
+    "witAbi",
+    "docsDir",
+    "playbookPath",
+    "contractsDir",
+    "templatesDir",
+    "serviceBinaryPath",
+  ] as const;
+  for (const key of keys) {
+    const field = value[key];
+    if (typeof field !== "string" || field.trim() === "")
+      throw Error("插件开发资料路径不完整，请重新安装应用后再试。");
+  }
+  return {
+    appVersion: value.appVersion as string,
+    hostApiVersion: value.hostApiVersion as string,
+    witAbi: value.witAbi as string,
+    docsDir: value.docsDir as string,
+    playbookPath: value.playbookPath as string,
+    contractsDir: value.contractsDir as string,
+    templatesDir: value.templatesDir as string,
+    serviceBinaryPath: value.serviceBinaryPath as string,
+  };
+}
+
 export const pluginUploadsApi = {
   async inspect() {
     return parsePluginUploadReview(
       await command<unknown>("inspect_plugin_upload"),
+    );
+  },
+};
+
+export const pluginAuthoringApi = {
+  async kit() {
+    return parsePluginAuthoringKit(
+      await command<unknown>("get_plugin_authoring_kit"),
     );
   },
 };
@@ -144,9 +193,34 @@ import type {
   StateChange as FullStateChange,
 } from "../../../contracts/plugins/sources/types";
 
+import type {
+  OnboardingApplyInput,
+  OnboardingApplyResult,
+  OnboardingInspectInput,
+  OnboardingPreview,
+} from "./onboarding-types";
+
+export const agentOnboardingApi = {
+  async inspect(input: OnboardingInspectInput): Promise<OnboardingPreview> {
+    return command<OnboardingPreview>("inspect_agent_onboarding", { input });
+  },
+  async apply(input: OnboardingApplyInput): Promise<OnboardingApplyResult> {
+    invalidateCapabilityAccess();
+    return command<OnboardingApplyResult>("apply_agent_onboarding", {
+      input,
+    }).finally(() => {
+      invalidateCapabilityAccess();
+      invalidateBackendReads();
+    });
+  },
+};
+
 export const fullPluginsApi = {
   async openDshBridges() {
     await command<void>("open_bundled_dsh_bridges");
+  },
+  async openAntigravityBridge() {
+    await command<void>("open_bundled_antigravity_bridge");
   },
   async list() {
     return parseSchema<FullCatalog>(

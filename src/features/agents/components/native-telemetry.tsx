@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useSharedQuery } from "@/shared/hooks/use-shared-read";
-import { createReadResourceFamily } from "@/shared/lib/read-resource";
 import { date } from "@/features/sessions/display";
 import { agentsApi, type TelemetryAgent, type TelemetryStatus } from "../api";
-
-const telemetry = createReadResourceFamily(agentsApi.nativeTelemetry, {
-  interval: 5000,
-});
+import {
+  CodexTelemetryDialog,
+  telemetryStatusResource,
+} from "./codex-telemetry-dialog";
 
 const labels: Record<TelemetryStatus["state"], string> = {
   disabled: "已关闭",
@@ -23,10 +22,15 @@ const labels: Record<TelemetryStatus["state"], string> = {
 const copy = {
   codex: {
     title: "Codex 原生遥测",
-    enable: "开启并保存配置",
-    enabled: "配置片段已保存。合并到 Codex 的用户级 config.toml 后重启客户端。",
-    disable: "停止接收并撤权",
-    disabled: "已停止接收。请从 Codex 配置移除此 exporter，再重启客户端。",
+    enable: "一键开启监测",
+    enabled:
+      "已自动更新 ~/.codex/config.toml 并加密备份原配置，重启 ChatGPT / Codex 客户端后自动生效。",
+    manualEnabled:
+      "配置片段已保存。合并到 Codex 的用户级 config.toml 后重启客户端。",
+    disable: "关闭监测并还原",
+    disabledRestored:
+      "已停止接收并自动还原 ~/.codex/config.toml，重启客户端后生效。",
+    disabled: "已停止接收并吊销令牌；原自定义或手动配置未改动。",
   },
   claude: {
     title: "Claude Code 原生遥测",
@@ -45,12 +49,16 @@ const copy = {
 };
 
 export function NativeTelemetry({ agent }: { agent: TelemetryAgent }) {
-  const status = useSharedQuery(telemetry, agent);
+  const status = useSharedQuery(telemetryStatusResource, agent);
   const [busy, setBusy] = useState(false);
+  const [dialogMode, setDialogMode] = useState<"enable" | "disable" | null>(
+    null,
+  );
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const current = status.data;
   const opencode = agent === "opencode";
+  const codex = agent === "codex";
   const text = copy[agent];
 
   const change = async (grant: TelemetryStatus) => {
@@ -64,7 +72,14 @@ export function NativeTelemetry({ agent }: { agent: TelemetryAgent }) {
         grant.revision,
       );
       if (!("cancelled" in result)) {
-        setFeedback(grant.enabled ? text.disabled : text.enabled);
+        setFeedback(
+          grant.enabled
+            ? text.disabled
+            : codex
+              ? copy.codex.manualEnabled
+              : text.enabled,
+        );
+        setDialogMode(null);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -74,17 +89,60 @@ export function NativeTelemetry({ agent }: { agent: TelemetryAgent }) {
     }
   };
 
+  const confirmCodexManaged = async () => {
+    if (!current || !dialogMode) return;
+    setBusy(true);
+    setFeedback("");
+    setError("");
+    try {
+      const enable = dialogMode === "enable";
+      const result = await agentsApi.setCodexManagedTelemetry(
+        enable,
+        current.revision,
+        current.config?.revision ?? null,
+      );
+      setDialogMode(null);
+      setFeedback(
+        enable
+          ? copy.codex.enabled
+          : result.configRemoved
+            ? copy.codex.disabledRestored
+            : copy.codex.disabled,
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      await status.invalidate();
+      setBusy(false);
+    }
+  };
+
+  const codexStatusText =
+    codex && current
+      ? current.enabled
+        ? current.state === "waiting" && current.config?.state === "installed"
+          ? "已写入配置 · 重启 ChatGPT / Codex 客户端后生效"
+          : current.state === "receiving"
+            ? "已生效 · 正在接收模型流指标"
+            : labels[current.state]
+        : current.config?.state === "custom"
+          ? "已关闭 · 检测到自定义 [otel] 配置（未自动修改）"
+          : labels[current.state]
+      : null;
+
   return (
     <section aria-label={text.title} className="space-y-2">
       <h3 className="text-title font-medium">{text.title}</h3>
       <p className="text-label text-fg-muted">
         {opencode
           ? "读取已认证的 OpenCode 2.x 本机服务，补充执行、首 Token 和工具事件。断连时继续显示 SQLite 会话历史。"
-          : "通过本机 OTLP 接收会话诊断。最多显示最近 7 天的元数据，保存的文件含专用令牌。"}
+          : codex
+            ? "通过本机 OTLP 接收 Codex 模型流首字延迟（TTFT）与生成速度（Token/s）。开启前可对比修改或不修改 config.toml 的区别，最多保留最近 7 天元数据。"
+            : "通过本机 OTLP 接收会话诊断。最多显示最近 7 天的元数据，保存的文件含专用令牌。"}
       </p>
       {!opencode && (
         <p className="text-label text-fg-muted">
-          组织管理的 exporter 由管理员配置。
+          组织管理的 exporter 由管理员配置，系统不会覆盖已有自定义配置。
         </p>
       )}
       {status.error ? (
@@ -101,23 +159,70 @@ export function NativeTelemetry({ agent }: { agent: TelemetryAgent }) {
       ) : current ? (
         <>
           <p role="status" className="text-body">
-            {opencode && current.state === "unavailable"
-              ? "本机事件流暂不可用"
-              : opencode && current.state === "waiting"
-                ? "正在连接本机服务"
-                : labels[current.state]}
+            {codexStatusText ??
+              (opencode && current.state === "unavailable"
+                ? "本机事件流暂不可用"
+                : opencode && current.state === "waiting"
+                  ? "正在连接本机服务"
+                  : labels[current.state])}
             {current.lastReceivedMs !== null &&
               ` · 最近收到 ${date(new Date(current.lastReceivedMs).toISOString())}`}
           </p>
           {(current.state !== "paused" || current.enabled) && (
-            <Button
-              size="sm"
-              variant={current.enabled ? "tertiary" : "secondary"}
-              loading={busy}
-              onClick={() => void change(current)}
-            >
-              {current.enabled ? text.disable : text.enable}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {codex ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant={current.enabled ? "tertiary" : "secondary"}
+                    loading={busy}
+                    onClick={() => {
+                      setError("");
+                      setDialogMode(current.enabled ? "disable" : "enable");
+                    }}
+                  >
+                    {current.enabled
+                      ? current.config?.state === "installed"
+                        ? copy.codex.disable
+                        : "停止接收并撤权"
+                      : copy.codex.enable}
+                  </Button>
+                  {!current.enabled && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => void change(current)}
+                    >
+                      手动导出配置片段
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  variant={current.enabled ? "tertiary" : "secondary"}
+                  loading={busy}
+                  onClick={() => void change(current)}
+                >
+                  {current.enabled ? text.disable : text.enable}
+                </Button>
+              )}
+            </div>
+          )}
+          {codex && dialogMode && (
+            <CodexTelemetryDialog
+              open
+              mode={dialogMode}
+              status={current}
+              busy={busy}
+              error={error}
+              onOpenChange={(next) => {
+                if (!next && !busy) setDialogMode(null);
+              }}
+              onConfirm={() => void confirmCodexManaged()}
+              onManualExport={() => void change(current)}
+            />
           )}
         </>
       ) : (
@@ -130,7 +235,7 @@ export function NativeTelemetry({ agent }: { agent: TelemetryAgent }) {
           {feedback}
         </p>
       )}
-      {error && (
+      {error && !dialogMode && (
         <p role="alert" className="text-label">
           {error}
         </p>

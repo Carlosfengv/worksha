@@ -81,7 +81,7 @@ pub fn configured_endpoint(state: &AppState, b: &Binding) -> String {
     format!(
         "{}{}",
         endpoint(state, b),
-        if ["opencode", "codex", "hermes"].contains(&b.agent_id.as_str()) {
+        if ["opencode", "codex", "hermes", crate::grok::PRODUCT].contains(&b.agent_id.as_str()) {
             "/v1"
         } else {
             ""
@@ -98,7 +98,7 @@ pub(crate) fn client(state: &AppState, b: &Binding) -> Provider {
     p.model = routing::ALIAS.into();
     p.models = vec![];
     p.disabled_models = vec![];
-    p.endpoint = if ["codex", "hermes"].contains(&b.agent_id.as_str()) {
+    p.endpoint = if ["codex", "hermes", crate::grok::PRODUCT].contains(&b.agent_id.as_str()) {
         configured_endpoint(state, b)
     } else {
         endpoint(state, b)
@@ -562,7 +562,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
     if let Some(query) = query {
         let entries = service.as_ref().map(|s| s.catalog()).unwrap_or_else(|| {
             let mut caps = model_services::Capabilities::default();
-            if b.agent_id == "hermes" {
+            if b.agent_id == "hermes" || b.agent_id == crate::grok::PRODUCT {
                 caps.context_window = 64_000;
             }
             vec![(routing::ALIAS.into(), "Local Agent · 动态模型".into(), caps)]

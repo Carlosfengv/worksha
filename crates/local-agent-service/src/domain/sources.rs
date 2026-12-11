@@ -5,7 +5,7 @@ use crate::{
 };
 use local_agent_core::domain as d;
 
-pub(super) enum SourceView {
+pub(crate) enum SourceView {
     Legacy(Box<external::domain::SourceView>),
     Full(Box<external::full::SourceView>),
     Directory(Box<external::platform::DirectoryView>),
@@ -176,7 +176,7 @@ impl SourceView {
         }
     }
 }
-pub(super) fn external_sources(state: &AppState) -> (Vec<SourceView>, Option<String>) {
+pub(crate) fn external_sources(state: &AppState) -> (Vec<SourceView>, Option<String>) {
     let mut views = Vec::new();
     let mut problem = None;
     match state.plugins.domain_sources() {

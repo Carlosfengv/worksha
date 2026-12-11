@@ -147,6 +147,7 @@ pub(super) fn messages(
                         event_at: at,
                         turn_ttft_ms: None,
                         realtime: None,
+                        telemetry: None,
                         stale: !fresh(message.at, now),
                     },
                     None,

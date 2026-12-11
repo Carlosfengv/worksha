@@ -165,7 +165,7 @@ struct BundledSource {
     signing_key: String,
 }
 
-async fn prepare_bundled_source(
+pub(super) async fn prepare_bundled_source(
     app: &tauri::AppHandle,
     origin: &ConnectionContext,
     package: &full::PackageQuery,

@@ -1,9 +1,14 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { domainApi } from "@/features/domain/api";
 import { DomainConsentControls } from "@/features/domain/consent-controls";
 import type { Status } from "../../../contracts/plugins/sources/types";
-
-import { isGrokSource } from "./bundled-sources";
+import {
+  ThirdPartySourceWizardDialog,
+  useOnboardingPreview,
+} from "./agent-onboarding-dialog";
+import { isGrokSource, matchesBundledSource } from "./bundled-sources";
+import { OnboardingPathList } from "./onboarding-paths";
 
 export function SourceAccessControls({
   status,
@@ -20,14 +25,28 @@ export function SourceAccessControls({
 }) {
   const { manifest, digest, grantRevision } = status;
   const target = { pluginId: manifest.id, digest };
-  if (isGrokSource(status)) {
+  const grok = isGrokSource(status);
+  const bundled = matchesBundledSource(status);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const grokPreview = useOnboardingPreview({ kind: "grok" }, grok);
+
+  if (grok) {
     return (
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         <p className="text-label text-fg-muted">
           {status.grokConnected
             ? "已接入 Grok CLI，重启后会继续同步会话。可在 Agent 详情切换 Provider。"
             : "允许 LocalAgent 读取 Grok CLI 的本机会话并统一展示，重启后继续同步。切换 Provider 时，确认预览后更新 Grok 的默认模型。可在插件详情撤销授权。"}
         </p>
+        {grokPreview.preview && (
+          <OnboardingPathList
+            preview={grokPreview.preview}
+            loading={grokPreview.loading}
+            error={grokPreview.error}
+            onRecheck={() => void grokPreview.reload()}
+            compact
+          />
+        )}
         <Button
           disabled={busy || !status.publisherTrusted}
           onClick={() =>
@@ -46,6 +65,15 @@ export function SourceAccessControls({
   return (
     <>
       <div className="flex flex-wrap gap-2">
+        {!bundled && status.runtimeActive && (
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => setWizardOpen(true)}
+          >
+            引导配置来源
+          </Button>
+        )}
         <Button
           variant="tertiary"
           disabled={busy || !status.runtimeActive}
@@ -69,6 +97,17 @@ export function SourceAccessControls({
           sourceId={`${manifest.id}:${manifest.source.id}`}
           fullFacts
           onChanged={onConsentChanged}
+        />
+      )}
+      {!bundled && (
+        <ThirdPartySourceWizardDialog
+          open={wizardOpen}
+          onOpenChange={setWizardOpen}
+          status={status}
+          busy={busy}
+          run={run}
+          onConsentChanged={onConsentChanged}
+          readLabel={readLabel}
         />
       )}
     </>

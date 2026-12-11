@@ -515,3 +515,41 @@ test("legacy session call link opens the unified log before reading the conversa
   await expect(timeline).toHaveAttribute("aria-selected", "true");
   await expect(conversation).toHaveAttribute("aria-selected", "false");
 });
+
+test("connected Antigravity and Grok CLI sources keep the consistent Sessions workspace UI", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openList(page, fixture + "?externalSources=1#/sessions");
+  await expect(
+    page.getByRole("heading", { name: "会话与任务流", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "会话状态" })).toBeVisible();
+  await expect(page.getByText("管理本机客户端会话")).toHaveCount(0);
+  await expect(
+    page.locator("summary").filter({ hasText: "选择来源" }),
+  ).toHaveCount(0);
+
+  const antigravity = list(page).getByRole("link", {
+    name: "Antigravity 测试对话",
+    exact: true,
+  });
+  const grok = list(page).getByRole("link", {
+    name: "Grok CLI 测试对话",
+    exact: true,
+  });
+  await expect(antigravity).toBeVisible();
+  await expect(grok).toBeVisible();
+  await expect(antigravity).toHaveAttribute(
+    "href",
+    "#/sessions/net.worksha.antigravity.source%3Aconv-1?scope=unified&source=net.worksha.antigravity.source%3Aantigravity",
+  );
+  await expect(grok).toHaveAttribute(
+    "href",
+    "#/sessions/dev.grok-build.cli%3Agrok-1?scope=unified&source=dev.grok-build.cli%3Asource",
+  );
+  await expect(list(page)).toContainText("Antigravity App");
+  await expect(list(page)).toContainText("Grok CLI");
+  await expect(list(page)).toContainText("2 模型 · 1 MCP · 明细见正文");
+  await expect(list(page)).toContainText("来源插件");
+});

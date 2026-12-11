@@ -11,7 +11,11 @@ import {
 } from "@/features/domain/published-sources";
 import { domainDirectoryResource } from "@/features/domain/queries";
 import { fullPluginsApi } from "@/features/plugins/api";
+import { BundledOnboardingDialog } from "@/features/plugins/agent-onboarding-dialog";
+import { domainApi } from "@/features/domain/api";
 import {
+  ANTIGRAVITY_PLUGIN_ID,
+  GROK_PLUGIN_ID,
   isGrokSource,
   sourceCatalogEntries,
 } from "@/features/plugins/bundled-sources";
@@ -65,7 +69,8 @@ export function SourceAgentDetail({
     tabs.find(({ id }) => id === (tab === "requests" ? "calls" : tab))?.id ??
     "overview";
   const connectionHref = agentDetailHref(agent.id, "connection");
-  const bundled = agent.pluginId === bundledDshAgent.pluginId;
+  const bundledDsh = agent.pluginId === bundledDshAgent.pluginId;
+  const bundledAntigravity = agent.pluginId === ANTIGRAVITY_PLUGIN_ID;
   const catalog = useSharedRead(fullPluginDirectoryResource, !!agent.pluginId);
   const packages =
     catalog.error || !catalog.data
@@ -93,6 +98,7 @@ export function SourceAgentDetail({
       : sourceStatus(agent, current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const gate = useRef(false);
   const reload = async () => {
     await Promise.all([
@@ -233,7 +239,10 @@ export function SourceAgentDetail({
         {value === "connection" && (
           <>
             {canConfigure &&
-              (!current || !isGrokSource(current) || current.grokConnected) && (
+              (agent.pluginId !== GROK_PLUGIN_ID
+                ? !current || !isGrokSource(current) || current.grokConnected
+                : !!current &&
+                  (!isGrokSource(current) || current.grokConnected)) && (
                 <PluginAgentConnection
                   agent={agent}
                   providers={data.providers}
@@ -244,22 +253,62 @@ export function SourceAgentDetail({
               )}
             <section className="space-y-3" aria-label="会话来源">
               <h3 className="text-title font-medium">会话来源</h3>
-              {bundled && (
+              {bundledDsh && (
                 <>
                   <p className="text-label text-fg-muted">
                     要在首页查看直连任务，请在 DeepSeek Harness
                     的桌面配置中安装并启用只读桥接（bridge
-                    文件夹）。启用会话来源后，选择桥接导出的
-                    facts.jsonl，并确认允许展示。
+                    文件夹）。可直接通过接入向导核对默认快照路径并一键授权，也可手动选择其他
+                    facts.jsonl。
                   </p>
-                  <Button
-                    size="sm"
-                    variant="tertiary"
-                    disabled={busy}
-                    onClick={() => void run(fullPluginsApi.openDshBridges)}
-                  >
-                    打开 DeepSeek Harness 桥接文件夹
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    {current && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setOnboardingOpen(true)}
+                      >
+                        一键配置与接入
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="tertiary"
+                      disabled={busy}
+                      onClick={() => void run(fullPluginsApi.openDshBridges)}
+                    >
+                      打开 DeepSeek Harness 桥接文件夹
+                    </Button>
+                  </div>
+                </>
+              )}
+              {bundledAntigravity && (
+                <>
+                  <p className="text-label text-fg-muted">
+                    点击「一键配置与接入」可在确认路径后自动安装只读桥接插件、初始化默认快照并加入统一展示；也可打开文件夹手动安装。此接入严格只读，不修改
+                    Antigravity 模型配置或凭据。
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {current && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setOnboardingOpen(true)}
+                      >
+                        一键配置与接入
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="tertiary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(fullPluginsApi.openAntigravityBridge)
+                      }
+                    >
+                      打开 Antigravity 桥接插件文件夹
+                    </Button>
+                  </div>
                 </>
               )}
               {(error || catalog.error) && (
@@ -323,6 +372,28 @@ export function SourceAgentDetail({
                 <a href="#/plugins?scene=agents">管理来源插件</a>
               </Button>
             </section>
+            {current && (bundledAntigravity || bundledDsh) && (
+              <BundledOnboardingDialog
+                open={onboardingOpen}
+                onOpenChange={setOnboardingOpen}
+                kind={bundledAntigravity ? "antigravity" : "dsh"}
+                pluginId={current.manifest.id}
+                digest={current.digest}
+                displayName={agent.name}
+                onCompleted={reload}
+                onOpenManualPicker={
+                  current.runtimeActive
+                    ? () =>
+                        run(() =>
+                          domainApi.authorizeSource({
+                            pluginId: current.manifest.id,
+                            digest: current.digest,
+                          }),
+                        )
+                    : undefined
+                }
+              />
+            )}
           </>
         )}
       </TabPanel>

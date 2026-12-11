@@ -188,7 +188,11 @@ export function summarizeActivity(
     if (ttft !== null) ttfts.push(ttft);
     else
       ttftPending.add(
-        a.realtime?.firstTokenMissed ? "待原生补报" : "等待首 Token",
+        a.realtime?.firstTokenMissed ||
+          a.realtime?.state === "unavailable" ||
+          a.realtime?.state === "incompatible"
+          ? "待原生补报"
+          : "等待首 Token",
       );
     const pending = nativeSamplingLabel(a);
     if (pending) model.pendingLabels.add(pending);

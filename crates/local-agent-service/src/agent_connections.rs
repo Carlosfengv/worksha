@@ -62,7 +62,20 @@ pub(crate) fn publish_bundled_dsh(agents: &mut Vec<Value>) {
 }
 
 pub(crate) async fn dsh_snapshot(state: &AppState) -> crate::connections::Connection {
-    let id = DSH_DESKTOP;
+    snapshot(state, DSH_DESKTOP).await
+}
+
+pub(crate) async fn grok_snapshot(state: &AppState) -> Option<crate::connections::Connection> {
+    let id = crate::grok::PRODUCT;
+    state
+        .plugins
+        .agent_connection_access(id, None)
+        .ok()
+        .filter(|access| access.grok && access.grant.is_some())?;
+    Some(snapshot(state, id).await)
+}
+
+async fn snapshot(state: &AppState, id: &str) -> crate::connections::Connection {
     let active = state.observation.fresh_active_counts();
     let mut connection = crate::connections::Connection {
         agent_id: id.into(),
@@ -117,7 +130,11 @@ pub(crate) async fn dsh_snapshot(state: &AppState) -> crate::connections::Connec
                 value["readError"]
                     .as_str()
                     .unwrap_or(if value["bridgePresent"] == false {
-                        "请启动 DeepSeek Harness 并启用模型连接桥接。"
+                        if id == DSH_DESKTOP {
+                            "请启动 DeepSeek Harness 并启用模型连接桥接。"
+                        } else {
+                            "未找到本机客户端配置目录。"
+                        }
                     } else {
                         "切换模型时授权访问客户端配置。"
                     })
@@ -241,14 +258,15 @@ impl Destination {
             )
         } else {
             let model = routing::ALIAS.to_owned();
+            let defaults = Capabilities::default();
             (
                 self.provider.name.clone(),
                 model.clone(),
                 vec![bridge::Model {
                     id: model,
                     name: self.provider.model.clone(),
-                    context_window: 8192,
-                    max_output_tokens: 1024,
+                    context_window: defaults.context_window,
+                    max_output_tokens: defaults.max_output_tokens,
                 }],
             )
         };
@@ -750,7 +768,8 @@ async fn apply(state: &AppState, id: Uuid, review: &Review) -> Result<Value> {
         }
     };
     let token = std::str::from_utf8(&token).map_err(|_| fail("credential_unavailable"))?;
-    let result = bridge::apply(&review.access, &review.before, profile, token).await;
+    let lock_dir = state.plugins.gateway_lock_dir();
+    let result = bridge::apply(&review.access, &lock_dir, &review.before, profile, token).await;
     if let Err(error) = result {
         if known_rejection(&error) && discard(state, &binding) {
             remember_review(state, id, &review.access, Stage::Preview)?;
@@ -993,7 +1012,8 @@ async fn operation(state: &AppState, request: Request) -> Result<Value> {
                 return Err(fail("stale_snapshot"));
             }
             remember_review(state, review_id, &review.access, Stage::Restoring)?;
-            let result = bridge::restore(&review.access, profile, previous).await;
+            let lock_dir = state.plugins.gateway_lock_dir();
+            let result = bridge::restore(&review.access, &lock_dir, profile, previous).await;
             let status = restore_result(state, review_id, &review, result)?;
             if status.route.is_some() || status.selected.as_ref() != Some(previous) {
                 return Err(fail("connection_result_unknown"));

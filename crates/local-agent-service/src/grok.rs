@@ -16,7 +16,7 @@ pub(crate) fn root(home: &Path) -> Result<PathBuf> {
         .unwrap_or_else(|| home.join(".grok"));
     local_agent_core::providers::files::checked_path(&path).checked("permission_denied")?;
     if !path.is_dir() {
-        return Err(fail("not_found"));
+        return Err(fail("grok_not_found"));
     }
     path.canonicalize().checked("permission_denied")
 }

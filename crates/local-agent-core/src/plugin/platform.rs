@@ -13,6 +13,8 @@ pub const CAPABILITY: &str = "ui.platform@1";
 pub const STORAGE: &str = "storage.plugin-data@1";
 pub const DIRECTORY_SOURCE: &str = "source.directory.read";
 pub const PROVIDER_ADAPTER: &str = "provider.adapter@1";
+pub const ACTIVITY_JOURNAL: &str = "activity.journal@1";
+pub const JOURNAL_FEATURE: &str = "host.activity-journal@1";
 pub const MAX_ROWS: u64 = 10_000;
 pub const MAX_BYTES: u64 = 8 * 1_048_576;
 pub const MAX_DECLARATION_BYTES: usize = 128 * 1024;
@@ -37,6 +39,8 @@ pub struct PlatformDefinition {
     #[serde(default)]
     pub slots: Vec<PlatformSlotDef>,
     pub log_sink: Option<LogSinkDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<JournalDef>,
     pub adapter: Option<AdapterDef>,
     pub wasm: Option<PlatformWasmDef>,
 }
@@ -144,6 +148,7 @@ pub enum ViewKind {
     StatRow,
     DetailList,
     ActionBar,
+    MarkdownTree,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -275,6 +280,136 @@ pub struct LogFilter {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalDef {
+    pub default_cadence: JournalCadence,
+    #[serde(default)]
+    pub cadences: Vec<JournalCadence>,
+    pub prompt_template: Option<String>,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq, Ord, PartialOrd,
+)]
+pub enum JournalCadence {
+    #[serde(rename = "1h")]
+    Hourly1,
+    #[serde(rename = "2h")]
+    Hourly2,
+    #[serde(rename = "4h")]
+    Hourly4,
+    #[serde(rename = "daily")]
+    Daily,
+    #[serde(rename = "weekly")]
+    Weekly,
+    #[serde(rename = "manual")]
+    Manual,
+}
+
+impl JournalCadence {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hourly1 => "1h",
+            Self::Hourly2 => "2h",
+            Self::Hourly4 => "4h",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub const fn window_seconds(self) -> i64 {
+        match self {
+            Self::Hourly1 => 3_600,
+            Self::Hourly2 => 7_200,
+            Self::Hourly4 => 14_400,
+            Self::Daily => 86_400,
+            Self::Weekly => 7 * 86_400,
+            Self::Manual => 3_600,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum JournalTargetKind {
+    ModelService,
+    Provider,
+    LocalAgent,
+}
+
+impl JournalTargetKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelService => "model-service",
+            Self::Provider => "provider",
+            Self::LocalAgent => "local-agent",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum JournalStorageMode {
+    AppDefault,
+    CustomDirectory,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalTargetOption {
+    pub kind: JournalTargetKind,
+    pub id: String,
+    pub label: String,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalNoteSummary {
+    pub note_id: String,
+    pub title: String,
+    pub cadence: JournalCadence,
+    pub window_start: String,
+    pub window_end: String,
+    pub date_key: String,
+    pub time_label: String,
+    pub generator_label: String,
+    pub request_count: u64,
+    pub relative_path: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalNoteDetail {
+    pub note_id: String,
+    pub markdown: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalStatus {
+    pub cadence: JournalCadence,
+    pub target_kind: Option<JournalTargetKind>,
+    pub target_id: Option<String>,
+    pub storage_mode: JournalStorageMode,
+    pub storage_path: String,
+    pub running: bool,
+    pub last_run_at: Option<String>,
+    pub last_error: Option<String>,
+    pub note_count: u64,
+    #[serde(default)]
+    pub targets: Vec<JournalTargetOption>,
+    #[serde(default)]
+    pub notes: Vec<JournalNoteSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_note: Option<JournalNoteDetail>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
@@ -380,6 +515,7 @@ pub struct PlatformActionRequest {
 pub enum DirectoryPurpose {
     SourceRead,
     LogSink,
+    JournalOutput,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -421,6 +557,18 @@ pub enum PlatformManagement {
         rotate_policy: RotatePolicy,
     },
     FlushSink,
+    ConfigureJournal {
+        cadence: JournalCadence,
+        target_kind: Option<JournalTargetKind>,
+        target_id: Option<String>,
+    },
+    RunJournal {
+        cadence: Option<JournalCadence>,
+    },
+    ResetJournalDirectory,
+    DeleteJournalNote {
+        note_id: String,
+    },
     ClearData,
 }
 
@@ -438,6 +586,8 @@ pub struct PlatformContribution {
     pub used_rows: u64,
     pub used_bytes: u64,
     pub sink: Option<SinkStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<JournalStatus>,
     pub diagnostic: Option<String>,
 }
 
@@ -475,6 +625,8 @@ pub struct PlatformSlotView {
     pub epoch: String,
     pub grant_revision: String,
     pub sink: Option<SinkStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<JournalStatus>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]

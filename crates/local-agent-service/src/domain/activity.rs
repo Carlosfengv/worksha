@@ -141,7 +141,22 @@ fn query_with(
                     logical_request_id: None,
                     historical_duration_ms: None,
                     measurements: Some(metrics::native(row, now_ms, current)),
-                    reported_measurements: None,
+                    reported_measurements: row.telemetry.as_ref().and_then(|telemetry| {
+                        let first_token_ms = telemetry
+                            .ttft_ms
+                            .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                            .map(|ms| ms.round() as u64);
+                        let completed_tokens_per_second = telemetry
+                            .tokens_per_second
+                            .filter(|rate| rate.is_finite() && *rate > 0.0);
+                        (first_token_ms.is_some() || completed_tokens_per_second.is_some())
+                            .then_some(a::ReportedActivityMeasurements {
+                                first_token_ms,
+                                running_tokens_per_second: None,
+                                completed_tokens_per_second,
+                                output_tokens: None,
+                            })
+                    }),
                 };
                 if input.matches(&record, now_ms) {
                     window.observe(record);

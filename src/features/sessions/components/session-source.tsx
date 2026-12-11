@@ -12,6 +12,8 @@ import {
 import { sessionsApi } from "@/features/sessions/api";
 import { sourceLabel } from "@/features/sessions/display";
 import type { SessionSource } from "@/features/sessions/types";
+import { useOnboardingPreview } from "@/features/plugins/agent-onboarding-dialog";
+import { OnboardingPathList } from "@/features/plugins/onboarding-paths";
 import { useState } from "react";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 
@@ -30,6 +32,10 @@ export function SessionSourceControl({
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const precheck = useOnboardingPreview(
+    { kind: "native", agentId: source.agentId },
+    open,
+  );
   const save = async (enabled: boolean) => {
     setSaving(true);
     setError(null);
@@ -160,14 +166,24 @@ export function SessionSourceControl({
                 MiB、仅按相关索引读取。不保存日志正文或读取进程参数、环境；消息展示、创建者和进程存在本身不作为来源证据。
               </p>
             )}
-            {source.locations.map((path) => (
-              <p
-                key={path}
-                className="break-all rounded-lg border border-border p-3 font-mono text-label"
-              >
-                {path}
-              </p>
-            ))}
+            {precheck.preview ? (
+              <OnboardingPathList
+                preview={precheck.preview}
+                loading={precheck.loading}
+                error={precheck.error}
+                onRecheck={() => void precheck.reload()}
+                compact
+              />
+            ) : (
+              source.locations.map((path) => (
+                <p
+                  key={path}
+                  className="break-all rounded-lg border border-border p-3 font-mono text-label"
+                >
+                  {path}
+                </p>
+              ))
+            )}
             <p>
               原始正文和工具结果按需读取，不额外保存副本。不会修改 Agent
               配置或会话文件，也不读取登录凭据。

@@ -30,6 +30,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { date } from "@/features/sessions/display";
+import { CodexTelemetryBanner } from "@/features/agents/components/codex-telemetry-dialog";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { useTablePagination } from "@/shared/hooks/use-table-pagination";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
@@ -223,11 +224,13 @@ const columns: ColumnDef<ActivityRow>[] = [
               ? `本条消息首次网关请求的 TTFT，后续工具续调不重置 · ${a.messageTtftRequest.provider} · ${date(a.messageTtftRequest.startedAt)}`
               : a.ttftSource === "native_token"
                 ? "从原生消息开始到桌面事件返回首个推理或正文增量的耗时，包含桌面事件传递延迟；完成后以 Agent 上报值为准。空事件和工具事件不计入。"
-                : a.ttftSource === "native_text"
-                  ? "从用户消息开始到观察到首段正文的耗时；不包含不可见推理首 Token 的测量。"
-                  : a.metricRequest
-                    ? `最近网关请求 · ${a.metricRequest.provider} · ${a.metricRequest.model ?? "模型未知"} · ${date(a.metricRequest.startedAt)}`
-                    : "从请求开始到首个有效生成内容；心跳和响应头不计入首出。",
+                : a.ttftSource === "native_telemetry"
+                  ? "来自 Codex 原生 OTLP 遥测上报的首个模型流 TTFT，完成后以 Agent 本轮上报值为准。"
+                  : a.ttftSource === "native_text"
+                    ? "从用户消息开始到观察到首段正文的耗时；不包含不可见推理首 Token 的测量。"
+                    : a.metricRequest
+                      ? `最近网关请求 · ${a.metricRequest.provider} · ${a.metricRequest.model ?? "模型未知"} · ${date(a.metricRequest.startedAt)}`
+                      : "从请求开始到首个有效生成内容；心跳和响应头不计入首出。",
           a.issue,
         ]
           .filter(Boolean)
@@ -240,7 +243,10 @@ const columns: ColumnDef<ActivityRow>[] = [
               ? a.nativeRealtime.firstTokenMissed
                 ? "TTFT 待补报"
                 : a.active
-                  ? "等待首 Token"
+                  ? a.nativeRealtime.state === "unavailable" ||
+                    a.nativeRealtime.state === "incompatible"
+                    ? "TTFT 待补报"
+                    : "等待首 Token"
                   : "TTFT 未记录"
               : a.issue
                 ? "首出未记录"
@@ -257,25 +263,31 @@ const columns: ColumnDef<ActivityRow>[] = [
               ? "消息首出 · 网关实测"
               : a.ttftSource === "native_token"
                 ? "原生首 Token · 实时观测"
-                : a.ttftSource === "native_text"
-                  ? "原生正文 · 实测"
-                  : a.nativeRealtime && a.ttft === null
-                    ? a.nativeRealtime.firstTokenMissed
-                      ? "中途接入 · 待原生补报"
-                      : "首个推理或正文返回后显示"
-                    : a.ttft === null && a.issue
-                      ? timingNote(a.issue)
-                      : a.metricRequest
-                        ? a.metricRequest.status === "in_progress"
-                          ? a.metricRequestActive
-                            ? "当前请求 · 网关实测"
-                            : "最近请求 · 状态待更新"
-                          : "最近请求 · 已记录"
-                        : a.source === "网关请求"
-                          ? a.active
-                            ? "网关实测 · 当前请求"
-                            : "网关已记录"
-                          : "原生未提供首出时序"}
+                : a.ttftSource === "native_telemetry"
+                  ? "原生遥测 · 首个模型流"
+                  : a.ttftSource === "native_text"
+                    ? "原生正文 · 实测"
+                    : a.nativeRealtime && a.ttft === null
+                      ? a.nativeRealtime.state === "unavailable"
+                        ? "完成后补报，或开启 Codex 原生遥测"
+                        : a.nativeRealtime.state === "incompatible"
+                          ? "协议不兼容 · 完成后待原生补报"
+                          : a.nativeRealtime.firstTokenMissed
+                            ? "中途接入 · 待原生补报"
+                            : "首个推理或正文返回后显示"
+                      : a.ttft === null && a.issue
+                        ? timingNote(a.issue)
+                        : a.metricRequest
+                          ? a.metricRequest.status === "in_progress"
+                            ? a.metricRequestActive
+                              ? "当前请求 · 网关实测"
+                              : "最近请求 · 状态待更新"
+                            : "最近请求 · 已记录"
+                          : a.source === "网关请求"
+                            ? a.active
+                              ? "网关实测 · 当前请求"
+                              : "网关已记录"
+                            : "原生未提供首出时序"}
         </p>
       </div>
     )),
@@ -291,6 +303,11 @@ const columns: ColumnDef<ActivityRow>[] = [
         className="max-w-40 text-label tabular-nums"
         title={
           [
+            a.speedKind === "telemetry_decode"
+              ? "来自 Codex 原生 OTLP 遥测：输出 Token ÷ (流耗时 − TTFT)。"
+              : a.speedKind === "telemetry_throughput"
+                ? "来自 Codex 原生 OTLP 遥测：输出 Token ÷ 完整流耗时。"
+                : undefined,
             a.metricRequest
               ? `最近网关请求 · ${a.metricRequest.provider} · ${a.metricRequest.model ?? "模型未知"} · ${date(a.metricRequest.startedAt)}`
               : undefined,
@@ -302,7 +319,7 @@ const columns: ColumnDef<ActivityRow>[] = [
       >
         <p className="truncate font-medium text-fg-default">
           {a.speed !== null
-            ? `${a.speedKind === "live" ? (a.rateWindowMs === 5000 ? "近5秒" : "实时") : a.speedKind === "average" ? "均速" : "吞吐"} ${speed(a.speed)} Token/s`
+            ? `${a.speedKind === "live" ? (a.rateWindowMs === 5000 ? "近5秒" : "实时") : a.speedKind === "average" ? "均速" : a.speedKind === "telemetry_decode" ? "遥测" : "吞吐"} ${speed(a.speed)} Token/s`
             : a.recentSample
               ? `最近 ${speed(a.recentSample.tokensPerSecond)} Token/s`
               : a.nativeRealtime
@@ -350,6 +367,10 @@ const columns: ColumnDef<ActivityRow>[] = [
               )
             ) : a.speedKind === "average" ? (
               "完成正文均速 · 估算"
+            ) : a.speedKind === "telemetry_decode" ? (
+              "解码速率 · 原生遥测"
+            ) : a.speedKind === "telemetry_throughput" ? (
+              "流吞吐 · 原生遥测"
             ) : (
               "输出 Token ÷ 完整请求时长"
             )
@@ -366,6 +387,10 @@ const columns: ColumnDef<ActivityRow>[] = [
               "本条消息未记录正文采样"
             ) : a.nativeRealtime.state === "connected" ? (
               "原生未上报生成增量"
+            ) : a.nativeRealtime.state === "unavailable" ? (
+              "桌面实时通道不可用，可开启 Codex 原生遥测"
+            ) : a.nativeRealtime.state === "incompatible" ? (
+              "当前客户端实时协议不兼容"
             ) : (
               "自动尝试恢复原生连接"
             )
@@ -762,6 +787,13 @@ export function CurrentActivities({
     onPaginationChange: pagination.onChange,
   });
   const sourceName = activity.sourceName;
+  const showCodexTelemetryBanner = visibleRows.some(
+    (row) =>
+      !row.reported &&
+      row.agentId === "codex" &&
+      row.nativeRealtime?.state === "unavailable" &&
+      row.speed === null,
+  );
   return (
     <Tabs
       value={mode}
@@ -805,6 +837,7 @@ export function CurrentActivities({
             实时活动快照已过期，保留最近记录；进行中状态待确认。
           </p>
         )}
+        {showCodexTelemetryBanner && <CodexTelemetryBanner />}
         <div className="overflow-hidden">
           <DataTable
             className="relative -mx-3 -my-px w-auto"

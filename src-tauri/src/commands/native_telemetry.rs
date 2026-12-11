@@ -183,6 +183,26 @@ pub(crate) async fn revoke_native_telemetry(
 }
 
 #[tauri::command]
+pub(crate) async fn set_codex_managed_telemetry(
+    backend: tauri::State<'_, Backend>,
+    enabled: bool,
+    expected_revision: i64,
+    expected_config_revision: Option<String>,
+) -> Result<Value, String> {
+    backend
+        .request(
+            Method::POST,
+            "/api/native-telemetry/codex/managed",
+            Some(json!({
+                "enabled": enabled,
+                "expectedRevision": expected_revision,
+                "expectedConfigRevision": expected_config_revision,
+            })),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn query_native_telemetry(
     backend: tauri::State<'_, Backend>,
     session_id: String,

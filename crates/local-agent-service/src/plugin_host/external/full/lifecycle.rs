@@ -216,6 +216,7 @@ impl Manager {
             host.remove_archive(&p)?;
             drop(host);
             self.notify_lease_change();
+            let grok_supported = crate::grok::supported(&p.manifest.id, &p.digest);
             Ok(f::Status {
                 manifest: p.manifest,
                 digest: p.digest,
@@ -227,6 +228,7 @@ impl Manager {
                 grant_revision: selected.revision.into(),
                 source_authorized: false,
                 source_label: None,
+                grok_supported,
                 grok_connected: false,
                 unified_authorized: false,
                 persist_metadata: false,
@@ -260,6 +262,9 @@ impl Manager {
         }
         let _gate = self.gate(&q.plugin_id)?.try_lock_owned().checked("busy")?;
         let (p, package_path) = self.full_verified(q)?;
+        if grok && !super::package::can_persist_watch(&p.manifest) {
+            return Err(fail("unsupported"));
+        }
         let before = self
             .full
             .lock()
@@ -472,6 +477,7 @@ impl Manager {
                 .map(|(_, p)| p.resident_bytes())
                 .sum::<usize>();
             let source_stamp = source.stamp.clone();
+            let source_fingerprint = source.source_fingerprint.clone();
             let captured_source = (live_snapshot && source.grant.unified).then_some(source);
             let projection = Projection {
                 lease: context.lease,
@@ -480,6 +486,7 @@ impl Manager {
                 encoded_bytes: size,
                 summary,
                 source_stamp,
+                source_fingerprint,
                 captured_source,
                 reported_tasks: Arc::new(reported_tasks),
             };

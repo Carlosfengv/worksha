@@ -93,6 +93,8 @@ async fn connect_grok(
             if !crate::grok::supported(&input.plugin_id, &input.digest) {
                 return Err(super::super::fail("unsupported"));
             }
+            let home = state.sessions.home().to_owned();
+            let root = run_sync(move || crate::grok::root(&home)).await?;
             let manager = state.plugins.clone();
             let status_manager = manager.clone();
             let package = input.clone();
@@ -106,23 +108,20 @@ async fn connect_grok(
                     .await?;
             }
             let query = input.clone();
-            let home = state.sessions.home().to_owned();
             run_sync(move || {
-                let root = crate::grok::root(&home)?;
-                let existing = manager
-                    .full
-                    .lock()
-                    .checked("unavailable")?
-                    .grants
-                    .get(&query.plugin_id)
-                    .is_some_and(|g| {
+                let existing = {
+                    let host = manager.full.lock().checked("unavailable")?;
+                    host.grants.get(&query.plugin_id).is_some_and(|g| {
                         g.grok
                             && g.unified
                             && g.persist_watch
                             && g.connection.is_some()
                             && g.path == root
                             && g.lease.digest == query.digest
-                    });
+                            && host.active.get(&query.plugin_id) == Some(&g.lease)
+                            && super::runtime::stamp(g).is_ok()
+                    })
+                };
                 if !existing {
                     manager.grant_history(&query, &root, true)?;
                 }

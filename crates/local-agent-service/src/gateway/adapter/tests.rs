@@ -588,4 +588,21 @@ async fn chat_completions_client_renders_non_streaming_and_streaming_from_messag
     assert!(text.contains("\"finish_reason\":\"tool_calls\""));
     assert!(text.contains("\"prompt_tokens\":8"));
     assert!(text.contains("data: [DONE]\n\n"));
+
+    // Cross-protocol Chat Completions -> LAN/remote Ollama Responses disables reasoning explicitly.
+    let mut ollama_responses = provider("responses");
+    ollama_responses.vendor = "ollama".into();
+    ollama_responses.category = "cloud".into();
+    let mut adapter = Native::new(
+        &ollama_responses,
+        "chat-completions",
+        Tools::default(),
+        true,
+        true,
+    )
+    .suppress_response_reasoning(true);
+    let Opened::Json(opened) = adapter.open(chat_req(true)).await.unwrap() else {
+        panic!("expected json");
+    };
+    assert_eq!(opened["reasoning"], json!({"effort": "none"}));
 }

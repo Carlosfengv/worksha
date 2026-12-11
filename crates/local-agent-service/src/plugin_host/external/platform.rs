@@ -30,6 +30,9 @@ pub(super) use source_adapter::{Snapshot as DirectorySnapshot, validate_mapper};
 #[path = "sink.rs"]
 mod sink;
 pub(crate) use sink::run as run_sinks;
+#[path = "journal.rs"]
+mod journal;
+pub(crate) use journal::run as run_journals;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -86,6 +89,7 @@ pub(super) fn list_contributions(
             used_rows: 0,
             used_bytes: 0,
             sink: None,
+            journal: None,
             diagnostic: plugin.error_code.clone(),
         };
         let result = store.as_ref().map_err(Clone::clone).and_then(|store| {
@@ -109,6 +113,15 @@ pub(super) fn list_contributions(
                 if selection.digest == item.digest {
                     item.directory_grants = directory::purposes(db, &item.plugin_id, &selection)?;
                     item.sink = sink::status(db, &item.plugin_id, &selection)?;
+                    if let Some(def) = &definition.journal {
+                        item.journal = Some(journal::status_summary(
+                            state,
+                            db,
+                            &item.plugin_id,
+                            &selection,
+                            def,
+                        )?);
+                    }
                 }
             } else {
                 item.grant_revision = format!("{}.0", selection.revision);
@@ -195,11 +208,42 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
                 &request.filter,
                 reference,
             )?
+        } else if view.kind == ViewKind::MarkdownTree {
+            if request.cursor.is_some() || request.filter.keys().any(|key| key != "noteId") {
+                return Err(fail("invalid_input"));
+            }
+            (vec![], None)
         } else {
             if request.cursor.is_some() || !request.filter.is_empty() {
                 return Err(fail("invalid_input"));
             }
             (vec![], None)
+        };
+        let journal_status = if let Some(def) = &definition.journal {
+            if view.kind == ViewKind::MarkdownTree {
+                let selected_note = request
+                    .filter
+                    .get("noteId")
+                    .and_then(serde_json::Value::as_str);
+                Some(journal::slot_status(
+                    &state,
+                    &transaction,
+                    &request.plugin_id,
+                    &selection,
+                    def,
+                    selected_note,
+                )?)
+            } else {
+                Some(journal::status_summary(
+                    &state,
+                    &transaction,
+                    &request.plugin_id,
+                    &selection,
+                    def,
+                )?)
+            }
+        } else {
+            None
         };
         transaction.commit().checked("unavailable")?;
         let summary_grants = if let Some(collection) = view
@@ -243,6 +287,7 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             epoch: selection.epoch.to_string(),
             grant_revision: revision,
             sink: sink_status,
+            journal: journal_status,
         };
         Ok((
             selection,
@@ -440,6 +485,20 @@ async fn manage(
             .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
         );
     }
+    if let PlatformManagement::RunJournal { cadence } = request.operation {
+        return response(
+            journal::run_now(
+                state,
+                request.plugin_id,
+                request.digest,
+                Some(request.expected_grant_revision),
+                cadence,
+                false,
+            )
+            .await
+            .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
+        );
+    }
     response(run_sync(move || {
         let plugin = &request.plugin_id;
         let (selection, definition) = state.plugins.active_platform(plugin, &request.digest)?;
@@ -468,11 +527,30 @@ async fn manage(
             PlatformManagement::ClearData => {
                 tx.execute("DELETE FROM ext_data_records WHERE plugin_id = ?1", [plugin]).checked("unavailable")?;
                 tx.execute("DELETE FROM ext_data_kv WHERE plugin_id = ?1", [plugin]).checked("unavailable")?;
+                tx.execute("DELETE FROM ext_journal_notes WHERE plugin_id = ?1", [plugin]).checked("unavailable")?;
             }
             PlatformManagement::RevokeDirectory { purpose } => directory::revoke(&tx, plugin, purpose)?,
             PlatformManagement::ConfigureSink { filter, rotate_policy } =>
                 sink::configure(&tx, plugin, &selection, filter, rotate_policy)?,
-            PlatformManagement::FlushSink => return Err(fail("invalid_input")),
+            PlatformManagement::ConfigureJournal { cadence, target_kind, target_id } => {
+                let def = definition.journal.as_ref().ok_or(fail("permission_denied"))?;
+                journal::configure(&tx, plugin, &selection, def, cadence, target_kind, target_id)?;
+            }
+            PlatformManagement::ResetJournalDirectory => {
+                if definition.journal.is_none() {
+                    return Err(fail("permission_denied"));
+                }
+                journal::reset_directory(&tx, plugin)?;
+            }
+            PlatformManagement::DeleteJournalNote { note_id } => {
+                if definition.journal.is_none() {
+                    return Err(fail("permission_denied"));
+                }
+                journal::delete_note(&tx, plugin, &note_id)?;
+            }
+            PlatformManagement::FlushSink | PlatformManagement::RunJournal { .. } => {
+                return Err(fail("invalid_input"));
+            }
         }
         PlatformStore::bump_revision(&tx, plugin)?;
         let revision = PlatformStore::revision(&tx, plugin, selection.revision)?;

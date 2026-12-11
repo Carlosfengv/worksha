@@ -1,5 +1,5 @@
 use super::{
-    Frame, following, frame,
+    Frame, disconnect_state, following, frame,
     metrics::{Metrics, Snapshot, Target, TextTotals},
     timings::Timings,
 };
@@ -1174,4 +1174,41 @@ fn v1_ttft_upgrade_preserves_values_and_body_only_samples_do_not_invent_ttft() {
         assert!(cache.error.is_some());
         assert!(cache.text_totals().is_empty());
     }
+}
+
+#[test]
+fn disconnect_state_degrades_missing_or_refused_ipc_socket_to_unavailable() {
+    use std::io::ErrorKind;
+    assert_eq!(
+        disconnect_state(false, false, 1, Some(ErrorKind::ConnectionRefused)),
+        "unavailable"
+    );
+    assert_eq!(
+        disconnect_state(false, false, 1, Some(ErrorKind::NotFound)),
+        "unavailable"
+    );
+    assert_eq!(
+        disconnect_state(false, true, 1, Some(ErrorKind::ConnectionRefused)),
+        "reconnecting"
+    );
+    assert_eq!(
+        disconnect_state(false, true, 2, Some(ErrorKind::ConnectionRefused)),
+        "reconnecting"
+    );
+    assert_eq!(
+        disconnect_state(false, true, 3, Some(ErrorKind::ConnectionRefused)),
+        "unavailable"
+    );
+    assert_eq!(
+        disconnect_state(false, true, 0, Some(ErrorKind::UnexpectedEof)),
+        "reconnecting"
+    );
+    assert_eq!(
+        disconnect_state(false, true, 0, Some(ErrorKind::PermissionDenied)),
+        "unavailable"
+    );
+    assert_eq!(
+        disconnect_state(true, true, 0, Some(ErrorKind::InvalidData)),
+        "incompatible"
+    );
 }

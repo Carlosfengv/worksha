@@ -23,6 +23,7 @@ fn activity(session: &str, turn: &str, phase: &str) -> NativeActivity {
         event_at: Utc::now().to_rfc3339(),
         turn_ttft_ms: None,
         realtime: None,
+        telemetry: None,
         stale: false,
     }
 }

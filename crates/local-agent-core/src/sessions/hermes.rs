@@ -469,6 +469,7 @@ impl SessionRow {
             disk_scope: "unreported",
             source_path: path.to_string_lossy().into(),
             partial: false,
+            external_source_id: None,
         };
         let revision = serde_json::to_vec(&(identity, &summary)).map_err(|_| unavailable())?;
         Ok(IndexedFile {

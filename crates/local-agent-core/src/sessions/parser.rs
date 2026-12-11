@@ -62,6 +62,8 @@ pub struct SessionSummary {
     pub disk_scope: &'static str,
     pub source_path: String,
     pub partial: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

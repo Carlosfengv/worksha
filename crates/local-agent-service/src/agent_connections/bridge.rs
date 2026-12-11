@@ -272,19 +272,21 @@ pub(super) async fn restore_account(
 
 pub(super) async fn apply(
     access: &ConnectionAccess,
+    lock_dir: &Path,
     before: &Status,
     profile: &Profile,
     token: &str,
 ) -> Result<Status> {
     if access.grok {
-        let (path, before, profile, token) = (
+        let (path, lock_dir, before, profile, token) = (
             access.directory.clone(),
+            lock_dir.to_path_buf(),
             before.clone(),
             profile.clone(),
             zeroize::Zeroizing::new(token.to_owned()),
         );
         return crate::plugin_host::external::run_sync(move || {
-            grok_config::apply(&path, &before, &profile, &token)
+            grok_config::apply(&path, &lock_dir, &before, &profile, &token)
         })
         .await;
     }
@@ -299,14 +301,19 @@ pub(super) async fn apply(
 
 pub(super) async fn restore(
     access: &ConnectionAccess,
+    lock_dir: &Path,
     profile: &Profile,
     previous: &Selection,
 ) -> Result<Status> {
     if access.grok {
-        let (path, profile, previous) =
-            (access.directory.clone(), profile.clone(), previous.clone());
+        let (path, lock_dir, profile, previous) = (
+            access.directory.clone(),
+            lock_dir.to_path_buf(),
+            profile.clone(),
+            previous.clone(),
+        );
         return crate::plugin_host::external::run_sync(move || {
-            grok_config::restore(&path, &profile, &previous)
+            grok_config::restore(&path, &lock_dir, &profile, &previous)
         })
         .await;
     }

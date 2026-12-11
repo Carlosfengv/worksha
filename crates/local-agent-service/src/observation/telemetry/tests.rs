@@ -420,3 +420,231 @@ async fn claude_logs_keep_an_independent_grant_and_exclude_content() {
     assert_eq!(claude.status().unwrap().state, "disabled");
     receivers.drain(Duration::from_secs(3)).await;
 }
+
+#[test]
+fn websocket_completed_events_and_double_numbers_parse_for_codex() {
+    let double_attr = |key: &str, value: f64| KeyValue {
+        key: key.into(),
+        value: Some(AnyValue {
+            value: Some(Value::DoubleValue(value)),
+        }),
+        ..Default::default()
+    };
+    let payload = ExportLogsServiceRequest {
+        resource_logs: vec![ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: vec![
+                    event(
+                        "codex.websocket_event",
+                        SESSION,
+                        vec![
+                            attr("event.kind", "response.completed"),
+                            attr("input_token_count", "120"),
+                            attr("output_token_count", "60"),
+                            double_attr("duration_ms", 2000.4),
+                            double_attr("ttft_ms", 500.2),
+                        ],
+                    ),
+                    event(
+                        "codex.websocket_event",
+                        SESSION,
+                        vec![
+                            attr("event.kind", "response.completed"),
+                            attr("error.message", "boom"),
+                        ],
+                    ),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    }
+    .encode_to_vec();
+    let parsed = wire::parse(CODEX, &payload).unwrap();
+    assert_eq!(parsed.events.len(), 2);
+    assert_eq!(parsed.events[0].kind, EventKind::StreamCompleted);
+    assert_eq!(parsed.events[0].duration_ms, Some(2000));
+    assert_eq!(parsed.events[0].ttft_ms, Some(500));
+    assert_eq!(parsed.events[0].output_tokens, Some(60));
+    assert_eq!(parsed.events[1].kind, EventKind::WebsocketFailed);
+}
+
+fn codex_activity_row(
+    session: &str,
+    started_at: Option<&str>,
+    event_at: &str,
+    phase: &str,
+) -> NativeActivity {
+    let mut row = NativeActivity::default();
+    row.agent_product_id = Some("codex-desktop".into());
+    row.agent_attribution = Some("native_record".into());
+    row.id = format!("codex:{session}");
+    row.agent_id = "codex".into();
+    row.session_id = format!("codex:{session}");
+    row.title = "codex turn".into();
+    row.model = Some("gpt-5".into());
+    row.phase = phase.into();
+    row.step = "正在思考".into();
+    row.message_started_at = started_at.map(str::to_owned);
+    row.event_at = event_at.into();
+    row
+}
+
+#[test]
+fn codex_otlp_activity_metrics_isolate_turns_and_compute_decode_or_throughput_rate() {
+    use local_agent_core::observation::telemetry::Event;
+    let start_1 = chrono::DateTime::parse_from_rfc3339("2026-12-10T15:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let start_2 = chrono::DateTime::parse_from_rfc3339("2026-12-10T15:01:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let now = start_2 + 10_000;
+    let sample =
+        |id: &str, at: i64, ttft: Option<u64>, duration: Option<u64>, out: Option<u32>| Sample {
+            event: Event {
+                id: id.into(),
+                session_id: SESSION.into(),
+                kind: EventKind::StreamCompleted,
+                event_ms: Some(at),
+                client_version: None,
+                status_code: None,
+                attempt: None,
+                duration_ms: duration,
+                ttft_ms: ttft,
+                success: Some(true),
+                input_tokens: Some(100),
+                output_tokens: out,
+                tool: None,
+            },
+            received_ms: at,
+        };
+    let mut rows = vec![
+        codex_activity_row(
+            SESSION,
+            Some("2026-12-10T15:00:00Z"),
+            "2026-12-10T15:00:20Z",
+            "waiting_input",
+        ),
+        codex_activity_row(
+            SESSION,
+            Some("2026-12-10T15:01:00Z"),
+            "2026-12-10T15:01:05Z",
+            "thinking",
+        ),
+        codex_activity_row(SESSION, None, "2026-12-10T15:01:05Z", "thinking"),
+    ];
+    let samples = HashMap::from([(
+        SESSION.to_owned(),
+        vec![
+            // Turn 1: two steps -> first ttft=400ms, decode tokens=30+70=100 over 1000+1000=2000ms => 50 tok/s
+            sample("e1", start_1 + 2_000, Some(400), Some(1_400), Some(30)),
+            sample("e2", start_1 + 10_000, Some(900), Some(1_900), Some(70)),
+            // Turn 2: no ttft -> fallback throughput 80 tokens / 2000ms => 40 tok/s
+            sample("e3", start_2 + 3_000, None, Some(2_000), Some(80)),
+        ],
+    )]);
+    apply_codex_samples(&mut rows, &samples, now);
+
+    let first = rows[0].telemetry.as_ref().expect("turn 1 telemetry");
+    assert_eq!(first.ttft_ms, Some(400.0));
+    assert_eq!(first.rate_kind.as_deref(), Some("decode"));
+    assert!((first.tokens_per_second.unwrap() - 50.0).abs() < 1e-6);
+    assert_eq!(first.samples, 2);
+
+    let second = rows[1].telemetry.as_ref().expect("turn 2 telemetry");
+    assert_eq!(second.ttft_ms, None);
+    assert_eq!(second.rate_kind.as_deref(), Some("throughput"));
+    assert!((second.tokens_per_second.unwrap() - 40.0).abs() < 1e-6);
+    assert_eq!(second.samples, 1);
+
+    assert!(rows[2].telemetry.is_none());
+}
+
+#[tokio::test]
+async fn apply_codex_activity_follows_otlp_grant_lifecycle() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap();
+    let runtime = crate::plugin_host::ReadonlyRuntime::builtin().unwrap();
+    let receivers = Receivers::new(&path);
+    let codex = receivers.get(CODEX);
+    let config = codex.prepare(0).unwrap();
+    codex
+        .enable(
+            0,
+            config.port,
+            token_digest(TOKEN),
+            runtime.telemetry_scope().unwrap(),
+        )
+        .unwrap();
+    let now = Utc::now().timestamp_millis();
+    let started = chrono::DateTime::from_timestamp_millis(now - 5_000)
+        .unwrap()
+        .to_rfc3339();
+    let event_at = chrono::DateTime::from_timestamp_millis(now - 1_000)
+        .unwrap()
+        .to_rfc3339();
+    let logs = ExportLogsServiceRequest {
+        resource_logs: vec![ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: vec![LogRecord {
+                    event_name: "codex.sse_event".into(),
+                    attributes: vec![
+                        attr("conversation.id", SESSION),
+                        attr("event.kind", "response.completed"),
+                        attr("ttft_ms", "500"),
+                        attr("duration_ms", "2500"),
+                        attr("output_token_count", "120"),
+                    ],
+                    time_unix_nano: ((now - 2_000) as u64) * 1_000_000,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    }
+    .encode_to_vec();
+    let pem = std::fs::read(&config.ca_path).unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .post(endpoint(config.port))
+            .header(header::CONTENT_TYPE, PROTOBUF)
+            .header(TOKEN_HEADER, TOKEN)
+            .body(logs)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    let mut rows = vec![codex_activity_row(
+        SESSION,
+        Some(&started),
+        &event_at,
+        "thinking",
+    )];
+    receivers.apply_codex_activity(&mut rows);
+    let metrics = rows[0].telemetry.as_ref().expect("telemetry attached");
+    assert_eq!(metrics.ttft_ms, Some(500.0));
+    assert_eq!(metrics.rate_kind.as_deref(), Some("decode"));
+    assert!((metrics.tokens_per_second.unwrap() - 60.0).abs() < 1e-6);
+
+    codex.revoke(1).unwrap();
+    let mut after_revoke = vec![codex_activity_row(
+        SESSION,
+        Some(&started),
+        &event_at,
+        "thinking",
+    )];
+    receivers.apply_codex_activity(&mut after_revoke);
+    assert!(after_revoke[0].telemetry.is_none());
+    receivers.drain(Duration::from_secs(3)).await;
+}

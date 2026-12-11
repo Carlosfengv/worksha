@@ -336,7 +336,7 @@ schemaVersion = 1
   await query(board, "board", undefined, 400);
   await change(board, "enable");
   assert.equal((await query(board)).records[0].recordId, recordId);
-  assert.equal(version(store), 2);
+  assert.equal(version(store), 3);
   assert.equal(fs.statSync(store).mode & 0o777, 0o600);
   sql(store, (db) => {
     assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
@@ -1207,7 +1207,7 @@ schemaVersion = 1
       (item) => item.digest === board.digest && item.diagnostic === null,
     ),
   );
-  assert.equal(version(store), 2);
+  assert.equal(version(store), 3);
   console.log(
     "通过：签名、隔离、授权、CRUD、配额、引用索引、两种日志格式、目录项目与活动、正文分页与撤权、复合 Provider 目录与协议往返、主库身份校验",
   );

@@ -96,6 +96,42 @@
       ],
       "type": "string"
     },
+    "JournalCadence": {
+      "enum": [
+        "1h",
+        "2h",
+        "4h",
+        "daily",
+        "weekly",
+        "manual"
+      ],
+      "type": "string"
+    },
+    "JournalDef": {
+      "additionalProperties": false,
+      "properties": {
+        "cadences": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/JournalCadence"
+          },
+          "type": "array"
+        },
+        "defaultCadence": {
+          "$ref": "#/$defs/JournalCadence"
+        },
+        "promptTemplate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "defaultCadence"
+      ],
+      "type": "object"
+    },
     "LogFilter": {
       "additionalProperties": false,
       "properties": {
@@ -444,7 +480,8 @@
         "form",
         "stat-row",
         "detail-list",
-        "action-bar"
+        "action-bar",
+        "markdown-tree"
       ],
       "type": "string"
     }
@@ -468,6 +505,16 @@
       },
       "default": {},
       "type": "object"
+    },
+    "journal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JournalDef"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "logSink": {
       "anyOf": [

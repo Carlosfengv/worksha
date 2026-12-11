@@ -77,6 +77,214 @@
       ],
       "type": "object"
     },
+    "JournalCadence": {
+      "enum": [
+        "1h",
+        "2h",
+        "4h",
+        "daily",
+        "weekly",
+        "manual"
+      ],
+      "type": "string"
+    },
+    "JournalNoteDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "markdown": {
+          "type": "string"
+        },
+        "noteId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "noteId",
+        "markdown"
+      ],
+      "type": "object"
+    },
+    "JournalNoteSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "cadence": {
+          "$ref": "#/$defs/JournalCadence"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "dateKey": {
+          "type": "string"
+        },
+        "generatorLabel": {
+          "type": "string"
+        },
+        "noteId": {
+          "type": "string"
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "requestCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeLabel": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "windowEnd": {
+          "type": "string"
+        },
+        "windowStart": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "noteId",
+        "title",
+        "cadence",
+        "windowStart",
+        "windowEnd",
+        "dateKey",
+        "timeLabel",
+        "generatorLabel",
+        "requestCount",
+        "relativePath",
+        "createdAt"
+      ],
+      "type": "object"
+    },
+    "JournalStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "cadence": {
+          "$ref": "#/$defs/JournalCadence"
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastRunAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "noteCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/JournalNoteSummary"
+          },
+          "type": "array"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "selectedNote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JournalNoteDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "storageMode": {
+          "$ref": "#/$defs/JournalStorageMode"
+        },
+        "storagePath": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JournalTargetKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targets": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/JournalTargetOption"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cadence",
+        "storageMode",
+        "storagePath",
+        "running",
+        "noteCount"
+      ],
+      "type": "object"
+    },
+    "JournalStorageMode": {
+      "enum": [
+        "app-default",
+        "custom-directory"
+      ],
+      "type": "string"
+    },
+    "JournalTargetKind": {
+      "enum": [
+        "model-service",
+        "provider",
+        "local-agent"
+      ],
+      "type": "string"
+    },
+    "JournalTargetOption": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/JournalTargetKind"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label",
+        "available"
+      ],
+      "type": "object"
+    },
     "LogFilter": {
       "additionalProperties": false,
       "properties": {
@@ -240,7 +448,8 @@
         "form",
         "stat-row",
         "detail-list",
-        "action-bar"
+        "action-bar",
+        "markdown-tree"
       ],
       "type": "string"
     }
@@ -274,6 +483,16 @@
     },
     "grantRevision": {
       "type": "string"
+    },
+    "journal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JournalStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "nextCursor": {
       "type": [

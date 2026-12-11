@@ -83,9 +83,10 @@ export function sessionActivityLabel(session: NativeSession) {
   return "状态未知";
 }
 export function sessionRouteLabel(session: NativeSession) {
-  return session.gatewayObserved || session.status === "observed"
-    ? "网关观测"
-    : "路由归属未知";
+  if (session.gatewayObserved || session.status === "observed")
+    return "网关观测";
+  if (session.externalSourceId) return "来源插件";
+  return "路由归属未知";
 }
 export function sessionDuration(session: NativeSession) {
   const delta =

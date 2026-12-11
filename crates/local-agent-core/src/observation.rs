@@ -376,10 +376,17 @@ impl OverviewQuery {
         &self,
         directory: &crate::agents::AgentDirectory,
     ) -> Result<(), String> {
+        self.validate_with_external(directory, &std::collections::HashSet::new())
+    }
+    pub fn validate_with_external(
+        &self,
+        directory: &crate::agents::AgentDirectory,
+        external: &std::collections::HashSet<String>,
+    ) -> Result<(), String> {
         if self
             .agent
             .as_deref()
-            .is_some_and(|a| !directory.valid_filter(a))
+            .is_some_and(|a| !directory.valid_filter(a) && !external.contains(a))
             || self
                 .provider
                 .as_ref()

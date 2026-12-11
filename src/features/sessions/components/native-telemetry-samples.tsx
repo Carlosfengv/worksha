@@ -37,6 +37,24 @@ const eventNames: Record<NativeTelemetrySample["kind"], string> = {
   tool_started: "工具开始",
 };
 
+function streamRate(sample: NativeTelemetrySample) {
+  if (
+    sample.kind !== "stream_completed" ||
+    sample.outputTokens === null ||
+    sample.outputTokens <= 0 ||
+    sample.durationMs === null ||
+    sample.durationMs < 100
+  )
+    return null;
+  if (sample.ttftMs !== null && sample.durationMs - sample.ttftMs >= 100) {
+    const rate =
+      (sample.outputTokens * 1000) / (sample.durationMs - sample.ttftMs);
+    return Number.isFinite(rate) ? `解码 ${rate.toFixed(1)} Token/s` : null;
+  }
+  const rate = (sample.outputTokens * 1000) / sample.durationMs;
+  return Number.isFinite(rate) ? `吞吐 ${rate.toFixed(1)} Token/s` : null;
+}
+
 function describe(sample: NativeTelemetrySample, agent: string) {
   return [
     sample.tool,
@@ -45,6 +63,7 @@ function describe(sample: NativeTelemetrySample, agent: string) {
     sample.success === false ? "失败或拒绝" : null,
     sample.durationMs !== null ? `耗时 ${sample.durationMs} ms` : null,
     sample.ttftMs !== null ? `首 Token ${sample.ttftMs} ms` : null,
+    streamRate(sample),
     sample.inputTokens !== null ? `输入 ${sample.inputTokens} Token` : null,
     sample.outputTokens !== null ? `输出 ${sample.outputTokens} Token` : null,
     sample.clientVersion ? `${agent} ${sample.clientVersion}` : null,

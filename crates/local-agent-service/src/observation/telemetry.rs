@@ -13,13 +13,17 @@ use axum_server::tls_rustls::RustlsConfig;
 use chrono::Utc;
 use local_agent_core::{
     observation::telemetry::{
-        ChangeError, Grant, Store, Summary, TelemetryAgent, valid_session_id,
+        ChangeError, EventKind, Grant, Sample, Store, Summary, TelemetryAgent, token_digest,
+        valid_session_id,
     },
     plugin::PluginLease,
+    providers::{CodexOtelSpec, CodexTelemetryConfig},
+    sessions::live::{NativeActivity, NativeTelemetryMetrics},
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{BTreeSet, HashMap},
     io::Read,
     net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path as FilePath, PathBuf},
@@ -27,6 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{sync::Semaphore, task::JoinHandle};
+use zeroize::Zeroizing;
 
 mod opencode;
 #[cfg(test)]
@@ -99,6 +104,52 @@ impl Receivers {
         self.opencode.forget();
     }
 
+    pub(crate) fn apply_codex_activity(&self, rows: &mut [NativeActivity]) {
+        const SESSION_LIMIT: usize = 64;
+        const SAMPLE_LIMIT: i64 = 200;
+        if !self.codex.is_listening() {
+            return;
+        }
+        let mut sessions = BTreeSet::new();
+        for row in rows.iter() {
+            if row.agent_id == "codex"
+                && let Some(id) = row
+                    .session_id
+                    .strip_prefix("codex:")
+                    .filter(|id| valid_session_id("codex", id))
+            {
+                sessions.insert(id.to_owned());
+                if sessions.len() >= SESSION_LIMIT {
+                    break;
+                }
+            }
+        }
+        if sessions.is_empty() {
+            return;
+        }
+        let Ok(Some(store)) = Store::existing_readonly(&self.codex.directory) else {
+            return;
+        };
+        let Ok(grant) = store.grant() else {
+            return;
+        };
+        if !grant.enabled() {
+            return;
+        }
+        let now = Utc::now().timestamp_millis();
+        let mut samples = HashMap::with_capacity(sessions.len());
+        for session in sessions {
+            if let Ok(records) = store.samples_bounded(&grant, &session, now, SAMPLE_LIMIT)
+                && !records.is_empty()
+            {
+                samples.insert(session, records);
+            }
+        }
+        if !samples.is_empty() {
+            apply_codex_samples(rows, &samples, now);
+        }
+    }
+
     pub(crate) async fn drain(&self, budget: Duration) {
         self.opencode.stop();
         tokio::join!(self.codex.drain(budget), self.claude.drain(budget));
@@ -126,6 +177,137 @@ impl Receivers {
                 })
                 .await;
             }
+        });
+    }
+}
+
+fn apply_codex_samples(
+    rows: &mut [NativeActivity],
+    samples_by_session: &HashMap<String, Vec<Sample>>,
+    now_ms: i64,
+) {
+    const MIN_RATE_DURATION_MS: u64 = 100;
+    const TERMINAL_GRACE_MS: i64 = 5_000;
+    let parse_ms = |value: &str| {
+        chrono::DateTime::parse_from_rfc3339(value)
+            .ok()
+            .map(|at| at.timestamp_millis())
+    };
+    let mut starts_by_session: HashMap<&str, Vec<i64>> = HashMap::new();
+    for row in rows.iter() {
+        if row.agent_id == "codex"
+            && let Some(session) = row.session_id.strip_prefix("codex:")
+            && let Some(started) = row.message_started_at.as_deref().and_then(parse_ms)
+        {
+            starts_by_session.entry(session).or_default().push(started);
+        }
+    }
+    for starts in starts_by_session.values_mut() {
+        starts.sort_unstable();
+        starts.dedup();
+    }
+    let next_start_map: HashMap<(String, i64), i64> = starts_by_session
+        .into_iter()
+        .flat_map(|(session, starts)| {
+            starts
+                .windows(2)
+                .map(|pair| ((session.to_owned(), pair[0]), pair[1]))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for row in rows.iter_mut() {
+        if row.agent_id != "codex" {
+            continue;
+        }
+        let Some(session) = row.session_id.strip_prefix("codex:") else {
+            continue;
+        };
+        let Some(started) = row.message_started_at.as_deref().and_then(parse_ms) else {
+            continue;
+        };
+        let Some(records) = samples_by_session.get(session) else {
+            continue;
+        };
+        let terminal = matches!(row.phase.as_str(), "waiting_input" | "error" | "cancelled");
+        let mut upper = if terminal {
+            parse_ms(&row.event_at)
+                .unwrap_or(now_ms)
+                .saturating_add(TERMINAL_GRACE_MS)
+                .min(now_ms.saturating_add(1_000))
+        } else {
+            now_ms.saturating_add(1_000)
+        };
+        if let Some(next_started) = next_start_map.get(&(session.to_owned(), started)) {
+            upper = upper.min(next_started.saturating_sub(1));
+        }
+        if upper < started {
+            continue;
+        }
+        let mut matched: Vec<(i64, &Sample)> = records
+            .iter()
+            .filter(|sample| sample.event.kind == EventKind::StreamCompleted)
+            .filter_map(|sample| {
+                let at = sample.event.event_ms.unwrap_or(sample.received_ms);
+                (at >= started && at <= upper).then_some((at, sample))
+            })
+            .collect();
+        if matched.is_empty() {
+            continue;
+        }
+        matched.sort_by(|(a_at, a), (b_at, b)| {
+            a_at.cmp(b_at).then_with(|| a.event.id.cmp(&b.event.id))
+        });
+        let ttft_ms = matched
+            .iter()
+            .find_map(|(_, sample)| sample.event.ttft_ms)
+            .map(|ms| ms as f64);
+        let mut decode_tokens: u64 = 0;
+        let mut decode_ms: u64 = 0;
+        let mut total_tokens: u64 = 0;
+        let mut total_ms: u64 = 0;
+        for (_, sample) in &matched {
+            let Some(output) = sample.event.output_tokens.filter(|tokens| *tokens > 0) else {
+                continue;
+            };
+            let Some(duration) = sample.event.duration_ms else {
+                continue;
+            };
+            if duration >= MIN_RATE_DURATION_MS {
+                total_tokens = total_tokens.saturating_add(u64::from(output));
+                total_ms = total_ms.saturating_add(duration);
+            }
+            if let Some(ttft) = sample.event.ttft_ms
+                && let Some(active) = duration.checked_sub(ttft)
+                && active >= MIN_RATE_DURATION_MS
+            {
+                decode_tokens = decode_tokens.saturating_add(u64::from(output));
+                decode_ms = decode_ms.saturating_add(active);
+            }
+        }
+        let (tokens_per_second, rate_kind) = if decode_tokens > 0 && decode_ms > 0 {
+            let rate = decode_tokens as f64 * 1000.0 / decode_ms as f64;
+            (
+                rate.is_finite().then_some(rate),
+                rate.is_finite().then(|| "decode".to_owned()),
+            )
+        } else if total_tokens > 0 && total_ms > 0 {
+            let rate = total_tokens as f64 * 1000.0 / total_ms as f64;
+            (
+                rate.is_finite().then_some(rate),
+                rate.is_finite().then(|| "throughput".to_owned()),
+            )
+        } else {
+            (None, None)
+        };
+        if ttft_ms.is_none() && tokens_per_second.is_none() {
+            continue;
+        }
+        row.telemetry = Some(NativeTelemetryMetrics {
+            ttft_ms,
+            tokens_per_second,
+            rate_kind,
+            latest_at: matched.last().map(|(at, _)| *at),
+            samples: matched.len() as u32,
         });
     }
 }
@@ -162,6 +344,8 @@ struct Status {
     state: &'static str,
     #[serde(flatten)]
     summary: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<CodexTelemetryConfig>,
 }
 
 #[derive(Serialize)]
@@ -225,6 +409,10 @@ impl Telemetry {
         state.start(self, socket, tls, grant, scope)
     }
 
+    fn is_listening(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.listening())
+    }
+
     pub(crate) fn stop(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.stop();
@@ -278,6 +466,7 @@ impl Telemetry {
             endpoint: grant.port.filter(|_| enabled).map(endpoint),
             state: reported,
             summary,
+            config: None,
         })
     }
 
@@ -563,7 +752,8 @@ pub(crate) fn routes() -> Routes {
         .merge(
             Routes::global()
                 .permanent("/api/native-telemetry/status", get(status))
-                .permanent("/api/native-telemetry/revoke", post(revoke)),
+                .permanent("/api/native-telemetry/revoke", post(revoke))
+                .permanent("/api/native-telemetry/codex/managed", post(codex_managed)),
         )
         .merge(opencode::routes())
 }
@@ -593,6 +783,24 @@ struct Enable {
     digest: [u8; 32],
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CodexManaged {
+    enabled: bool,
+    expected_revision: i64,
+    #[serde(default)]
+    expected_config_revision: Option<String>,
+}
+
+fn attach_codex_config(state: &AppState, agent: TelemetryAgent, status: &mut Status) {
+    if matches!(agent, TelemetryAgent::Codex)
+        && let Ok(manager) = state.providers.lock()
+        && let Ok(config) = manager.codex_telemetry_config()
+    {
+        status.config = Some(config);
+    }
+}
+
 async fn status(
     State(state): State<AppState>,
     Query(selection): Query<AgentSelection>,
@@ -608,6 +816,7 @@ async fn status(
             status.state = "paused";
             status.summary = Summary::default();
         }
+        attach_codex_config(&state, selection.agent_id, &mut status);
         crate::json_value(status)
     })
     .await
@@ -657,11 +866,132 @@ async fn revoke(State(state): State<AppState>, Json(input): Json<Prepare>) -> Ap
         telemetry
             .revoke(input.expected_revision)
             .map_err(api_failure)?;
-        crate::json_value(
-            telemetry
+        let mut status = telemetry
+            .status()
+            .map_err(|_| api_failure(ChangeError::Unavailable))?;
+        attach_codex_config(&state, input.agent_id, &mut status);
+        crate::json_value(status)
+    })
+    .await
+}
+
+async fn codex_managed(
+    State(state): State<AppState>,
+    Json(input): Json<CodexManaged>,
+) -> ApiResult {
+    crate::blocking::management(move || {
+        let telemetry = state.observation.telemetry.get(TelemetryAgent::Codex);
+        let config_error = crate::providers::error;
+        let (config_updated, config_removed) = if input.enabled {
+            let scope = state
+                .readonly
+                .telemetry_scope()
+                .map_err(|_| api_failure(ChangeError::Unavailable))?;
+            let _permit = scope.admit().map_err(api_failure)?;
+            let manager = state
+                .providers
+                .lock()
+                .map_err(|_| api_failure(ChangeError::Unavailable))?;
+            let current_config = manager.codex_telemetry_config().map_err(config_error)?;
+            if let Some(expected) = input.expected_config_revision.as_deref()
+                && current_config.revision != expected
+            {
+                return Err(config_error(local_agent_core::providers::ConfigError::new(
+                    "conflict",
+                    "Codex config.toml 已变化，请重新确认后再试",
+                )));
+            }
+            if current_config.state == "custom" {
+                return Err(config_error(local_agent_core::providers::ConfigError::new(
+                    "conflict",
+                    "检测到 ~/.codex/config.toml 中已有自定义 [otel] 配置，为避免覆盖原配置未自动写入；可使用下方的手动导出选项",
+                )));
+            }
+            if current_config.state == "invalid" {
+                return Err(config_error(local_agent_core::providers::ConfigError::new(
+                    "invalid_config",
+                    "Codex config.toml 无法解析，为避免损坏原配置未自动写入",
+                )));
+            }
+            let prepared = telemetry
+                .prepare(input.expected_revision)
+                .map_err(api_failure)?;
+            let ca_path = prepared
+                .ca_path
+                .to_str()
+                .ok_or_else(|| api_failure(ChangeError::Unavailable))?
+                .to_owned();
+            let token = Zeroizing::new(format!(
+                "worksha-otlp-{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            let digest = token_digest(&token);
+            let spec = CodexOtelSpec {
+                port: prepared.port,
+                ca_path,
+                token: token.to_string(),
+            };
+            let tx = manager
+                .prepare_codex_telemetry(input.expected_config_revision.as_deref(), Some(&spec))
+                .map_err(config_error)?
+                .ok_or_else(|| api_failure(ChangeError::Unavailable))?;
+            if let Err(error) =
+                telemetry.enable(prepared.revision, prepared.port, digest, scope)
+            {
+                let _ = manager.cancel(&tx.id);
+                return Err(api_failure(error));
+            }
+            if let Err(error) = manager.apply_codex_telemetry(&tx.id) {
+                let _ = manager.cancel(&tx.id);
+                let _ = telemetry.revoke(prepared.revision + 1);
+                return Err(config_error(error));
+            }
+            (true, false)
+        } else {
+            let current = telemetry
                 .status()
-                .map_err(|_| api_failure(ChangeError::Unavailable))?,
-        )
+                .map_err(|_| api_failure(ChangeError::Unavailable))?;
+            if current.enabled {
+                telemetry
+                    .revoke(input.expected_revision)
+                    .map_err(api_failure)?;
+            } else if current.revision != input.expected_revision {
+                return Err(api_failure(ChangeError::Changed));
+            }
+            let manager = state
+                .providers
+                .lock()
+                .map_err(|_| api_failure(ChangeError::Unavailable))?;
+            let removed = match manager
+                .prepare_codex_telemetry(None, None)
+                .map_err(config_error)?
+            {
+                Some(tx) => {
+                    manager
+                        .apply_codex_telemetry(&tx.id)
+                        .map_err(config_error)?;
+                    true
+                }
+                None => false,
+            };
+            (false, removed)
+        };
+        let mut status = telemetry
+            .status()
+            .map_err(|_| api_failure(ChangeError::Unavailable))?;
+        if state.readonly.telemetry_scope().is_err() {
+            status.state = "paused";
+            status.summary = Summary::default();
+        }
+        attach_codex_config(&state, TelemetryAgent::Codex, &mut status);
+        let mut payload = serde_json::to_value(status).map_err(|_| api_failure(ChangeError::Unavailable))?;
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("configUpdated".into(), serde_json::json!(config_updated));
+            object.insert("configRemoved".into(), serde_json::json!(config_removed));
+            object.insert("needsRestart".into(), serde_json::json!(config_updated || config_removed));
+        }
+        Ok(Json(payload))
     })
     .await
 }

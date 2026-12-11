@@ -121,6 +121,8 @@ pub struct Review {
     pub manifest: Manifest,
     pub signing_key: String,
     pub trusted_publisher: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grok_supported: bool,
     pub compressed_bytes: d::Decimal,
     pub expanded_bytes: d::Decimal,
 }
@@ -167,6 +169,8 @@ pub struct Status {
     pub activation_epoch: d::Decimal,
     pub grant_revision: d::Decimal,
     pub source_authorized: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grok_supported: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grok_connected: bool,
     pub source_label: Option<String>,

@@ -1,6 +1,8 @@
 pub mod catalog;
 mod claude_statusline;
+mod codex_telemetry;
 pub use claude_statusline::ClaudeStatusLine;
+pub use codex_telemetry::{CodexOtelSpec, CodexTelemetryConfig};
 pub mod config;
 pub mod credential_operations;
 pub mod credential_scope;
@@ -102,6 +104,8 @@ pub struct Transaction {
     pub local_token_operation: Option<credential_scope::IdentityV3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claude_statusline: Option<claude_statusline::Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_telemetry: Option<codex_telemetry::Change>,
     pub id: String,
     pub agent_id: String,
     pub state: String,
@@ -413,7 +417,9 @@ impl ProviderManager {
                 .transactions
                 .into_iter()
                 .rev()
-                .filter(|transaction| transaction.claude_statusline.is_none())
+                .filter(|transaction| {
+                    transaction.claude_statusline.is_none() && transaction.codex_telemetry.is_none()
+                })
                 .collect(),
             backup_protection: "AES-256-GCM · 密钥保存在 macOS 钥匙串",
         })
@@ -1046,6 +1052,7 @@ impl ProviderManager {
         let t = Transaction {
             local_token_operation: draft.operation,
             claude_statusline: None,
+            codex_telemetry: None,
             id: preview_id,
             agent_id: draft.agent_id.clone(),
             state: "pending".into(),
@@ -1090,7 +1097,12 @@ impl ProviderManager {
         let original = j
             .transactions
             .iter()
-            .find(|t| t.id == id && t.state == "applied" && t.claude_statusline.is_none())
+            .find(|t| {
+                t.id == id
+                    && t.state == "applied"
+                    && t.claude_statusline.is_none()
+                    && t.codex_telemetry.is_none()
+            })
             .cloned()
             .ok_or_else(|| ConfigError::new("not_found", "找不到已应用的备份事务"))?;
         if j.transactions
@@ -1107,6 +1119,8 @@ impl ProviderManager {
             (backup.before, backup.before_stamp.mode)
         } else if original.agent_id == "claude" {
             claude_statusline::restore_route(&j, &path, &before, backup)?
+        } else if original.agent_id == "codex" {
+            codex_telemetry::restore_route(&j, &path, &before, backup)?
         } else {
             return fail(
                 "conflict",
@@ -1116,6 +1130,7 @@ impl ProviderManager {
         let t = Transaction {
             local_token_operation: None,
             claude_statusline: None,
+            codex_telemetry: None,
             id: uuid::Uuid::new_v4().to_string(),
             agent_id: original.agent_id.clone(),
             state: "pending".into(),
@@ -1282,7 +1297,7 @@ impl ProviderManager {
         id: &str,
         read_provider: impl FnOnce() -> Result<Option<Provider>, ConfigError>,
         check_idle: impl FnOnce() -> Result<(), ConfigError>,
-        claude_statusline: bool,
+        auxiliary: bool,
     ) -> Result<Transaction, ConfigError> {
         let _lock = self.lock()?;
         let mut j = self.journal()?;
@@ -1293,7 +1308,7 @@ impl ProviderManager {
             .position(|t| t.id == id)
             .ok_or_else(|| ConfigError::new("not_found", "找不到配置事务"))?;
         let t = &j.transactions[index];
-        if t.claude_statusline.is_some() != claude_statusline {
+        if (t.claude_statusline.is_some() || t.codex_telemetry.is_some()) != auxiliary {
             return fail("not_found", "找不到对应类型的配置事务");
         }
         if t.state == "applied" {
@@ -1321,12 +1336,12 @@ impl ProviderManager {
         check_idle()?;
         Self::check_route_profiles(t, &p, &path)?;
         j.transactions[index].state = "applying".into();
-        j.transactions[index].activation = (!claude_statusline).then(|| Activation {
+        j.transactions[index].activation = (!auxiliary).then(|| Activation {
             state: "awaiting_restart".into(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
         self.save(&j)?;
-        if (!claude_statusline || p.before != p.after)
+        if (!auxiliary || p.before != p.after)
             && let Err(e) = files::replace(&path, &p.before_stamp, p.after.as_deref(), p.after_mode)
         {
             self.recover(&mut j)?;

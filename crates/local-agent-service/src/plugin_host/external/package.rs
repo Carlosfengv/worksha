@@ -71,6 +71,7 @@ const ALLOWED_CAPABILITIES: &[&str] = &[
     local_agent_core::plugin::platform::STORAGE,
     local_agent_core::plugin::platform::DIRECTORY_SOURCE,
     local_agent_core::plugin::platform::PROVIDER_ADAPTER,
+    local_agent_core::plugin::platform::ACTIVITY_JOURNAL,
     "gateway.protocol@1",
 ];
 
@@ -83,6 +84,7 @@ const ALLOWED_HOST_REQUIRES: &[&str] = &[
     local_agent_core::plugin::contributions::NAVIGATION,
     local_agent_core::plugin::contributions::SERVICES,
     local_agent_core::plugin::object_contributions::FEATURE,
+    local_agent_core::plugin::platform::JOURNAL_FEATURE,
 ];
 
 struct CapabilityProfile {
@@ -93,6 +95,7 @@ struct CapabilityProfile {
     report: bool,
     directory: bool,
     composite_provider: bool,
+    journal: bool,
     objects: bool,
 }
 
@@ -129,8 +132,14 @@ impl CapabilityProfile {
         let directory = caps.contains(local_agent_core::plugin::platform::DIRECTORY_SOURCE);
         let composite_provider =
             caps.contains(local_agent_core::plugin::platform::PROVIDER_ADAPTER);
+        let journal = caps.contains(local_agent_core::plugin::platform::ACTIVITY_JOURNAL);
         if catalog
             != required.contains(&local_agent_core::domain::provider_access::BROKER.to_string())
+        {
+            return Err(fail("permission_denied"));
+        }
+        if journal
+            != required.contains(&local_agent_core::plugin::platform::JOURNAL_FEATURE.to_string())
         {
             return Err(fail("permission_denied"));
         }
@@ -142,6 +151,7 @@ impl CapabilityProfile {
             report,
             directory,
             composite_provider,
+            journal,
             objects,
         })
     }
@@ -151,6 +161,7 @@ impl CapabilityProfile {
         let mut network = 0;
         let mut ui = 0;
         let mut domain = 0;
+        let mut gateway_logs = 0;
         for p in &manifest.permissions {
             match p {
                 Permission::SourceContentRead { resource } => {
@@ -187,11 +198,15 @@ impl CapabilityProfile {
                         return Err(fail("unsupported"));
                     }
                 }
+                Permission::GatewayLogsReadAll => {
+                    gateway_logs += 1;
+                }
             }
         }
         if content > 1
             || network > 1
             || ui > 1
+            || gateway_logs > 1
             || (content > 0 && network > 0)
             || self.source != (content == 1)
             || (self.quota || self.catalog) != (network == 1)
@@ -201,6 +216,7 @@ impl CapabilityProfile {
             || domain > 1
             || self.report != (domain == 1 && !self.objects)
             || (self.report && !matches!(manifest.runtime, Runtime::Declarative))
+            || self.journal != (gateway_logs == 1)
         {
             return Err(fail("permission_denied"));
         }

@@ -16,8 +16,10 @@ import { createProjectsPlugin } from "@/features/projects/plugin";
 import { providersApi } from "@/features/providers/api";
 import type { ProviderOperation } from "@/features/providers/operation-receipt";
 import {
+  agentOnboardingApi,
   builtinPluginsApi,
   fullPluginsApi,
+  pluginAuthoringApi,
   pluginsApi,
   pluginUploadsApi,
 } from "@/features/plugins/api";
@@ -294,6 +296,25 @@ pluginsApi.list = async () => ({
   developmentMode: false,
   items: [structuredClone(plugin)],
 });
+pluginAuthoringApi.kit = async () => {
+  calls.push("authoring:kit");
+  if (mode === "authoring-error")
+    throw Error("当前应用缺少随附的插件开发文档与契约文件，请重新安装应用。");
+  return {
+    appVersion: "0.1.2612101326",
+    hostApiVersion: "1.0.0",
+    witAbi: "local-agent:plugin@1.0.0",
+    docsDir: "/Applications/Local Agent.app/Contents/Resources/plugin-sdk",
+    playbookPath:
+      "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/docs/agent-playbook.md",
+    contractsDir:
+      "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/contracts/plugins",
+    templatesDir:
+      "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/templates",
+    serviceBinaryPath:
+      "/Applications/Local Agent.app/Contents/MacOS/local-agent-service",
+  };
+};
 fullPluginsApi.list = async () => {
   if (mode === "partial") throw Error("此目录读取失败");
   return {
@@ -312,6 +333,103 @@ fullPluginsApi.list = async () => {
             : []),
         ]
       : [],
+  };
+};
+agentOnboardingApi.inspect = async (input) => {
+  if (input.kind === "antigravity" && mode === "bundled-antigravity") {
+    return {
+      agentKind: "antigravity",
+      detectedSurfaces: [
+        {
+          id: "app",
+          name: "Antigravity App",
+          found: true,
+          path: "/fixture/.gemini/antigravity",
+        },
+      ],
+      paths: [
+        {
+          id: "antigravity-bridge",
+          label: "Antigravity 只读桥接插件目录",
+          path: "/fixture/.gemini/config/plugins/worksha-readonly-bridge",
+          kind: "bridge-install",
+          status: "missing",
+          detail: "确认后将自动安装随附的只读桥接插件",
+        },
+        {
+          id: "antigravity-snapshot",
+          label: "只读快照文件（facts.jsonl）",
+          path: "/fixture/.local/share/local-agent/antigravity/facts.jsonl",
+          kind: "export-file",
+          status: "missing",
+          detail: "尚未生成，确认后将初始化受保护空快照（0600）等待首次对话",
+        },
+      ],
+      canInstallBridge: true,
+      bridgeAlreadyInstalled: false,
+      canAuthorizeDefaultSource: true,
+      defaultSourceReady: false,
+      canPersistWatch: true,
+      notes: ["仅写入官方插件发现目录，不修改 Antigravity 配置与凭据。"],
+    };
+  }
+  if (input.kind === "native" && input.agentId === "hermes") {
+    return {
+      agentKind: "native",
+      detectedSurfaces: [],
+      paths: [
+        {
+          id: "hermes-main-db",
+          label: "Hermes 主会话库",
+          path: "/fixture/.hermes/state.db",
+          kind: "read-file",
+          status: "present",
+          detail: "已发现主会话库",
+        },
+        {
+          id: "hermes-profiles",
+          label: "Hermes Profile 会话库",
+          path: "/fixture/.hermes/profiles/*/state.db",
+          kind: "read-dir",
+          status: "missing",
+          detail: "未找到（可选）",
+        },
+      ],
+      canInstallBridge: false,
+      bridgeAlreadyInstalled: false,
+      canAuthorizeDefaultSource: true,
+      defaultSourceReady: true,
+      canPersistWatch: false,
+      notes: [],
+    };
+  }
+  return {
+    agentKind: input.kind,
+    detectedSurfaces: [],
+    paths: [],
+    canInstallBridge: false,
+    bridgeAlreadyInstalled: false,
+    canAuthorizeDefaultSource: false,
+    defaultSourceReady: false,
+    canPersistWatch: false,
+    notes: [],
+  };
+};
+agentOnboardingApi.apply = async (input) => {
+  calls.push(
+    `onboarding:apply:${input.pluginId}:${Number(!!input.installBridge)}:${Number(!!input.authorizeDefaultSource)}:${Number(!!input.enableUnifiedDisplay)}:${Number(!!input.persistWatch)}`,
+  );
+  return {
+    completed: true,
+    steps: [
+      {
+        id: "enable-plugin",
+        label: "安装并启用随附来源插件",
+        status: "done",
+        detail: "已完成",
+      },
+    ],
+    error: null,
   };
 };
 modelServicesApi.catalog = async () => ({
@@ -402,6 +520,12 @@ routingPolicyApi.perform = async (input): Promise<Reply> => {
   return { kind: "package", status: structuredClone(policy) };
 };
 pluginsApi.extensionHistory = async () => ({ plans: [], unknownPlanIds: [] });
+sessionsApi.setSessionSource = async (agentId, enabled) => {
+  if (agentId !== hermesSource.agentId) throw Error("错误的来源授权目标");
+  calls.push(`native:hermes:${enabled ? "authorize" : "revoke"}`);
+  hermesSource.enabled = enabled;
+  hermesSource.status = enabled ? "pending" : "disabled";
+};
 if (agentParity) {
   providersApi.providerStatus = async () => ({
     configs: [],
@@ -420,14 +544,6 @@ if (agentParity) {
     coverage: "not_connected",
     missingCounts: 0,
   });
-  if (hermesParity) {
-    sessionsApi.setSessionSource = async (agentId, enabled) => {
-      if (agentId !== hermesSource.agentId) throw Error("错误的来源授权目标");
-      calls.push(`native:hermes:${enabled ? "authorize" : "revoke"}`);
-      hermesSource.enabled = enabled;
-      hermesSource.status = enabled ? "pending" : "disabled";
-    };
-  }
   domainApi.authorizeSource = async ({ pluginId, digest }) => {
     if (
       pluginId !== source.manifest.id ||

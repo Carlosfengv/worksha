@@ -1700,3 +1700,337 @@ async fn http_gateway_converts_all_paths_authenticates_observes_and_restores_tem
     drop(diagnostics);
     scan(&data, &observation);
 }
+
+#[test]
+fn same_protocol_chat_thinking_disable_targets_known_default_thinking_providers() {
+    let make =
+        |id: &str, vendor: &str, endpoint: &str, model: &str| -> local_agent_core::Provider {
+            serde_json::from_value(json!({
+                "id": id,
+                "vendor": vendor,
+                "name": "Fixture",
+                "endpoint": endpoint,
+                "protocol": "chat-completions",
+                "model": model,
+                "configured": true
+            }))
+            .unwrap()
+        };
+
+    for provider in [
+        make(
+            "custom-ds",
+            "deepseek",
+            "https://api.deepseek.com",
+            "deepseek-flash",
+        ),
+        make(
+            "custom-ds-url",
+            "custom",
+            "https://api.deepseek.com/v1",
+            "deepseek-flash",
+        ),
+        make(
+            "custom-kimi",
+            "kimi",
+            "https://api.moonshot.cn/v1",
+            "kimi-k2.6",
+        ),
+        make(
+            "custom-kimi-url",
+            "custom",
+            "https://api.moonshot.ai/v1/chat/completions",
+            "kimi-k2.6",
+        ),
+    ] {
+        let mut body = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "medium",
+            "reasoning": {"effort": "medium"}
+        });
+        protocol::disable_same_protocol_chat_thinking(&provider, &mut body);
+        assert_eq!(
+            body["thinking"],
+            json!({"type": "disabled"}),
+            "{}",
+            provider.id
+        );
+        assert!(body.get("reasoning_effort").is_none(), "{}", provider.id);
+        assert!(body.get("reasoning").is_none(), "{}", provider.id);
+    }
+
+    for provider in [
+        make(
+            "custom-ollama",
+            "ollama",
+            "http://127.0.0.1:11434/v1",
+            "qwen4",
+        ),
+        make("ollama", "", "http://192.168.1.5:11434/v1", "qwen4"),
+    ] {
+        let mut body = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "enabled"},
+            "reasoning": {"effort": "high"}
+        });
+        protocol::disable_same_protocol_chat_thinking(&provider, &mut body);
+        assert_eq!(body["reasoning_effort"], json!("none"), "{}", provider.id);
+        assert!(body.get("thinking").is_none(), "{}", provider.id);
+        assert!(body.get("reasoning").is_none(), "{}", provider.id);
+    }
+
+    for provider in [
+        make("openai", "openai", "https://api.openai.com/v1", "gpt-5"),
+        make(
+            "spoofed",
+            "custom",
+            "https://api.deepseek.com.evil.test/v1",
+            "deepseek-flash",
+        ),
+        make(
+            "kimi-other",
+            "kimi",
+            "https://api.moonshot.cn/v1",
+            "kimi-k2.7-code",
+        ),
+    ] {
+        let original = json!({"messages": [{"role": "user", "content": "hi"}]});
+        let mut body = original.clone();
+        protocol::disable_same_protocol_chat_thinking(&provider, &mut body);
+        assert_eq!(body, original, "{}", provider.id);
+    }
+}
+
+#[tokio::test]
+async fn hermes_model_service_same_protocol_deepseek_disables_thinking() {
+    use axum::{Router, extract::State, response::IntoResponse, routing::post};
+    use local_agent_core::{
+        Store,
+        providers::{ProviderManager, vault::MemoryVault},
+        sessions::NativeSessions,
+    };
+    use std::sync::{Arc, Mutex};
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let data = root.join("data");
+    std::fs::create_dir_all(home.join(".hermes")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let helper = root.join("fixture-helper");
+    std::fs::write(&helper, b"isolated fixture helper").unwrap();
+
+    let vault = Arc::new(MemoryVault::default());
+    let manager = ProviderManager::new(home.clone(), &data, helper, vault.clone()).unwrap();
+    let upstream_key = manager
+        .credential("upstream", zeroize::Zeroizing::new("upstream-key".into()))
+        .unwrap();
+
+    let seen: Seen = Arc::new(Mutex::new(vec![]));
+    let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_host = upstream_listener.local_addr().unwrap();
+    let seen_clone = seen.clone();
+    let upstream_task = tokio::spawn(async move {
+        axum::serve(
+            upstream_listener,
+            Router::new()
+                .route(
+                    "/v1/chat/completions",
+                    post(move |State(seen): State<Seen>, axum::Json(body): axum::Json<Value>| async move {
+                        let streamed = body["stream"] == true;
+                        seen.lock().unwrap().push(("/v1/chat/completions".into(), body));
+                        if streamed {
+                            let sse = concat!(
+                                "data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+                                "data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n",
+                                "data: [DONE]\n\n"
+                            );
+                            ([("content-type", "text/event-stream")], sse).into_response()
+                        } else {
+                            axum::Json(json!({
+                                "id": "chatcmpl_2",
+                                "object": "chat.completion",
+                                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+                            }))
+                            .into_response()
+                        }
+                    }),
+                )
+                .with_state(seen_clone),
+        )
+        .await
+        .unwrap()
+    });
+
+    let store = Store::open(&data).unwrap();
+    let deepseek: local_agent_core::Provider = serde_json::from_value(json!({
+        "id": format!("custom-{}", uuid::Uuid::new_v4()),
+        "name": "DeepSeek",
+        "vendor": "deepseek",
+        "endpoint": format!("http://{upstream_host}/v1"),
+        "protocol": "chat-completions",
+        "model": "deepseek-flash",
+        "configured": true,
+        "credentialRef": upstream_key.credential_ref,
+        "revision": 0
+    }))
+    .unwrap();
+    store.save_provider(deepseek.clone()).unwrap();
+
+    let generic: local_agent_core::Provider = serde_json::from_value(json!({
+        "id": format!("custom-{}", uuid::Uuid::new_v4()),
+        "name": "Generic",
+        "vendor": "custom",
+        "endpoint": format!("http://{upstream_host}/v1"),
+        "protocol": "chat-completions",
+        "model": "generic-chat",
+        "configured": true,
+        "credentialRef": upstream_key.credential_ref,
+        "revision": 0
+    }))
+    .unwrap();
+    store.save_provider(generic.clone()).unwrap();
+
+    let ds_model_id = uuid::Uuid::new_v4().to_string();
+    let gen_model_id = uuid::Uuid::new_v4().to_string();
+    let caps = json!({
+        "contextWindow": 131072,
+        "maxOutputTokens": 8192,
+        "tools": true,
+        "thinking": false,
+        "inputModalities": ["text"]
+    });
+    let service = store
+        .save_model_service(
+            serde_json::from_value(json!({
+                "id": uuid::Uuid::new_v4().to_string(),
+                "revision": 0,
+                "name": "hermes",
+                "defaultModelId": ds_model_id,
+                "models": [
+                    {"id": ds_model_id, "name": "deepseek-flash", "providerId": deepseek.id, "model": "deepseek-flash", "capabilities": caps},
+                    {"id": gen_model_id, "name": "generic-chat", "providerId": generic.id, "model": "generic-chat", "capabilities": caps}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    let local_token = "hermes-local-gateway-token";
+    let local_cred = manager
+        .credential("Hermes", zeroize::Zeroizing::new(local_token.into()))
+        .unwrap();
+    let scope = home.join(".hermes/config.yaml");
+    let (binding, attachment) = store
+        .create_model_service_binding(
+            "hermes",
+            scope.to_str().unwrap(),
+            &local_cred.credential_ref,
+            &service,
+        )
+        .unwrap();
+    let generic_client_model =
+        attachment.client_model_id_for("hermes", &format!("local-agent-model-{gen_model_id}"));
+
+    let (gateway, listener) = super::Gateway::bind(&data).await.unwrap();
+    let state = crate::AppState {
+        iam: Default::default(),
+        workbench: None,
+        provider_adapters: crate::provider_models::adapters::builtin(),
+        provider_client: crate::state::provider_client().unwrap(),
+        credentials: vault,
+        plugins: Arc::new(
+            crate::plugin_host::external::Manager::open(&data, Arc::new(MemoryVault::default()))
+                .unwrap(),
+        ),
+        readonly: Arc::new(crate::plugin_host::ReadonlyRuntime::builtin().unwrap()),
+        store_readers: crate::blocking::StoreReaders::new(&store).unwrap(),
+        store: local_agent_core::StoreWriter::new(store),
+        token: Arc::new("test-token".into()),
+        host: Arc::new("127.0.0.1:9".into()),
+        sessions: Arc::new(NativeSessions::new(home, &[])),
+        session_work: Arc::new(crate::sessions::work::SessionWork::default()),
+        observation: Arc::new(crate::observation::Observation::new(&data, "127.0.0.1:9").unwrap()),
+        listeners: Arc::new(Mutex::new(Default::default())),
+        providers: Arc::new(Mutex::new(manager)),
+        verification_capacity: Arc::new(tokio::sync::Semaphore::new(2)),
+        query_capacity: crate::blocking::query_capacity(),
+        billing: Arc::new(Mutex::new(crate::billing::Billing::new(
+            root.join("home"),
+            &data,
+        ))),
+        gateway: Arc::new(gateway),
+    };
+    let server_state = state.clone();
+    let gateway_task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/gateway/{id}/{*path}",
+                    post(super::capture).get(super::capture),
+                )
+                .with_state(server_state),
+        )
+        .await
+        .unwrap()
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!(
+        "http://{}/gateway/{}/v1/chat/completions",
+        state.gateway.host, binding.id
+    );
+
+    for (streamed, model, session) in [
+        (true, "local-agent-default".to_string(), None),
+        (false, "local-agent-default".to_string(), None),
+        (false, generic_client_model, Some("hermes-generic-session")),
+    ] {
+        let mut req = client.post(&url).bearer_auth(local_token);
+        if let Some(session) = session {
+            req = req.header("x-hermes-session-id", session);
+        }
+        let resp = req
+            .json(&json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": streamed,
+                "reasoning_effort": "medium",
+                "store": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = resp.bytes().await.unwrap();
+        assert_eq!(
+            status,
+            200,
+            "model={model} streamed={streamed} body={}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+
+    let captured = seen.lock().unwrap().clone();
+    assert_eq!(captured.len(), 3);
+    for idx in [0, 1] {
+        let body = &captured[idx].1;
+        assert_eq!(body["model"], "deepseek-flash");
+        assert_eq!(body["thinking"], json!({"type": "disabled"}));
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("reasoning").is_none());
+        assert!(body.get("store").is_none());
+    }
+    let generic_body = &captured[2].1;
+    assert_eq!(generic_body["model"], "generic-chat");
+    assert!(generic_body.get("thinking").is_none());
+    assert!(generic_body.get("reasoning_effort").is_none());
+
+    gateway_task.abort();
+    upstream_task.abort();
+    let _ = gateway_task.await;
+    let _ = upstream_task.await;
+}

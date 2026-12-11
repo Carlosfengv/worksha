@@ -123,7 +123,7 @@ impl PlatformStore {
         connection
             .busy_timeout(Duration::from_millis(250))
             .checked("unavailable")?;
-        if Self::validate(&connection, main_store_id)? < 2 {
+        if Self::validate(&connection, main_store_id)? < 3 {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .checked("unavailable")?;
@@ -137,6 +137,11 @@ impl PlatformStore {
             }
             if Self::validate(&tx, main_store_id)? == 1 {
                 tx.execute_batch(include_str!("platform_v2.sql"))
+                    .checked("unavailable")?;
+                Self::validate(&tx, main_store_id)?;
+            }
+            if Self::validate(&tx, main_store_id)? == 2 {
+                tx.execute_batch(include_str!("platform_v3.sql"))
                     .checked("unavailable")?;
                 Self::validate(&tx, main_store_id)?;
             }
@@ -194,7 +199,7 @@ impl PlatformStore {
         if Self::identity(&connection).checked("unavailable")? != main_store_id {
             return Err(fail("permission_denied"));
         }
-        if Self::validate(&connection, main_store_id).checked("unavailable")? != 2 {
+        if Self::validate(&connection, main_store_id).checked("unavailable")? != 3 {
             return Err(fail("unavailable"));
         }
         Ok(Some(Self(connection)))
@@ -206,11 +211,15 @@ impl PlatformStore {
             .checked("invalid_record")?;
         let valid = match version {
             0 => connection.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| row.get(0)),
-            1 | 2 => connection.query_row(
+            1..=3 => connection.query_row(
                 "SELECT (SELECT COUNT(*) FROM platform_meta) = 1
                     AND EXISTS (SELECT 1 FROM platform_meta WHERE id = 1 AND schema_version = ?2 AND main_store_id = ?1)
                     AND (?2 = 1 OR (SELECT COUNT(*) FROM sqlite_schema WHERE type='table'
                         AND name IN ('ext_action_receipts','ext_sink_progress','ext_sink_pending')) = 3)
+                    AND (?2 < 3 OR ((SELECT COUNT(*) FROM sqlite_schema WHERE type='table'
+                        AND name IN ('ext_journal_configs','ext_journal_notes')) = 2
+                        AND (SELECT COUNT(*) FROM sqlite_schema WHERE type='index'
+                        AND name = 'idx_ext_journal_notes_order') = 1))
                     AND (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN (
                         'ext_platform_revisions', 'ext_entity_grants', 'ext_data_kv', 'ext_data_records',
                         'ext_data_refs', 'ext_source_directory_grants', 'ext_sink_grants', 'ext_sink_cursors'
@@ -596,7 +605,7 @@ mod repair_tests {
         assert_eq!(PlatformStore::validate(&db, "owned").unwrap(), 1);
         drop(db);
         let store = PlatformStore::open(root.path(), "owned").unwrap();
-        assert_eq!(PlatformStore::validate(&store.0, "owned").unwrap(), 2);
+        assert_eq!(PlatformStore::validate(&store.0, "owned").unwrap(), 3);
         let cursor:(String,String,i64)=store.0.query_row("SELECT legacy_time,legacy_id,exported_rows FROM ext_sink_progress JOIN ext_sink_cursors USING(plugin_id)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(cursor, ("old-time".into(), "old-id".into(), 8));
         let request:PlatformActionRequest=serde_json::from_value(serde_json::json!({"pluginId":"test","digest":"package","expectedEpoch":"1","expectedGrantRevision":"1.0","actionId":"records.create","operationId":uuid::Uuid::new_v4().to_string(),"storeId":"owned"})).unwrap();

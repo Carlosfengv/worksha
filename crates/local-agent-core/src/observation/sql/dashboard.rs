@@ -898,7 +898,7 @@ impl History {
         report: Value,
         error: Option<String>,
     ) -> Result<Value, String> {
-        q.validate_with_directory(&self.directory)?;
+        q.validate_with_external(&self.directory, &self.external_agents)?;
         if q.snapshot.is_none() && q.cursor.is_some() {
             return Err("分页需要请求快照".into());
         }

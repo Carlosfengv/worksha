@@ -8,6 +8,10 @@ import type { Manifest, Status } from "../../contracts/plugins/sources/types";
 import "@/styles/globals.css";
 
 const grok = new URLSearchParams(window.location.search).has("grok");
+const failFirstGrokConnect = new URLSearchParams(window.location.search).has(
+  "grok-connect-fail",
+);
+let remainingGrokConnectFailures = failFirstGrokConnect ? 1 : 0;
 const manifest = {
   ...manifestJson,
   ...(grok ? { id: "dev.grok-build.cli" } : {}),
@@ -28,6 +32,7 @@ let status: Status = {
   activationEpoch: "1",
   grantRevision: "1",
   sourceAuthorized: canPersistWatch,
+  ...(grok ? { grokSupported: true } : {}),
   sourceLabel: canPersistWatch ? "/managed/fixture.jsonl" : null,
   unifiedAuthorized: false,
   persistMetadata: false,
@@ -52,6 +57,7 @@ fullPluginsApi.inspect = async () => {
     manifest,
     signingKey: status.signingKey,
     trustedPublisher: false,
+    ...(grok ? { grokSupported: true } : {}),
     compressedBytes: "100",
     expandedBytes: "200",
   };
@@ -78,6 +84,12 @@ fullPluginsApi.change = async (input) => {
 };
 domainApi.connectGrok = async (query) => {
   calls.push({ operation: "connect-grok", input: query });
+  if (remainingGrokConnectFailures > 0) {
+    remainingGrokConnectFailures -= 1;
+    throw new Error(
+      "未找到本机 Grok CLI 数据目录（~/.grok），请先运行一次 Grok CLI。",
+    );
+  }
   status.enabled =
     status.runtimeActive =
     status.sourceAuthorized =

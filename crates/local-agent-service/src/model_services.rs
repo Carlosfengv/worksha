@@ -98,6 +98,7 @@ fn verify_sources(
 }
 pub async fn list(State(state): State<AppState>) -> ApiResult {
     let dsh = crate::agent_connections::dsh_snapshot(&state).await;
+    let grok = crate::agent_connections::grok_snapshot(&state).await;
     crate::blocking::run(move||{
         let m=state.providers.lock().map_err(|_|unavailable())?;
         let configs=m.inspect_configs();
@@ -109,15 +110,20 @@ pub async fn list(State(state): State<AppState>) -> ApiResult {
             if binding.is_some_and(|b| b.agent_id == local_agent_core::iam::member_gateway::AGENT) { return None; }
             let endpoint=binding.map(|b|crate::gateway::dynamic::configured_endpoint(&state,b));
             let is_dsh = binding.is_some_and(|b| b.agent_id == crate::agent_connections::DSH_DESKTOP);
+            let is_grok = binding.is_some_and(|b| b.agent_id == crate::grok::PRODUCT);
             let bridge_reference = binding.is_some_and(|b| crate::agent_connections::binding_authorized(&state.plugins, b));
             let attached = if is_dsh {
                 bridge_reference && dsh.binding_id.as_deref() == Some(a.binding_id.as_str())
+            } else if is_grok {
+                bridge_reference && grok.as_ref().is_some_and(|g| g.binding_id.as_deref() == Some(a.binding_id.as_str()))
             } else {
                 binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.endpoint==endpoint && c.error.is_none()))
             };
             let referenced = bridge_reference || binding.is_some_and(|b|configs.iter().any(|c|c.agent_id==b.agent_id && c.path==b.scope && c.error.is_none() && (c.endpoint==endpoint || endpoint.as_ref().is_some_and(|e|c.catalog_endpoints.contains(e)))));
             let configuration_unknown = if is_dsh {
                 dsh.config_state == "unavailable"
+            } else if is_grok {
+                grok.as_ref().is_none_or(|g| g.config_state == "unavailable")
             } else {
                 binding.is_none_or(|b|configs.iter().find(|c|c.agent_id==b.agent_id && c.path==b.scope).is_none_or(|c|c.error.is_some()))
             };

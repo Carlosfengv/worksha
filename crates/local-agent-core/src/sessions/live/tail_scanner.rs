@@ -566,6 +566,7 @@ pub(super) fn scan_file_tails(
                         event_at: ts.to_rfc3339(),
                         turn_ttft_ms: ttft,
                         realtime: None,
+                        telemetry: None,
                         stale: false,
                     });
                     // Preserve every observed message while a cold tail is

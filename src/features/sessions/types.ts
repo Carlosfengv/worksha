@@ -71,6 +71,7 @@ export interface NativeSession {
     | "unreported";
   sourcePath: string;
   partial: boolean;
+  externalSourceId?: string;
 }
 
 export interface SessionTotals {

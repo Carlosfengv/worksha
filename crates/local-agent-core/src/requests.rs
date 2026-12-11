@@ -66,6 +66,13 @@ impl Query {
         &self,
         directory: &crate::agents::AgentDirectory,
     ) -> Result<(), String> {
+        self.validate_with_external(directory, &std::collections::HashSet::new())
+    }
+    pub fn validate_with_external(
+        &self,
+        directory: &crate::agents::AgentDirectory,
+        external: &std::collections::HashSet<String>,
+    ) -> Result<(), String> {
         for v in [&self.start, &self.end].into_iter().flatten() {
             DateTime::parse_from_rfc3339(v).map_err(|_| "日期范围无效")?;
         }
@@ -89,7 +96,7 @@ impl Query {
             || self
                 .agent
                 .as_deref()
-                .is_some_and(|s| !directory.valid_filter(s))
+                .is_some_and(|s| !directory.valid_filter(s) && !external.contains(s))
             || self.result.as_deref().is_some_and(|s| {
                 ![
                     "success",

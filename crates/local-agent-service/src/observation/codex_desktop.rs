@@ -311,6 +311,27 @@ fn connect(home: &Path) -> std::io::Result<std::os::unix::net::UnixStream> {
     Ok(socket)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn disconnect_state(
+    incompatible: bool,
+    ever_connected: bool,
+    consecutive_missing: u32,
+    error: Option<std::io::ErrorKind>,
+) -> &'static str {
+    if incompatible {
+        "incompatible"
+    } else if error == Some(std::io::ErrorKind::PermissionDenied)
+        || (matches!(
+            error,
+            Some(std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)
+        ) && (!ever_connected || consecutive_missing >= 3))
+    {
+        "unavailable"
+    } else {
+        "reconnecting"
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run(
     home: PathBuf,
@@ -319,8 +340,12 @@ fn run(
     stop: Arc<AtomicBool>,
     control: Arc<Mutex<Option<std::os::unix::net::UnixStream>>>,
 ) {
+    let mut ever_connected = false;
+    let mut consecutive_missing: u32 = 0;
     while !stop.load(Ordering::Acquire) {
         let result = connect(&home).and_then(|socket| {
+            ever_connected = true;
+            consecutive_missing = 0;
             if let Ok(mut metrics) = metrics.lock() {
                 metrics.state = "connecting";
             }
@@ -332,17 +357,28 @@ fn run(
         if let Ok(mut control) = control.lock() {
             *control = None;
         }
+        let error_kind = result.as_ref().err().map(std::io::Error::kind);
+        if matches!(
+            error_kind,
+            Some(std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)
+        ) {
+            consecutive_missing = consecutive_missing.saturating_add(1);
+        } else {
+            consecutive_missing = 0;
+        }
+        let mut next_state = "reconnecting";
         if let Ok(mut metrics) = metrics.lock() {
             let incompatible = metrics.state == "incompatible";
-            metrics.disconnected(if incompatible {
-                "incompatible"
-            } else if result.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
-                "unavailable"
-            } else {
-                "reconnecting"
-            });
+            next_state = disconnect_state(
+                incompatible,
+                ever_connected,
+                consecutive_missing,
+                error_kind,
+            );
+            metrics.disconnected(next_state);
         }
-        for _ in 0..20 {
+        let ticks = if next_state == "unavailable" { 100 } else { 20 };
+        for _ in 0..ticks {
             if stop.load(Ordering::Acquire) {
                 return;
             }

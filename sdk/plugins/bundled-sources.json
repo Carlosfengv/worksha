@@ -3,5 +3,10 @@
     "resource": "dsh/dsh-desktop.laplug",
     "digest": "c280258faefd8686eb854c3905f0e9bae1de723b9b2cf604ef55e584ecc49527",
     "signingKey": "2ab5d5467ca6d439f11a1b77c0b2e6f80dbc6e63bb7fad47add2331c1d0d4233"
+  },
+  "net.worksha.antigravity.source": {
+    "resource": "antigravity/antigravity.laplug",
+    "digest": "2719e479303915feaac0d9082632c6f48f3f0bac1e565c1ae6c1195132fb12ec",
+    "signingKey": "d579e25028a3b7cbbbc2f943688328949e985e192764553ecaa4405aed92a611"
   }
 }

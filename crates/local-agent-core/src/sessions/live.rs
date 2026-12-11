@@ -19,7 +19,7 @@ mod prune;
 mod reconcile;
 mod tail_scanner;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeActivity {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,7 +46,19 @@ pub struct NativeActivity {
     pub turn_ttft_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub realtime: Option<NativeRealtime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<NativeTelemetryMetrics>,
     pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTelemetryMetrics {
+    pub ttft_ms: Option<f64>,
+    pub tokens_per_second: Option<f64>,
+    pub rate_kind: Option<String>,
+    pub latest_at: Option<i64>,
+    pub samples: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -359,6 +371,7 @@ mod retention_tests {
             event_at,
             turn_ttft_ms: None,
             realtime: None,
+            telemetry: None,
             stale: false,
         }
     }

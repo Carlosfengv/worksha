@@ -30,6 +30,7 @@ import { pluginViewHref } from "./navigation";
 const directoryLabel: Record<DirectoryPurpose, string> = {
   "source-read": "会话来源目录",
   "log-sink": "日志归档目录",
+  "journal-output": "活动笔记自定义保存目录",
 };
 
 export function PlatformControls({
@@ -71,6 +72,7 @@ export function PlatformControls({
   if (!sinkOnly && definition?.adapter?.kind === "agent-adapter")
     purposes.push("source-read");
   if (definition?.logSink) purposes.push("log-sink");
+  if (!sinkOnly && definition?.journal) purposes.push("journal-output");
   if (plugin.diagnostic)
     return (
       <Alert status="warning">

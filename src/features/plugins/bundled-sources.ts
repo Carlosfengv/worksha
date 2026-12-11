@@ -1,19 +1,25 @@
 import bundledPackages from "../../../sdk/plugins/bundled-sources.json";
-import type { Status } from "../../../contracts/plugins/sources/types";
+import type { Review, Status } from "../../../contracts/plugins/sources/types";
+import { bundledAntigravityManifest } from "./bundled-antigravity";
 import { bundledDshManifest } from "./bundled-dsh";
 
-export function isGrokSource(status: Pick<Status, "manifest" | "digest">) {
-  return (
-    status.manifest.id === "dev.grok-build.cli" &&
-    status.digest ===
-      "53307b2d7172a2594f6f8556b160391f86f5eb7330cbb563e1d37ac22695bcb9"
-  );
+export const GROK_PLUGIN_ID = "dev.grok-build.cli";
+export const ANTIGRAVITY_PLUGIN_ID = bundledAntigravityManifest.id;
+
+export function isGrokSource(
+  status: Pick<Status, "grokSupported"> | Pick<Review, "grokSupported">,
+) {
+  return status.grokSupported === true;
 }
 
 const bundled = [
   {
     manifest: bundledDshManifest as Status["manifest"],
     ...bundledPackages["net.worksha.dsh-desktop"],
+  },
+  {
+    manifest: bundledAntigravityManifest as Status["manifest"],
+    ...bundledPackages["net.worksha.antigravity.source"],
   },
 ] satisfies Pick<Status, "manifest" | "digest" | "signingKey">[];
 
@@ -33,7 +39,10 @@ export function sourcePluginName(
 ) {
   const { manifest } = status;
   if (matchesBundledSource(status)) {
-    return bundledDshManifest.source.products[0].displayName;
+    const products = manifest.source?.products ?? [];
+    return products.length === 1
+      ? products[0].displayName
+      : manifest.displayName;
   }
   return manifest.id === "net.worksha.hermes.agent"
     ? "Hermes Agent · JSONL 归档"

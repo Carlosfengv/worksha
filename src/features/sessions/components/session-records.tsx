@@ -87,7 +87,7 @@ export function SessionRecords({
             session.skillCalls +
             session.toolCalls;
           const metadata = `${project} · ${agent} · ${model}`;
-          const titleDetails = `${titleSources[session.titleSource]} · 耗时 ${sessionDuration(session)}`;
+          const titleDetails = `${session.externalSourceId ? "来源会话" : titleSources[session.titleSource]} · 耗时 ${sessionDuration(session)}`;
           return (
             <InfoItem
               className={cn(
@@ -141,10 +141,14 @@ export function SessionRecords({
                       {agent} · {model}
                     </span>
                     <span className="shrink-0 tabular-nums">
-                      {session.status === "observed"
-                        ? "消息未知"
-                        : `${number(session.messageCount)} 消息`}{" "}
-                      · {number(calls)} 调用 ·{" "}
+                      {session.externalSourceId
+                        ? session.modelCalls + session.mcpCalls > 0
+                          ? `${number(session.modelCalls)} 模型 · ${number(session.mcpCalls)} MCP · `
+                          : ""
+                        : session.status === "observed"
+                          ? "消息未知 · "
+                          : `${number(session.messageCount)} 消息 · `}
+                      {!session.externalSourceId && `${number(calls)} 调用 · `}
                       {number(session.usage.totalTokens)} Token
                       {session.cacheRatio != null &&
                         ` · 缓存 ${formatCacheRatio(session.cacheRatio)}`}
@@ -221,8 +225,11 @@ export function SessionRecords({
           <span className="text-label text-fg-muted">消息与调用记录</span>
         ),
         cell: ({ row: { original: session } }) => {
-          const records =
-            session.status === "observed"
+          const records = session.externalSourceId
+            ? session.modelCalls > 0 || session.mcpCalls > 0
+              ? `${number(session.modelCalls)} 模型 · ${number(session.mcpCalls)} MCP · 明细见正文`
+              : "来源会话 · 明细见正文"
+            : session.status === "observed"
               ? `消息未知 · ${number(session.modelCalls)} 模型`
               : `${number(session.messageCount)} 消息 · ${number(session.modelCalls)} 模型 · ${number(session.mcpCalls)} MCP · ${number(session.skillCalls)} Skill · ${number(session.toolCalls)} 工具`;
           return (

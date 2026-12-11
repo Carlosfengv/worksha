@@ -65,17 +65,26 @@ pub(super) struct SourceData {
     pub text: Arc<String>,
     pub revision: String,
     pub stamp: FileStamp,
+    pub source_fingerprint: Option<String>,
     pub grant: Grant,
 }
 pub(super) fn load_source(grant: &Grant) -> Result<SourceData> {
     let before = stamp(grant)?;
-    let bytes = if grant.grok {
+    let (bytes, source_fingerprint) = if grant.grok {
         if !grant.unified {
             return Err(fail("permission_denied"));
         }
-        crate::grok::history::snapshot(&grant.path)?
+        let fp = crate::grok::history::fingerprint(&grant.path)?;
+        let bytes = crate::grok::history::snapshot(&grant.path)?;
+        if crate::grok::history::fingerprint(&grant.path)? != fp {
+            return Err(fail("stale_snapshot"));
+        }
+        (bytes, Some(fp))
     } else {
-        legacy::read_granted_file(&grant.path, common::MAX_SOURCE, grant.device, grant.inode)?
+        (
+            legacy::read_granted_file(&grant.path, common::MAX_SOURCE, grant.device, grant.inode)?,
+            None,
+        )
     };
     if before != stamp(grant)? {
         return Err(fail("stale_snapshot"));
@@ -85,6 +94,7 @@ pub(super) fn load_source(grant: &Grant) -> Result<SourceData> {
         text: Arc::new(String::from_utf8(bytes).checked("invalid_input")?),
         revision,
         stamp: before,
+        source_fingerprint,
         grant: grant.clone(),
     })
 }

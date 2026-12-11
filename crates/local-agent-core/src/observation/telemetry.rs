@@ -83,7 +83,7 @@ fn valid_token(token: &str) -> bool {
         .is_some_and(|secret| secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     HttpAttempt,
@@ -147,6 +147,15 @@ impl Store {
         let path = directory.join(DATABASE);
         match fs::symlink_metadata(&path) {
             Ok(_) => Self::open_existing(&path).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(AVAILABILITY),
+        }
+    }
+
+    pub fn existing_readonly(directory: &Path) -> Result<Option<Self>, &'static str> {
+        let path = directory.join(DATABASE);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Self::open_existing_readonly(&path).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err(AVAILABILITY),
         }
@@ -219,18 +228,32 @@ impl Store {
         Ok(Self(db))
     }
 
+    fn open_existing_readonly(path: &Path) -> Result<Self, &'static str> {
+        let db = Self::connection_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        if Self::version(&db)? != 1 {
+            return Err(AVAILABILITY);
+        }
+        Ok(Self(db))
+    }
+
     fn version(db: &Connection) -> Result<i64, &'static str> {
         db.pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(unavailable)
     }
 
     fn connection(path: &Path) -> Result<Connection, &'static str> {
-        files::checked_path(path).map_err(unavailable)?;
-        let db = Connection::open_with_flags(
+        Self::connection_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
-        .map_err(unavailable)?;
+    }
+
+    fn connection_with_flags(path: &Path, flags: OpenFlags) -> Result<Connection, &'static str> {
+        files::checked_path(path).map_err(unavailable)?;
+        let db = Connection::open_with_flags(path, flags).map_err(unavailable)?;
         db.busy_timeout(Duration::from_millis(250))
             .map_err(unavailable)?;
         db.execute_batch("PRAGMA trusted_schema=OFF;")
@@ -361,7 +384,17 @@ impl Store {
     }
 
     pub fn samples(&self, grant: &Grant, id: &str, now: i64) -> Result<Vec<Sample>, &'static str> {
-        if !grant.enabled() {
+        self.samples_bounded(grant, id, now, EVENT_LIMIT)
+    }
+
+    pub fn samples_bounded(
+        &self,
+        grant: &Grant,
+        id: &str,
+        now: i64,
+        limit: i64,
+    ) -> Result<Vec<Sample>, &'static str> {
+        if !grant.enabled() || limit <= 0 {
             return Ok(Vec::new());
         }
         let mut statement = self
@@ -374,7 +407,7 @@ impl Store {
             .map_err(unavailable)?;
         let rows = statement
             .query_map(
-                params![grant.revision, id, now.saturating_sub(TTL_MS), EVENT_LIMIT],
+                params![grant.revision, id, now.saturating_sub(TTL_MS), limit],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
             .map_err(unavailable)?;

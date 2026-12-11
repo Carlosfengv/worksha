@@ -84,8 +84,16 @@ export function nativeMeasurements(activity: NativeActivity, now = Date.now()) {
       ? activity.turnTtftMs
       : known(realtime?.firstTokenMs)
         ? realtime.firstTokenMs
-        : null,
+        : known(activity.telemetry?.ttftMs)
+          ? activity.telemetry.ttftMs
+          : null,
     firstText: known(realtime?.firstTextMs) ? realtime.firstTextMs : null,
+    telemetryRate:
+      known(activity.telemetry?.tokensPerSecond) &&
+      activity.telemetry.tokensPerSecond > 0
+        ? activity.telemetry.tokensPerSecond
+        : null,
+    telemetryRateKind: activity.telemetry?.rateKind ?? null,
     windowMs: realtime?.sampling?.windowMs ?? 1000,
   };
 }

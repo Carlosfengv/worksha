@@ -140,18 +140,29 @@ export function activityMetrics({
       native.phase,
     );
     const reported = native.turnTtftMs != null;
+    const rate = stale
+      ? null
+      : finished
+        ? (realtime.averageTextTokensPerSecond ?? value.telemetryRate)
+        : (value.speed ?? value.telemetryRate);
+    const usingTelemetryRate =
+      rate !== null &&
+      value.telemetryRate !== null &&
+      (finished
+        ? realtime.averageTextTokensPerSecond == null
+        : value.speed == null);
     return {
       speed: measured(
-        finished
-          ? "原生正文均速 · 估算"
-          : realtime.outputTokensPerSecond !== undefined
-            ? "原生实时输出速度"
-            : "原生实时正文速度",
-        stale
-          ? null
+        usingTelemetryRate
+          ? value.telemetryRateKind === "decode"
+            ? "原生遥测解码速度"
+            : "原生遥测流吞吐"
           : finished
-            ? realtime.averageTextTokensPerSecond
-            : value.speed,
+            ? "原生正文均速 · 估算"
+            : realtime.outputTokensPerSecond !== undefined
+              ? "原生实时输出速度"
+              : "原生实时正文速度",
+        rate,
         "Token/s",
         stale ? "等待更新" : (nativeSamplingLabel(native) ?? "等待正文"),
       ),
@@ -160,14 +171,45 @@ export function activityMetrics({
           ? "Agent 上报 TTFT"
           : realtime.firstTokenMs != null
             ? "原生实时 TTFT"
-            : value.firstText != null
-              ? "原生正文首出"
-              : "原生 TTFT",
+            : native.telemetry?.ttftMs != null
+              ? "原生遥测 TTFT"
+              : value.firstText != null
+                ? "原生正文首出"
+                : "原生 TTFT",
         value.ttft ?? value.firstText,
         "秒",
-        realtime.firstTokenMissed ? "中途接入 · 待原生补报" : "等待首 Token",
+        realtime.state === "unavailable"
+          ? "桌面实时不可用 · 待补报"
+          : realtime.state === "incompatible"
+            ? "协议不兼容 · 待补报"
+            : realtime.firstTokenMissed
+              ? "中途接入 · 待原生补报"
+              : "等待首 Token",
       ),
-      note: `直接订阅 Codex 桌面会话；首个推理或正文增量返回后显示观测 TTFT，包含桌面事件传递延迟，完成后以 Agent 上报值为准。速度为近 ${(realtime.sampling?.windowMs ?? 1000) / 1000} 秒可观测正文与思考增量估算，工具执行结果不计入。`,
+      note:
+        realtime.state === "unavailable"
+          ? "Codex 桌面实时通道不可用；可开启 Codex 原生遥测获取模型流 TTFT 与速率，或等待本轮结束后由 Agent 补报 TTFT。"
+          : `直接订阅 Codex 桌面会话；首个推理或正文增量返回后显示观测 TTFT，包含桌面事件传递延迟，完成后以 Agent 上报值为准。速度为近 ${(realtime.sampling?.windowMs ?? 1000) / 1000} 秒可观测正文与思考增量估算，工具执行结果不计入。`,
+    };
+  }
+  if (native?.telemetry) {
+    const value = nativeMeasurements(native);
+    return {
+      speed: measured(
+        value.telemetryRateKind === "decode"
+          ? "原生遥测解码速度"
+          : "原生遥测流吞吐",
+        value.telemetryRate,
+        "Token/s",
+        "未采集",
+      ),
+      ttft: measured(
+        native.turnTtftMs != null ? "Agent 上报首出" : "原生遥测 TTFT",
+        value.ttft,
+        "秒",
+        "未采集",
+      ),
+      note: "来自 Codex 原生 OTLP 遥测上报的模型流 TTFT 与生成速率。",
     };
   }
   return {

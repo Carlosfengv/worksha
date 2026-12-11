@@ -33,7 +33,7 @@ pub(crate) fn response(result: Result<Value>) -> ApiResult {
         (
             match error.code {
                 "permission_denied" | "grant_revoked" => StatusCode::FORBIDDEN,
-                "not_found" => StatusCode::NOT_FOUND,
+                "not_found" | "grok_not_found" => StatusCode::NOT_FOUND,
                 "stale_snapshot" | "operation_conflict" | "record_conflict" | "source_changed" => {
                     StatusCode::CONFLICT
                 }
