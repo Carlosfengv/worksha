@@ -393,8 +393,16 @@ try {
   assert.equal((await json("/api/calls")).total,nativeCallsBefore);
   const retainedSessions = await json("/api/sessions");
   assert.equal(retainedSessions.total,3);
-  assert.ok(retainedSessions.items.some((s) => s.projectId === item.id && s.projectHidden));
-  assert.equal((await json(`/api/sessions/${encodeURIComponent(write.sessionId)}`)).session.projectHidden,true);
+  const hiddenSessions = retainedSessions.items.filter((s) => s.projectHidden);
+  assert.equal(hiddenSessions.length, 2);
+  assert.ok(hiddenSessions.some((s) => s.id === write.sessionId));
+  const hiddenDetail = await json(`/api/sessions/${encodeURIComponent(write.sessionId)}`);
+  assert.equal(hiddenDetail.session.projectHidden, true);
+  for (const session of [...hiddenSessions, hiddenDetail.session]) {
+    for (const key of ["projectId", "projectPath", "projectRoot", "projectName", "gitBranch", "gitRemote"]) {
+      assert.equal(session[key] ?? null, null, `hidden session leaked ${key}`);
+    }
+  }
   const mcpAfterHide = await json("/api/mcp");
   assert.ok(!mcpAfterHide.facets.projects.some((p) => p.id === hiddenFacet.id));
   assert.equal(mcpAfterHide.totalCalls,mcpBefore.totalCalls);

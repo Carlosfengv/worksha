@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::State;
 use local_agent_core::domain as d;
 pub(crate) mod activity;
+pub(crate) mod consumer;
 mod facts;
 pub(crate) mod object_summary;
 mod requests;

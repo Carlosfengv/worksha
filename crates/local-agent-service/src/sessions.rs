@@ -230,7 +230,22 @@ fn external_revision(state: &AppState) -> String {
         .filter(|v| v.source().status.enabled)
         .map(crate::domain::sources::SourceView::vector)
         .collect();
-    serde_json::json!([vectors, problem]).to_string()
+    let directory_hidden = directory_visibility(state, &views);
+    serde_json::json!([vectors, problem, directory_hidden]).to_string()
+}
+
+fn directory_visibility(
+    state: &AppState,
+    views: &[crate::domain::sources::SourceView],
+) -> Option<Vec<String>> {
+    if views
+        .iter()
+        .any(|v| matches!(v, crate::domain::sources::SourceView::Directory(_)))
+    {
+        state.plugins.hidden_directory_projects().ok()
+    } else {
+        Some(Vec::new())
+    }
 }
 
 fn external_sessions(
@@ -238,7 +253,8 @@ fn external_sessions(
     hidden_global: &[local_agent_core::projects::visibility::HiddenProject],
 ) -> ExternalSessionBundle {
     let (views, problem) = crate::domain::sources::external_sources(state);
-    let mut partial = problem.is_some();
+    let directory_hidden = directory_visibility(state, &views);
+    let mut partial = problem.is_some() || directory_hidden.is_none();
     let mut allowed_agents = Vec::new();
     let mut vectors = Vec::new();
     let mut items = Vec::new();
@@ -270,10 +286,15 @@ fn external_sessions(
 
         let source_id = view.source().id.clone();
         let plugin_id = view.plugin_id().to_owned();
-        let default_product_id = view.products().first().map(|p| p.id.clone());
 
         if let Some(snapshot) = view.fact_snapshot() {
             let mut hidden_ids: HashSet<&str> = global_hidden.clone();
+            if matches!(view, crate::domain::sources::SourceView::Directory(_)) {
+                let Some(hidden) = &directory_hidden else {
+                    continue;
+                };
+                hidden_ids.extend(hidden.iter().map(String::as_str));
+            }
             if let crate::domain::sources::SourceView::Full(full) = view {
                 for id in &full.hidden_projects {
                     hidden_ids.insert(id.as_str());
@@ -402,11 +423,7 @@ fn external_sessions(
                     } else {
                         (0, 0, None, usage_cache_ratio(&usage), 0)
                     };
-                let products = if session.product_ids.is_empty() {
-                    default_product_id.clone().into_iter().collect()
-                } else {
-                    session.product_ids.clone()
-                };
+                let products = session.product_ids.clone();
                 let agent_product_id =
                     (!session.unknown_client && products.len() == 1).then(|| products[0].clone());
                 let usage_quality = if usage.total_tokens.is_some() {
@@ -436,7 +453,11 @@ fn external_sessions(
                     } else {
                         project.map(|p| p.name.clone())
                     },
-                    project_id: session.project_ref.clone(),
+                    project_id: if project_hidden {
+                        None
+                    } else {
+                        session.project_ref.clone()
+                    },
                     project_root: if project_hidden {
                         None
                     } else {
@@ -484,11 +505,7 @@ fn external_sessions(
                 let record = item.record;
                 let usage = domain_usage(&record.usage);
                 let cache_ratio = usage_cache_ratio(&usage);
-                let products = if record.product_ids.is_empty() {
-                    default_product_id.clone().into_iter().collect()
-                } else {
-                    record.product_ids
-                };
+                let products = record.product_ids.clone();
                 let agent_product_id =
                     (!record.unknown_client && products.len() == 1).then(|| products[0].clone());
                 let usage_quality = if usage.total_tokens.is_some() {
@@ -548,7 +565,7 @@ fn external_sessions(
         items,
         allowed_agents,
         partial,
-        revision: serde_json::json!([vectors, problem]).to_string(),
+        revision: serde_json::json!([vectors, problem, directory_hidden]).to_string(),
     }
 }
 

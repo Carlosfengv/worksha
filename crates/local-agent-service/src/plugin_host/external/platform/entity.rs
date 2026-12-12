@@ -10,10 +10,16 @@ use rusqlite::Connection;
 pub(super) struct SummaryGrants {
     native: BTreeMap<String, ActivityAuthorization>,
     directories: BTreeMap<String, SummaryGrant>,
+    authorization: Option<String>,
 }
 
 impl SummaryGrants {
     pub(super) fn ensure(&self, state: &AppState, db: &Connection) -> Result<()> {
+        if let Some(expected) = &self.authorization
+            && crate::domain::consumer::Scope::capture(state)?.authorization != *expected
+        {
+            return Err(super::fail("grant_revoked"));
+        }
         for scope in self.native.values() {
             scope
                 .ensure_current(&state.sessions)
@@ -96,24 +102,29 @@ pub(super) fn hydrate(
                     Some(((EntityKind::Session, id), summary))
                 }),
         );
-        if summaries.len() < session_ids.len()
-            && let Ok(sources) = super::source_adapter::source_views(state)
-        {
-            for id in &session_ids {
-                let key = (EntityKind::Session, (*id).to_owned());
-                if let std::collections::btree_map::Entry::Vacant(entry) = summaries.entry(key)
-                    && let Some((source, summary)) = sources
-                        .iter()
-                        .find_map(|source| Some((source, source.summary(id)?)))
-                    && let Some(grant) = source.summary_grant()
-                {
-                    summary_grants
-                        .directories
-                        .insert(source.source.id.clone(), grant);
-                    entry.insert(summary);
-                }
+        let scope = crate::domain::consumer::Scope::capture(state)?;
+        let mut ambiguous = BTreeSet::new();
+        for (id, summary) in scope.external_summaries(&session_ids)? {
+            let key = (EntityKind::Session, id);
+            if summaries.insert(key.clone(), summary).is_some() {
+                ambiguous.insert(key);
             }
         }
+        for key in ambiguous {
+            summaries.remove(&key);
+        }
+        for directory in scope.directories() {
+            if summaries
+                .values()
+                .any(|s| s.source_id.as_ref() == Some(&directory.source.id))
+                && let Some(grant) = directory.summary_grant()
+            {
+                summary_grants
+                    .directories
+                    .insert(directory.source.id.clone(), grant);
+            }
+        }
+        summary_grants.authorization = Some(scope.authorization);
         let now = chrono::Utc::now().timestamp_millis();
         let publication = state.observation.published_native_activity().ok();
         let gateway = state
@@ -135,6 +146,9 @@ pub(super) fn hydrate(
             let Some(source) = summary.source_id.as_deref() else {
                 continue;
             };
+            if !summary_grants.native.contains_key(source) {
+                continue;
+            }
             let native = usable
                 .into_iter()
                 .flat_map(|p| &p.rows)
@@ -220,6 +234,10 @@ pub(super) fn hydrate(
         .filter(|(target, _)| *target == EntityKind::Project)
         .map(|(_, id)| id.as_str())
         .collect::<BTreeSet<_>>();
+    if !projects.is_empty() && summary_grants.authorization.is_none() {
+        summary_grants.authorization =
+            Some(crate::domain::consumer::Scope::capture(state)?.authorization);
+    }
     if !projects.is_empty()
         && let Ok(hidden) = state
             .store_readers

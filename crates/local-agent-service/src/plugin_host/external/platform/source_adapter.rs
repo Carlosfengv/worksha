@@ -273,7 +273,7 @@ impl DirectoryView {
         .await
     }
 
-    pub(super) fn summary(&self, id: &str) -> Option<HydratedEntity> {
+    pub(crate) fn summary(&self, id: &str) -> Option<HydratedEntity> {
         if self.source.status.freshness != d::Freshness::Current {
             return None;
         }
@@ -318,16 +318,16 @@ impl DirectoryView {
         let mut window = d::SessionWindow::new(&self.source.id, after);
         if let Some(snapshot) = &self.snapshot {
             for mapped in snapshot.records.values() {
-                let record = &mapped.record;
-                if filter.matches(record, cutoff)
-                    && !record
-                        .project_ref
-                        .as_ref()
-                        .is_some_and(|project| hidden.contains(project))
+                let mut record = mapped.record.clone();
+                if record
+                    .project_ref
+                    .as_ref()
+                    .is_some_and(|project| hidden.contains(project))
                 {
-                    window
-                        .observe(record.clone())
-                        .map_err(|_| fail("resource_limit"))?;
+                    record.project_ref = None;
+                }
+                if filter.matches(&record, cutoff) {
+                    window.observe(record).map_err(|_| fail("resource_limit"))?;
                 }
             }
         }

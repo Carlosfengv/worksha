@@ -302,6 +302,24 @@ schemaVersion = 1
   assert.equal(authorized.authorization, "authorized");
   assert.equal(authorized.title, "本机夹具会话");
   assert.equal(authorized.totalTokens, 13);
+  await manage(await catalog(board), { kind: "revoke-entity", target: "session" });
+  const unlinked = (await cards()).records[0];
+  assert.equal(unlinked.values.title, "跑通测试");
+  assert.equal(unlinked._hydrated.session.authorization, "unauthorized");
+  assert.ok(!unlinked._hydrated.session.title);
+  await manage(await catalog(board), { kind: "grant-entity", target: "session" });
+  assert.equal((await cards()).records[0]._hydrated.session.totalTokens, 13);
+  const nativeAccess = (enabled) =>
+    api("/api/session-sources", { agentId: "claude", enabled }, 200, undefined, "PUT");
+  await nativeAccess(false);
+  const withdrawn = (await cards()).records[0];
+  assert.equal(withdrawn.values.title, "跑通测试");
+  assert.equal(withdrawn._hydrated.session.authorization, "unknown");
+  assert.ok(!withdrawn._hydrated.session.title);
+  assert.equal(withdrawn._hydrated.session.totalTokens, null);
+  await nativeAccess(true);
+  await attempt(async () => (await cards()).records[0]._hydrated.session.title === "本机夹具会话");
+  console.log("通过：原生会话与看板分别撤权、保留用户字段及重新授权");
   await record(board, "records.move", { state: "进行中" }, recordId);
   await record(
     board,
@@ -834,14 +852,24 @@ schemaVersion = 1
     projectId: first.projectRef,
   };
   await api("/api/domain/project-visibility", { ...visibility, hidden: true });
+  const hiddenDirectory = await api("/api/sessions?includeGateway=true&agent=" + encodeURIComponent(agent.pluginId + ":source"));
+  const retained = hiddenDirectory.items.find((session) => session.id === first.id);
+  assert.ok(retained, "隐藏目录项目后仍应保留会话");
+  for (const field of ["projectId", "projectName", "projectRoot", "projectPath"]) {
+    assert.ok(!retained[field]);
+  }
   const hiddenProjects = await api("/api/domain/facts", factQuery);
   assert.equal(hiddenProjects.items.length, 0);
   assert.equal(hiddenProjects.hiddenProjects[0].id, first.projectRef);
-  assert.equal(
-    (await api("/api/domain/sessions", sessionQuery)).items.length,
-    0,
-  );
+  const visibleSessions = await api("/api/domain/sessions", sessionQuery);
+  assert.equal(visibleSessions.items.length, 2);
+  for (const { record } of visibleSessions.items) {
+    assert.ok(!record.projectRef);
+    assert.equal(record.usage.totalTokens, mapped.items.find((item) => item.record.id === record.id).record.usage.totalTokens);
+  }
   assert.equal((await api(bodyRoute, bodyQuery, 409)).code, "stale_snapshot");
+  const visibleBody = await api(bodyRoute, { ...bodyQuery, snapshotToken: visibleSessions.snapshotToken });
+  assert.equal(visibleBody.conversation.events[0].text, "directory-body-first-0");
   await api("/api/domain/project-visibility", { ...visibility, hidden: false });
   assert.equal(
     (await api("/api/domain/facts", factQuery)).items[0].id,
@@ -871,6 +899,13 @@ schemaVersion = 1
   assert.equal(imported.sourceId, agent.pluginId + ":source");
   assert.equal(imported.totalTokens, 24);
   assert.equal(imported.activityState, "generating");
+  await manage(await catalog(board), { kind: "revoke-entity", target: "session" });
+  const unlinkedDirectory = await importedSummary();
+  assert.equal(unlinkedDirectory.authorization, "unauthorized");
+  assert.ok(!unlinkedDirectory.title);
+  assert.ok(!unlinkedDirectory.model);
+  await manage(await catalog(board), { kind: "grant-entity", target: "session" });
+  assert.equal((await importedSummary()).totalTokens, 24);
   const secondFile = path.join(transcripts, "second.jsonl");
   fs.rmSync(secondFile);
   fs.symlinkSync(hidden, secondFile);
@@ -886,6 +921,10 @@ schemaVersion = 1
   assert.equal(revoked.authorization, "unknown");
   assert.equal(revoked.model, null);
   assert.equal(revoked.sourceId, undefined);
+  const retainedCard = await query(board, "session-card-list", {
+    target: "session", objectId: importedId,
+  });
+  assert.equal(retainedCard.records[0].values.title, "目录会话关联");
   await api(
     "/api/domain/project-visibility",
     { ...visibility, hidden: true },
@@ -913,6 +952,48 @@ schemaVersion = 1
     ).conversation.events[0].text,
     "directory-body-first-0",
   );
+  // A legacy source exposes only the authorized cached summary. Neither
+  // session references nor its original file grant replace unified consent.
+  const legacy = await install("aurora-agent/package");
+  const history = path.join(root, "legacy.jsonl");
+  fs.copyFileSync("sdk/plugins/fixtures/aurora.jsonl", history);
+  await api("/api/plugins/source", { ...legacy, path: history });
+  await api("/api/plugins/action", { ...legacy, action: { kind: "refresh" } });
+  const approveLegacy = await api("/api/domain/consent-review", legacy);
+  await api("/api/domain/consent", {
+    ...legacy, enabled: true, persistMetadata: false, reviewRef: approveLegacy.reviewRef,
+  });
+  const legacySource = legacy.pluginId + ":source";
+  const legacyPage = await api("/api/domain/sessions", {
+    scope: { kind: "external", sourceIds: [legacySource] },
+    filter: { query: null, productId: null, days: null },
+    snapshotToken: null, cursor: null,
+  });
+  const legacySession = legacyPage.items[0].record;
+  await record(board, "records.create", {
+    title: "保留用户卡片", session: legacySession.id, state: "待处理",
+  });
+  const legacyCard = async () => (await query(board, "session-card-list", {
+    target: "session", objectId: legacySession.id,
+  })).records[0];
+  const linked = (await legacyCard())._hydrated.session;
+  assert.equal(linked.authorization, "authorized");
+  assert.equal(linked.sourceId, legacySource);
+  assert.equal(linked.title, legacySession.title);
+  assert.equal(linked.model, null);
+  await manage(await catalog(board), { kind: "revoke-entity", target: "session" });
+  assert.equal((await legacyCard())._hydrated.session.authorization, "unauthorized");
+  await manage(await catalog(board), { kind: "grant-entity", target: "session" });
+  assert.equal((await legacyCard())._hydrated.session.title, legacySession.title);
+  await api("/api/domain/consent", {
+    ...legacy, enabled: false, persistMetadata: false,
+    reviewRef: (await api("/api/domain/consent-review", legacy)).reviewRef,
+  });
+  const retired = await legacyCard();
+  assert.equal(retired.values.title, "保留用户卡片");
+  assert.equal(retired._hydrated.session.authorization, "unknown");
+  assert.ok(!retired._hydrated.session.title);
+  console.log("通过：Legacy 摘要、看板授权及来源撤权、Directory 隐藏项目保留会话");
   const adapter = await install("unified-provider/package");
   const catalogPolicy = await api("/api/provider-catalog/status", adapter);
   assert.equal(catalogPolicy.policy.path, "/catalog");

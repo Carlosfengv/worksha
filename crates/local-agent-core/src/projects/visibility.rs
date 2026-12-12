@@ -32,6 +32,14 @@ pub fn mark_session(session: &mut SessionSummary, hidden: &[HiddenProject]) {
         .project_id
         .as_ref()
         .is_some_and(|id| hidden.iter().any(|p| &p.id == id));
+    if session.project_hidden {
+        session.project_id = None;
+        session.project_name = None;
+        session.project_root = None;
+        session.project_path = None;
+        session.git_remote = None;
+        session.git_branch = None;
+    }
 }
 
 /// Directory aliases come from the same stable project identity used by Projects.
