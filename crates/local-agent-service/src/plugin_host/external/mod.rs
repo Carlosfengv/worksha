@@ -218,6 +218,9 @@ pub(crate) struct Cached {
 }
 #[derive(Default)]
 struct PluginCache {
+    #[cfg(test)]
+    deliverable_collections: usize,
+    deliverables: BTreeMap<String, platform::CachedSnapshot>,
     data: BTreeMap<String, Arc<Cached>>,
     reports: BTreeMap<String, BTreeMap<String, Cached>>,
     directory_errors: BTreeMap<String, (String, &'static str, String)>,
@@ -225,6 +228,7 @@ struct PluginCache {
 }
 impl PluginCache {
     fn remove(&mut self, id: &str) {
+        self.deliverables.remove(id);
         self.data.remove(id);
         self.reports.remove(id);
         self.directory_sources.remove(id);

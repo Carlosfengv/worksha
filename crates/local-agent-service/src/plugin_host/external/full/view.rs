@@ -71,6 +71,14 @@ impl SourceView {
     pub fn live_report_window(&self) -> Option<u32> {
         self.manifest.source.as_ref()?.max_age_seconds
     }
+    pub(crate) fn write_tool(&self, record_id: &str) -> Option<&str> {
+        self.snapshot()?;
+        self.projection
+            .as_ref()?
+            .write_receipts
+            .get(record_id)
+            .map(String::as_str)
+    }
     pub fn reported_task(&self, native_session: &str) -> Option<&super::activity::Task> {
         if self.source.status.authorization != d::Authorization::Authorized {
             return None;

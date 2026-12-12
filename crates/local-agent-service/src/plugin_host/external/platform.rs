@@ -35,6 +35,9 @@ pub(crate) use sink::run as run_sinks;
 #[path = "journal.rs"]
 mod journal;
 pub(crate) use journal::run as run_journals;
+#[path = "deliverables.rs"]
+mod deliverables;
+pub(super) use deliverables::CachedSnapshot;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -92,6 +95,7 @@ pub(super) fn list_contributions(
             used_bytes: 0,
             sink: None,
             journal: None,
+            deliverables: None,
             diagnostic: plugin.error_code.clone(),
         };
         let result = store.as_ref().map_err(Clone::clone).and_then(|store| {
@@ -124,6 +128,19 @@ pub(super) fn list_contributions(
                             def,
                         )?);
                     }
+                    if definition.deliverables.is_some()
+                        && plugin.enabled
+                        && plugin.runtime_status == "active"
+                        && item.epoch == selection.epoch.to_string()
+                    {
+                        item.deliverables = deliverables::summary(
+                            state,
+                            db,
+                            &item.plugin_id,
+                            &selection,
+                            &item.grant_revision,
+                        )?;
+                    }
                 }
             } else {
                 item.grant_revision = format!("{}.0", selection.revision);
@@ -149,7 +166,7 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
     let selector = request.slot_or_view_id.clone();
     let document = request.filter.get("document").cloned();
     let snapshot = state.clone();
-    let (selection, definition, mut view, summary_grants) = run_sync(move || {
+    let (selection, definition, mut view, summary_grants, data_signature) = run_sync(move || {
         let state = snapshot;
         let (selection, definition) = state
             .plugins
@@ -182,7 +199,7 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             &request.slot_or_view_id
         };
         let view = definition.views.get(view_id).ok_or(fail("not_found"))?;
-        let (mut records, next_cursor) = if let Some(collection_id) = &view.collection {
+        let (mut records, mut next_cursor) = if let Some(collection_id) = &view.collection {
             let collection = &definition.collections[collection_id];
             validate_values(collection, &request.filter, false)?;
             if request
@@ -226,6 +243,9 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
                 return Err(fail("invalid_input"));
             }
             (vec![], None)
+        } else if view.kind == ViewKind::DeliverablesExplorer {
+            let _ = deliverables::parse_filter(&request.filter)?;
+            (vec![], None)
         } else {
             if request.cursor.is_some() || !request.filter.is_empty() {
                 return Err(fail("invalid_input"));
@@ -265,6 +285,27 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             None
         };
         transaction.commit().checked("unavailable")?;
+        let mut data_signature = None;
+        let deliverables_snapshot = if let Some(def) = &definition.deliverables {
+            if view.kind == ViewKind::DeliverablesExplorer {
+                let parsed = deliverables::parse_filter(&request.filter)?;
+                let reader = deliverables::Reader::new(
+                    &state,
+                    &store.0,
+                    &request.plugin_id,
+                    &selection,
+                    &revision,
+                );
+                let (mut snapshot, signature, token) = reader.query(def, &parsed, false)?;
+                next_cursor = deliverables::page(&mut snapshot, &token, request.cursor.as_deref())?;
+                data_signature = Some(signature);
+                Some(snapshot)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let summary_grants = if let Some(collection) = view
             .collection
             .as_ref()
@@ -290,7 +331,11 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
         } else {
             Authorization::Authorized
         };
-        let coverage = if next_cursor.is_some() {
+        let coverage = if next_cursor.is_some()
+            || deliverables_snapshot
+                .as_ref()
+                .is_some_and(|s| s.coverage == "partial")
+        {
             Coverage::Partial
         } else {
             Coverage::Complete
@@ -307,12 +352,14 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             grant_revision: revision,
             sink: sink_status,
             journal: journal_status,
+            deliverables: deliverables_snapshot,
         };
         Ok((
             selection,
             definition,
             reply,
             std::sync::Arc::new(summary_grants),
+            data_signature,
         ))
     })
     .await?;
@@ -357,6 +404,11 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             return Err(fail("grant_revoked"));
         }
         summary_grants.ensure(&state, &store.0)?;
+        if let Some(signature) = data_signature
+            && crate::domain::consumer::Scope::capture(&state)?.signature != signature
+        {
+            return Err(fail("grant_revoked"));
+        }
         Ok(reply)
     })
     .await
@@ -533,6 +585,36 @@ async fn manage(
             .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
         );
     }
+    if matches!(request.operation, PlatformManagement::RefreshDeliverables) {
+        return response(
+            run_sync(move || {
+                let (selection, definition) = state
+                    .plugins
+                    .active_platform(&request.plugin_id, &request.digest)?;
+                let def = definition
+                    .deliverables
+                    .as_ref()
+                    .ok_or(fail("permission_denied"))?;
+                let store = open_store(&state)?;
+                if request.expected_grant_revision
+                    != PlatformStore::revision(&store.0, &request.plugin_id, selection.revision)?
+                {
+                    return Err(fail("grant_revoked"));
+                }
+                let reader = deliverables::Reader::new(
+                    &state,
+                    &store.0,
+                    &request.plugin_id,
+                    &selection,
+                    &request.expected_grant_revision,
+                );
+                let (snapshot, _, _) = reader.query(def, &Default::default(), true)?;
+                let summary = deliverables::as_summary(&snapshot);
+                serde_json::to_value(summary).checked("invalid_record")
+            })
+            .await,
+        );
+    }
     response(run_sync(move || {
         let plugin = &request.plugin_id;
         let (selection, definition) = state.plugins.active_platform(plugin, &request.digest)?;
@@ -589,7 +671,9 @@ async fn manage(
                 }
                 journal::delete_note(&tx, plugin, &note_id)?;
             }
-            PlatformManagement::FlushSink | PlatformManagement::RunJournal { .. } => {
+            PlatformManagement::FlushSink
+            | PlatformManagement::RunJournal { .. }
+            | PlatformManagement::RefreshDeliverables => {
                 return Err(fail("invalid_input"));
             }
         }

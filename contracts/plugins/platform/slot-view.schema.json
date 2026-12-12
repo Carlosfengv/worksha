@@ -16,12 +16,647 @@
       ],
       "type": "string"
     },
+    "DeliverableAgentOption": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "count"
+      ],
+      "type": "object"
+    },
+    "DeliverableAttribution": {
+      "enum": [
+        "confirmed-write",
+        "unconfirmed-git"
+      ],
+      "type": "string"
+    },
+    "DeliverableChange": {
+      "additionalProperties": false,
+      "properties": {
+        "agentLabel": {
+          "type": "string"
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sessionTitle": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agentLabel",
+        "sessionId",
+        "sessionTitle",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "DeliverableDiskState": {
+      "enum": [
+        "exists",
+        "missing",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "DeliverableFileCategory": {
+      "enum": [
+        "code",
+        "document",
+        "presentation",
+        "audio-video",
+        "data",
+        "media",
+        "config",
+        "archive",
+        "other"
+      ],
+      "type": "string"
+    },
+    "DeliverableFileItem": {
+      "additionalProperties": false,
+      "properties": {
+        "added": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agentLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attribution": {
+          "$ref": "#/$defs/DeliverableAttribution"
+        },
+        "diskState": {
+          "$ref": "#/$defs/DeliverableDiskState"
+        },
+        "extension": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fileCategory": {
+          "$ref": "#/$defs/DeliverableFileCategory"
+        },
+        "fileName": {
+          "type": "string"
+        },
+        "gitStatus": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "modifiedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation": {
+          "type": "string"
+        },
+        "parentDir": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "relativePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "repoName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repoRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scenario": {
+          "$ref": "#/$defs/DeliverableScenario"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writeCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "fileName",
+        "parentDir",
+        "fileCategory",
+        "scenario",
+        "operation",
+        "attribution",
+        "writeCount",
+        "diskState"
+      ],
+      "type": "object"
+    },
+    "DeliverableNode": {
+      "additionalProperties": false,
+      "description": "Flat parent references keep the wire depth bounded even for deep projects.",
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/DeliverableChange"
+          },
+          "type": "array"
+        },
+        "childrenCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverableFileItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fileCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitRepoDeliverable"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DeliverableNodeKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "writeCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "path",
+        "fileCount",
+        "writeCount"
+      ],
+      "type": "object"
+    },
+    "DeliverableNodeKind": {
+      "enum": [
+        "repository",
+        "workspace",
+        "project",
+        "task",
+        "folder",
+        "file"
+      ],
+      "type": "string"
+    },
+    "DeliverableScenario": {
+      "enum": [
+        "git-repo",
+        "code-workspace",
+        "file"
+      ],
+      "type": "string"
+    },
+    "DeliverablesSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "appliedDays": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "asOf": {
+          "type": "string"
+        },
+        "availableAgents": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DeliverableAgentOption"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "type": "string"
+        },
+        "files": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DeliverableFileItem"
+          },
+          "type": "array"
+        },
+        "gitRepos": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/GitRepoDeliverable"
+          },
+          "type": "array"
+        },
+        "issues": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/DeliverableNode"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "sourceReports": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SourceWriteReport"
+          },
+          "type": "array"
+        },
+        "stats": {
+          "$ref": "#/$defs/DeliverablesStats"
+        },
+        "workspaces": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorkspaceDeliverable"
+          },
+          "type": "array"
+        },
+        "writeCount": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "asOf",
+        "coverage",
+        "appliedDays",
+        "stats"
+      ],
+      "type": "object"
+    },
+    "DeliverablesStats": {
+      "additionalProperties": false,
+      "properties": {
+        "existingFiles": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fileCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gitCommitCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gitRepoCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missingFiles": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalDeliverables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalFilesTouched": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspaceCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "totalDeliverables",
+        "gitRepoCount",
+        "workspaceCount",
+        "fileCount",
+        "totalFilesTouched",
+        "existingFiles",
+        "missingFiles",
+        "gitCommitCount"
+      ],
+      "type": "object"
+    },
     "Freshness": {
       "enum": [
         "current",
         "unknown"
       ],
       "type": "string"
+    },
+    "GitCommitDeliverable": {
+      "additionalProperties": false,
+      "properties": {
+        "attributedAgents": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attribution": {
+          "$ref": "#/$defs/DeliverableAttribution"
+        },
+        "deletions": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filesChanged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hash": {
+          "type": "string"
+        },
+        "insertions": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "sessionIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "shortHash": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash",
+        "shortHash",
+        "occurredAt",
+        "subject",
+        "filesChanged",
+        "insertions",
+        "deletions",
+        "attribution"
+      ],
+      "type": "object"
+    },
+    "GitRepoDeliverable": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commits": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/GitCommitDeliverable"
+          },
+          "type": "array"
+        },
+        "gitState": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "remote": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rootPath": {
+          "type": "string"
+        },
+        "sessionIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "totalAdded": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalRemoved": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "touchedFiles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DeliverableFileItem"
+          },
+          "type": "array"
+        },
+        "uncommittedFiles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DeliverableFileItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rootPath",
+        "gitState",
+        "totalAdded",
+        "totalRemoved"
+      ],
+      "type": "object"
     },
     "HydratedEntity": {
       "additionalProperties": false,
@@ -589,6 +1224,44 @@
       ],
       "type": "object"
     },
+    "SourceWriteReport": {
+      "additionalProperties": false,
+      "properties": {
+        "agentLabel": {
+          "type": "string"
+        },
+        "diskState": {
+          "$ref": "#/$defs/DeliverableDiskState"
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId",
+        "sessionId",
+        "agentLabel",
+        "title",
+        "path",
+        "diskState"
+      ],
+      "type": "object"
+    },
     "ViewKind": {
       "enum": [
         "kanban",
@@ -597,9 +1270,134 @@
         "stat-row",
         "detail-list",
         "action-bar",
-        "markdown-tree"
+        "markdown-tree",
+        "deliverables-explorer"
       ],
       "type": "string"
+    },
+    "WorkspaceDeliverable": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "batches": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorkspaceSessionBatch"
+          },
+          "type": "array"
+        },
+        "fileCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "marker": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rootPath": {
+          "type": "string"
+        },
+        "sessionIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "totalAdded": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalRemoved": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rootPath",
+        "marker",
+        "fileCount",
+        "totalAdded",
+        "totalRemoved"
+      ],
+      "type": "object"
+    },
+    "WorkspaceSessionBatch": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "agentLabel": {
+          "type": "string"
+        },
+        "fileCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DeliverableFileItem"
+          },
+          "type": "array"
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sessionTitle": {
+          "type": "string"
+        },
+        "totalAdded": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalRemoved": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sessionId",
+        "sessionTitle",
+        "agentId",
+        "agentLabel",
+        "fileCount",
+        "totalAdded",
+        "totalRemoved"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -622,6 +1420,16 @@
     },
     "coverage": {
       "$ref": "#/$defs/Coverage"
+    },
+    "deliverables": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeliverablesSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "epoch": {
       "type": "string"

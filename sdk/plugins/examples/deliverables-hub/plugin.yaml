@@ -1,0 +1,34 @@
+manifest:
+  manifestVersion: 1
+  id: dev.local.deliverables-hub
+  publisher: dev.local
+  version: 1.0.0
+  displayName: 交付产物中心
+  hostApi: "^1.0.0"
+  runtime:
+    kind: declarative
+  capabilities:
+    - ui.platform@1
+    - deliverables.collector@1
+  requires:
+    - host.deliverables@1
+  permissions:
+    - kind: deliverables.read
+
+platform:
+  schemaVersion: 1
+  deliverables:
+    defaultDays: 30
+    includeGitCommits: true
+    includeUncommittedGit: true
+    separateNonCodeFiles: true
+  views:
+    deliverables_main:
+      title: 交付产物中心
+      kind: deliverables-explorer
+  slots:
+    - id: nav_deliverables_hub
+      point: nav.home-sidebar
+      viewId: deliverables_main
+      group: observation
+      icon: file-archive

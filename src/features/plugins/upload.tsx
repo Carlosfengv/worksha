@@ -83,6 +83,7 @@ export function PluginUpload({
   const [review, setReview] = useState<PluginUploadReview | null>(null);
   const [approve, setApprove] = useState(false);
   const [approveGatewayLogs, setApproveGatewayLogs] = useState(false);
+  const [approveDeliverables, setApproveDeliverables] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useRef(false);
@@ -102,6 +103,7 @@ export function PluginUpload({
     setError(null);
     setApprove(false);
     setApproveGatewayLogs(false);
+    setApproveDeliverables(false);
     try {
       const epoch = backendReadEpoch();
       const result = await pluginUploadsApi.inspect();
@@ -333,6 +335,22 @@ export function PluginUpload({
                   </span>
                 </label>
               )}
+              {review.review.manifest.permissions?.some(
+                (permission) => permission.kind === "deliverables.read",
+              ) && (
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-warning-border/35 bg-alert-warning-surface px-3.5 py-2.5 text-body font-medium text-fg-warning">
+                  <Checkbox
+                    checked={approveDeliverables}
+                    onCheckedChange={(value) =>
+                      setApproveDeliverables(value === true)
+                    }
+                  />
+                  <span>
+                    我同意汇总已授权来源的写入记录。核验文件与 Git
+                    需要另选项目目录。
+                  </span>
+                </label>
+              )}
             </div>
           )}
           <DialogFooter className="shrink-0">
@@ -355,7 +373,11 @@ export function PluginUpload({
                 (!!review.review.manifest.permissions?.some(
                   (permission) => permission.kind === "gateway.logs.read-all",
                 ) &&
-                  !approveGatewayLogs)
+                  !approveGatewayLogs) ||
+                (!!review.review.manifest.permissions?.some(
+                  (permission) => permission.kind === "deliverables.read",
+                ) &&
+                  !approveDeliverables)
               }
               onClick={() => void install()}
             >

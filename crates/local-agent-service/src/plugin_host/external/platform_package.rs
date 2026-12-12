@@ -25,6 +25,7 @@ pub(super) fn parse(
                 DIRECTORY_SOURCE,
                 PROVIDER_ADAPTER,
                 ACTIVITY_JOURNAL,
+                DELIVERABLES,
             ]
             .contains(&capability.as_str())
         }) {
@@ -61,11 +62,21 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
         .capabilities
         .iter()
         .any(|capability| capability == ACTIVITY_JOURNAL);
+    let deliverables = manifest
+        .capabilities
+        .iter()
+        .any(|capability| capability == DELIVERABLES);
     if directory != matches!(definition.adapter, Some(AdapterDef::AgentAdapter { .. }))
         || provider != matches!(definition.adapter, Some(AdapterDef::ProviderAdapter))
         || journal != definition.journal.is_some()
+        || deliverables != definition.deliverables.is_some()
     {
         return Err(fail("permission_denied"));
+    }
+    if let Some(deliv_def) = &definition.deliverables
+        && ![0, 1, 7, 30].contains(&deliv_def.default_days)
+    {
+        return Err(fail("invalid_input"));
     }
     // A document renderer cannot also be a source, sink, storage client or action.
     if let Some(wasm) = definition.wasm.as_ref().filter(|w| w.journal_document)
@@ -155,6 +166,10 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
                 && collection.is_none_or(|item| item.group_by.is_none()))
             || (view.kind == ViewKind::MarkdownTree
                 && (definition.journal.is_none()
+                    || view.collection.is_some()
+                    || !view.actions.is_empty()))
+            || (view.kind == ViewKind::DeliverablesExplorer
+                && (definition.deliverables.is_none()
                     || view.collection.is_some()
                     || !view.actions.is_empty()))
             || view

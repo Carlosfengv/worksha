@@ -55,11 +55,113 @@
       ],
       "type": "object"
     },
+    "DeliverablesDef": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultDays": {
+          "default": 30,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "includeGitCommits": {
+          "default": true,
+          "type": "boolean"
+        },
+        "includeUncommittedGit": {
+          "default": true,
+          "type": "boolean"
+        },
+        "separateNonCodeFiles": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "DeliverablesStats": {
+      "additionalProperties": false,
+      "properties": {
+        "existingFiles": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fileCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gitCommitCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gitRepoCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missingFiles": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalDeliverables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalFilesTouched": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspaceCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "totalDeliverables",
+        "gitRepoCount",
+        "workspaceCount",
+        "fileCount",
+        "totalFilesTouched",
+        "existingFiles",
+        "missingFiles",
+        "gitCommitCount"
+      ],
+      "type": "object"
+    },
+    "DeliverablesSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "asOf": {
+          "type": "string"
+        },
+        "coverage": {
+          "type": "string"
+        },
+        "stats": {
+          "$ref": "#/$defs/DeliverablesStats"
+        }
+      },
+      "required": [
+        "asOf",
+        "coverage",
+        "stats"
+      ],
+      "type": "object"
+    },
     "DirectoryPurpose": {
       "enum": [
         "source-read",
         "log-sink",
-        "journal-output"
+        "journal-output",
+        "deliverable-project"
       ],
       "type": "string"
     },
@@ -572,6 +674,16 @@
             }
           ]
         },
+        "deliverables": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverablesSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diagnostic": {
           "type": [
             "string",
@@ -668,6 +780,16 @@
           },
           "default": {},
           "type": "object"
+        },
+        "deliverables": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverablesDef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "journal": {
           "anyOf": [
@@ -1064,7 +1186,8 @@
         "stat-row",
         "detail-list",
         "action-bar",
-        "markdown-tree"
+        "markdown-tree",
+        "deliverables-explorer"
       ],
       "type": "string"
     }

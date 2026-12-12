@@ -68,6 +68,8 @@ pub enum Permission {
     DomainQuery { query: String },
     #[serde(rename = "gateway.logs.read-all")]
     GatewayLogsReadAll,
+    #[serde(rename = "deliverables.read")]
+    DeliverablesRead,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

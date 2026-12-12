@@ -144,6 +144,128 @@ async fn journal_upgrades_keep_current_grants_and_one_catalog_entry_only() {
     assert!(state.plugins.list().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn listing_never_collects_or_republishes_disabled_deliverables() {
+    let fixture = Fixture::new().await;
+    let state = &fixture.state;
+    let plugin = install(
+        state,
+        include_str!("../../../../../../sdk/plugins/examples/deliverables-hub/plugin.yaml"),
+    )
+    .await;
+    let request = PlatformSlotQuery {
+        plugin_id: plugin.manifest.id.clone(),
+        digest: plugin.digest.clone(),
+        slot_or_view_id: "deliverables_main".into(),
+        context: None,
+        cursor: None,
+        filter: Fields::new(),
+    };
+    let count = || state.plugins.cache.lock().unwrap().deliverable_collections;
+    assert!(listed(state).deliverables.is_none());
+    assert_eq!(count(), 0);
+    query_slot(state.clone(), request.clone()).await.unwrap();
+    assert!(listed(state).deliverables.is_some());
+    assert_eq!(count(), 1);
+    query_slot(state.clone(), request.clone()).await.unwrap();
+    deliverables::expire(state, &plugin.manifest.id);
+    assert!(listed(state).deliverables.is_none());
+    let (selection, def) = state
+        .plugins
+        .active_platform(&plugin.manifest.id, &plugin.digest)
+        .unwrap();
+    let revision = listed(state).grant_revision;
+    let db = open_store(state).unwrap();
+    let reader =
+        deliverables::Reader::new(state, &db.0, &plugin.manifest.id, &selection, &revision);
+    change(state, &plugin, StateAction::Disable).await;
+    assert!(
+        reader
+            .query(&def.deliverables.unwrap(), &Default::default(), true)
+            .is_err()
+    );
+    for _ in 0..2 {
+        let item = listed(state);
+        assert!(!item.enabled);
+        assert!(item.deliverables.is_none());
+        state.plugins.cache.lock().unwrap().deliverables.clear();
+    }
+    assert!(query_slot(state.clone(), request).await.is_err());
+    assert_eq!(count(), 1);
+}
+
+#[tokio::test]
+async fn deliverables_refresh_reads_new_native_receipts_and_reports_real_coverage() {
+    use std::io::Write;
+    let fixture = Fixture::new().await;
+    let state = &fixture.state;
+    let plugin = install(
+        state,
+        include_str!("../../../../../../sdk/plugins/examples/deliverables-hub/plugin.yaml"),
+    )
+    .await;
+    let request = PlatformSlotQuery {
+        plugin_id: plugin.manifest.id.clone(),
+        digest: plugin.digest.clone(),
+        slot_or_view_id: "deliverables_main".into(),
+        context: None,
+        cursor: None,
+        filter: Fields::new(),
+    };
+    let initial = query_slot(state.clone(), request.clone()).await.unwrap();
+    assert_eq!(initial["deliverables"]["coverage"], "partial");
+    let home = state.sessions.home();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    directory::grant(
+        state,
+        DirectorySelection {
+            request: DirectoryGrantRequest {
+                plugin_id: plugin.manifest.id.clone(),
+                digest: plugin.digest.clone(),
+                purpose: DirectoryPurpose::DeliverableProject,
+            },
+            path: project.clone(),
+            expected_grant_revision: listed(state).grant_revision,
+        },
+    )
+    .unwrap();
+    let before = query_slot(state.clone(), request.clone()).await.unwrap();
+    assert_eq!(before["deliverables"]["coverage"], "complete", "{before}");
+    assert_eq!(before["deliverables"]["writeCount"], 0);
+    let path = project.join("report.md");
+    std::fs::write(&path, "report").unwrap();
+    let at = chrono::Utc::now().to_rfc3339();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(home.join(".claude/projects/fixture/fixture.jsonl"))
+        .unwrap();
+    for row in [
+        serde_json::json!({"type":"assistant","sessionId":"activity-fixture","uuid":"a2","timestamp":at,"message":{"id":"r2","content":[{"type":"tool_use","name":"Write","id":"new","input":{"file_path":path}}]}}),
+        serde_json::json!({"type":"user","sessionId":"activity-fixture","uuid":"u2","timestamp":at,"message":{"content":[{"type":"tool_result","tool_use_id":"new","is_error":false,"content":[{"type":"text","text":"File created successfully at: report.md"}]}]}}),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    let refresh = |revision| {
+        manage(
+            State(state.clone()),
+            Json(PlatformManageRequest {
+                plugin_id: plugin.manifest.id.clone(),
+                digest: plugin.digest.clone(),
+                expected_grant_revision: revision,
+                operation: PlatformManagement::RefreshDeliverables,
+            }),
+        )
+    };
+    assert!(refresh("stale".into()).await.is_err());
+    assert!(state.sessions.project_catalog().unwrap().writes.is_empty());
+    let Json(summary) = refresh(listed(state).grant_revision).await.unwrap();
+    assert_eq!(summary["coverage"], "complete");
+    let after = query_slot(state.clone(), request).await.unwrap();
+    assert_eq!(after["deliverables"]["writeCount"], 1, "{after}");
+    assert_eq!(after["deliverables"]["files"][0]["fileName"], "report.md");
+}
+
 pub(super) const JOURNAL: &str = r#"
 manifest:
   manifestVersion: 1

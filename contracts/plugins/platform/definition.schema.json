@@ -55,6 +55,31 @@
       ],
       "type": "object"
     },
+    "DeliverablesDef": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultDays": {
+          "default": 30,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "includeGitCommits": {
+          "default": true,
+          "type": "boolean"
+        },
+        "includeUncommittedGit": {
+          "default": true,
+          "type": "boolean"
+        },
+        "separateNonCodeFiles": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "FieldDef": {
       "additionalProperties": false,
       "properties": {
@@ -485,7 +510,8 @@
         "stat-row",
         "detail-list",
         "action-bar",
-        "markdown-tree"
+        "markdown-tree",
+        "deliverables-explorer"
       ],
       "type": "string"
     }
@@ -509,6 +535,16 @@
       },
       "default": {},
       "type": "object"
+    },
+    "deliverables": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeliverablesDef"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "journal": {
       "anyOf": [

@@ -15,6 +15,8 @@ pub const DIRECTORY_SOURCE: &str = "source.directory.read";
 pub const PROVIDER_ADAPTER: &str = "provider.adapter@1";
 pub const ACTIVITY_JOURNAL: &str = "activity.journal@1";
 pub const JOURNAL_FEATURE: &str = "host.activity-journal@1";
+pub const DELIVERABLES: &str = "deliverables.collector@1";
+pub const DELIVERABLES_FEATURE: &str = "host.deliverables@1";
 pub const MAX_ROWS: u64 = 10_000;
 pub const MAX_BYTES: u64 = 8 * 1_048_576;
 pub const MAX_DECLARATION_BYTES: usize = 128 * 1024;
@@ -41,6 +43,8 @@ pub struct PlatformDefinition {
     pub log_sink: Option<LogSinkDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<JournalDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverables: Option<DeliverablesDef>,
     pub adapter: Option<AdapterDef>,
     pub wasm: Option<PlatformWasmDef>,
 }
@@ -152,6 +156,7 @@ pub enum ViewKind {
     DetailList,
     ActionBar,
     MarkdownTree,
+    DeliverablesExplorer,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -459,6 +464,323 @@ pub struct JournalStatus {
     pub selected_note: Option<JournalNoteDetail>,
 }
 
+fn default_deliverables_days() -> u16 {
+    30
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverablesDef {
+    #[serde(default = "default_deliverables_days")]
+    pub default_days: u16,
+    #[serde(default = "default_true")]
+    pub include_git_commits: bool,
+    #[serde(default = "default_true")]
+    pub include_uncommitted_git: bool,
+    #[serde(default = "default_true")]
+    pub separate_non_code_files: bool,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq, Ord, PartialOrd,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeliverableScenario {
+    GitRepo,
+    CodeWorkspace,
+    File,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq, Ord, PartialOrd,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeliverableFileCategory {
+    Code,
+    Document,
+    Presentation,
+    AudioVideo,
+    Data,
+    Media,
+    Config,
+    Archive,
+    Other,
+}
+
+impl DeliverableFileCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Document => "document",
+            Self::Presentation => "presentation",
+            Self::AudioVideo => "audio-video",
+            Self::Data => "data",
+            Self::Media => "media",
+            Self::Config => "config",
+            Self::Archive => "archive",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeliverableDiskState {
+    Exists,
+    Missing,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeliverableAttribution {
+    ConfirmedWrite,
+    UnconfirmedGit,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableAgentOption {
+    pub id: String,
+    pub label: String,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableFileItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    pub path: String,
+    pub file_name: String,
+    pub parent_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
+    pub file_category: DeliverableFileCategory,
+    pub scenario: DeliverableScenario,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<String>,
+    pub operation: String,
+    pub attribution: DeliverableAttribution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurred_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+    pub write_count: u64,
+    pub disk_state: DeliverableDiskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitCommitDeliverable {
+    pub hash: String,
+    pub short_hash: String,
+    pub occurred_at: String,
+    pub subject: String,
+    pub files_changed: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+    pub attribution: DeliverableAttribution,
+    #[serde(default)]
+    pub attributed_agents: Vec<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitRepoDeliverable {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    pub git_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
+    #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    #[serde(default)]
+    pub commits: Vec<GitCommitDeliverable>,
+    #[serde(default)]
+    pub uncommitted_files: Vec<DeliverableFileItem>,
+    #[serde(default)]
+    pub touched_files: Vec<DeliverableFileItem>,
+    pub total_added: u64,
+    pub total_removed: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceSessionBatch {
+    pub session_id: String,
+    pub session_title: String,
+    pub agent_id: String,
+    pub agent_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurred_at: Option<String>,
+    pub file_count: u64,
+    pub total_added: u64,
+    pub total_removed: u64,
+    #[serde(default)]
+    pub files: Vec<DeliverableFileItem>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceDeliverable {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub marker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
+    #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    pub file_count: u64,
+    pub total_added: u64,
+    pub total_removed: u64,
+    #[serde(default)]
+    pub batches: Vec<WorkspaceSessionBatch>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverablesStats {
+    pub total_deliverables: u64,
+    pub git_repo_count: u64,
+    pub workspace_count: u64,
+    pub file_count: u64,
+    pub total_files_touched: u64,
+    pub existing_files: u64,
+    pub missing_files: u64,
+    pub git_commit_count: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverablesSummary {
+    pub as_of: String,
+    pub coverage: String,
+    pub stats: DeliverablesStats,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceWriteReport {
+    pub source_id: String,
+    pub session_id: String,
+    pub agent_label: String,
+    pub title: String,
+    pub path: String,
+    pub occurred_at: Option<String>,
+    pub disk_state: DeliverableDiskState,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableChange {
+    pub agent_label: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub source_id: Option<String>,
+    pub operation: String,
+    pub occurred_at: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeliverableNodeKind {
+    Repository,
+    Workspace,
+    Project,
+    Task,
+    Folder,
+    File,
+}
+
+/// Flat parent references keep the wire depth bounded even for deep projects.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableNode {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub kind: DeliverableNodeKind,
+    pub name: String,
+    pub path: String,
+    pub file_count: u64,
+    pub write_count: u64,
+    pub occurred_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<DeliverableFileItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<DeliverableChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitRepoDeliverable>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverablesSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<DeliverableNode>>,
+    #[serde(default)]
+    pub source_reports: Vec<SourceWriteReport>,
+    #[serde(default)]
+    pub issues: Vec<String>,
+    #[serde(default)]
+    pub write_count: u64,
+    pub as_of: String,
+    pub coverage: String,
+    pub applied_days: u16,
+    pub stats: DeliverablesStats,
+    #[serde(default)]
+    pub available_agents: Vec<DeliverableAgentOption>,
+    #[serde(default)]
+    pub git_repos: Vec<GitRepoDeliverable>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceDeliverable>,
+    #[serde(default)]
+    pub files: Vec<DeliverableFileItem>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -566,6 +888,7 @@ pub enum DirectoryPurpose {
     SourceRead,
     LogSink,
     JournalOutput,
+    DeliverableProject,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -625,6 +948,7 @@ pub enum PlatformManagement {
     DeleteJournalNote {
         note_id: String,
     },
+    RefreshDeliverables,
     ClearData,
 }
 
@@ -644,6 +968,8 @@ pub struct PlatformContribution {
     pub sink: Option<SinkStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<JournalStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverables: Option<DeliverablesSummary>,
     pub diagnostic: Option<String>,
 }
 
@@ -683,6 +1009,8 @@ pub struct PlatformSlotView {
     pub sink: Option<SinkStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<JournalStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverables: Option<DeliverablesSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]

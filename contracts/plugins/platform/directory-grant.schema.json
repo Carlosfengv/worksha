@@ -4,7 +4,8 @@
       "enum": [
         "source-read",
         "log-sink",
-        "journal-output"
+        "journal-output",
+        "deliverable-project"
       ],
       "type": "string"
     }

@@ -8,8 +8,32 @@ use std::{
 
 // Fixed binaries/arguments only. Never execute a shell, repository hooks or inherited Git routing.
 pub(super) fn run(binary: &str, args: &[&str], cwd: Option<&Path>) -> Result<Vec<u8>, String> {
+    run_scoped(binary, args, cwd, None)
+}
+
+pub(super) fn run_scoped(
+    binary: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    directory: Option<&std::fs::File>,
+) -> Result<Vec<u8>, String> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
     let mut command = Command::new(binary);
+    if let Some(dir) = directory {
+        let fd = dir.as_raw_fd();
+        // SAFETY: the borrowed descriptor lives through spawn. fchdir is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fchdir(fd) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+    }
     command
+        .process_group(0)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -44,23 +68,24 @@ pub(super) fn run(binary: &str, args: &[&str], cwd: Option<&Path>) -> Result<Vec
     });
     let start = Instant::now();
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                let _ = errors.join();
-                return Err("采集进程状态不可读".into());
+        // Do not reap the group leader while a child still owns a pipe. This
+        // keeps the deadline in force even if a helper inherits stdout/stderr.
+        let failure = if reader.is_finished() && errors.is_finished() {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => None,
+                Err(_) => Some("采集进程状态不可读"),
             }
-        }
-        if start.elapsed() > Duration::from_millis(1200) {
-            let _ = child.kill();
+        } else {
+            None
+        };
+        if failure.is_some() || start.elapsed() > Duration::from_millis(1200) {
+            // SAFETY: process_group(0) made this unreaped child the group leader.
+            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
             let _ = child.wait();
-            let _ = reader.join();
-            let _ = errors.join();
-            return Err("采集超时，保留未知状态，请稍后刷新".into());
+            return Err(failure
+                .unwrap_or("采集超时，保留未知状态，请稍后刷新")
+                .into());
         }
         thread::sleep(Duration::from_millis(10));
     };
@@ -82,4 +107,19 @@ pub(super) fn run(binary: &str, args: &[&str], cwd: Option<&Path>) -> Result<Vec
         return Err("当前目录或进程不可读取，采集未完成".into());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_and_oversized_output_never_look_like_an_empty_snapshot() {
+        let started = Instant::now();
+        let slow = run("/bin/sleep", &["30"], None).unwrap_err();
+        assert!(slow.contains("超时"));
+        assert!(started.elapsed() < Duration::from_secs(6));
+        let large = run("/usr/bin/head", &["-c", "2097153", "/dev/zero"], None).unwrap_err();
+        assert!(large.contains("2 MiB"));
+    }
 }

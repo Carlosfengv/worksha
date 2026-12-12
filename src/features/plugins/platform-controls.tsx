@@ -31,6 +31,7 @@ import { JournalSettings } from "./journal-settings";
 const directoryLabel: Record<DirectoryPurpose, string> = {
   "source-read": "会话来源目录",
   "log-sink": "日志归档目录",
+  "deliverable-project": "产物核验目录（文件状态和相关 Git 记录）",
   "journal-output": "活动笔记自定义保存目录",
 };
 
@@ -74,7 +75,8 @@ export function PlatformControls({
   if (!sinkOnly && definition?.adapter?.kind === "agent-adapter")
     purposes.push("source-read");
   if (definition?.logSink) purposes.push("log-sink");
-  if (!sinkOnly && definition?.journal) purposes.push("journal-output");
+  if (!sinkOnly && definition?.deliverables)
+    purposes.push("deliverable-project");
   if (plugin.diagnostic)
     return (
       <Alert status="warning">

@@ -53,6 +53,13 @@ pub(super) fn unavailable(message: &str) -> GitSnapshot {
     }
 }
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    run_git(root, args, None)
+}
+fn run_git(
+    root: &Path,
+    args: &[&str],
+    directory: Option<&std::fs::File>,
+) -> Result<Vec<u8>, String> {
     let mut full = vec![
         "--no-optional-locks",
         "-c",
@@ -72,8 +79,58 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     ];
     full.extend_from_slice(args);
     // Keep the child launch directory stable; Git owns repository switching via its public -C API.
-    command::run("/usr/bin/git", &full, Some(Path::new("/")))
+    command::run_scoped(
+        "/usr/bin/git",
+        &full,
+        directory.is_none().then(|| Path::new("/")),
+        directory,
+    )
 }
+/// Only the supplied literal paths in this repository. Never discover a parent repository.
+pub fn deliverable_metadata(
+    directory: &std::fs::File,
+    files: &[&str],
+    history: bool,
+) -> Result<Vec<u8>, String> {
+    if files.is_empty()
+        || files.len() > 500
+        || files.iter().any(|file| {
+            file.is_empty()
+                || Path::new(file)
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        })
+    {
+        return Err("未取得项目仓库范围".into());
+    }
+    let mut args = vec!["--literal-pathspecs", "--git-dir=.git", "--work-tree=."];
+    if history {
+        args.extend([
+            "log",
+            "--no-decorate",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "-31",
+            "--numstat",
+            "--format=%x1e%H%x00%aI%x00%s%x00",
+        ]);
+    } else {
+        args.extend([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--branch",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ]);
+    }
+    args.push("--");
+    args.extend_from_slice(files);
+    run_git(Path::new("."), &args, Some(directory))
+}
+
 fn remote_safe(value: &str) -> String {
     if let Ok(mut url) = url::Url::parse(value) {
         let _ = url.set_username("");

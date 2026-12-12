@@ -50,9 +50,14 @@ export function PermissionSummary({ manifest }: { manifest: Manifest }) {
   const readsAllGatewayLogs = manifest.permissions?.some(
     (permission) => permission.kind === "gateway.logs.read-all",
   );
+  const readsDeliverables = manifest.permissions?.some(
+    (permission) => permission.kind === "deliverables.read",
+  );
   const otherPermissions =
     manifest.permissions?.filter(
-      (permission) => permission.kind !== "gateway.logs.read-all",
+      (permission) =>
+        permission.kind !== "gateway.logs.read-all" &&
+        permission.kind !== "deliverables.read",
     ) ?? [];
   return (
     <div className="space-y-3">
@@ -63,6 +68,15 @@ export function PermissionSummary({ manifest }: { manifest: Manifest }) {
           </AlertTitle>
           <AlertDescription>
             宿主汇总本机网关请求和已授权会话的活动摘要。选择接收引擎并确认发送范围后，才能手动或定时生成笔记。原生对话与诊断摘录需要单独勾选。
+          </AlertDescription>
+        </Alert>
+      )}
+      {readsDeliverables && (
+        <Alert status="warning">
+          <AlertTitle>汇总已授权来源的交付产物</AlertTitle>
+          <AlertDescription>
+            打开交付产物视图或刷新时，宿主会分别展示已确认写入和外部来源报告。只有另行授权项目目录后，才会核验目录内相关文件的状态和
+            Git 记录。
           </AlertDescription>
         </Alert>
       )}

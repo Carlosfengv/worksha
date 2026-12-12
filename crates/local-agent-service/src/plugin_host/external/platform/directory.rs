@@ -101,6 +101,7 @@ fn table(purpose: DirectoryPurpose) -> &'static str {
         DirectoryPurpose::SourceRead => "ext_source_directory_grants",
         DirectoryPurpose::LogSink => "ext_sink_grants",
         DirectoryPurpose::JournalOutput => "ext_journal_directories",
+        DirectoryPurpose::DeliverableProject => "ext_deliverable_directories",
     }
 }
 
@@ -114,11 +115,12 @@ pub(super) fn purposes(
         DirectoryPurpose::SourceRead,
         DirectoryPurpose::LogSink,
         DirectoryPurpose::JournalOutput,
+        DirectoryPurpose::DeliverableProject,
     ] {
         let extra = match purpose {
             DirectoryPurpose::SourceRead => "",
             DirectoryPurpose::LogSink => " AND enabled = 1",
-            DirectoryPurpose::JournalOutput => "",
+            DirectoryPurpose::JournalOutput | DirectoryPurpose::DeliverableProject => "",
         };
         let present: bool = db
             .query_row(
@@ -132,8 +134,11 @@ pub(super) fn purposes(
             )
             .checked("invalid_record")?;
         if present
-            && (!matches!(purpose, DirectoryPurpose::JournalOutput)
-                || load(db, plugin, selection, purpose)?.is_some_and(|grant| grant.open().is_ok()))
+            && (!matches!(
+                purpose,
+                DirectoryPurpose::JournalOutput | DirectoryPurpose::DeliverableProject
+            ) || load(db, plugin, selection, purpose)?
+                .is_some_and(|grant| grant.open().is_ok()))
         {
             granted.push(purpose);
         }
@@ -149,6 +154,9 @@ pub(super) fn revoke(db: &Connection, plugin: &str, purpose: DirectoryPurpose) -
             }
             DirectoryPurpose::LogSink => {
                 "UPDATE ext_sink_grants SET enabled = 0 WHERE plugin_id = ?1"
+            }
+            DirectoryPurpose::DeliverableProject => {
+                "DELETE FROM ext_deliverable_directories WHERE plugin_id=?1"
             }
             DirectoryPurpose::JournalOutput => {
                 return super::journal::reset_directory(db, plugin);
@@ -171,6 +179,7 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
         }
         DirectoryPurpose::LogSink => definition.log_sink.is_some(),
         DirectoryPurpose::JournalOutput => definition.journal.is_some(),
+        DirectoryPurpose::DeliverableProject => definition.deliverables.is_some(),
     } {
         return Err(fail("permission_denied"));
     }
@@ -232,6 +241,13 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
                 params![plugin, request.digest, active.revision.to_string(), path, meta.dev() as i64, meta.ino() as i64,
                     format.as_str(), rotate.as_str(), serde_json::to_string(&sink.filter).checked("invalid_input")?],
             ).checked("unavailable")?;
+        }
+        DirectoryPurpose::DeliverableProject => {
+            tx.execute(
+                "INSERT OR REPLACE INTO ext_deliverable_directories VALUES (?1,?2,?3,?4,?5,?6)",
+                identity,
+            )
+            .checked("unavailable")?;
         }
         DirectoryPurpose::JournalOutput => {
             super::journal::reset_directory(&tx, plugin)?;

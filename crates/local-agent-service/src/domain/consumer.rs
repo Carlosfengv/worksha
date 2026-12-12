@@ -18,6 +18,7 @@ use local_agent_core::{
 use std::{collections::BTreeSet, path::Path};
 
 pub(crate) struct Scope {
+    pub signature: String,
     pub authorization: String,
     pub source_grants: String,
     pub journal_access: String,
@@ -41,6 +42,7 @@ impl Scope {
                 .filter(|v| v.source().status.enabled)
                 .map(|v| v.source().id.clone()),
         );
+        let mut signatures = vec![];
         let mut permissions = vec![];
         let mut native = BTreeSet::new();
         let mut hidden = vec![];
@@ -66,6 +68,7 @@ impl Scope {
                     cursor: None,
                 },
             )?;
+            signatures.push(captured.signature);
             permissions.push(captured.source_signature);
             hidden.extend(captured.hidden);
             partial |= !captured.unavailable.is_empty();
@@ -128,7 +131,9 @@ impl Scope {
             hash(&serde_json::json!([source_grants, hidden, hidden_paths, problem]).to_string());
         let authorization =
             hash(&serde_json::json!([permissions, hidden_paths, problem]).to_string());
+        let signature = hash(&serde_json::json!([authorization, signatures]).to_string());
         Ok(Self {
+            signature,
             authorization,
             source_grants,
             journal_access,

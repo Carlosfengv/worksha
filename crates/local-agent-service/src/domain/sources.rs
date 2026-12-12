@@ -35,6 +35,12 @@ impl SourceView {
             Self::Directory(v) => std::slice::from_ref(&v.product),
         }
     }
+    pub fn write_tool(&self, record_id: &str) -> Option<&str> {
+        match self {
+            Self::Full(view) => view.write_tool(record_id),
+            _ => None,
+        }
+    }
     pub fn product_label(&self, ids: &[String], unknown: bool) -> String {
         let mut names: Vec<_> = self
             .products()
