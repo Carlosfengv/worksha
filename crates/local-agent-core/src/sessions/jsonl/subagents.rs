@@ -205,6 +205,7 @@ fn read_responses(
                 id: format!("{}:subagent-model:{response}", session.id),
                 response_id: Some(response.into()),
                 native_agent_product_id: product.clone(),
+                result_at: None,
                 agent_attribution: crate::agents::claude_client_evidence(&row),
                 agent_product_id: product,
                 session_id: session.id.clone(),

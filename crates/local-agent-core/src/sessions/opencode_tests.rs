@@ -68,6 +68,71 @@ fn v2_message(db: &Connection, id: &str, kind: &str, seq: i64, created: i64, dat
 }
 
 #[test]
+fn opencode_keeps_completed_tool_output_and_checks_write_failures_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    message(&db, "m", 1000, json!({"role":"assistant"}));
+    for (name, output) in [("read", "Error handling examples"), ("write", "written")] {
+        part(
+            &db,
+            name,
+            "m",
+            1100,
+            json!({"type":"tool","tool":name,"callID":name,"state":{
+                "status":"completed","input":{"filePath":dir.path().join("test.txt")},
+                "output":output,"metadata":{"exitCode":1},"time":{"start":1100,"end":1200}
+            }}),
+        );
+    }
+    let service = NativeSessions::new(dir.path().into(), &["opencode".into()]);
+    service.refresh().unwrap();
+    let page = query(&service);
+    let conversation = service.conversation(&page.items[0].id, None, None).unwrap();
+    let read = conversation
+        .items
+        .iter()
+        .find(|e| e.name == "read")
+        .unwrap();
+    assert_eq!(read.status, "returned");
+    assert_eq!(read.output.as_deref(), Some("Error handling examples"));
+    assert!(service.project_catalog().unwrap().writes.is_empty());
+}
+
+#[test]
+fn opencode_v2_indexes_only_writes_without_conflicting_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let db = fixture(home);
+    create_v2(&db, home, None);
+    let calls: Vec<_> = [("ok", "written"), ("failed", "Permission denied")]
+        .into_iter()
+        .map(|(id, text)| {
+            json!({
+                "type":"tool","name":"write","id":id,
+                "time":{"created":2100,"ran":2100,"completed":2200},
+                "state":{"status":"completed","input":{"filePath":home.join(id)},
+                    "content":[{"type":"text","text":text}]}
+            })
+        })
+        .collect();
+    v2_message(
+        &db,
+        "response",
+        "assistant",
+        1,
+        2100,
+        json!({"content":calls}),
+    );
+    let sessions = NativeSessions::new(home.into(), &["opencode".into()]);
+    sessions.refresh().unwrap();
+    let snapshot = sessions
+        .deliverable_writes(&[], &["opencode".into()].into(), &|| true)
+        .unwrap();
+    assert_eq!(snapshot.writes.len(), 1);
+    assert!(snapshot.writes[0].files[0].path.ends_with("/ok"));
+}
+
+#[test]
 fn opencode_v2_activity_tracks_tools_and_idle_without_reactivating_old_turns() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

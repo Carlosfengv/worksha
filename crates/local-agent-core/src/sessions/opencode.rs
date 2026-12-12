@@ -22,6 +22,20 @@ const MAX_SESSION: u64 = 64 * 1024 * 1024;
 const MAX_ROWS: usize = 100_000;
 const MAX_SESSIONS: usize = 5000;
 
+// The compact index normally drops output, errors and metadata. For completed
+// write tools retain only a failure flag from the original result.
+const WRITE_TOOLS: &str = "('write','write_file','create_file','edit','edit_file','notebook_edit','NotebookEdit','apply_patch','patch')";
+
+fn check_write_state(data: &mut Value, raw: Option<&str>) {
+    if let Some(raw) = raw
+        && serde_json::from_str::<Value>(raw)
+            .ok()
+            .is_none_or(|state| crate::projects::writes::explicit_failure(&state))
+    {
+        data["state"]["success"] = false.into();
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Format {
     Legacy,
@@ -333,8 +347,14 @@ fn history(
         } else {
             "session_id"
         };
+        let write_state = if !bodies && table == "part" {
+            format!("CASE WHEN json_valid(data) THEN CASE WHEN json_extract(data,'$.tool') IN {WRITE_TOOLS}
+                AND json_extract(data,'$.state.status')='completed' THEN json_remove(json_extract(data,'$.state'),'$.input') END END")
+        } else {
+            "NULL".into()
+        };
         let sql = format!(
-            "SELECT id,{parent},time_created,{data},length(CAST(data AS BLOB)) FROM {table} WHERE session_id=?1 ORDER BY time_created,id LIMIT 100001"
+            "SELECT id,{parent},time_created,{data},length(CAST(data AS BLOB)),{write_state} FROM {table} WHERE session_id=?1 ORDER BY time_created,id LIMIT 100001"
         );
         let mut statement = connection.prepare(&sql).map_err(|_| unavailable())?;
         let mut rows = statement
@@ -369,7 +389,7 @@ fn history(
             hash.update(
                 serde_json::to_vec(&(&id, &parent, created, &raw)).map_err(|_| unavailable())?,
             );
-            let Some(data) = raw
+            let Some(mut data) = raw
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
                 .filter(Value::is_object)
@@ -383,6 +403,8 @@ fn history(
                 result.warnings.push("跳过身份格式不受支持的记录。".into());
                 continue;
             }
+            let state: Option<String> = row.get(5).map_err(|_| unavailable())?;
+            check_write_state(&mut data, state.as_deref());
             let record = Record {
                 id,
                 parent,
@@ -688,6 +710,11 @@ fn scan_checked(
                         write.project_id = project.clone();
                     }
                 }
+                for write in &mut parsed.deliverable_writes {
+                    if let Some(project) = &parsed.summary.project_id {
+                        write.project_id = project.clone();
+                    }
+                }
             }
             IndexedFile {
                 subagents: Default::default(),
@@ -703,6 +730,7 @@ fn scan_checked(
                 summary: parsed.summary,
                 calls: std::sync::Arc::new(parsed.calls),
                 writes: parsed.writes,
+                deliverable_writes: parsed.deliverable_writes,
             }
         };
         if indexed.summary.partial {

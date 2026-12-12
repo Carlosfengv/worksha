@@ -87,6 +87,7 @@ fn model_call(
     CallSummary {
         response_id: None,
         native_agent_product_id: product.map(str::to_owned),
+        result_at: None,
         agent_attribution: product.map(|_| "native_record"),
         agent_product_id: product.map(str::to_owned),
         id: id.into(),
@@ -609,6 +610,71 @@ fn codex_structured_and_patch_success_are_deduplicated_and_anchor_to_native_call
         false
     ));
 }
+
+#[test]
+fn write_receipts_require_positive_evidence_and_failure_wins() {
+    for output in [
+        json!({"success":false,"output":"written"}),
+        json!({"success":true,"metadata":{"exitCode":2}}),
+        json!({"ok":true,"status":"CANCELED"}),
+        json!({"ok":true,"error":"denied"}),
+        json!({"ok":true,"output":"Made 0 replacements in /tmp/a"}),
+        json!([{"type":"text","text":"written"},{"type":"text","text":"Permission denied"}]),
+        json!([{"type":"image","text":"written"}]),
+        json!("plan complete"),
+        json!(null),
+    ] {
+        assert!(!writes::explicit_success("Write", &output, false));
+    }
+    assert!(writes::explicit_success(
+        "Write",
+        &json!({"success":true}),
+        false
+    ));
+}
+
+#[test]
+fn claude_tool_status_and_write_receipts_are_independent() {
+    let home = tempdir().unwrap();
+    let source = home.path().join(".claude/projects/p");
+    fs::create_dir_all(&source).unwrap();
+    let rows = [
+        json!({"type":"user","sessionId":"s","uuid":"u","cwd":home.path(),"timestamp":"2026-10-18T00:00:00Z","message":{"content":"fixture"}}),
+        json!({"type":"assistant","sessionId":"s","uuid":"a","timestamp":"2026-10-18T00:00:01Z","message":{"id":"m","content":[
+            {"type":"tool_use","id":"read","name":"Read","input":{"file_path":"source.md"}},
+            {"type":"tool_use","id":"bash","name":"Bash","input":{"command":"echo fixture"}},
+            {"type":"tool_use","id":"ok","name":"Write","input":{"file_path":"readme.md"}},
+            {"type":"tool_use","id":"bad","name":"Write","input":{"file_path":"other.md"}}
+        ]}}),
+        json!({"type":"user","sessionId":"s","uuid":"r","timestamp":"2026-10-18T00:00:02Z","message":{"content":[
+            {"type":"tool_result","tool_use_id":"read","is_error":false,"content":"Error handling examples"},
+            {"type":"tool_result","tool_use_id":"bash","is_error":false,"content":"Permissions for running tests"},
+            {"type":"tool_result","tool_use_id":"ok","is_error":false,"content":[{"type":"text","text":"File created successfully at: readme.md"}]},
+            {"type":"tool_result","tool_use_id":"bad","is_error":false,"metadata":{"exitCode":1},"content":"written"}
+        ]}}),
+    ];
+    fs::write(
+        source.join("s.jsonl"),
+        rows.iter().map(|v| format!("{v}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let native = crate::sessions::NativeSessions::new(home.path().into(), &["claude".into()]);
+    native.refresh().unwrap();
+    let snapshot = native
+        .deliverable_writes(&[], &["claude".into()].into(), &|| true)
+        .unwrap();
+    assert_eq!(snapshot.writes.len(), 1);
+    assert!(snapshot.writes[0].files[0].path.ends_with("readme.md"));
+    let conversation = native
+        .conversation(&snapshot.writes[0].session_id, None, None)
+        .unwrap();
+    for tool in ["Read", "Bash"] {
+        let event = conversation.items.iter().find(|e| e.name == tool).unwrap();
+        assert_eq!(event.status, "returned");
+        assert!(event.output.is_some());
+    }
+}
+
 #[test]
 fn git_snapshots_are_read_only_handle_renames_secrets_binary_and_missing_directories() {
     let tmp = tempdir().unwrap();
@@ -711,4 +777,110 @@ fn successful_write_evidence_excludes_proposals_failures_and_keeps_repeated_writ
     assert_eq!(parsed[0].removed, Some(1));
     native.set_enabled("claude", false).unwrap();
     assert!(native.project_catalog().unwrap().sessions.is_empty());
+}
+
+#[test]
+fn deliverable_writes_capture_cross_cwd_and_extended_tools() {
+    let dir = tempdir().unwrap();
+    let project_dir = dir.path().join("workspace");
+    let desktop_dir = dir.path().join("Desktop");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&desktop_dir).unwrap();
+    let outside_report = desktop_dir.join("summary.md");
+    let notebook = project_dir.join("analysis.ipynb");
+
+    // Strict project-scoped writes still reject files outside cwd project root.
+    assert!(
+        writes::proposed(
+            "Write",
+            &json!({"file_path": outside_report.to_str().unwrap(), "content": "# hi"}),
+            project_dir.to_str().unwrap(),
+        )
+        .is_empty()
+    );
+
+    // Deliverable writes keep confirmed cross-cwd absolute paths and extended tools.
+    let cross_cwd = writes::proposed_any(
+        "Write",
+        &json!({"file_path": outside_report.to_str().unwrap(), "content": "line1\nline2\n"}),
+        Some(project_dir.to_str().unwrap()),
+    );
+    assert_eq!(cross_cwd.len(), 1);
+    assert!(cross_cwd[0].path.ends_with("Desktop/summary.md"));
+    assert_eq!(cross_cwd[0].added, Some(2));
+
+    let nb = writes::proposed_any(
+        "NotebookEdit",
+        &json!({"notebook_path": notebook.to_str().unwrap()}),
+        None,
+    );
+    assert_eq!(nb.len(), 1);
+    assert!(nb[0].path.ends_with("analysis.ipynb"));
+    assert!(writes::explicit_success(
+        "NotebookEdit",
+        &json!("ok"),
+        false
+    ));
+    assert!(writes::explicit_success(
+        "write_file",
+        &json!({"ok": true}),
+        false
+    ));
+    assert!(!writes::explicit_success(
+        "write_file",
+        &json!("error: permission denied"),
+        false
+    ));
+    // Real Claude Code Edit & OpenCode edit positive receipts
+    assert!(writes::explicit_success(
+        "Edit",
+        &json!("The file /tmp/demo.rs has been updated. Here's the result of running `cat -n`:"),
+        false
+    ));
+    assert!(writes::explicit_success(
+        "edit",
+        &json!("Edit applied successfully."),
+        false
+    ));
+
+    // Real Codex FileChange object-map format (keyed by absolute path)
+    let codex_changes = json!({
+        outside_report.to_str().unwrap(): {
+            "type": "add",
+            "content": "# Report\nbody\n"
+        },
+        project_dir.join("lib.rs").to_str().unwrap(): {
+            "type": "update",
+            "unified_diff": "--- a/lib.rs\n+++ b/lib.rs\n@@ -1,1 +1,2 @@\n-old\n+new1\n+new2\n",
+            "move_path": null
+        },
+        project_dir.join("old.rs").to_str().unwrap(): {
+            "type": "update",
+            "move_path": project_dir.join("renamed.rs").to_str().unwrap()
+        }
+    });
+    let parsed_codex = writes::proposed_any(
+        "文件修改",
+        &codex_changes,
+        Some(project_dir.to_str().unwrap()),
+    );
+    assert_eq!(parsed_codex.len(), 3);
+    let added_doc = parsed_codex
+        .iter()
+        .find(|f| f.path.ends_with("Desktop/summary.md"))
+        .unwrap();
+    assert_eq!(added_doc.operation, "add");
+    assert_eq!(added_doc.added, Some(2));
+    let updated_rs = parsed_codex
+        .iter()
+        .find(|f| f.path.ends_with("lib.rs"))
+        .unwrap();
+    assert_eq!(updated_rs.operation, "edit");
+    assert_eq!(updated_rs.added, Some(2));
+    assert_eq!(updated_rs.removed, Some(1));
+    let renamed_rs = parsed_codex
+        .iter()
+        .find(|f| f.path.ends_with("renamed.rs"))
+        .unwrap();
+    assert_eq!(renamed_rs.operation, "rename");
 }

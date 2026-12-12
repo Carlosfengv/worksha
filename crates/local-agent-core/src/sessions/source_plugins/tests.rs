@@ -195,6 +195,36 @@ fn seed_claude(fixture: &Fixture) {
 }
 
 #[test]
+fn explicit_refresh_includes_changes_after_a_background_scan_started() {
+    let fixture = Fixture::new();
+    seed_claude(&fixture);
+    let (sessions, entered, resume) = paused_with(
+        &fixture,
+        Phase::Scan,
+        Arc::new(super::super::jsonl::JsonlSource("claude")),
+    );
+    let background = std::thread::spawn({
+        let sessions = sessions.clone();
+        move || sessions.refresh()
+    });
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    let row = serde_json::json!({"type":"user","sessionId":"new-session","timestamp":chrono::Utc::now().to_rfc3339(),"cwd":fixture.home,"message":{"content":"new fixture"}});
+    std::fs::write(
+        fixture.home.join(".claude/projects/fixture/new.jsonl"),
+        format!("{row}\n"),
+    )
+    .unwrap();
+    let manual = std::thread::spawn({
+        let sessions = sessions.clone();
+        move || sessions.refresh_for_read(&|| true)
+    });
+    resume.send(()).unwrap();
+    background.join().unwrap().unwrap();
+    manual.join().unwrap().unwrap();
+    assert_eq!(sessions.query(SessionQuery::default()).unwrap().total, 2);
+}
+
+#[test]
 fn collector_cancel_discards_jsonl_scan_and_manual_refresh_still_works() {
     let fixture = Fixture::new();
     seed_claude(&fixture);

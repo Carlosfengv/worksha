@@ -272,6 +272,7 @@ mod tests {
         CallSummary {
             response_id: response.map(str::to_owned),
             native_agent_product_id: None,
+            result_at: None,
             agent_attribution: None,
             agent_product_id: Some("codex-cli".into()),
             id: id.into(),

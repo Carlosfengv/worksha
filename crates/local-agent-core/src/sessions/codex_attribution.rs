@@ -366,7 +366,7 @@ fn summarize(file: &mut IndexedFile) {
     file.summary.agent_product_id =
         (!file.summary.has_unknown_client && products.len() == 1).then(|| products[0].clone());
     file.summary.agent_products = products;
-    for write in &mut file.writes {
+    for write in file.writes.iter_mut().chain(&mut file.deliverable_writes) {
         if let Some(call) = file.calls.iter().find(|c| c.id == write.id) {
             write.agent_product_id = call.agent_product_id.clone();
         }

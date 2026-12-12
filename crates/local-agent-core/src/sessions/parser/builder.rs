@@ -15,6 +15,11 @@ impl Builder {
             + self.seen_rows.len()
             + self.lookup.len()
             + self.proposed_writes.values().map(Vec::len).sum::<usize>()
+            + self
+                .proposed_deliverable_writes
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
     }
     pub(super) fn new(agent: &str, fallback: &str, window: Option<usize>) -> Self {
         Self {
@@ -45,6 +50,7 @@ impl Builder {
             usage_priority: 0,
             foreign_records: 0,
             proposed_writes: HashMap::new(),
+            proposed_deliverable_writes: HashMap::new(),
             confirmed_writes: HashSet::new(),
         }
     }
@@ -179,6 +185,12 @@ impl Builder {
                 self.proposed_writes.entry(id.into()).or_insert(files);
             }
         }
+        let any_files = crate::projects::writes::proposed_any(name, input, self.project.as_deref());
+        if !any_files.is_empty() {
+            self.proposed_deliverable_writes
+                .entry(id.into())
+                .or_insert(any_files);
+        }
         let call = &mut self.events[index];
         call.call_id = Some(id.into());
         call.server = server;
@@ -203,10 +215,14 @@ impl Builder {
         }
         index
     }
+    pub(super) fn has_write_proposal(&self, id: &str) -> bool {
+        self.proposed_writes.contains_key(id) || self.proposed_deliverable_writes.contains_key(id)
+    }
     pub(super) fn result(
         &mut self,
         id: &str,
         output: &Value,
+        envelope: &Value,
         error: bool,
         ts: Option<&str>,
         line: usize,
@@ -226,8 +242,21 @@ impl Builder {
         self.events[index].agent_product_id = self.product.clone();
         self.events[index].agent_attribution = self.product_evidence;
         self.events[index].end_time = ts.and_then(normalize_time);
-        if crate::projects::writes::explicit_success(&self.events[index].name, output, error) {
-            self.confirmed_writes.insert(id.into());
+        // A tool may return arbitrary text. Only inspect receipt evidence for a proposed write.
+        if self.has_write_proposal(id) {
+            if error || crate::projects::writes::explicit_failure(envelope) {
+                self.confirmed_writes.remove(id);
+                self.proposed_writes.remove(id);
+                self.proposed_deliverable_writes.remove(id);
+            } else if !id.trim().is_empty()
+                && crate::projects::writes::explicit_success(
+                    &self.events[index].name,
+                    output,
+                    false,
+                )
+            {
+                self.confirmed_writes.insert(id.into());
+            }
         }
         if self.events[index].output.is_none() {
             self.write_text(index, "output", &content_text(output));
@@ -462,6 +491,7 @@ impl Builder {
                         .then(|| event.native_id.strip_prefix("model:").map(str::to_owned))
                         .flatten(),
                     native_agent_product_id: event.agent_product_id.clone(),
+                    result_at: event.end_time.as_deref().and_then(|at| at.parse().ok()),
                     agent_attribution: event.agent_attribution,
                     agent_product_id: event.agent_product_id.clone(),
                     id: event.id.clone(),
@@ -549,6 +579,33 @@ impl Builder {
                 })
             })
             .collect();
+        let deliverable_writes = self
+            .events
+            .iter()
+            .filter_map(|event| {
+                let call = event.call_id.as_ref()?;
+                if !self.confirmed_writes.contains(call) || event.status == "error" {
+                    return None;
+                }
+                let files = self.proposed_deliverable_writes.get(call)?.clone();
+                Some(crate::projects::writes::FileWrite {
+                    id: event.id.clone(),
+                    project_id: summary.project_id.clone().unwrap_or_default(),
+                    session_id: id.clone(),
+                    agent_id: self.agent.clone(),
+                    agent_product_id: event.agent_product_id.clone(),
+                    turn_id: event.turn_id.clone(),
+                    call_id: call.clone(),
+                    tool: event.name.clone(),
+                    occurred_at: event.end_time.clone().or_else(|| event.timestamp.clone()),
+                    source_line: event.source_line,
+                    evidence:
+                        "明确写入工具及同一 call_id 的成功结果；不代表当前文件仍由该 Agent 保持"
+                            .into(),
+                    files,
+                })
+            })
+            .collect();
         let unknown_non_calls = self.events.iter().any(|e| {
             e.agent_product_id.is_none()
                 && !["model", "tool", "mcp", "skill", "diagnostic"].contains(&e.kind.as_str())
@@ -573,6 +630,7 @@ impl Builder {
             snapshot_bytes: 0,
             fingerprint: String::new(),
             writes,
+            deliverable_writes,
         })
     }
 }

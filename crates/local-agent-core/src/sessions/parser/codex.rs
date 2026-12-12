@@ -92,7 +92,7 @@ impl Builder {
                     }
                     "function_call_output" | "custom_tool_call_output" => {
                         if let Some(call) = str_at(p, "call_id") {
-                            self.result(call, &p["output"], is_error(p), ts, line);
+                            self.result(call, &p["output"], p, is_error(p), ts, line);
                         }
                     }
                     _ => {}
@@ -241,6 +241,7 @@ impl Builder {
                     if item_kind == "FileChange"
                         && str_at(item, "status") == Some("completed")
                         && self.events[index].status != "error"
+                        && !crate::projects::writes::explicit_failure(item)
                     {
                         self.confirmed_writes.insert(id.into());
                     }
@@ -279,7 +280,14 @@ impl Builder {
                     } else {
                         p["result"].clone()
                     };
-                    self.result(id, &output, is_error(p) || is_error(&p["result"]), ts, line);
+                    self.result(
+                        id,
+                        &output,
+                        p,
+                        is_error(p) || is_error(&p["result"]),
+                        ts,
+                        line,
+                    );
                     if let Some(index) = self.lookup.get(&format!("call:{id}")) {
                         self.events[*index].duration_ms = duration(&p["duration"]);
                     }

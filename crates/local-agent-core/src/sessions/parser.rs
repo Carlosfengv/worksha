@@ -113,6 +113,7 @@ pub struct Parsed {
     pub snapshot_bytes: u64,
     pub fingerprint: String,
     pub writes: Vec<crate::projects::writes::FileWrite>,
+    pub deliverable_writes: Vec<crate::projects::writes::FileWrite>,
 }
 
 /// One refresh only: avoid repeated filesystem ancestry probes for shared cwd.
@@ -161,5 +162,6 @@ struct Builder {
     usage_priority: u8,
     foreign_records: usize,
     proposed_writes: HashMap<String, Vec<crate::projects::writes::WriteFile>>,
+    proposed_deliverable_writes: HashMap<String, Vec<crate::projects::writes::WriteFile>>,
     confirmed_writes: HashSet<String>,
 }

@@ -258,7 +258,10 @@ pub(super) fn populate(
                      'text',CASE WHEN ?3 THEN substr(json_extract(payload,'$.text'),1,65537) END,
                      'time',json_object('start',json_extract(payload,'$.time.created')))
                  END
-             END FROM parts"
+             END, CASE WHEN kind='tool' AND json_extract(payload,'$.name') IN {tools}
+                AND json_extract(payload,'$.state.status')='completed'
+                THEN json_remove(json_extract(payload,'$.state'),'$.input') END FROM parts",
+            tools = super::WRITE_TOOLS,
         );
         let mut query = db.prepare_cached(&sql).map_err(|_| unavailable())?;
         let mut rows = query
@@ -285,7 +288,9 @@ pub(super) fn populate(
             };
             let index = *next;
             *next += 1;
-            if let Some(data) = decode(raw) {
+            if let Some(mut data) = decode(raw) {
+                let state: Option<String> = row.get(5).map_err(|_| unavailable())?;
+                super::check_write_state(&mut data, state.as_deref());
                 history.parts.push(Record {
                     id: format!("{parent}_part_{index}"),
                     parent,

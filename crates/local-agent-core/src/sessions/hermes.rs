@@ -1,6 +1,8 @@
 //! Hermes persists each local profile in its own SQLite session database.
 //! Only index fields are read during scans. A conversation is read on demand.
 mod history;
+mod writes;
+pub(super) use writes::{Progress, collect};
 #[cfg(test)]
 mod tests;
 
@@ -94,16 +96,20 @@ impl ReadOnlySessionSource for HermesSource {
                 break;
             }
             let records = Reader::open(context.home, path).and_then(|reader| {
-                let records = reader.sessions(remaining + 1)?;
+                let mut records = reader.sessions(remaining + 1)?;
+                let mut truncated = false;
+                if records.len() > remaining {
+                    records.truncate(remaining);
+                    truncated = true;
+                }
                 reader.check(context.home)?;
-                Ok((records, reader.identity))
+                Ok((records, truncated, reader.identity))
             });
-            let Ok((mut records, identity)) = records else {
+            let Ok((records, truncated, identity)) = records else {
                 skipped += 1;
                 continue;
             };
-            if records.len() > remaining {
-                records.truncate(remaining);
+            if truncated {
                 skipped += 1;
             }
             for record in records {
@@ -486,6 +492,7 @@ impl SessionRow {
             stamp: (0, 0, identity.0, identity.1, 0),
             calls: Default::default(),
             writes: Vec::new(),
+            deliverable_writes: Vec::new(),
         })
     }
 }

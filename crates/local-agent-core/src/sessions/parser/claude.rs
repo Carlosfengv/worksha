@@ -1,4 +1,4 @@
-use super::text::{content_text, is_context, safe_text, str_at};
+use super::text::{content_text, is_context, is_error, safe_text, str_at};
 use super::{Builder, MAX_TEXT, Usage};
 use serde_json::Value;
 
@@ -156,13 +156,7 @@ impl Builder {
                 if str_at(block, "type") == Some("tool_result")
                     && let Some(id) = str_at(block, "tool_use_id")
                 {
-                    self.result(
-                        id,
-                        &block["content"],
-                        block["is_error"].as_bool().unwrap_or(false),
-                        ts,
-                        line,
-                    );
+                    self.result(id, &block["content"], block, is_error(block), ts, line);
                 }
             }
         }

@@ -177,6 +177,7 @@ impl ReadOnlySessionSource for JsonlSource {
                                 summary: parsed.summary,
                                 calls: Arc::new(parsed.calls),
                                 writes: parsed.writes,
+                                deliverable_writes: parsed.deliverable_writes,
                             },
                         );
                         revision_delta += 1;

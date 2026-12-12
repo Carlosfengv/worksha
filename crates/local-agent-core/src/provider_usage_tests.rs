@@ -231,6 +231,7 @@ fn native(id: &str, provider: Option<&str>, model: &str) -> CallSummary {
     CallSummary {
         response_id: None,
         native_agent_product_id: None,
+        result_at: None,
         agent_attribution: None,
         agent_product_id: None,
         id: id.into(),

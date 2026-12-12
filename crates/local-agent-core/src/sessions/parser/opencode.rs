@@ -173,12 +173,13 @@ fn opencode_inner(
                         b.events[index].timestamp = Some(start);
                     }
                     let canonical = match name {
-                        "write" => Some("Write"),
-                        "edit" => Some("Edit"),
-                        "apply_patch" => Some("apply_patch"),
+                        "write" | "write_file" | "create_file" => Some("Write"),
+                        "edit" | "edit_file" => Some("Edit"),
+                        "notebook_edit" | "NotebookEdit" => Some("NotebookEdit"),
+                        "apply_patch" | "patch" => Some("apply_patch"),
                         _ => None,
                     };
-                    if let (Some(tool), Some(cwd)) = (canonical, b.project.as_deref()) {
+                    if let Some(tool) = canonical {
                         let mut structured = input.clone();
                         if let Some(p) = input["filePath"].as_str() {
                             structured["file_path"] = p.into();
@@ -186,9 +187,21 @@ fn opencode_inner(
                         if let Some(p) = input["patchText"].as_str() {
                             structured["patch"] = p.into();
                         }
-                        let proposed = crate::projects::writes::proposed(tool, &structured, cwd);
-                        if !proposed.is_empty() {
-                            b.proposed_writes.insert(call_id.into(), proposed);
+                        if let Some(cwd) = b.project.as_deref() {
+                            let proposed =
+                                crate::projects::writes::proposed(tool, &structured, cwd);
+                            if !proposed.is_empty() {
+                                b.proposed_writes.insert(call_id.into(), proposed);
+                            }
+                        }
+                        let proposed_any = crate::projects::writes::proposed_any(
+                            tool,
+                            &structured,
+                            b.project.as_deref(),
+                        );
+                        if !proposed_any.is_empty() {
+                            b.proposed_deliverable_writes
+                                .insert(call_id.into(), proposed_any);
                         }
                     }
                     let end = time(state["time"]["end"].as_i64());
@@ -200,8 +213,8 @@ fn opencode_inner(
                             } else {
                                 &state["output"]
                             };
-                            b.result(call_id, output, error, end.as_deref(), line);
-                            if !error && canonical.is_some() {
+                            b.result(call_id, output, state, error, end.as_deref(), line);
+                            if !error && canonical.is_some() && b.has_write_proposal(call_id) {
                                 b.confirmed_writes.insert(call_id.into());
                             }
                             b.events[index].duration_ms = state["time"]["end"]
@@ -422,7 +435,11 @@ fn opencode_inner(
             event.call_id = Some((*native).into());
         }
     }
-    for write in &mut parsed.writes {
+    for write in parsed
+        .writes
+        .iter_mut()
+        .chain(&mut parsed.deliverable_writes)
+    {
         if let Some(native) = native_calls.get(write.call_id.as_str()) {
             write.call_id = (*native).into();
         }

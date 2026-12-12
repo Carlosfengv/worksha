@@ -295,3 +295,66 @@ fn native_hermes_accepts_iso_text_and_millisecond_timestamps_without_source_colu
         Some("2026-12-09T12:00:05.000Z")
     );
 }
+
+#[test]
+fn on_demand_receipts_use_profile_session_and_cwd_across_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let root = home.join("project");
+    let cwd = root.join("src");
+    std::fs::create_dir_all(&cwd).unwrap();
+    for (path, ok) in [
+        (home.join(".hermes/state.db"), true),
+        (home.join(".hermes/profiles/other/state.db"), false),
+    ] {
+        let db = fixture(&path);
+        db.execute_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;
+            ALTER TABLE sessions ADD COLUMN git_repo_root TEXT;
+            INSERT INTO sessions (id,started_at) VALUES('session-b',1700000001);
+            WITH RECURSIVE n(x) AS (VALUES(100) UNION ALL SELECT x+1 FROM n WHERE x<10200)
+            INSERT INTO messages(id,session_id,role,timestamp,tool_calls) SELECT x,'session-a','assistant',1700000000+x,'[]' FROM n;").unwrap();
+        db.execute(
+            "UPDATE sessions SET cwd=?1,git_repo_root=?2",
+            params![cwd.to_str(), root.to_str()],
+        )
+        .unwrap();
+        for (n, id) in ["session-a", "session-b"].iter().enumerate() {
+            let calls = serde_json::json!([{"id":"same","function":{"name":"write_file","arguments":{"path":format!("{id}.md")}}}]);
+            db.execute("INSERT INTO messages(id,session_id,role,timestamp,tool_calls) VALUES(?1,?2,'assistant',1700030000,?3)",
+                params![11000+n as i64,id,calls.to_string()]).unwrap();
+            db.execute("INSERT INTO messages(id,session_id,role,timestamp,tool_call_id,content) VALUES(?1,?2,'tool',1700031000,'same',?3)",
+                params![13000+n as i64,id,serde_json::json!({"success":ok && n==0}).to_string()]).unwrap();
+        }
+        db.execute_batch("WITH RECURSIVE n(x) AS (VALUES(11500) UNION ALL SELECT x+1 FROM n WHERE x<12200)
+            INSERT INTO messages(id,session_id,role,timestamp,tool_calls) SELECT x,'session-b','assistant',1700000000+x,'[]' FROM n;").unwrap();
+    }
+    let sessions = NativeSessions::new(home, &[AGENT.into()]);
+    sessions.refresh().unwrap();
+    assert!(
+        sessions
+            .lock()
+            .unwrap()
+            .files
+            .values()
+            .all(|f| f.deliverable_writes.is_empty())
+    );
+    let sources = std::collections::BTreeSet::from([AGENT.to_owned()]);
+    for _ in 0..2 {
+        let data = sessions
+            .deliverable_writes(&[], &sources, &|| true)
+            .unwrap();
+        assert_eq!(data.writes.len(), 1);
+        assert_eq!(
+            data.writes[0].files[0].path,
+            cwd.join("session-a.md").to_str().unwrap()
+        );
+    }
+    sessions.set_enabled(AGENT, false).unwrap();
+    assert!(
+        sessions
+            .deliverable_writes(&[], &sources, &|| true)
+            .unwrap()
+            .writes
+            .is_empty()
+    );
+}

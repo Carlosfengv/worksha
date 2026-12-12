@@ -25,6 +25,7 @@ mod domain_query;
 mod domain_source;
 mod failure;
 mod hermes;
+mod journal;
 mod jsonl;
 pub mod live;
 #[cfg(test)]
@@ -57,10 +58,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, TryLockError},
     time::UNIX_EPOCH,
 };
 
@@ -69,6 +67,7 @@ pub(crate) use calls::CallSnapshotIdentity;
 pub use context::{ContextUsage, SessionContext};
 pub use domain_activity::Scope as ActivityAuthorization;
 pub use failure::ModelFailure;
+pub use journal::{JournalEvent, JournalEvents, JournalSession};
 pub use mcp::{McpQuery, McpSnapshot};
 pub use memory::MemorySnapshot;
 pub use opencode_mcp::{install_reader_worker, read_config_worker};
@@ -178,6 +177,9 @@ pub struct CallSummary {
     pub response_id: Option<String>,
     #[serde(skip)]
     pub(crate) native_agent_product_id: Option<String>,
+    // The result may arrive in a later journal window than the call itself.
+    #[serde(skip)]
+    pub(crate) result_at: Option<DateTime<Utc>>,
     pub agent_attribution: Option<&'static str>,
     pub agent_product_id: Option<String>,
     pub id: String,
@@ -227,6 +229,7 @@ impl CallSummary {
         Self {
             response_id: None,
             native_agent_product_id: agent_product_id.clone(),
+            result_at: None,
             agent_attribution: agent_product_id.as_ref().map(|_| "native_record"),
             agent_product_id,
             id,
@@ -294,6 +297,30 @@ pub struct Conversation {
     pub warnings: Vec<String>,
 }
 
+impl Conversation {
+    /// Continue within this snapshot, skipping older events if the remaining
+    /// page budget would otherwise miss the end of the conversation.
+    pub fn next_cursor_for_tail(&self, remaining_pages: usize) -> Option<String> {
+        if remaining_pages == 0 {
+            return None;
+        }
+        let (revision, offset) = self.next_cursor.as_deref()?.rsplit_once(':')?;
+        let next = offset.parse::<usize>().ok()?;
+        let capacity = self.items.len().saturating_mul(remaining_pages);
+        let start = next.max(self.total.saturating_sub(capacity));
+        Some(format!("{revision}:{start}"))
+    }
+}
+
+#[derive(Clone)]
+pub struct DeliverableWritesSnapshot {
+    pub sessions: Vec<SessionSummary>,
+    pub writes: Vec<crate::projects::writes::FileWrite>,
+    pub revision: u64,
+    pub as_of: String,
+    pub coverage: String,
+}
+
 #[derive(Clone)]
 struct IndexedFile {
     fact_calls: domain_facts::CallIndex,
@@ -309,6 +336,7 @@ struct IndexedFile {
     summary: SessionSummary,
     calls: Arc<Vec<CallSummary>>,
     writes: Vec<crate::projects::writes::FileWrite>,
+    deliverable_writes: Vec<crate::projects::writes::FileWrite>,
 }
 struct Catalog {
     sources: Vec<SourceStatus>,
@@ -334,12 +362,13 @@ impl Catalog {
 
 pub struct NativeSessions {
     source_plugins: NativeSourcePlugins,
+    hermes_writes: Mutex<hermes::Progress>,
     index_cache: Mutex<parser::IndexCache>,
     codex_evidence: Mutex<codex_attribution::EvidenceCache>,
     mcp_catalog: Mutex<domain_mcp::catalog::Cache>,
     home: PathBuf,
     catalog: Mutex<Catalog>,
-    scanning: AtomicBool,
+    scan_lock: Mutex<()>,
 }
 
 impl NativeSessions {
@@ -427,6 +456,87 @@ impl NativeSessions {
     pub fn project_catalog(&self) -> NativeResult<crate::projects::ProjectCatalog> {
         let state = self.lock()?;
         Ok(self.project_catalog_locked(&state))
+    }
+    /// Returns all confirmed file writes across enabled read-only native sessions,
+    /// including cross-cwd writes and Hermes writes, for the Deliverables collector.
+    pub fn deliverable_writes(
+        &self,
+        hidden: &[String],
+        authorized: &std::collections::BTreeSet<String>,
+        check: &dyn Fn() -> bool,
+    ) -> NativeResult<DeliverableWritesSnapshot> {
+        let (mut result, profiles, authority) = {
+            let state = self.lock()?;
+            let mut profiles = std::collections::BTreeMap::new();
+            let mut result = DeliverableWritesSnapshot {
+                sessions: vec![],
+                writes: vec![],
+                revision: state.revision,
+                as_of: state.as_of.clone(),
+                coverage: coverage(&state).into(),
+            };
+            for file in unique_files(&state) {
+                let session = &file.summary;
+                if !authorized.contains(&session.agent_id)
+                    || session
+                        .project_id
+                        .as_ref()
+                        .is_some_and(|id| hidden.contains(id))
+                {
+                    continue;
+                }
+                if session.agent_id == "hermes" {
+                    profiles
+                        .entry((file.path.clone(), (file.stamp.2, file.stamp.3)))
+                        .or_insert_with(Vec::new)
+                        .push(session.clone());
+                }
+                result.sessions.push(session.clone());
+                result
+                    .writes
+                    .extend(file.deliverable_writes.iter().cloned());
+            }
+            let authority = state
+                .sources
+                .iter()
+                .find(|s| s.agent_id == "hermes" && s.enabled)
+                .map(|s| s.authorization_revision);
+            (result, profiles, authority)
+        };
+        if let Some(revision) = authority
+            && !profiles.is_empty()
+        {
+            let lease = self
+                .source_plugins
+                .lease("hermes")
+                .ok_or_else(|| NativeError::new("unauthorized", "Hermes 来源已关闭"))?;
+            let current = || {
+                check()
+                    && lease.ensure_active().is_ok()
+                    && self.lock().is_ok_and(|state| {
+                        state.sources.iter().any(|s| {
+                            s.agent_id == "hermes"
+                                && s.enabled
+                                && s.authorization_revision == revision
+                        })
+                    })
+            };
+            let mut progress = self
+                .hermes_writes
+                .try_lock()
+                .map_err(|_| NativeError::new("busy", "Hermes 写入记录正在读取"))?;
+            if !hermes::collect(
+                &self.home,
+                profiles,
+                revision,
+                &mut progress,
+                &mut result.writes,
+                &current,
+            )? {
+                result.coverage = "partial".into();
+            }
+        }
+        Ok(result)
     }
     /// Looks up an exact native session in the last authorized index. This does
     /// not touch the filesystem or wait for a scan to finish.
@@ -553,6 +663,7 @@ impl NativeSessions {
             .collect();
         Self {
             source_plugins: plugins,
+            hermes_writes: Default::default(),
             index_cache: Mutex::new(parser::IndexCache::default()),
             codex_evidence: Mutex::new(codex_attribution::EvidenceCache::default()),
             mcp_catalog: Mutex::new(domain_mcp::catalog::Cache::default()),
@@ -564,7 +675,7 @@ impl NativeSessions {
                 revision: 1,
                 as_of: now(),
             }),
-            scanning: AtomicBool::new(false),
+            scan_lock: Mutex::new(()),
         }
     }
 
@@ -626,19 +737,25 @@ impl NativeSessions {
         self.refresh_guarded(&|| true)
     }
     pub fn refresh_guarded(&self, proceed: &dyn Fn() -> bool) -> NativeResult<()> {
+        let _guard = match self.scan_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        self.scan(proceed)
+    }
+
+    /// An explicit refresh must include changes made after an in-flight scan began.
+    /// Call on a blocking worker, without holding any catalog or plugin lock.
+    pub fn refresh_for_read(&self, proceed: &dyn Fn() -> bool) -> NativeResult<()> {
+        let _guard = self.scan_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.scan(proceed)
+    }
+
+    fn scan(&self, proceed: &dyn Fn() -> bool) -> NativeResult<()> {
         if !proceed() {
             return Ok(());
         }
-        if self.scanning.swap(true, Ordering::AcqRel) {
-            return Ok(());
-        }
-        struct ScanGuard<'a>(&'a AtomicBool);
-        impl Drop for ScanGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
-            }
-        }
-        let _guard = ScanGuard(&self.scanning);
         self.refresh_source_plugins(proceed)?;
         if !proceed() {
             return Ok(());
