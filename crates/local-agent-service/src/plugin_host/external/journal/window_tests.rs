@@ -1,0 +1,417 @@
+use super::super::authorization_tests::{JOURNAL, install, register_receiver};
+use super::*;
+use axum::{Json, Router, routing::post};
+
+#[tokio::test]
+async fn failed_requests_keep_authorization_and_only_the_successful_retry_is_published() {
+    use axum::http::StatusCode;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let fixture = crate::domain::Fixture::new().await;
+    let state = &fixture.state;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = register_receiver(state, format!("http://{}", listener.local_addr().unwrap()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match n {
+                    0 => (StatusCode::TOO_MANY_REQUESTS, "private-response"),
+                    1 => (StatusCode::OK, "invalid reply"),
+                    2 => (StatusCode::OK, r#"{"choices":[]}"#),
+                    _ => (
+                        StatusCode::OK,
+                        r#"{"choices":[{"message":{"content":"整理成功"}}]}"#,
+                    ),
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let plugin = install(state, &JOURNAL.replace("test-journal", "retry-fixture")).await;
+    let pid = &plugin.manifest.id;
+    let (selection, def) = state.plugins.active_platform(pid, &plugin.digest).unwrap();
+    let def = def.journal.unwrap();
+    let db = open_store(state).unwrap();
+    configure(
+        &db.0,
+        pid,
+        &selection,
+        &def,
+        JournalCadence::Hourly1,
+        Some(JournalTargetKind::Provider),
+        Some(target),
+    )
+    .unwrap();
+    let status = || slot_status(state, &db.0, pid, &selection, &def, None).unwrap();
+    let run = |scheduled| {
+        run_now(
+            state.clone(),
+            pid.clone(),
+            plugin.digest.clone(),
+            None,
+            None,
+            scheduled,
+        )
+    };
+    let review = status().send_review.unwrap();
+    let approve = || authorize(state, &db.0, pid, &selection, &def, &review, (true, true)).unwrap();
+    approve();
+    // The previous build could leave a sending receipt with no failure detail.
+    db.0.execute(
+        "INSERT INTO ext_journal_runs VALUES(?1,'old','sending','2026-01-01T00:00:00Z',NULL)",
+        [pid],
+    )
+    .unwrap();
+    db.0.execute(
+        "UPDATE ext_journal_configs SET last_error='unavailable' WHERE plugin_id=?1",
+        [pid],
+    )
+    .unwrap();
+    let pending = status();
+    assert!(!pending.send_authorized && pending.excerpts && pending.diagnostics);
+    assert!(pending.last_error.unwrap().contains("可能重复发送"));
+    assert_eq!(run(false).await.unwrap_err().code, "permission_denied");
+    assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    approve();
+    assert!(status().last_error.is_none());
+    for (index, explanation) in ["HTTP 429", "无法解析", "没有返回笔记正文"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(run(index == 0).await.unwrap_err().code, "journal_failed");
+        let failed = status();
+        assert!(failed.send_authorized && failed.excerpts && failed.diagnostics);
+        assert!(!failed.running);
+        assert_eq!(failed.note_count, 0);
+        let message = failed.last_error.unwrap();
+        assert!(message.contains(explanation), "{message}");
+        assert!(!message.contains("private-response"));
+        assert_eq!(attempts.load(Ordering::SeqCst), index + 1);
+    }
+    run(false).await.unwrap();
+    let saved = status();
+    assert!(saved.send_authorized && saved.excerpts && saved.diagnostics);
+    assert!(saved.last_error.is_none());
+    assert_eq!(saved.note_count, 1);
+    assert!(
+        saved
+            .selected_note
+            .unwrap()
+            .markdown
+            .starts_with("整理成功")
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        db.0.query_row(
+            "SELECT count(*) FROM ext_journal_runs WHERE stage='failed'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        3
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn connection_refusal_can_retry_but_lost_receipts_pause_further_sends() {
+    use tokio::io::AsyncReadExt;
+    let fixture = crate::domain::Fixture::new().await;
+    let state = &fixture.state;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let target = register_receiver(state, format!("http://{addr}"));
+    let plugin = install(
+        state,
+        &JOURNAL.replace("test-journal", "interruption-fixture"),
+    )
+    .await;
+    let pid = &plugin.manifest.id;
+    let (selection, def) = state.plugins.active_platform(pid, &plugin.digest).unwrap();
+    let def = def.journal.unwrap();
+    let db = open_store(state).unwrap();
+    configure(
+        &db.0,
+        pid,
+        &selection,
+        &def,
+        JournalCadence::Hourly1,
+        Some(JournalTargetKind::Provider),
+        Some(target),
+    )
+    .unwrap();
+    let status = || slot_status(state, &db.0, pid, &selection, &def, None).unwrap();
+    let run = || {
+        run_now(
+            state.clone(),
+            pid.clone(),
+            plugin.digest.clone(),
+            None,
+            None,
+            false,
+        )
+    };
+    let review = status().send_review.unwrap();
+    authorize(state, &db.0, pid, &selection, &def, &review, (true, false)).unwrap();
+    assert_eq!(run().await.unwrap_err().code, "journal_failed");
+    let failed = status();
+    assert!(failed.send_authorized && failed.excerpts);
+    assert!(failed.last_error.unwrap().contains("无法连接"));
+
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let mut task = tokio::spawn(run());
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stream.read(&mut [0; 1024]).await.unwrap() > 0);
+    let active = status();
+    assert!(active.running && active.send_authorized && active.excerpts);
+    assert!(active.last_error.is_none());
+    assert_eq!(
+        authorize(state, &db.0, pid, &selection, &def, &review, (false, false))
+            .unwrap_err()
+            .code,
+        "busy"
+    );
+    assert_eq!(run().await.unwrap_err().code, "busy");
+    drop(stream);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), &mut task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .code,
+        "journal_unconfirmed"
+    );
+    let paused = status();
+    assert!(!paused.running && !paused.send_authorized && paused.excerpts && !paused.diagnostics);
+    assert!(paused.last_error.unwrap().contains("连接中断"));
+    assert_eq!(run().await.unwrap_err().code, "permission_denied");
+    assert_eq!(status().note_count, 0);
+}
+
+#[tokio::test]
+async fn metadata_only_notes_retain_project_links_in_the_saved_note_and_file() {
+    let mut fixture = crate::domain::Fixture::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let logs = home.path().join(".claude/projects/fixture");
+    std::fs::create_dir_all(&logs).unwrap();
+    let now = Utc::now();
+    for (name, title) in [
+        ("studio", "导出相册时保留原来的文件名"),
+        ("studio-lite", "同步设置时保留本机的快捷键"),
+    ] {
+        let root = home.path().join(name);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let cwd = root.join("src");
+        std::fs::create_dir(&cwd).unwrap();
+        let mut rows = String::new();
+        for (i, (text, minutes)) in [(title, 90), ("private follow-up", 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let row = json!({"type":"user", "cwd":cwd, "sessionId":name, "uuid":format!("{name}{i}"),
+                "timestamp":(now - chrono::Duration::minutes(minutes)).to_rfc3339(),
+                "message":{"role":"user","content":text}});
+            rows.push_str(&format!("{row}\n"));
+        }
+        std::fs::write(logs.join(format!("{name}.jsonl")), rows).unwrap();
+    }
+    let state = &mut fixture.state;
+    state.sessions = std::sync::Arc::new(local_agent_core::sessions::NativeSessions::new(
+        home.path().into(),
+        &["claude".into()],
+    ));
+    state.sessions.refresh().unwrap();
+    let mut scope = Scope::capture(state).unwrap();
+    let sample = &state.sessions.query(SessionQuery::default()).unwrap().items[0];
+    assert!(journal_project(sample, &scope).is_some());
+    scope.hidden.push(sample.project_id.clone().unwrap());
+    assert!(journal_project(sample, &scope).is_none());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = register_receiver(state, format!("http://{}", listener.local_addr().unwrap()));
+    let (tx, mut received) = tokio::sync::mpsc::channel(2);
+    let router = Router::new().route("/v1/chat/completions",post(move |Json(body): Json<Value>| async move {
+        tx.send(body["messages"][1]["content"].as_str().unwrap().to_owned()).await.unwrap();
+        Json(json!({"choices":[{"message":{"content":"**Studio-Lite** 同步设置时，本机快捷键要保留。"}}]}))
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let plugin = install(state, &JOURNAL.replace("test-journal", "project-notes")).await;
+    let pid = &plugin.manifest.id;
+    let (selection, def) = state.plugins.active_platform(pid, &plugin.digest).unwrap();
+    let def = def.journal.unwrap();
+    let db = open_store(state).unwrap();
+    configure(
+        &db.0,
+        pid,
+        &selection,
+        &def,
+        JournalCadence::Hourly1,
+        Some(JournalTargetKind::Provider),
+        Some(target),
+    )
+    .unwrap();
+    let review = slot_status(state, &db.0, pid, &selection, &def, None)
+        .unwrap()
+        .send_review
+        .unwrap();
+    authorize(state, &db.0, pid, &selection, &def, &review, (false, false)).unwrap();
+    let result = run_now(state.clone(), pid.clone(), plugin.digest, None, None, false)
+        .await
+        .unwrap();
+    let request = received.try_recv().unwrap();
+    assert!(received.try_recv().is_err());
+    server.abort();
+    assert!(!request.contains("private follow-up"));
+    assert!(!request.contains(home.path().to_str().unwrap()));
+    let records = request.split_once("\n---\n").unwrap().1;
+    let rows: Vec<Value> = records
+        .lines()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["延续之前的会话"] == true));
+    assert_eq!(rows[0]["项目"], "studio");
+    assert_eq!(rows[1]["项目"], "studio-lite");
+    let note = result.selected_note.unwrap().markdown;
+    assert!(note.starts_with("**Studio-Lite** 同步设置时"));
+    assert!(note.contains("**studio** · 相关会话「导出相册时保留原来的文件名」"));
+    assert_eq!(note.matches("相关会话").count(), 1);
+    let file = default_dir(state, pid).join(&result.notes[0].relative_path);
+    assert!(std::fs::read_to_string(file).unwrap().contains(&note));
+}
+
+#[tokio::test]
+async fn scheduled_and_manual_excerpts_and_unsent_revocation_use_the_same_window() {
+    let fixture = crate::domain::Fixture::new().await;
+    let state = &fixture.state;
+    let transcript = state
+        .sessions
+        .home()
+        .join(".claude/projects/fixture/fixture.jsonl");
+    let current = std::fs::read_to_string(&transcript).unwrap();
+    let mut prefix = String::new();
+    for (text, at) in [
+        (
+            "outside-payload",
+            Some(Utc::now() - chrono::Duration::hours(3)),
+        ),
+        ("undated-payload", None),
+    ] {
+        let mut row = json!({"type":"assistant","sessionId":"activity-fixture","uuid":text,"message":{"id":text,"content":[{"type":"text","text":text}]}});
+        if let Some(at) = at {
+            row["timestamp"] = json!(at.to_rfc3339());
+        }
+        prefix.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(transcript, prefix + &current).unwrap();
+    state.sessions.refresh().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut receiver) = tokio::sync::mpsc::channel(4);
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| async move {
+            tx.send(body.to_string()).await.unwrap();
+            Json(json!({"choices":[{"message":{"content":"local summary"}}]}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let target = register_receiver(state, endpoint);
+    let plugin = install(state, &JOURNAL.replace("test-journal", "window-fixture")).await;
+    let pid = &plugin.manifest.id;
+    let (selection, def) = state.plugins.active_platform(pid, &plugin.digest).unwrap();
+    let def = def.journal.unwrap();
+    let db = open_store(state).unwrap();
+    configure(
+        &db.0,
+        pid,
+        &selection,
+        &def,
+        JournalCadence::Hourly1,
+        Some(JournalTargetKind::Provider),
+        Some(target.clone()),
+    )
+    .unwrap();
+    let review = slot_status(state, &db.0, pid, &selection, &def, None)
+        .unwrap()
+        .send_review
+        .unwrap();
+    authorize(state, &db.0, pid, &selection, &def, &review, (true, false)).unwrap();
+    for scheduled in [true, false] {
+        run_now(
+            state.clone(),
+            pid.clone(),
+            plugin.digest.clone(),
+            Some(PlatformStore::revision(&db.0, pid, selection.revision).unwrap()),
+            None,
+            scheduled,
+        )
+        .await
+        .unwrap();
+        let body = receiver.try_recv().unwrap();
+        assert!(body.contains("owned reply"));
+        assert!(!body.contains("outside-payload"));
+        assert!(!body.contains("undated-payload"));
+    }
+
+    // Revoke after collection. Exercise the actual last check in call_provider
+    // with the very same recipient, even after the source is enabled again.
+    let scope = Scope::capture(state).unwrap();
+    let end = Utc::now();
+    let lease = RunLease {
+        plugin: pid.clone(),
+        revision: PlatformStore::revision(&db.0, pid, selection.revision).unwrap(),
+        authorization: scope.journal_access.clone(),
+        approved: consent(&db.0, pid, &selection).unwrap(),
+        config: load_config(&db.0, pid, &selection, &def).unwrap(),
+        selection,
+        note_id: "unsent".into(),
+        end,
+    };
+    let window = collect_gateway_window(
+        state,
+        end - chrono::Duration::hours(1),
+        end,
+        JournalCadence::Hourly1,
+        &scope,
+        lease.approved.as_ref(),
+        None,
+    )
+    .unwrap();
+    let prompt = window.prompt.unwrap().text;
+    let provider = resolve_provider_for_target(state, JournalTargetKind::Provider, &target)
+        .unwrap()
+        .0;
+    lease.ensure(state, &db.0).unwrap();
+    state.sessions.set_enabled("claude", false).unwrap();
+    assert!(lease.ensure(state, &db.0).is_err());
+    state.sessions.set_enabled("claude", true).unwrap();
+    assert!(
+        call_provider(state, &provider, &prompt, &lease)
+            .await
+            .is_err()
+    );
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(note_count(&db.0, pid).unwrap(), 2);
+    assert_eq!(
+        db.0.query_row(
+            "SELECT count(*) FROM ext_journal_runs WHERE note_id='unsent'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    server.abort();
+}

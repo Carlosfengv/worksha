@@ -10,6 +10,8 @@ mod facts;
 pub(crate) mod object_summary;
 mod requests;
 pub(crate) use requests::export as request_exports;
+#[cfg(test)]
+pub(crate) use requests::tests::Fixture;
 
 pub(crate) async fn requests(
     State(state): State<AppState>,

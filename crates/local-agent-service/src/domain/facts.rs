@@ -12,7 +12,7 @@ use local_agent_core::domain::{
     },
 };
 
-fn legacy_snapshot(
+pub(super) fn legacy_snapshot(
     view: &crate::plugin_host::external::domain::SourceView,
 ) -> Result<Option<FactSnapshot>> {
     use d::facts::{

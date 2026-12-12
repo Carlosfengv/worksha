@@ -158,6 +158,8 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 pub(crate) fn message(code: &str) -> &'static str {
     match code {
+        "journal_failed" => "整理引擎未能生成笔记，请查看本次整理的错误信息。",
+        "journal_unconfirmed" => "无法确认整理结果，自动整理已暂停。再次整理可能重复发送。",
         "bridge_unavailable" => "Agent 连接桥接不可用，请确认已启动并启用模型连接桥接。",
         "connection_journal_unavailable" => {
             "无法核对保存的 DeepSeek Harness 授权与配置记录，请重新读取连接状态。"

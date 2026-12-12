@@ -1091,6 +1091,22 @@ impl Manager {
         selected: Selection,
         digest: String,
     ) -> Result<Status> {
+        // Use the same lock order as platform management. Stage the existing
+        // grants first, but make them visible only after the new selection commits.
+        let mut store = if matches!(request.action, StateAction::Enable) {
+            self.journal_upgrade_store(&selected, &candidate)?
+        } else {
+            None
+        };
+        let grants = store
+            .as_mut()
+            .map(|store| {
+                store
+                    .0
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            })
+            .transpose()
+            .checked("unavailable")?;
         let _platform = self.platform_commit.lock().checked("unavailable")?;
         self.ensure_running()?;
         let db = self.db.lock().checked("unavailable")?;
@@ -1144,19 +1160,46 @@ impl Manager {
         if changed != 1 {
             return Err(fail("grant_revoked"));
         }
+        if let Some(grants) = &grants {
+            // Do not renew revoked grants. The recipient/source hash, excerpt
+            // choices, directory identity and any uncertain receipts survive
+            // unchanged and are still checked on every read and send.
+            for table in ["ext_journal_consents", "ext_journal_directories"] {
+                grants
+                    .execute(
+                        &format!(
+                            "UPDATE {table} SET digest=?4,host_revision=?5
+                              WHERE plugin_id=?1 AND digest=?2 AND host_revision=?3"
+                        ),
+                        params![
+                            request.plugin_id,
+                            selected.digest,
+                            selected.revision.to_string(),
+                            digest,
+                            (selected.revision + 1).to_string()
+                        ],
+                    )
+                    .checked("unavailable")?;
+            }
+        }
         tx.execute(
             "INSERT INTO ext_host_audit(plugin_id,digest,action) VALUES(?1,?2,'activated')",
             params![request.plugin_id, digest],
         )
         .checked("unavailable")?;
         tx.commit().checked("unavailable")?;
+        drop(db);
+        let grants_result = grants
+            .map(|tx| tx.commit())
+            .transpose()
+            .checked("unavailable");
         self.cache
             .lock()
             .checked("unavailable")?
             .remove(&request.plugin_id);
-        drop(db);
         self.notify_lease_change();
         self.cancel_connector(&request.plugin_id)?;
+        grants_result?;
         self.status(&request.plugin_id, &digest)
     }
     pub(super) fn change_synchronous(

@@ -378,6 +378,8 @@ pub struct JournalNoteSummary {
     pub time_label: String,
     pub generator_label: String,
     pub request_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_count: Option<u64>,
     pub relative_path: String,
     pub created_at: String,
 }
@@ -387,11 +389,46 @@ pub struct JournalNoteSummary {
 pub struct JournalNoteDetail {
     pub note_id: String,
     pub markdown: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights: Option<JournalInsights>,
+}
+
+/// Local aggregates captured with the note, never reconstructed from generated prose.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalInsights {
+    pub partial: bool,
+    pub projects: Vec<JournalProjectCount>,
+    pub unassigned_sessions: u64,
+    pub sessions_with_writes: u64,
+    pub sessions_with_issues: u64,
+    pub successful_requests: u64,
+    pub failed_requests: u64,
+    pub interrupted_requests: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalProjectCount {
+    pub name: String,
+    pub sessions: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JournalStatus {
+    #[serde(default)]
+    pub needs_directory: bool,
+    #[serde(default)]
+    pub send_authorized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_review: Option<String>,
+    #[serde(default)]
+    pub excerpts: bool,
+    #[serde(default)]
+    pub diagnostics: bool,
+    #[serde(default)]
+    pub sources: Vec<String>,
     pub cadence: JournalCadence,
     pub target_kind: Option<JournalTargetKind>,
     pub target_id: Option<String>,
@@ -562,6 +599,12 @@ pub enum PlatformManagement {
         target_kind: Option<JournalTargetKind>,
         target_id: Option<String>,
     },
+    AuthorizeJournal {
+        review_ref: String,
+        excerpts: bool,
+        diagnostics: bool,
+    },
+    RevokeJournal,
     RunJournal {
         cadence: Option<JournalCadence>,
     },

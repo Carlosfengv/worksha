@@ -12,7 +12,7 @@ use std::{
 };
 
 use local_agent_core::plugin::platform::*;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{Checked, DirectorySelection, PlatformStore, Result, Selection, fail, open_store};
 use crate::AppState;
@@ -66,11 +66,41 @@ pub(super) fn open(path: &Path) -> Result<File> {
     Ok(directory)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Grant {
+    pub path: String,
+    device: i64,
+    inode: i64,
+}
+
+impl Grant {
+    pub fn open(&self) -> Result<File> {
+        let handle = open(Path::new(&self.path))?;
+        let meta = handle.metadata().checked("permission_denied")?;
+        if (meta.dev() as i64, meta.ino() as i64) != (self.device, self.inode) {
+            return Err(fail("grant_revoked"));
+        }
+        Ok(handle)
+    }
+}
+
+pub(super) fn load(
+    db: &Connection,
+    plugin: &str,
+    selection: &Selection,
+    purpose: DirectoryPurpose,
+) -> Result<Option<Grant>> {
+    db.query_row(&format!("SELECT dir_path,device,inode FROM {} WHERE plugin_id=?1 AND digest=?2 AND host_revision=?3",table(purpose)),
+        params![plugin,selection.digest,selection.revision.to_string()],
+        |row|Ok(Grant{path:row.get(0)?,device:row.get(1)?,inode:row.get(2)?}))
+        .optional().checked("invalid_record")
+}
+
 fn table(purpose: DirectoryPurpose) -> &'static str {
     match purpose {
         DirectoryPurpose::SourceRead => "ext_source_directory_grants",
         DirectoryPurpose::LogSink => "ext_sink_grants",
-        DirectoryPurpose::JournalOutput => "ext_journal_configs",
+        DirectoryPurpose::JournalOutput => "ext_journal_directories",
     }
 }
 
@@ -88,7 +118,7 @@ pub(super) fn purposes(
         let extra = match purpose {
             DirectoryPurpose::SourceRead => "",
             DirectoryPurpose::LogSink => " AND enabled = 1",
-            DirectoryPurpose::JournalOutput => " AND custom_dir_path IS NOT NULL",
+            DirectoryPurpose::JournalOutput => "",
         };
         let present: bool = db
             .query_row(
@@ -101,7 +131,10 @@ pub(super) fn purposes(
                 |row| row.get(0),
             )
             .checked("invalid_record")?;
-        if present {
+        if present
+            && (!matches!(purpose, DirectoryPurpose::JournalOutput)
+                || load(db, plugin, selection, purpose)?.is_some_and(|grant| grant.open().is_ok()))
+        {
             granted.push(purpose);
         }
     }
@@ -118,7 +151,7 @@ pub(super) fn revoke(db: &Connection, plugin: &str, purpose: DirectoryPurpose) -
                 "UPDATE ext_sink_grants SET enabled = 0 WHERE plugin_id = ?1"
             }
             DirectoryPurpose::JournalOutput => {
-                "UPDATE ext_journal_configs SET custom_dir_path = NULL, custom_device = NULL, custom_inode = NULL WHERE plugin_id = ?1"
+                return super::journal::reset_directory(db, plugin);
             }
         },
         [plugin],
@@ -201,16 +234,12 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
             ).checked("unavailable")?;
         }
         DirectoryPurpose::JournalOutput => {
-            let def = definition.journal.ok_or(fail("invalid_input"))?;
-            super::journal::set_custom_directory(
-                &tx,
-                plugin,
-                &active,
-                &def,
-                path,
-                meta.dev() as i64,
-                meta.ino() as i64,
-            )?;
+            super::journal::reset_directory(&tx, plugin)?;
+            tx.execute(
+                "INSERT INTO ext_journal_directories VALUES (?1,?2,?3,?4,?5,?6)",
+                identity,
+            )
+            .checked("unavailable")?;
         }
     }
     PlatformStore::bump_revision(&tx, plugin)?;

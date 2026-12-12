@@ -88,9 +88,75 @@
       ],
       "type": "string"
     },
+    "JournalInsights": {
+      "additionalProperties": false,
+      "description": "Local aggregates captured with the note, never reconstructed from generated prose.",
+      "properties": {
+        "failedRequests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interruptedRequests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/JournalProjectCount"
+          },
+          "type": "array"
+        },
+        "sessionsWithIssues": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionsWithWrites": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "successfulRequests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unassignedSessions": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "partial",
+        "projects",
+        "unassignedSessions",
+        "sessionsWithWrites",
+        "sessionsWithIssues",
+        "successfulRequests",
+        "failedRequests",
+        "interruptedRequests"
+      ],
+      "type": "object"
+    },
     "JournalNoteDetail": {
       "additionalProperties": false,
       "properties": {
+        "insights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JournalInsights"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "markdown": {
           "type": "string"
         },
@@ -130,6 +196,14 @@
           "minimum": 0,
           "type": "integer"
         },
+        "sessionCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "timeLabel": {
           "type": "string"
         },
@@ -158,11 +232,37 @@
       ],
       "type": "object"
     },
+    "JournalProjectCount": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sessions": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "sessions"
+      ],
+      "type": "object"
+    },
     "JournalStatus": {
       "additionalProperties": false,
       "properties": {
         "cadence": {
           "$ref": "#/$defs/JournalCadence"
+        },
+        "diagnostics": {
+          "default": false,
+          "type": "boolean"
+        },
+        "excerpts": {
+          "default": false,
+          "type": "boolean"
         },
         "lastError": {
           "type": [
@@ -175,6 +275,10 @@
             "string",
             "null"
           ]
+        },
+        "needsDirectory": {
+          "default": false,
+          "type": "boolean"
         },
         "noteCount": {
           "format": "uint64",
@@ -200,6 +304,23 @@
               "type": "null"
             }
           ]
+        },
+        "sendAuthorized": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sendReview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "storageMode": {
           "$ref": "#/$defs/JournalStorageMode"

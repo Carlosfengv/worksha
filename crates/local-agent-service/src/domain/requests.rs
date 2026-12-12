@@ -16,7 +16,7 @@ use local_agent_core::{
 use std::collections::HashMap;
 pub(crate) mod export;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 fn failure(e: d::Failure) -> crate::plugin_host::external::Error {
     fail(match e.code {

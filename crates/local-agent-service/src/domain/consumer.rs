@@ -8,11 +8,23 @@ use crate::{
     AppState,
     plugin_host::external::{Checked, Result},
 };
-use local_agent_core::{domain as d, projects::hash};
-use std::collections::BTreeSet;
+use local_agent_core::{
+    domain::{
+        self as d,
+        facts::{FactKind, FactRecord, query::FactQuery},
+    },
+    projects::hash,
+};
+use std::{collections::BTreeSet, path::Path};
 
 pub(crate) struct Scope {
     pub authorization: String,
+    pub source_grants: String,
+    pub journal_access: String,
+    pub partial: bool,
+    pub native: BTreeSet<String>,
+    pub hidden: Vec<String>,
+    hidden_paths: Vec<String>,
     views: Vec<SourceView>,
 }
 
@@ -20,6 +32,7 @@ impl Scope {
     pub fn capture(state: &AppState) -> Result<Self> {
         let catalog = state.sessions.domain_catalog().checked("unavailable")?;
         let (views, problem) = external_sources(state);
+        let mut partial = problem.is_some();
         let mut ids: Vec<_> = catalog.sources.iter().map(|s| s.id.clone()).collect();
         let n = ids.len();
         ids.extend(
@@ -29,6 +42,8 @@ impl Scope {
                 .map(|v| v.source().id.clone()),
         );
         let mut permissions = vec![];
+        let mut native = BTreeSet::new();
+        let mut hidden = vec![];
         let mut selected = vec![];
         for chunk in ids.chunks(16) {
             let builtins = chunk.iter().filter(|id| ids[..n].contains(id)).count();
@@ -52,27 +67,84 @@ impl Scope {
                 },
             )?;
             permissions.push(captured.source_signature);
+            hidden.extend(captured.hidden);
+            partial |= !captured.unavailable.is_empty();
+            for status in captured.native_status {
+                if status.authorization == d::Authorization::Authorized {
+                    partial |= status.coverage != d::Coverage::Complete;
+                    if status.coverage != d::Coverage::Unavailable {
+                        native.insert(status.source_id);
+                    }
+                }
+            }
             for view in captured.views {
                 let status = &view.source().status;
-                if status.enabled
-                    && status.runtime_active
-                    && status.authorization == d::Authorization::Authorized
-                {
-                    selected.push(view);
+                if status.enabled && status.authorization == d::Authorization::Authorized {
+                    partial |=
+                        !status.runtime_active || view.state().coverage != d::Coverage::Complete;
+                    if status.runtime_active {
+                        selected.push(view);
+                    }
                 }
             }
         }
+        hidden.sort();
+        hidden.dedup();
         let hidden_paths = crate::projects::hidden(state)
             .checked("unavailable")?
             .into_iter()
             .map(|p| p.path)
             .collect::<Vec<_>>();
+        // Bind an outbound approval to the selected sources and their grants.
+        // A periodic refresh is not a new grant, and hiding a project narrows
+        // the projection without changing the selected recipients.
+        let mut grants = std::collections::BTreeMap::new();
+        for source in &catalog.sources {
+            if native.contains(&source.id) {
+                grants.insert(
+                    &source.id,
+                    serde_json::json!([source.provider_key, source.status.grant_revision]),
+                );
+            }
+        }
+        for view in &selected {
+            let directory_grant = if matches!(view, SourceView::Directory(_)) {
+                view.fact_snapshot()
+                    .map(|snapshot| &snapshot.identity.grant_revision)
+            } else {
+                None
+            };
+            grants.insert(
+                &view.source().id,
+                serde_json::json!([
+                    view.digest(),
+                    view.source().status.grant_revision,
+                    directory_grant
+                ]),
+            );
+        }
+        let source_grants = hash(&serde_json::json!(grants).to_string());
+        let journal_access =
+            hash(&serde_json::json!([source_grants, hidden, hidden_paths, problem]).to_string());
         let authorization =
             hash(&serde_json::json!([permissions, hidden_paths, problem]).to_string());
         Ok(Self {
             authorization,
+            source_grants,
+            journal_access,
+            partial,
+            native,
+            hidden,
+            hidden_paths,
             views: selected,
         })
+    }
+
+    pub fn visible_path(&self, path: &Path) -> bool {
+        !self
+            .hidden_paths
+            .iter()
+            .any(|hidden| path.starts_with(hidden))
     }
 
     pub fn directories(
@@ -83,6 +155,14 @@ impl Scope {
             _ => None,
         })
     }
+    pub fn sources(&self) -> Vec<String> {
+        self.native
+            .iter()
+            .cloned()
+            .chain(self.views.iter().map(|v| v.source().id.clone()))
+            .collect()
+    }
+
     pub fn external_summaries(
         &self,
         ids: &BTreeSet<&str>,
@@ -134,5 +214,33 @@ impl Scope {
             }
         }
         Ok(out)
+    }
+
+    pub fn graphs(&self) -> Result<Vec<(&SourceView, Vec<FactRecord>)>> {
+        let mut graphs = Vec::new();
+        for view in &self.views {
+            let legacy = if let SourceView::Legacy(v) = view {
+                super::facts::legacy_snapshot(v)?
+            } else {
+                None
+            };
+            let Some(snapshot) = view.fact_snapshot().or(legacy.as_ref()) else {
+                continue;
+            };
+            let query = FactQuery {
+                scope: d::QueryScope {
+                    kind: d::ScopeKind::External,
+                    source_ids: vec![view.source().id.clone()],
+                },
+                kind: FactKind::Session,
+                project_id: None,
+                session_id: None,
+                response_id: None,
+                snapshot_token: None,
+                cursor: None,
+            };
+            graphs.push((view, snapshot.filtered_graph(&query, &self.hidden)));
+        }
+        Ok(graphs)
     }
 }

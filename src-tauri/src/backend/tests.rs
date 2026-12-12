@@ -9,6 +9,24 @@ use std::{
 };
 
 #[test]
+fn only_journal_runs_wait_for_the_full_generation_deadline() {
+    let manage = "/api/plugins/platform/manage";
+    let run = serde_json::json!({"operation":{"kind":"run-journal","cadence":"1h"}});
+    let authorize = serde_json::json!({"operation":{"kind":"authorize-journal"}});
+    assert_eq!(
+        super::plugin_request_timeout(manage, Some(&run)).as_secs(),
+        150
+    );
+    assert_eq!(
+        super::plugin_request_timeout(manage, Some(&authorize)).as_secs(),
+        35
+    );
+    assert_eq!(
+        super::plugin_request_timeout("/api/plugins/platform/slot", Some(&run)).as_secs(),
+        35
+    );
+}
+#[test]
 fn unreadable_transport_replies_distinguish_read_failure_from_unknown_writes() {
     for (method, unknown) in [(reqwest::Method::GET, false), (reqwest::Method::PUT, true)] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

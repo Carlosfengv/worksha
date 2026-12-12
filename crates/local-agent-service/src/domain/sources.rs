@@ -35,6 +35,18 @@ impl SourceView {
             Self::Directory(v) => std::slice::from_ref(&v.product),
         }
     }
+    pub fn product_label(&self, ids: &[String], unknown: bool) -> String {
+        let mut names: Vec<_> = self
+            .products()
+            .iter()
+            .filter(|product| ids.contains(&product.id))
+            .map(|product| product.display_name.clone())
+            .collect();
+        if names.is_empty() || unknown {
+            names.push(format!("{} · 未知客户端", self.source().id));
+        }
+        names.join(" / ")
+    }
     pub fn plugin_id(&self) -> &str {
         match self {
             Self::Legacy(v) => &v.plugin_id,

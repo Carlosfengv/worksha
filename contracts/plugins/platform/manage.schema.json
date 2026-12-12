@@ -191,6 +191,44 @@
         {
           "additionalProperties": false,
           "properties": {
+            "diagnostics": {
+              "type": "boolean"
+            },
+            "excerpts": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "authorize-journal",
+              "type": "string"
+            },
+            "reviewRef": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reviewRef",
+            "excerpts",
+            "diagnostics"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "revoke-journal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "cadence": {
               "anyOf": [
                 {

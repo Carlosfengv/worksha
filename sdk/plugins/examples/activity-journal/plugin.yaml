@@ -1,0 +1,20 @@
+manifest:
+  manifestVersion: 1
+  id: dev.local.activity-journal
+  publisher: dev.local
+  version: 1.0.0
+  displayName: 活动笔记
+  hostApi: "^1.0.0"
+  runtime: { kind: declarative }
+  capabilities: [ui.platform@1, activity.journal@1]
+  requires: [host.activity-journal@1]
+  permissions: [{ kind: gateway.logs.read-all }]
+
+platform:
+  schemaVersion: 1
+  journal:
+    defaultCadence: manual
+  views:
+    notes: { title: 活动笔记, kind: markdown-tree }
+  slots:
+    - { id: journal-nav, point: nav.home-sidebar, viewId: notes, group: observation }

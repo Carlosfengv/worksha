@@ -20,6 +20,8 @@ use super::{
     store::Selection,
 };
 
+#[cfg(test)]
+mod authorization_tests;
 mod directory;
 mod entity;
 pub(super) mod guest;
@@ -536,6 +538,13 @@ async fn manage(
                 let def = definition.journal.as_ref().ok_or(fail("permission_denied"))?;
                 journal::configure(&tx, plugin, &selection, def, cadence, target_kind, target_id)?;
             }
+            PlatformManagement::AuthorizeJournal{review_ref,excerpts,diagnostics}=>{
+                let def=definition.journal.as_ref().ok_or(fail("permission_denied"))?;
+                journal::authorize(&state,&tx,plugin,&selection,def,&review_ref,(excerpts,diagnostics))?;
+            }
+            PlatformManagement::RevokeJournal=>{
+                tx.execute("DELETE FROM ext_journal_consents WHERE plugin_id=?1",[plugin]).checked("unavailable")?;
+            }
             PlatformManagement::ResetJournalDirectory => {
                 if definition.journal.is_none() {
                     return Err(fail("permission_denied"));
@@ -610,6 +619,56 @@ pub(super) fn main_store_id(state: &AppState) -> Result<String> {
 }
 
 impl Manager {
+    /// Only the two journal grants belong to the user-selected recipient and
+    /// output directory. Other capabilities stay bound to the original package.
+    pub(super) fn journal_upgrade_store(
+        &self,
+        selected: &Selection,
+        next: &super::store::Installed,
+    ) -> Result<Option<PlatformStore>> {
+        use local_agent_core::plugin::external::Runtime;
+        let manifest = &next.manifest;
+        if !selected.enabled
+            || selected.status != "active"
+            || selected.digest == next.digest
+            || next.signing_key.is_none()
+            || !manifest
+                .capabilities
+                .iter()
+                .any(|cap| cap == ACTIVITY_JOURNAL)
+        {
+            return Ok(None);
+        }
+        // A damaged old archive may be replaced, but cannot vouch for a grant.
+        let Ok(old) = self.verified(&manifest.id, &selected.digest) else {
+            return Ok(None);
+        };
+        let version = |v: &str| semver::Version::parse(v).checked("invalid_record");
+        if old.signing_key != next.signing_key
+            || old.manifest.publisher != manifest.publisher
+            || old.manifest.runtime != Runtime::Declarative
+            || manifest.runtime != Runtime::Declarative
+            || old.manifest.permissions != manifest.permissions
+            || old.manifest.capabilities != manifest.capabilities
+            || old.manifest.requires != manifest.requires
+            || !version(&manifest.version)?
+                .cmp_precedence(&version(&old.manifest.version)?)
+                .is_gt()
+        {
+            return Ok(None);
+        }
+        let store_id: String = self
+            .db
+            .lock()?
+            .query_row(
+                "SELECT store_id FROM model_service_operation_scope WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .checked("unavailable")?;
+        PlatformStore::open(&self.root, &store_id).map(Some)
+    }
+
     fn platform_definition(&self, id: &str, digest: &str) -> Result<PlatformDefinition> {
         let (_, bundle) = self.verified_package(id, digest)?;
         platform_package::parse(&bundle.manifest, &bundle.files)?.ok_or(fail("not_found"))

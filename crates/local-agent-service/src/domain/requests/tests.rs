@@ -1,11 +1,11 @@
 use super::*;
 use std::sync::{Arc, Mutex};
-pub(super) struct Fixture {
-    pub(super) state: AppState,
+pub(crate) struct Fixture {
+    pub(crate) state: AppState,
     _root: tempfile::TempDir,
 }
 impl Fixture {
-    pub(super) async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         use local_agent_core::{
             Store,
             providers::{ProviderManager, vault::MemoryVault},

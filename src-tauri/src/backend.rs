@@ -249,7 +249,7 @@ impl Backend {
             request = request.header("x-local-agent-session", token.as_str());
         }
         if path.starts_with("/api/plugins") || path.starts_with("/api/plugin-extensions") {
-            request = request.timeout(Duration::from_secs(35));
+            request = request.timeout(plugin_request_timeout(path, body.as_ref()));
         }
         if path.starts_with("/api/provider-")
             || path.ends_with("/verify")
@@ -563,6 +563,21 @@ async fn bounded_response_bytes(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+fn plugin_request_timeout(path: &str, body: Option<&serde_json::Value>) -> Duration {
+    // Allow the service's 90 s provider / 120 s local agent deadline plus
+    // time to collect the activity window and publish the note.
+    if path == "/api/plugins/platform/manage"
+        && body
+            .and_then(|v| v.pointer("/operation/kind"))
+            .and_then(|v| v.as_str())
+            == Some("run-journal")
+    {
+        Duration::from_secs(150)
+    } else {
+        Duration::from_secs(35)
+    }
 }
 
 fn read_only_request(method: &reqwest::Method, path: &str) -> bool {
