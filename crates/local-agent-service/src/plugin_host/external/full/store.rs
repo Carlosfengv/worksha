@@ -119,11 +119,20 @@ pub(super) struct Projection {
     pub source_stamp: super::runtime::FileStamp,
     pub source_fingerprint: Option<String>,
     pub captured_source: Option<super::runtime::SourceData>,
+    pub write_receipts: Arc<BTreeMap<String, String>>,
     pub reported_tasks: Arc<BTreeMap<String, super::activity::Task>>,
 }
 impl Projection {
     pub(super) fn resident_bytes(&self) -> usize {
         self.encoded_bytes
+            .saturating_add(
+                self.write_receipts
+                    .iter()
+                    .map(|(key, tool)| {
+                        key.len() + tool.len() + std::mem::size_of::<(String, String)>()
+                    })
+                    .sum(),
+            )
             .saturating_add(
                 self.captured_source
                     .as_ref()

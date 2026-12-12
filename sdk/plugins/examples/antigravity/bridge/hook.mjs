@@ -15,6 +15,8 @@ import {
   buildFramedSnapshot,
   detectProductId,
   extractMcpDescriptor,
+  extractWriteRelativePath,
+  writeSucceeded,
   normalizeSession,
   sanitizeSingleLine,
   timestamp,
@@ -29,7 +31,13 @@ const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
 export function resolveOutputDirectory(env = process.env) {
   const configured = env.WORKSHA_ANTIGRAVITY_EXPORT_DIR;
   if (configured && path.isAbsolute(configured)) return configured;
-  return path.join(os.homedir(), ".local", "share", "local-agent", "antigravity");
+  return path.join(
+    os.homedir(),
+    ".local",
+    "share",
+    "local-agent",
+    "antigravity",
+  );
 }
 
 async function ensurePrivateDirectory(directory) {
@@ -55,7 +63,8 @@ async function writeStableFile(filePath, text) {
     (!existing.isFile() ||
       existing.isSymbolicLink() ||
       existing.nlink !== 1 ||
-      (typeof process.getuid === "function" && existing.uid !== process.getuid()))
+      (typeof process.getuid === "function" &&
+        existing.uid !== process.getuid()))
   ) {
     throw new Error("Invalid export file");
   }
@@ -69,7 +78,8 @@ async function writeStableFile(filePath, text) {
     if (
       !opened.isFile() ||
       opened.nlink !== 1 ||
-      (typeof process.getuid === "function" && opened.uid !== process.getuid()) ||
+      (typeof process.getuid === "function" &&
+        opened.uid !== process.getuid()) ||
       (opened.mode & 0o077) !== 0 ||
       (existing && (existing.dev !== opened.dev || existing.ino !== opened.ino))
     ) {
@@ -88,7 +98,12 @@ async function readIndex(indexPath) {
   try {
     const raw = await fs.readFile(indexPath, "utf8");
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object") {
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.sessions &&
+      typeof parsed.sessions === "object"
+    ) {
       return parsed;
     }
   } catch {
@@ -116,14 +131,25 @@ async function readTranscriptBounded(transcriptPath) {
       return { text: "", partial: true };
     }
     if (stat.size <= MAX_TRANSCRIPT_BYTES) {
-      return { text: await fs.readFile(transcriptPath, "utf8"), partial: false };
+      return {
+        text: await fs.readFile(transcriptPath, "utf8"),
+        partial: false,
+      };
     }
     // Tail-read bounded window if a transcript grows beyond 16 MiB.
-    const handle = await fs.open(transcriptPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const handle = await fs.open(
+      transcriptPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW,
+    );
     try {
       const buffer = Buffer.allocUnsafe(MAX_TRANSCRIPT_BYTES);
       const offset = stat.size - MAX_TRANSCRIPT_BYTES;
-      const { bytesRead } = await handle.read(buffer, 0, MAX_TRANSCRIPT_BYTES, offset);
+      const { bytesRead } = await handle.read(
+        buffer,
+        0,
+        MAX_TRANSCRIPT_BYTES,
+        offset,
+      );
       const chunk = buffer.subarray(0, bytesRead).toString("utf8");
       const firstNewline = chunk.indexOf("\n");
       return {
@@ -138,7 +164,11 @@ async function readTranscriptBounded(transcriptPath) {
   }
 }
 
-export function applyHookEvent(index, payload, nowIso = new Date().toISOString()) {
+export function applyHookEvent(
+  index,
+  payload,
+  nowIso = new Date().toISOString(),
+) {
   if (!payload || typeof payload !== "object") return index;
   const conversationId = sanitizeSingleLine(payload.conversationId, 200);
   if (!conversationId) return index;
@@ -157,27 +187,29 @@ export function applyHookEvent(index, payload, nowIso = new Date().toISOString()
   const transcriptPath =
     typeof payload.transcriptPath === "string" && payload.transcriptPath
       ? payload.transcriptPath
-      : existing.transcriptPath ?? null;
+      : (existing.transcriptPath ?? null);
   const artifactDirectoryPath =
     typeof payload.artifactDirectoryPath === "string" &&
     payload.artifactDirectoryPath
       ? payload.artifactDirectoryPath
-      : existing.artifactDirectoryPath ?? null;
+      : (existing.artifactDirectoryPath ?? null);
   const workspacePaths = Array.isArray(payload.workspacePaths)
-    ? payload.workspacePaths.filter((p) => typeof p === "string" && p.length > 0)
-    : existing.workspacePaths ?? [];
+    ? payload.workspacePaths.filter(
+        (p) => typeof p === "string" && p.length > 0,
+      )
+    : (existing.workspacePaths ?? []);
   const cwd =
     typeof payload.cwd === "string" && payload.cwd
       ? payload.cwd
-      : existing.cwd ?? null;
+      : (existing.cwd ?? null);
   const modelName =
     typeof payload.modelName === "string" && payload.modelName
       ? payload.modelName
-      : existing.modelName ?? null;
+      : (existing.modelName ?? null);
   const lastUserInput =
     typeof payload.lastUserInput === "string" && payload.lastUserInput
       ? payload.lastUserInput
-      : existing.lastUserInput ?? null;
+      : (existing.lastUserInput ?? null);
 
   const productId =
     detectProductId(transcriptPath, artifactDirectoryPath) ??
@@ -230,6 +262,45 @@ export function applyHookEvent(index, payload, nowIso = new Date().toISOString()
     payload.toolCall &&
     typeof payload.toolCall === "object"
   ) {
+    if (eventName === "PostToolUse") {
+      const id =
+        typeof payload.toolCall.id === "string" &&
+        payload.toolCall.id.trim() &&
+        payload.toolCall.id.length <= 256
+          ? payload.toolCall.id
+          : null;
+      if (id) {
+        const tool = payload.toolCall.name;
+        const relative = extractWriteRelativePath(
+          tool,
+          payload.toolCall.args,
+          next.projectPath,
+        );
+        if (relative) {
+          const existing = next.writeReceipts ?? [];
+          next.writeReceipts = [
+            ...existing.filter((item) => item.id !== id),
+            {
+              id,
+              tool,
+              path: relative,
+              project: next.projectPath,
+              at: nowIso,
+              ok:
+                writeSucceeded(payload, next.projectPath, relative) &&
+                !existing.some(
+                  (item) =>
+                    item.id === id &&
+                    (!item.ok ||
+                      item.tool !== tool ||
+                      item.path !== relative ||
+                      item.project !== next.projectPath),
+                ),
+            },
+          ].slice(-256);
+        }
+      }
+    }
     const mcp = extractMcpDescriptor(
       payload.toolCall.name,
       payload.toolCall.args,
@@ -280,7 +351,9 @@ export function applyHookEvent(index, payload, nowIso = new Date().toISOString()
     String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
   );
   index.sessions = Object.fromEntries(
-    entries.slice(0, MAX_SESSIONS).map((entry) => [entry.conversationId, entry]),
+    entries
+      .slice(0, MAX_SESSIONS)
+      .map((entry) => [entry.conversationId, entry]),
   );
   return index;
 }
@@ -310,7 +383,9 @@ export async function publishSnapshot({
   const seenCatalogs = new Set();
 
   for (const session of sessions) {
-    const { text, partial } = await readTranscriptBounded(session.transcriptPath);
+    const { text, partial } = await readTranscriptBounded(
+      session.transcriptPath,
+    );
     const normalized = normalizeSession(
       { ...session, partial: Boolean(session.partial || partial) },
       text,

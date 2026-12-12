@@ -449,6 +449,11 @@ impl Manager {
             } else {
                 Default::default()
             };
+            let write_receipts = if live_snapshot && source.grant.unified {
+                super::write_receipts::validate(&source.text, &facts)
+            } else {
+                Default::default()
+            };
             let encoded = super::store::encode(&facts)?;
             let size = encoded.len();
             let summary = facts
@@ -489,6 +494,7 @@ impl Manager {
                 source_fingerprint,
                 captured_source,
                 reported_tasks: Arc::new(reported_tasks),
+                write_receipts: Arc::new(write_receipts),
             };
             if bytes.saturating_add(projection.resident_bytes()) > 64 * 1_048_576 {
                 return Err(fail("resource_limit"));

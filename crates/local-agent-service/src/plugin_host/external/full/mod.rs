@@ -4,6 +4,7 @@ pub(super) mod api;
 mod connection;
 mod consent;
 mod saved_watch;
+mod write_receipts;
 pub(super) use connection::BundledDshConnection;
 pub(crate) use connection::ConnectionAccess;
 mod view;

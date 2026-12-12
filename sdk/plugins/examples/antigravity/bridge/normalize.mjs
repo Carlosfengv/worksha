@@ -65,7 +65,9 @@ export function usageFromStep(step) {
   const cachedInput = decimal(step.cache_read_tokens ?? step.cacheReadTokens);
   const cacheWrite = decimal(step.cache_write_tokens ?? step.cacheWriteTokens);
   const output = decimal(step.output_tokens ?? step.outputTokens);
-  const reasoning = decimal(step.thinking_tokens ?? step.reasoning_output_tokens);
+  const reasoning = decimal(
+    step.thinking_tokens ?? step.reasoning_output_tokens,
+  );
 
   if (cachedInput !== null) usage.cachedInputTokens = cachedInput;
   if (cacheWrite !== null) usage.cacheWriteInputTokens = cacheWrite;
@@ -97,7 +99,7 @@ export function usageFromStep(step) {
 // - antigravity/     -> Antigravity App (2.0)
 // - antigravity-cli/ -> Antigravity CLI
 // - antigravity-ide/ -> Antigravity IDE
-export function detectProductId(transcriptPath, artifactDirectoryPath) {
+function productIdsForPaths(transcriptPath, artifactDirectoryPath) {
   const candidates = [transcriptPath, artifactDirectoryPath].filter(
     (item) => typeof item === "string" && item.length > 0,
   );
@@ -112,7 +114,12 @@ export function detectProductId(transcriptPath, artifactDirectoryPath) {
       matched.add(PRODUCTS.app);
     }
   }
-  return matched.size === 1 ? [...matched][0] : null;
+  return [...matched];
+}
+
+export function detectProductId(...paths) {
+  const matches = productIdsForPaths(...paths);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function extractUserRequestText(raw) {
@@ -169,7 +176,7 @@ export function extractMcpDescriptor(toolName, args) {
     const displayTool =
       serverName && targetTool
         ? sanitizeSingleLine(`${serverName}/${targetTool}`, 200)
-        : targetTool ?? "call_mcp_tool";
+        : (targetTool ?? "call_mcp_tool");
     return {
       serverName,
       toolName: displayTool ?? "call_mcp_tool",
@@ -183,6 +190,60 @@ export function extractMcpDescriptor(toolName, args) {
     return { serverName, toolName: cleanTool };
   }
   return null;
+}
+
+const WRITE_TOOL_NAMES = new Set([
+  "write_file",
+  "edit_file",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "create_file",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "apply_patch",
+]);
+
+export function extractWriteRelativePath(toolName, args, projectPath) {
+  if (typeof toolName !== "string" || !projectPath) return null;
+  const shortName = toolName.includes(":")
+    ? toolName.slice(toolName.lastIndexOf(":") + 1)
+    : toolName.includes(".")
+      ? toolName.slice(toolName.lastIndexOf(".") + 1)
+      : toolName;
+  if (!WRITE_TOOL_NAMES.has(shortName)) return null;
+  const rawPath =
+    parseJsonStringValue(
+      args?.Path ??
+        args?.TargetFile ??
+        args?.file_path ??
+        args?.filePath ??
+        args?.path ??
+        args?.notebook_path,
+    ) ?? null;
+  if (!rawPath) return null;
+  const normalizedRoot = projectPath.replaceAll("\\", "/").replace(/\/+$/, "");
+  const normalizedTarget = rawPath.replaceAll("\\", "/");
+  let rel = null;
+  if (normalizedTarget.startsWith(`${normalizedRoot}/`)) {
+    rel = normalizedTarget.slice(normalizedRoot.length + 1);
+  } else if (!normalizedTarget.startsWith("/")) {
+    rel = normalizedTarget;
+  }
+  if (!rel) return null;
+  rel = sanitizeSingleLine(rel, 1024);
+  if (
+    !rel ||
+    rel.startsWith("/") ||
+    rel.includes("\\") ||
+    rel.includes(":") ||
+    rel.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+  ) {
+    return null;
+  }
+  return rel;
 }
 
 export function parseTranscriptText(text) {
@@ -208,8 +269,99 @@ export function parseTranscriptText(text) {
   return { steps, partial };
 }
 
+function writeFailed(value) {
+  return (
+    value?.success === false ||
+    value?.ok === false ||
+    Boolean(value?.error || value?.isError || value?.is_error) ||
+    Number(value?.exitCode ?? value?.exit_code ?? 0) !== 0 ||
+    /^(failed|failure|cancelled|canceled|denied|rejected|error)$/i.test(
+      value?.status ?? "",
+    )
+  );
+}
+
+function stripAntigravityHeader(raw) {
+  if (typeof raw !== "string") return "";
+  const lines = raw.split(/\r?\n/);
+  let idx = 0;
+  while (
+    idx < lines.length &&
+    /^(Created At|Completed At):\s+/i.test(lines[idx].trim())
+  ) {
+    idx++;
+  }
+  return lines.slice(idx).join("\n").trim();
+}
+
+function matchesWritePath(raw, project, relative) {
+  if (!project || !relative) return false;
+  const path = raw
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/^([`"'])(.+)\1$/, "$2");
+  return (
+    path === relative || path === `${project.replace(/\/+$/, "")}/${relative}`
+  );
+}
+
+// A positional GENERIC result can support a source report only when it names
+// the requested file. A contradictory path or failure vetoes even success:true.
+export function writeSucceeded(value, project, relative, requirePath = false) {
+  let success = false;
+  let matched = false;
+  function consistent(item) {
+    if (typeof item === "string") {
+      const body = stripAntigravityHeader(item);
+      if (
+        /^(?:error|failed|failure|encountered error|permission|denied|rejected|cancelled|canceled|made\s+0+\s+replacements?|applied\s+0+\s+edits?)\b/im.test(
+          body,
+        )
+      ) {
+        return false;
+      }
+      const edits = body.match(
+        /^(?:Made\s+\d+\s+replacements?|Applied\s+\d+\s+edits?(?:\s+\([^)]*\))?)\s+in\s+([^\r\n]+)/i,
+      );
+      const write = body.match(
+        /^(?:created file|overwrote file|appended to file|file (?:created|updated) successfully|wrote(?: \d+ bytes? to)?)\b(?:[ \t]+(?:at|to)\b)?[ \t:]*([^\r\n]*)/i,
+      );
+      if (edits || write) {
+        const path = edits?.[1] ?? write[1];
+        if (path && !matchesWritePath(path, project, relative)) return false;
+        matched ||= Boolean(path);
+        success = true;
+      }
+      return true;
+    }
+    if (!item || typeof item !== "object") return true;
+    if (Array.isArray(item)) return item.every(consistent);
+    if (writeFailed(item)) return false;
+    for (const key of ["path", "filePath", "file_path", "TargetFile", "Path"]) {
+      if (
+        typeof item[key] === "string" &&
+        !matchesWritePath(item[key], project, relative)
+      ) {
+        return false;
+      }
+    }
+    success ||=
+      item.success === true || item.ok === true || item.status === "SUCCESS";
+    return [
+      item.metadata,
+      item.result,
+      item.toolResult,
+      item.output,
+      item.content,
+      item.text,
+    ].every(consistent);
+  }
+  return consistent(value) && success && (!requirePath || matched);
+}
+
 function outcomeOfStep(step) {
-  const status = typeof step?.status === "string" ? step.status.toUpperCase() : "";
+  const status =
+    typeof step?.status === "string" ? step.status.toUpperCase() : "";
   if (step?.error) return "failure";
   if (status === "DONE" || status === "SUCCESS" || status === "COMPLETED") {
     return "success";
@@ -237,12 +389,21 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
   const conversationId = sanitizeSingleLine(sessionState?.conversationId, 200);
   if (!conversationId) return [];
 
-  const productId =
-    sessionState.productId ??
-    detectProductId(
-      sessionState.transcriptPath,
-      sessionState.artifactDirectoryPath,
-    );
+  const productIds = [
+    ...new Set(
+      [
+        ...productIdsForPaths(
+          sessionState.transcriptPath,
+          sessionState.artifactDirectoryPath,
+        ),
+        ...(Array.isArray(sessionState.productIds)
+          ? sessionState.productIds
+          : []),
+        sessionState.productId,
+      ].filter((id) => Object.values(PRODUCTS).includes(id)),
+    ),
+  ];
+  const productId = productIds.length === 1 ? productIds[0] : null;
   const { steps, partial: parsePartial } = parseTranscriptText(transcriptText);
   const partial = Boolean(sessionState.partial || parsePartial);
 
@@ -258,6 +419,25 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
 
   const conversation = [];
   const responses = [];
+  const writes = [];
+  const toolResults = new Map();
+  const receipts = new Map();
+  const callCounts = new Map();
+  for (const item of sessionState.writeReceipts ?? []) {
+    if (item?.id && item.project === projectPath) receipts.set(item.id, item);
+  }
+  for (const step of steps) {
+    if (step.type === "PLANNER_RESPONSE" && Array.isArray(step.tool_calls)) {
+      for (const call of step.tool_calls) {
+        const id = call?.id ?? call?.call_id;
+        if (id) callCounts.set(id, (callCounts.get(id) ?? 0) + 1);
+      }
+    }
+    if (step.type !== "TOOL_RESULT" || !step.tool_call_id) continue;
+    const id = step.tool_call_id;
+    if (!toolResults.has(id)) toolResults.set(id, []);
+    toolResults.get(id).push(step);
+  }
   const mcpById = new Map();
   const mcpCatalogs = new Map();
 
@@ -343,8 +523,106 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
       }
 
       if (Array.isArray(step.tool_calls)) {
-        for (let callIndex = 0; callIndex < step.tool_calls.length; callIndex++) {
+        // Real Antigravity transcripts omit tool call IDs and record 1-to-1
+        // positional `GENERIC` result steps immediately after `PLANNER_RESPONSE`.
+        const genericResults = [];
+        for (let k = 0; k <= step.tool_calls.length; k++) {
+          const candidate = steps[i + 1 + k];
+          if (candidate?.type === "GENERIC") {
+            genericResults.push(candidate);
+          } else {
+            break;
+          }
+        }
+        for (
+          let callIndex = 0;
+          callIndex < step.tool_calls.length;
+          callIndex++
+        ) {
           const call = step.tool_calls[callIndex];
+          const id = call?.id ?? call?.call_id;
+          const relPath = extractWriteRelativePath(
+            call?.name,
+            call?.args,
+            projectPath,
+          );
+          if (
+            relPath &&
+            !writeFailed(call) &&
+            !writeFailed(step) &&
+            outcomeOfStep(step) !== "failure"
+          ) {
+            const hook = receipts.get(id);
+            const results = toolResults.get(id) ?? [];
+            const unique =
+              typeof id === "string" && id.trim() && callCounts.get(id) === 1;
+            const confirmed =
+              unique &&
+              (!hook ||
+                (hook.ok &&
+                  hook.tool === call.name &&
+                  hook.path === relPath)) &&
+              (hook || results.length > 0) &&
+              results.every(
+                (result) =>
+                  (!result.tool_name || result.tool_name === call.name) &&
+                  writeSucceeded(result, projectPath, relPath),
+              );
+            const generic =
+              !id && genericResults.length === step.tool_calls.length
+                ? genericResults[callIndex]
+                : null;
+            const reported =
+              generic &&
+              !generic.tool_call_id &&
+              (!generic.tool_name || generic.tool_name === call.name) &&
+              outcomeOfStep(generic) === "success" &&
+              writeSucceeded(generic, projectPath, relPath, true);
+            const occurredAt = confirmed
+              ? (timestamp(results.at(-1)?.created_at) ?? timestamp(hook?.at))
+              : reported
+                ? timestamp(generic.created_at)
+                : null;
+            if (occurredAt) {
+              const row = {
+                fact: {
+                  kind: "write",
+                  value: {
+                    nativeId: `${conversationId}:write:step:${stepIndex}:${callIndex}`,
+                    sessionRef: conversationId,
+                    projectRef: projectId,
+                    responseRef: responseId,
+                    relativePath: relPath,
+                    occurredAt,
+                    outcome: "success",
+                  },
+                },
+              };
+              if (confirmed) {
+                const callKey = createHash("sha256")
+                  .update(JSON.stringify([conversationId, id]))
+                  .digest("hex");
+                row.writeReceipt = {
+                  version: 1,
+                  request: {
+                    sessionRef: conversationId,
+                    projectRef: projectId,
+                    callKey,
+                    tool: call.name,
+                    relativePath: relPath,
+                  },
+                  result: {
+                    kind: results.length ? "tool-result" : "post-tool-use",
+                    sessionRef: conversationId,
+                    callKey,
+                    success: true,
+                    occurredAt,
+                  },
+                };
+              }
+              writes.push(row);
+            }
+          }
           const mcp = extractMcpDescriptor(call?.name, call?.args);
           if (!mcp) continue;
           const nativeId = `${conversationId}:mcp:step:${stepIndex}:${callIndex}`;
@@ -484,8 +762,8 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
       kind: "session",
       value: {
         nativeId: conversationId,
-        productIds: productId ? [productId] : [],
-        unknownClient: productId === null,
+        productIds,
+        unknownClient: productIds.length === 0,
         title,
         createdAt,
         updatedAt,
@@ -498,6 +776,7 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
   });
 
   facts.push(...responses);
+  facts.push(...writes);
 
   for (const execution of mcpById.values()) {
     facts.push({ fact: { kind: "mcp-execution", value: execution } });

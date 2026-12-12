@@ -7,6 +7,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { applyHookEvent } from "../sdk/plugins/examples/antigravity/bridge/hook.mjs";
 import {
   detectProductId,
   normalizeSession,
@@ -68,15 +69,21 @@ assert.equal(
 // 2. Unit tests for product attribution, usage invariants, and redaction.
 {
   assert.equal(
-    detectProductId("/Users/u/.gemini/antigravity/brain/c1/.system_generated/logs/transcript.jsonl"),
+    detectProductId(
+      "/Users/u/.gemini/antigravity/brain/c1/.system_generated/logs/transcript.jsonl",
+    ),
     PRODUCTS.app,
   );
   assert.equal(
-    detectProductId("/Users/u/.gemini/antigravity-cli/brain/c2/.system_generated/logs/transcript.jsonl"),
+    detectProductId(
+      "/Users/u/.gemini/antigravity-cli/brain/c2/.system_generated/logs/transcript.jsonl",
+    ),
     PRODUCTS.cli,
   );
   assert.equal(
-    detectProductId("/Users/u/.gemini/antigravity-ide/brain/c3/.system_generated/logs/transcript.jsonl"),
+    detectProductId(
+      "/Users/u/.gemini/antigravity-ide/brain/c3/.system_generated/logs/transcript.jsonl",
+    ),
     PRODUCTS.ide,
   );
   assert.equal(detectProductId("/tmp/other/transcript.jsonl"), null);
@@ -96,6 +103,135 @@ assert.equal(
     totalTokens: "144884",
   });
 
+  const calls = ["plan", "failed", "ok"].map((id) => ({
+    id,
+    name: "write_to_file",
+    args: { TargetFile: `/owned/${id}.md` },
+  }));
+  const plan = {
+    type: "PLANNER_RESPONSE",
+    status: "DONE",
+    step_index: 1,
+    tool_calls: calls,
+  };
+  const success = {
+    type: "TOOL_RESULT",
+    tool_call_id: "ok",
+    success: true,
+    created_at: "2026-12-10T15:00:02Z",
+  };
+  const replay = normalizeSession(
+    {
+      conversationId: "cli-receipts",
+      transcriptPath: "/agent/antigravity-cli/logs",
+      projectPath: "/owned",
+    },
+    [
+      plan,
+      { ...success, tool_call_id: "failed", success: false },
+      success,
+      success,
+    ]
+      .map((step) => JSON.stringify(step))
+      .join("\n"),
+    "2026-12-10T15:01:00Z",
+  );
+  assert.deepEqual(
+    replay
+      .filter((row) => row.fact.kind === "write")
+      .map((row) => row.fact.value.relativePath),
+    ["ok.md"],
+  );
+  assert.deepEqual(
+    replay.find((row) => row.fact.kind === "session").fact.value.productIds,
+    [PRODUCTS.cli],
+  );
+  function writeRows(content, withId, extra = {}) {
+    const request = { ...calls[2], id: withId ? "ok" : undefined };
+    const result = withId
+      ? success
+      : { type: "GENERIC", status: "DONE", created_at: success.created_at };
+    return normalizeSession(
+      { conversationId: "receipts", projectPath: "/owned" },
+      [
+        { ...plan, tool_calls: [request] },
+        { ...result, content, ...extra },
+      ]
+        .map((step) => JSON.stringify(step))
+        .join("\n"),
+      success.created_at,
+    ).filter((row) => row.fact.kind === "write");
+  }
+  for (const withId of [false, true]) {
+    for (const content of [
+      "Created file /owned/other.md",
+      "Wrote /owned/ok.md copy",
+      "File updated successfully at: /owned/other.md",
+      "Made 0 replacements in /owned/ok.md",
+      "Made 0 replacements",
+      "Applied 0 edits (exact) in /owned/ok.md",
+      "Created file /owned/ok.md\nError: operation failed",
+      "Permission denied",
+    ]) {
+      assert.deepEqual(writeRows(content, withId), [], content);
+    }
+    const [row] = writeRows("Created file /owned/ok.md", withId);
+    assert.equal(row.fact.value.relativePath, "ok.md");
+    assert.equal(Boolean(row.writeReceipt), withId);
+  }
+  assert.deepEqual(writeRows("Created file", false), []);
+  assert.deepEqual(
+    writeRows("Created file /owned/ok.md", true, {
+      result: { path: "/owned/other.md" },
+    }),
+    [],
+  );
+  assert.equal(
+    writeRows("Made 2 replacements in /owned/ok.md", true)[0].writeReceipt
+      .version,
+    1,
+  );
+  const postTool = (toolCall, output) =>
+    applyHookEvent(
+      { sessions: {} },
+      {
+        conversationId: "hook",
+        cwd: "/owned",
+        hookEventName: "PostToolUse",
+        stepIdx: 3,
+        toolCall,
+        toolResult: { success: true, output },
+      },
+      success.created_at,
+    ).sessions.hook.writeReceipts;
+  assert.equal(
+    postTool({ ...calls[2], id: undefined }, "Created file /owned/ok.md"),
+    undefined,
+  );
+  assert.equal(postTool(calls[2], "Created file /owned/other.md")[0].ok, false);
+  assert.equal(
+    postTool(calls[2], "Made 0 replacements in /owned/ok.md")[0].ok,
+    false,
+  );
+  assert.equal(postTool(calls[2], "Created file /owned/ok.md")[0].ok, true);
+  for (const [paths, expected] of [
+    [{ transcriptPath: "/owned/unknown" }, []],
+    [
+      {
+        transcriptPath: "/owned/antigravity",
+        artifactDirectoryPath: "/owned/antigravity-cli",
+      },
+      [PRODUCTS.app, PRODUCTS.cli],
+    ],
+  ]) {
+    const session = normalizeSession(
+      { conversationId: "identity", ...paths },
+      JSON.stringify(plan),
+      "2026-12-10T15:01:00Z",
+    ).find((row) => row.fact.kind === "session").fact.value;
+    assert.deepEqual(session.productIds, expected);
+    assert.equal(session.unknownClient, !expected.length);
+  }
   const transcript = [
     {
       step_index: 0,
@@ -372,12 +508,18 @@ try {
   assert.equal(runHook("{malformed-json"), "{}\n");
 
   const nextStat = fs.statSync(factsPath);
-  assert.equal(nextStat.ino, initialStat.ino, "facts.jsonl inode must stay stable");
+  assert.equal(
+    nextStat.ino,
+    initialStat.ino,
+    "facts.jsonl inode must stay stable",
+  );
   assert(
     !fs.readFileSync(factsPath, "utf8").includes("must-not-appear"),
     "hook export must not persist private tool args",
   );
-  console.log("通过：Antigravity hook.mjs 子进程契约、稳 inode、0600 权限与 fail-open 检查");
+  console.log(
+    "通过：Antigravity hook.mjs 子进程契约、稳 inode、0600 权限与 fail-open 检查",
+  );
 
   // End-to-end verification against the real Worksha local-agent-service binary.
   const binary = path.resolve(
@@ -513,7 +655,10 @@ try {
     cursor: null,
   });
   assert.equal(mcpFacts.items.length, 1);
-  assert.equal(mcpFacts.items[0].value.value.toolName, "worksha-mcp/query_usage");
+  assert.equal(
+    mcpFacts.items[0].value.value.toolName,
+    "worksha-mcp/query_usage",
+  );
   assert.equal(mcpFacts.items[0].value.value.outcome, "success");
 
   // Unified main Sessions & Task Flow (/api/sessions?includeGateway=true) MUST
