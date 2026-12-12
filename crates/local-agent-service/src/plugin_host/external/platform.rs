@@ -147,6 +147,7 @@ async fn query(State(state): State<AppState>, Json(request): Json<PlatformSlotQu
 async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde_json::Value> {
     let plugin = request.plugin_id.clone();
     let selector = request.slot_or_view_id.clone();
+    let document = request.filter.get("document").cloned();
     let snapshot = state.clone();
     let (selection, definition, mut view, summary_grants) = run_sync(move || {
         let state = snapshot;
@@ -211,7 +212,17 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
                 reference,
             )?
         } else if view.kind == ViewKind::MarkdownTree {
-            if request.cursor.is_some() || request.filter.keys().any(|key| key != "noteId") {
+            if request.cursor.is_some()
+                || request
+                    .filter
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "noteId" | "document"))
+                || request.filter.get("document").is_some_and(|mode| {
+                    !matches!(mode.as_str(), Some("note" | "report"))
+                        || !definition.wasm.as_ref().is_some_and(|w| w.journal_document)
+                        || !request.filter.get("noteId").is_some_and(|v| v.is_string())
+                })
+            {
                 return Err(fail("invalid_input"));
             }
             (vec![], None)
@@ -227,14 +238,20 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
                     .filter
                     .get("noteId")
                     .and_then(serde_json::Value::as_str);
-                Some(journal::slot_status(
+                let status = journal::slot_status(
                     &state,
                     &transaction,
                     &request.plugin_id,
                     &selection,
                     def,
                     selected_note,
-                )?)
+                )?;
+                if request.filter.contains_key("document")
+                    && status.selected_note.as_ref().map(|n| n.note_id.as_str()) != selected_note
+                {
+                    return Err(fail("not_found"));
+                }
+                Some(status)
             } else {
                 Some(journal::status_summary(
                     &state,
@@ -299,7 +316,22 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
         ))
     })
     .await?;
-    if definition.wasm.as_ref().is_some_and(|wasm| wasm.render) {
+    if let Some(mode) = document.as_ref().and_then(|v| v.as_str())
+        && view
+            .blocks
+            .first()
+            .is_some_and(|v| v.kind == ViewKind::MarkdownTree)
+    {
+        guest::journal_document(
+            &state,
+            &plugin,
+            selection.clone(),
+            definition,
+            &mut view,
+            mode,
+        )
+        .await?;
+    } else if definition.wasm.as_ref().is_some_and(|wasm| wasm.render) {
         guest::render(
             &state,
             &plugin,
@@ -643,11 +675,22 @@ impl Manager {
         let Ok(old) = self.verified(&manifest.id, &selected.digest) else {
             return Ok(None);
         };
+        // Only a single-purpose, callback-free document renderer may inherit
+        // the same host-managed recipient and directory as a declarative journal.
+        let eligible = |pkg: &super::store::Installed| -> Result<bool> {
+            if pkg.manifest.runtime == Runtime::Declarative {
+                return Ok(true);
+            }
+            Ok(self
+                .platform_definition(&pkg.manifest.id, &pkg.digest)?
+                .wasm
+                .is_some_and(|w| w.journal_document))
+        };
         let version = |v: &str| semver::Version::parse(v).checked("invalid_record");
         if old.signing_key != next.signing_key
             || old.manifest.publisher != manifest.publisher
-            || old.manifest.runtime != Runtime::Declarative
-            || manifest.runtime != Runtime::Declarative
+            || !eligible(&old)?
+            || !eligible(next)?
             || old.manifest.permissions != manifest.permissions
             || old.manifest.capabilities != manifest.capabilities
             || old.manifest.requires != manifest.requires

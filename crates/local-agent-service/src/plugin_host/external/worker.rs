@@ -271,6 +271,14 @@ fn run_package(path: &Path, digest: &str) -> Result<()> {
                 phase == "active"
                     && package.capabilities == [local_agent_core::plugin::policy::CAPABILITY]
             }
+            // This phase is intentionally absent from the host.call allowlist.
+            "journal.render" => {
+                phase == "active"
+                    && package
+                        .capabilities
+                        .iter()
+                        .any(|c| c == local_agent_core::plugin::platform::ACTIVITY_JOURNAL)
+            }
             "sink.transform" | "platform.render" | "platform.action" => {
                 phase == "active"
                     && package

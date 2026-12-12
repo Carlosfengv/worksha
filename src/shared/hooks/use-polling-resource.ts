@@ -112,8 +112,9 @@ export function usePollingResource<T>(
         if (alive && document.visibilityState === "visible") void load(true);
       });
     };
-    const timer = window.setInterval(poll, interval);
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const timer = interval > 0 ? window.setInterval(poll, interval) : undefined;
+    if (interval > 0)
+      document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       alive = false;
       clearVisibilityRefresh();

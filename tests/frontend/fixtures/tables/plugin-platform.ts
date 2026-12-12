@@ -19,6 +19,7 @@ declare global {
     revokeFixtureSource: () => void;
     platformPatchCard: (patch: Record<string, unknown>) => void;
     finishJournalRead?: () => void;
+    savedReport?: { dateKey: string; body: string };
   }
 }
 
@@ -32,6 +33,15 @@ export function installPlatformFixture() {
   let grantRevision = "1.1";
   let cadence: JournalCadence = "manual";
   const retryJournal = new URLSearchParams(location.search).has("retryJournal");
+  const reportJournal = new URLSearchParams(location.search).has(
+    "reportJournal",
+  );
+  if (reportJournal) {
+    platformPluginsApi.exportJournalReport = async (dateKey, body) => {
+      window.savedReport = { dateKey, body };
+      return true;
+    };
+  }
   let sendAuthorized = false;
   let excerpts = retryJournal;
   let diagnostics = false;
@@ -144,6 +154,8 @@ export function installPlatformFixture() {
   };
   if (new URLSearchParams(location.search).has("consumers")) {
     definition.journal = { defaultCadence: "manual" };
+    if (!new URLSearchParams(location.search).has("legacyJournal"))
+      definition.wasm = { journalDocument: true };
     definition.views!.notes = { title: "笔记回归", kind: "markdown-tree" };
     definition.slots!.push({
       id: "notes-nav",
@@ -289,9 +301,25 @@ export function installPlatformFixture() {
       const selected =
         notes.find((note) => note.noteId === request.filter?.noteId) ??
         notes[0];
+      if (reportJournal) {
+        notes[0].windowStart = "2026-12-12T22:00:00Z";
+        notes[0].sessionCount = 10;
+        notes[0].title = "相册 · 活动日报";
+        notes[1].sessionCount = 5;
+        notes[1].windowStart = "2026-12-11T21:00:00Z";
+        notes[2].sessionCount = 99;
+        notes[2].windowEnd = "2026-12-11T21:30:00Z";
+        notes[3].sessionCount = 88;
+        notes[3].cadence = "weekly";
+        notes[4].sessionCount = 3;
+      }
       let markdown = `笔记正文 ${selected.timeLabel}`;
       if (selected === notes[0]) {
-        markdown = runs > 1 ? "重试成功的笔记" : "保留的历史正文";
+        markdown = reportJournal
+          ? "## 相册 · 照片排序\n\n**没有日期的放在最后**。\n\n<script>alert(1)</script>\n\n![外部图](https://invalid.example/remote.jpg) [备注](https://invalid.example/)\n\n<iframe src='file:///private/fixture'></iframe>"
+          : runs > 1
+            ? "重试成功的笔记"
+            : "保留的历史正文";
       } else if (selected.timeLabel === "22:00") {
         markdown = [
           "## 相册 · 照片排序",
@@ -306,6 +334,36 @@ export function installPlatformFixture() {
           "```",
         ].join("\n");
       }
+      // Static responses represent plugin output. The host must not synthesize
+      // charts, render Markdown or follow URLs when it receives these documents.
+      const viewMode = request.filter?.document;
+      const params = new URLSearchParams(location.search);
+      if (viewMode && params.has("failedDocument"))
+        throw Error("worker_crashed");
+      const content =
+        selected === notes[0] && reportJournal
+          ? "<h2>相册 · 照片排序</h2><p><strong>没有日期的放在最后</strong>。</p>"
+          : selected === notes[1]
+            ? "<h2>相册 · 照片排序</h2><p>按拍摄时间排序，<strong>没有日期的放在最后</strong>。</p><ul><li>在 <code>v2.1</code> 里重新打开相册，顺序没变。</li><li>旧手机导入的照片还没试。</li></ul><pre><code>sort by date</code></pre>"
+            : "<p>" + markdown + "</p>";
+      const charts =
+        selected === notes[0]
+          ? '<section class="fixture-layout"><h1>插件提供的分析</h1><p>相册 &lt;img src=x&gt;</p><figure class="jr-projects"><b>6</b><b>3</b><b>1</b></figure><figure class="jr-trend"><b>3</b><b>5</b><b>10</b></figure></section>'
+          : selected === notes[1]
+            ? '<p>这篇笔记没有保存项目和事件明细</p><figure class="jr-trend"><b>3</b><b>5</b></figure>'
+            : "<p>当时未区分会话和网关请求</p>";
+      const document = viewMode
+        ? {
+            html:
+              viewMode === "report"
+                ? charts +
+                  "<figure data-illustration></figure>" +
+                  content +
+                  '<script>alert(1)</script><img src="https://invalid.example/remote.jpg"><a href="file:///private/file">link</a><iframe src="file:///private/file"></iframe><p class="passive" onclick="alert(1)" style="position:fixed">保留文本</p>'
+                : content,
+            css: ".fixture-layout {display:grid; position:fixed; background-image:url(https://invalid.example/bg)} :host{display:none} .passive {font-weight:700}",
+          }
+        : undefined;
       if (selected.timeLabel === "02:00" && !window.finishJournalRead) {
         await new Promise<void>((resolve) => {
           window.finishJournalRead = resolve;
@@ -351,6 +409,23 @@ export function installPlatformFixture() {
           selectedNote: {
             noteId: selected.noteId,
             markdown,
+            document,
+            insights:
+              reportJournal && selected === notes[0]
+                ? {
+                    projects: [
+                      { name: "相册", sessions: 6 },
+                      { name: "<img src=x>", sessions: 3 },
+                    ],
+                    partial: true,
+                    unassignedSessions: 1,
+                    sessionsWithWrites: 3,
+                    sessionsWithIssues: 2,
+                    successfulRequests: 5,
+                    failedRequests: 1,
+                    interruptedRequests: 1,
+                  }
+                : undefined,
           },
         },
       };

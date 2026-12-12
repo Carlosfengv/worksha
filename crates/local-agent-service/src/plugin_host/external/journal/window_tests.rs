@@ -119,6 +119,53 @@ async fn failed_requests_keep_authorization_and_only_the_successful_retry_is_pub
     server.abort();
 }
 
+#[test]
+fn document_only_exposes_selected_text_and_comparable_aggregate_windows() {
+    let mut notes: Vec<JournalNoteSummary> = (1..=12)
+        .rev()
+        .map(|i| {
+            serde_json::from_value(json!({
+            "noteId":format!("id-{i}"), "cadence":"1h", "title":"private-title",
+            "windowStart":format!("2026-12-12T{:02}:00:00Z",i-1),
+            "windowEnd":format!("2026-12-12T{i:02}:00:00Z"),
+            "dateKey":"2026-12-12", "timeLabel":"time", "generatorLabel":"private-model",
+            "requestCount":i,"sessionCount":i,"relativePath":"private-directory","createdAt":"time"
+        })).unwrap()
+        })
+        .collect();
+    notes[1].cadence = JournalCadence::Weekly;
+    notes[2].title = "selected".into();
+    notes[3].window_end = "2026-12-12T09:30:00Z".into();
+    notes[4].session_count = None;
+    let detail = JournalNoteDetail {
+        note_id: notes[2].note_id.clone(),
+        markdown: "selected text".into(),
+        document: None,
+        insights: Some(JournalInsights::default()),
+    };
+    let plain = document_input("note", &notes[2], &detail, &notes);
+    assert_eq!(
+        plain,
+        json!({"mode":"note","markdown":"selected text","title":"selected","timeLabel":"time"})
+    );
+    let report = document_input("report", &notes[2], &detail, &notes);
+    assert!(!report.to_string().contains("private-"));
+    assert_eq!(
+        report["trend"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["sessionCount"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 5, 6, 7, 10]
+    );
+    notes[2].session_count = None;
+    assert_eq!(
+        document_input("report", &notes[2], &detail, &notes)["trend"],
+        json!([])
+    );
+}
+
 #[tokio::test]
 async fn connection_refusal_can_retry_but_lost_receipts_pause_further_sends() {
     use tokio::io::AsyncReadExt;

@@ -423,6 +423,105 @@ pub(crate) async fn export_plugin_connector(
     Ok(serde_json::json!({"saved":true}))
 }
 
+fn journal_document(date: &str, body: &str) -> Result<String, String> {
+    if date.len() != 10
+        || !date.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+        || body.is_empty()
+        || body.len() > 8 * 1024 * 1024
+    {
+        return Err("报告日期无效或内容超过 8 MiB，请检查笔记或移除配图。".into());
+    }
+    // The signed plugin supplies the sanitized document and styles. Keep
+    // the host's offline policy ahead of all plugin-provided content.
+    Ok(format!(
+        r#"<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{date}</title></head>
+<body>{body}</body></html>"#
+    ))
+}
+
+// Preserve the existing platform management request on the wire. A snapshot
+// export is strictly desktop-local and is never forwarded to a service or guest.
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum DesktopPlatformRequest {
+    Manage(local_agent_core::plugin::platform::PlatformManageRequest),
+    Export {
+        #[serde(rename = "exportJournalReport")]
+        report: JournalExport,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct JournalExport {
+    date_key: String,
+    body: String,
+}
+
+async fn export_journal_report(
+    app: tauri::AppHandle,
+    backend: &Backend,
+    JournalExport { date_key, body }: JournalExport,
+) -> Result<bool, String> {
+    let context = backend.context()?;
+    let html = journal_document(&date_key, &body)?;
+    let window = app.get_webview_window("main").ok_or("应用窗口不可用")?;
+    tokio::task::spawn_blocking(move || {
+        let selected = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("导出离线图文报告")
+            .set_file_name(format!("活动洞察-{date_key}.html"))
+            .add_filter("HTML 报告", &["html"])
+            .blocking_save_file();
+        let Some(selected) = selected else {
+            return Ok(false);
+        };
+        let path = selected.into_path().map_err(|_| "请选择本机保存位置")?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
+        {
+            return Err("请将报告保存为 .html 文件。".into());
+        }
+        context.ensure_current()?;
+        local_agent_core::providers::files::atomic_write(&path, html.as_bytes(), 0o600)
+            .map_err(|_| "报告保存失败，请选择有写入权限的个人目录。")?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "未完成报告导出")?
+}
+
+#[cfg(test)]
+#[test]
+fn journal_report_has_a_restricted_offline_document() {
+    let old = serde_json::json!({"pluginId":"notes","digest":"a","expectedGrantRevision":"1.2","operation":{"kind":"revoke-journal"}});
+    assert!(matches!(
+        serde_json::from_value(old),
+        Ok(DesktopPlatformRequest::Manage(_))
+    ));
+    let export =
+        serde_json::json!({"exportJournalReport":{"dateKey":"2026-12-12","body":"<p>笔记</p>"}});
+    assert!(matches!(
+        serde_json::from_value(export),
+        Ok(DesktopPlatformRequest::Export { .. })
+    ));
+    let html = journal_document("2026-12-12", "<p>活动 &amp; 笔记</p>").unwrap();
+    assert!(html.contains("default-src 'none'; img-src data:"));
+    assert!(html.contains("<p>活动 &amp; 笔记</p>"));
+    assert!(journal_document("<script>xx", "x").is_err());
+    assert!(journal_document("2026-12-12", &"x".repeat(8 * 1024 * 1024 + 1)).is_err());
+}
+
 #[tauri::command]
 pub(crate) async fn list_platform_contributions(
     backend: tauri::State<'_, Backend>,
@@ -499,6 +598,11 @@ pub(crate) async fn choose_plugin_directory_grant(
         DirectoryPurpose::LogSink if plugin["definition"]["logSink"].is_object() => {
             "授权此插件向所选目录写入脱敏网关日志"
         }
+        DirectoryPurpose::DeliverableProject
+            if plugin["definition"]["deliverables"].is_object() =>
+        {
+            "允许核验所选项目内的写入文件及相关 Git 记录"
+        }
         DirectoryPurpose::JournalOutput if plugin["definition"]["journal"].is_object() => {
             "选择活动日志 Markdown 笔记保存目录"
         }
@@ -534,9 +638,18 @@ pub(crate) async fn choose_plugin_directory_grant(
 
 #[tauri::command]
 pub(crate) async fn manage_plugin_platform(
+    app: tauri::AppHandle,
     backend: tauri::State<'_, Backend>,
-    request: local_agent_core::plugin::platform::PlatformManageRequest,
+    request: DesktopPlatformRequest,
 ) -> Result<serde_json::Value, String> {
+    let request = match request {
+        DesktopPlatformRequest::Manage(request) => request,
+        DesktopPlatformRequest::Export { report } => {
+            return export_journal_report(app, &backend, report)
+                .await
+                .map(serde_json::Value::Bool);
+        }
+    };
     backend
         .request(
             reqwest::Method::POST,

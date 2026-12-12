@@ -67,6 +67,22 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
     {
         return Err(fail("permission_denied"));
     }
+    // A document renderer cannot also be a source, sink, storage client or action.
+    if let Some(wasm) = definition.wasm.as_ref().filter(|w| w.journal_document)
+        && (!journal
+            || manifest.capabilities.len() != 2
+            || manifest.permissions.len() != 1
+            || wasm.render
+            || wasm.action
+            || definition.log_sink.is_some()
+            || !definition.collections.is_empty()
+            || !definition
+                .views
+                .values()
+                .any(|v| v.kind == ViewKind::MarkdownTree))
+    {
+        return Err(fail("permission_denied"));
+    }
     if let Some(journal_def) = &definition.journal {
         if journal_def.cadences.len() > 6
             || journal_def.cadences.iter().collect::<BTreeSet<_>>().len()

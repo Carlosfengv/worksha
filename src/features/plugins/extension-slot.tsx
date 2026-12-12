@@ -253,6 +253,7 @@ export function PlatformSlotContent({
         plugin.definition?.journal &&
         resource.data.journal ? (
         <MarkdownTreeBlock
+          slotOrViewId={id}
           plugin={plugin}
           view={view}
           definition={plugin.definition.journal}

@@ -29,7 +29,7 @@ import type {
   PlatformViewDef,
 } from "../../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "../api";
-import { Markdown } from "@/components/ui/markdown";
+import { JournalDocument } from "./journal-document";
 
 const cadenceLabels: Record<JournalCadence, string> = {
   "1h": "每 1 小时",
@@ -123,6 +123,7 @@ function formatDateTime(value: string | null | undefined) {
 }
 
 export function MarkdownTreeBlock({
+  slotOrViewId,
   plugin,
   view,
   definition,
@@ -132,6 +133,7 @@ export function MarkdownTreeBlock({
   onSelectNote,
   onRefresh,
 }: {
+  slotOrViewId: string;
   plugin: PlatformContribution;
   view: PlatformViewDef;
   definition: JournalDef;
@@ -145,6 +147,7 @@ export function MarkdownTreeBlock({
   const ChevronRight = useIcon("chevron-right");
   const Folder = useIcon("folder");
   const FileText = useIcon("file-text");
+  const Report = useIcon("presentation");
   const Play = useIcon("play");
   const Copy = useIcon("copy");
   const Check = useIcon("check");
@@ -168,6 +171,7 @@ export function MarkdownTreeBlock({
           : null));
   const [copiedNoteId, setCopiedNoteId] = useState<string>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showReport, setShowReport] = useState(false);
   const [deleting, setDeleting] = useState<JournalNoteSummary>();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
@@ -546,50 +550,77 @@ export function MarkdownTreeBlock({
         >
           {activeMeta ? (
             <div className="space-y-4">
-              <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-3">
-                <div className="min-w-0 space-y-1.5">
-                  <h3 className="break-words text-title font-semibold text-fg-default">
-                    {activeMeta.title}
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-2 text-label text-fg-muted">
-                    <Badge variant="plain">
-                      {cadenceLabels[activeMeta.cadence]}
-                    </Badge>
-                    <Badge variant="plain">{activeMeta.generatorLabel}</Badge>
-                    <Badge variant="plain">
-                      {activeMeta.sessionCount == null
-                        ? `历史活动记录 ${activeMeta.requestCount} 条（混合口径）`
-                        : `网关请求 ${activeMeta.requestCount} 条 · 活跃会话 ${activeMeta.sessionCount} 个`}
-                    </Badge>
-                    <span className="font-mono text-label text-fg-subtle">
-                      {activeMeta.relativePath}
-                    </span>
+              {!showReport && (
+                <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle pb-3">
+                  <div className="min-w-0 space-y-1.5">
+                    <h3 className="break-words text-title font-semibold text-fg-default">
+                      {activeMeta.title}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-label text-fg-muted">
+                      <Badge variant="plain">
+                        {cadenceLabels[activeMeta.cadence]}
+                      </Badge>
+                      <Badge variant="plain">{activeMeta.generatorLabel}</Badge>
+                      <Badge variant="plain">
+                        {activeMeta.sessionCount == null
+                          ? `历史活动记录 ${activeMeta.requestCount} 条（混合口径）`
+                          : `网关请求 ${activeMeta.requestCount} 条 · 活跃会话 ${activeMeta.sessionCount} 个`}
+                      </Badge>
+                      <span className="font-mono text-label text-fg-subtle">
+                        {activeMeta.relativePath}
+                      </span>
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="tertiary"
-                    leadingIcon={copied ? Check : Copy}
-                    disabled={!activeMarkdown}
-                    onClick={() => void handleCopy()}
-                  >
-                    {copied ? "已复制" : "复制"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="tertiary"
-                    leadingIcon={Trash}
-                    disabled={busy || running || activeMarkdown === undefined}
-                    onClick={() => setDeleting(activeMeta)}
-                  >
-                    删除
-                  </Button>
-                </div>
-              </header>
+                  <div className="flex items-center gap-1.5">
+                    {plugin.definition?.wasm?.journalDocument && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        leadingIcon={Report}
+                        disabled={activeMarkdown === undefined}
+                        onClick={() => setShowReport(true)}
+                      >
+                        图文报告
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="tertiary"
+                      leadingIcon={copied ? Check : Copy}
+                      disabled={!activeMarkdown}
+                      onClick={() => void handleCopy()}
+                    >
+                      {copied ? "已复制" : "复制"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="tertiary"
+                      leadingIcon={Trash}
+                      disabled={busy || running || activeMarkdown === undefined}
+                      onClick={() => setDeleting(activeMeta)}
+                    >
+                      删除
+                    </Button>
+                  </div>
+                </header>
+              )}
 
               {activeMarkdown !== undefined ? (
-                <Markdown text={activeMarkdown} />
+                <JournalDocument
+                  key={JSON.stringify([
+                    plugin.digest,
+                    plugin.epoch,
+                    grantRevision,
+                    activeMeta.noteId,
+                    showReport,
+                  ])}
+                  plugin={plugin}
+                  slotOrViewId={slotOrViewId}
+                  grantRevision={grantRevision}
+                  note={activeMeta}
+                  markdown={activeMarkdown}
+                  onBack={showReport ? () => setShowReport(false) : undefined}
+                />
               ) : (
                 <p role="status" className="text-body text-fg-muted">
                   正在读取笔记正文…

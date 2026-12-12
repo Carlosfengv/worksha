@@ -57,6 +57,59 @@ impl RunGuard {
     }
 }
 
+/// Notes arrive newest first. Compare at most seven non-overlapping windows of
+/// the selected cadence. Legacy notes with a mixed activity count are excluded.
+pub(super) fn document_input(
+    mode: &str,
+    note: &JournalNoteSummary,
+    detail: &JournalNoteDetail,
+    notes: &[JournalNoteSummary],
+) -> Value {
+    let mut input = json!({"mode":mode, "markdown":detail.markdown, "title":note.title, "timeLabel":note.time_label});
+    if mode != "report" {
+        return input;
+    }
+    input["insights"] = json!(detail.insights);
+    input["sessionCount"] = json!(note.session_count);
+    input["requestCount"] = json!(note.request_count);
+    let point = |n: &JournalNoteSummary| {
+        json!({
+            "dateKey":n.date_key,"timeLabel":n.time_label,
+            "sessionCount":n.session_count,"requestCount":n.request_count
+        })
+    };
+    let mut series = vec![];
+    if note.session_count.is_some()
+        && let Some(mut before) = parse_rfc3339_utc(Some(&note.window_start))
+    {
+        series.push(point(note));
+        for item in notes {
+            if item.cadence != note.cadence
+                || item.session_count.is_none()
+                || item.note_id == note.note_id
+            {
+                continue;
+            }
+            let (Some(start), Some(end)) = (
+                parse_rfc3339_utc(Some(&item.window_start)),
+                parse_rfc3339_utc(Some(&item.window_end)),
+            ) else {
+                continue;
+            };
+            if start < end && end <= before {
+                series.push(point(item));
+                before = start;
+                if series.len() == 7 {
+                    break;
+                }
+            }
+        }
+        series.reverse();
+    }
+    input["trend"] = Value::Array(series);
+    input
+}
+
 impl Drop for RunGuard {
     fn drop(&mut self) {
         if let Ok(mut set) = RUNNING_PLUGINS.lock() {
@@ -234,6 +287,7 @@ fn load_note_detail(
     Ok(note.map(|(markdown, insights)| JournalNoteDetail {
         note_id: note_id.to_owned(),
         markdown,
+        document: None,
         // An unavailable chart must not prevent reading or copying the note.
         insights: insights.and_then(|raw| serde_json::from_str(&raw).ok()),
     }))

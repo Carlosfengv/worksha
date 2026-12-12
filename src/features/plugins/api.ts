@@ -536,10 +536,20 @@ import type {
   PlatformSlotView,
 } from "../../../contracts/plugins/platform/types";
 
-const managePlatform = (request: PlatformManageRequest) =>
-  command<unknown>("manage_plugin_platform", { request });
+const managePlatform = (
+  request:
+    | PlatformManageRequest
+    | { exportJournalReport: { dateKey: string; body: string } },
+) => command<unknown>("manage_plugin_platform", { request });
 
 export const platformPluginsApi = {
+  async exportJournalReport(dateKey: string, body: string) {
+    const saved = await managePlatform({
+      exportJournalReport: { dateKey, body },
+    });
+    if (typeof saved !== "boolean") throw Error("未能确认报告是否已保存。");
+    return saved;
+  },
   async list() {
     return parseSchema<PlatformContributionList>(
       platformCatalogSchema,

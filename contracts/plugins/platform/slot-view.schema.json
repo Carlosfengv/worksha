@@ -147,6 +147,16 @@
     "JournalNoteDetail": {
       "additionalProperties": false,
       "properties": {
+        "document": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginDocument"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "insights": {
           "anyOf": [
             {
@@ -502,6 +512,23 @@
       "required": [
         "title",
         "kind"
+      ],
+      "type": "object"
+    },
+    "PluginDocument": {
+      "additionalProperties": false,
+      "description": "Untrusted static content. The desktop validates and isolates both fields.",
+      "properties": {
+        "css": {
+          "type": "string"
+        },
+        "html": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "html",
+        "css"
       ],
       "type": "object"
     },

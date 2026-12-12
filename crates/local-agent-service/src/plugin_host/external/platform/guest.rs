@@ -26,6 +26,44 @@ pub(in crate::plugin_host::external) struct Call {
     pub(in crate::plugin_host::external) writes: Vec<Write>,
 }
 
+/// Keep the directory, model settings, source identities and other notes out of
+/// the guest input. Only an explicit document query starts the sandbox.
+pub(super) async fn journal_document(
+    state: &AppState,
+    plugin: &str,
+    selected: Selection,
+    definition: PlatformDefinition,
+    view: &mut PlatformSlotView,
+    mode: &str,
+) -> Result<()> {
+    let status = view.journal.as_mut().ok_or(fail("invalid_input"))?;
+    let detail = status.selected_note.as_mut().ok_or(fail("not_found"))?;
+    let note = status
+        .notes
+        .iter()
+        .find(|n| n.note_id == detail.note_id)
+        .ok_or(fail("not_found"))?;
+    let scope = Call::new(
+        state,
+        plugin,
+        selected.clone(),
+        view.grant_revision.clone(),
+        definition,
+        false,
+    );
+    let input = super::journal::document_input(mode, note, detail, &status.notes);
+    let (reply, _) = state
+        .plugins
+        .invoke_platform_guest(plugin, selected, scope, "journal.render", input)
+        .await?;
+    let document: PluginDocument = serde_json::from_value(reply).checked("invalid_record")?;
+    if document.html.trim().is_empty() || document.css.len() > 32 * 1024 {
+        return Err(fail("invalid_record"));
+    }
+    detail.document = Some(document);
+    Ok(())
+}
+
 impl Call {
     fn new(
         state: &AppState,

@@ -210,6 +210,16 @@
     "JournalNoteDetail": {
       "additionalProperties": false,
       "properties": {
+        "document": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginDocument"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "insights": {
           "anyOf": [
             {
@@ -798,11 +808,32 @@
           "default": false,
           "type": "boolean"
         },
+        "journalDocument": {
+          "description": "Dedicated presentation phase with no host callbacks.",
+          "type": "boolean"
+        },
         "render": {
           "default": false,
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "PluginDocument": {
+      "additionalProperties": false,
+      "description": "Untrusted static content. The desktop validates and isolates both fields.",
+      "properties": {
+        "css": {
+          "type": "string"
+        },
+        "html": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "html",
+        "css"
+      ],
       "type": "object"
     },
     "RotatePolicy": {

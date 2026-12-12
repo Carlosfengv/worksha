@@ -296,6 +296,10 @@
           "default": false,
           "type": "boolean"
         },
+        "journalDocument": {
+          "description": "Dedicated presentation phase with no host callbacks.",
+          "type": "boolean"
+        },
         "render": {
           "default": false,
           "type": "boolean"

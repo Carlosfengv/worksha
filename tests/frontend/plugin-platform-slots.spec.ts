@@ -267,6 +267,42 @@ test("笔记设置允许改选摘录与撤销，插件中心使用同一份发�
   await expect(page.getByRole("button", { name: "立即整理" })).toHaveCount(0);
 });
 
+test("活动笔记按 Markdown 排版，复制时保留原始标记", async ({ page }) => {
+  await page.addInitScript(() => {
+    let text = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          text = value;
+        },
+        readText: async () => text,
+      },
+    });
+  });
+  await page.goto(fixture + "&consumers" + board.replace("/board", "/notes"));
+  const tree = page.getByLabel("活动笔记时间树").getByRole("navigation");
+  const article = page.getByRole("article", { name: "活动笔记内容" });
+  await tree.getByRole("button", { name: /22:00/ }).click();
+  await expect(
+    article.getByRole("heading", { name: "相册 · 照片排序", level: 2 }),
+  ).toBeVisible();
+  await expect(article.locator("strong")).toHaveText("没有日期的放在最后");
+  await expect(article.getByRole("listitem")).toHaveCount(2);
+  await expect(article.locator("li code")).toHaveText("v2.1");
+  await expect(article).toContainText("sort by date");
+  await expect(article).not.toContainText("```text");
+  await article
+    .locator("header")
+    .getByRole("button", { name: "复制", exact: true })
+    .click();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain("## 相册 · 照片排序\n\n");
+  expect(copied).toContain("**没有日期的放在最后**");
+  expect(copied).toContain("\n- 在 `v2.1`");
+  expect(copied).toContain("```text\nsort by date\n```");
+});
+
 test("连点笔记只替换正文，晚到的旧正文不会覆盖当前笔记", async ({ page }) => {
   await page.goto(fixture + "&consumers" + board.replace("/board", "/notes"));
   const tree = page.getByLabel("活动笔记时间树").getByRole("navigation");

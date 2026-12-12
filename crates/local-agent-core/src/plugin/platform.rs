@@ -48,6 +48,9 @@ pub struct PlatformDefinition {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlatformWasmDef {
+    /// Dedicated presentation phase with no host callbacks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub journal_document: bool,
     #[serde(default)]
     pub render: bool,
     #[serde(default)]
@@ -391,6 +394,16 @@ pub struct JournalNoteDetail {
     pub markdown: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insights: Option<JournalInsights>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<PluginDocument>,
+}
+
+/// Untrusted static content. The desktop validates and isolates both fields.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginDocument {
+    pub html: String,
+    pub css: String,
 }
 
 /// Local aggregates captured with the note, never reconstructed from generated prose.

@@ -1,0 +1,141 @@
+import type { PluginDocument } from "../../../../contracts/plugins/platform/types";
+
+// No custom elements, URLs, form controls, active content or arbitrary attributes.
+// Parse in an inert template and construct a fresh tree for both display and export.
+const elements = new Set(
+  "article section header footer main aside div span p h1 h2 h3 h4 h5 h6 figure figcaption ul ol li dl dt dd strong b em i small del sup sub blockquote pre code br hr table thead tbody tfoot tr th td caption".split(
+    " ",
+  ),
+);
+const properties = new Set(
+  (
+    "display color background-color font font-size font-weight font-family font-style font-variant-numeric " +
+    "line-height letter-spacing text-align text-wrap white-space overflow-wrap list-style list-style-type " +
+    "width min-width max-width height min-height max-height box-sizing margin margin-top margin-bottom margin-inline margin-block " +
+    "padding padding-top padding-bottom padding-left padding-right border border-top border-bottom border-left border-radius border-collapse " +
+    "grid-template-columns grid-template-rows gap align-items justify-content flex flex-wrap flex-direction " +
+    "table-layout object-fit container-type break-inside break-after print-color-adjust -webkit-print-color-adjust"
+  ).split(" "),
+);
+
+// Only flat rules and a small vocabulary of selectors/functions. In particular,
+// no imports, CSS escapes, external resources, positioning or shadow host rules.
+function safeStyles(css: string) {
+  if (css.length > 32768 || /[\\@<]|\/\*/.test(css)) return "";
+  const output: string[] = [];
+  for (const [, selector, declarations] of css.matchAll(
+    /([^{}]+)\{([^{}]*)\}/g,
+  )) {
+    if (output.length >= 160) break;
+    if (
+      selector.length > 256 ||
+      !/^[\w\s.:(),*+>-]+$/.test(selector) ||
+      /:(?!:marker\b|(?:marker|where|is|not|first-child|last-child)\b)/i.test(
+        selector,
+      )
+    )
+      continue;
+    const clean: string[] = [];
+    for (const declaration of declarations.split(";")) {
+      const [name, value, extra] = declaration.split(":").map((s) => s.trim());
+      if (
+        !properties.has(name) ||
+        !value ||
+        extra !== undefined ||
+        value.length > 256 ||
+        !/^[\w\s.,#%()/+-]+$/.test(value) ||
+        Array.from(value.matchAll(/([\w-]+)\s*\(/g)).some(
+          ([, fn]) =>
+            ![
+              "var",
+              "min",
+              "max",
+              "clamp",
+              "minmax",
+              "repeat",
+              "color-mix",
+              "rgb",
+              "oklch",
+            ].includes(fn),
+        )
+      )
+        continue;
+      clean.push(name + ":" + value);
+    }
+    if (clean.length)
+      output.push(selector.trim() + "{" + clean.join(";") + "}");
+  }
+  return output.join("\n");
+}
+
+export function staticDocument(input: PluginDocument) {
+  if (!input.html || input.html.length > 524288) throw Error("插件文档无效。");
+  const template = document.createElement("template");
+  template.innerHTML = input.html;
+  const content = document.createDocumentFragment();
+  const style = document.createElement("style");
+  style.textContent = safeStyles(input.css);
+  content.append(style);
+  let count = 0;
+  let illustration = false;
+  function append(source: Node, parent: Node, depth: number) {
+    if (++count > 12000 || depth > 64) throw Error("插件文档过于复杂。");
+    if (source.nodeType === Node.TEXT_NODE) {
+      parent.appendChild(document.createTextNode(source.textContent ?? ""));
+      return;
+    }
+    if (
+      !(source instanceof Element) ||
+      source.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
+      !elements.has(source.localName)
+    )
+      return;
+    const node = document.createElement(source.localName);
+    const classes = source.getAttribute("class");
+    if (classes && /^[\w -]{1,192}$/.test(classes)) node.className = classes;
+    const size = source
+      .getAttribute("style")
+      ?.match(/^(width|height):\s*(\d{1,3}(?:\.\d{1,4})?)%;?$/);
+    if (size && Number(size[2]) <= 100)
+      node.style.setProperty(size[1], size[2] + "%");
+    const align = source
+      .getAttribute("style")
+      ?.match(/^text-align:\s*(left|right|center);?$/);
+    if (align) node.style.textAlign = align[1];
+    const start = source.getAttribute("start");
+    if (source.localName === "ol" && start && /^\d{1,9}$/.test(start))
+      node.setAttribute("start", start);
+    if (
+      !illustration &&
+      source.localName === "figure" &&
+      source.hasAttribute("data-illustration")
+    ) {
+      illustration = true;
+      node.setAttribute("data-illustration", "");
+    } else {
+      for (const child of source.childNodes) append(child, node, depth + 1);
+    }
+    parent.appendChild(node);
+  }
+  for (const child of template.content.childNodes) append(child, content, 0);
+  if (content.childElementCount < 2) throw Error("插件未提供可展示的内容。");
+  return { content, illustration };
+}
+
+export function mountDocument(
+  target: HTMLElement,
+  content: DocumentFragment,
+  image?: string,
+) {
+  const root = target.shadowRoot ?? target.attachShadow({ mode: "open" });
+  const copy = content.cloneNode(true) as DocumentFragment;
+  const slot = copy.querySelector("[data-illustration]");
+  if (slot && image) {
+    const img = document.createElement("img");
+    img.src = image;
+    img.alt = "本篇笔记的配图";
+    slot.removeAttribute("data-illustration");
+    slot.append(img);
+  } else slot?.remove();
+  root.replaceChildren(copy);
+}
