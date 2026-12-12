@@ -1,7 +1,7 @@
 {
   "name": "local-agent",
   "private": true,
-  "version": "0.1.2612112320",
+  "version": "0.1.2612122248",
   "type": "module",
   "scripts": {
     "dev": "vite",
