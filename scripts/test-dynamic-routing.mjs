@@ -30,7 +30,7 @@ try {
     });
     await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));servers.push(server);
   }
-  child=spawn(process.env.LOCAL_AGENT_TEST_SERVICE_BINARY??".work/provider-tests-target/debug/local-agent-service",["--data-dir",path.join(dir,"app")],{env:{...process.env,LOCAL_AGENT_SERVICE_TOKEN:token,LOCAL_AGENT_SOURCE_HOME:home,LOCAL_AGENT_TEST_MEMORY_VAULT:"1",LOCAL_AGENT_TEST_IDLE_AGENTS:"1"},stdio:["ignore","pipe","pipe"]});
+  child=spawn(process.env.LOCAL_AGENT_TEST_SERVICE_BINARY??"target/debug/local-agent-service",["--data-dir",path.join(dir,"app")],{env:{...process.env,LOCAL_AGENT_SERVICE_TOKEN:token,LOCAL_AGENT_SOURCE_HOME:home,LOCAL_AGENT_TEST_MEMORY_VAULT:"1",LOCAL_AGENT_TEST_IDLE_AGENTS:"1"},stdio:["ignore","pipe","pipe"]});
   child.stderr.on("data",b=>stderr+=b);
   const ready=await Promise.race([once(createInterface({input:child.stdout}),"line").then(([line])=>JSON.parse(line)),once(child,"exit").then(()=>{throw Error("service exited: "+stderr);})]);
   const base=`http://127.0.0.1:${ready.port}`;

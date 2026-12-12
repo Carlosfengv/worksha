@@ -1,16 +1,22 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 const testPort = process.env.LOCAL_AGENT_TEST_PORT;
 const testing = /^\d+$/.test(testPort ?? "");
+const scratch = process.env.LOCAL_AGENT_TEST_SCRATCH;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
-  cacheDir: testing ? `.work/vite-test-cache-${testPort}` : undefined,
+  cacheDir: testing
+    ? scratch
+      ? join(scratch, "vite")
+      : `.work/vite-test-cache-${testPort}`
+    : undefined,
   // Archived evidence is not an entry point. Keep cold dependency scans on
   // the shipped app and, during tests, the current interaction fixtures.
   optimizeDeps: {

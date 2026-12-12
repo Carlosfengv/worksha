@@ -132,7 +132,7 @@ await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const endpoint = `http://127.0.0.1:${upstream.address().port}`;
 try {
   child = spawn(
-    process.env.LOCAL_AGENT_TEST_SERVICE_BINARY ?? ".work/provider-tests-target/debug/local-agent-service",
+    process.env.LOCAL_AGENT_TEST_SERVICE_BINARY ?? "target/debug/local-agent-service",
     ["--data-dir", path.join(directory, "app")],
     {
       env: {

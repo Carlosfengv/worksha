@@ -30,7 +30,7 @@ writeFileSync(path.join(home, ".codex/config.toml"), "model='fixture'\n");
 const token = randomUUID(),
   binary = path.resolve(
     process.env.LOCAL_AGENT_TEST_SERVICE_BINARY ??
-      ".work/provider-tests-target/debug/local-agent-service",
+      "target/debug/local-agent-service",
   );
 let child,
   stderr = "";

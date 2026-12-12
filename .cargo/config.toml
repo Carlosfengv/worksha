@@ -1,0 +1,4 @@
+[build]
+# Frequent version bumps leave separate incremental graphs for the same crates.
+# Share compiled dependencies, but do not accumulate per-version graphs.
+incremental = false

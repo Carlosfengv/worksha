@@ -123,6 +123,16 @@ pnpm test:loop-guards
 
 先完成共享调试产物的构建，再运行依赖该产物的脚本。其他专项入口见 `package.json`，持续集成范围以 `.github/workflows/ci.yml` 为准。自动回归使用临时数据与模拟上游。原生交互使用打包窗口验证，真实模型调用验收使用隔离配置下的 Claude Code 和 OpenCode。开发约定见 [AGENTS.md](AGENTS.md)。
 
+## 构建缓存
+
+从仓库内运行 Cargo 时默认关闭增量编译，保留已编译的依赖。修改 Rust 代码后的编译可能变慢。主项目 Debug 和 Release 的共享缓存预算分别为 8 GiB 和 4 GiB，可用 `LOCAL_AGENT_DEBUG_CACHE_GIB`、`LOCAL_AGENT_RELEASE_CACHE_GIB` 调整为非负整数。插件 SDK 的宿主和 Wasm 目标各按每个构建配置 1 GiB 计算。
+
+运行 `pnpm clean:cache` 预览，运行 `pnpm clean:cache --apply` 回收。清理会跳过占用中的构建，删除遗留的 `incremental`，超出预算时整组回收对应的 `deps`、`build` 和 `.fingerprint`。预算在清理时生效，构建中的峰值、安装包、应用数据和验收资料不计入其中。原生 App 仍按[专用流程](docs/test-app-cleanup.md)回收。
+
+`pnpm check:rust` 和 `pnpm test:rust`、`test:backend`、`test:domain`、`test:frontend`、`test:providers`、`test:accounts`、`test:dynamic-routing` 的受管步骤退出时自动检查缓存。前端测试的 Vite 缓存和后三组测试自建的服务副本随本次命令回收。外部指定的 `LOCAL_AGENT_TEST_SERVICE_BINARY` 保持不变。
+
+自定义测试可以用 `pnpm cache:run` 包裹命令，例如 `pnpm cache:run node scripts/test-service.mjs`。子进程可将临时文件写到 `LOCAL_AGENT_TEST_SCRATCH` 下。命令成功或失败退出都会删除本次目录。被强制终止留下的带标记目录，满 24 小时后在下一次空闲清理时回收。请把日志、截图和测试结果保存在该目录之外。
+
 ## 技术与结构
 
 前端采用 React 19、TypeScript、Vite、Tailwind CSS 4 和 Zeron UI；桌面采用 Tauri 2；后台采用 Rust、Tokio、Axum 和 SQLite WAL。

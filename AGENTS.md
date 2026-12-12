@@ -32,6 +32,12 @@
 - `pnpm build` 验证前端；`pnpm tauri build --debug --bundles app` 验证 macOS 开发包。实际窗口、键盘、滚动与弹层仍须运行验证。
 - 原生验收结束后必须正常退出本次测试实例，使用 `pnpm clean:test-apps --apply --min-age-minutes 0 --app <本次打包路径> --app <本次验收副本路径>` 回收本批 App 和对应系统登记，并将清理报告链接写入验收记录。只传本次拥有的确切路径；运行中 App 自动保护。保留用户数据、来源、截图、日志、文档及摘要，不能递归删除验收目录。长期保留的包须说明理由。完整流程见 `docs/test-app-cleanup.md`。
 
+## 构建与测试缓存
+
+- 每批 Agent 构建、测试或验收结束后，无论成功、失败或中断，先结束本批测试进程并按上面的流程回收 App，再运行 `pnpm clean:cache --apply`，核对回收结果。pnpm 不可用时直接运行 `python3 scripts/build_cache.py --apply`。遇到其他构建占用时保留并注明跳过项，不能强制解锁或终止其他进程。
+- 复用默认 Cargo 目录，保持项目的增量编译关闭。前端测试用 `pnpm test:frontend [参数...]`，自定义测试优先用 `pnpm cache:run <命令> [参数...]`，把本批可丢弃的服务副本、临时构建和缓存放在子进程的 `LOCAL_AGENT_TEST_SCRATCH` 下。必须单独指定 `--target-dir` 时也放在该目录下。未通过这个入口创建的临时产物由创建者按确切路径及时回收。
+- 日志、截图、来源夹具、验收记录、安装包与用户数据留在临时缓存目录之外。不要整目录删除 `.work`、`output`、`target`、其他工作树或全局缓存。共享缓存预算及命令见 [README](README.md#构建缓存)。
+
 ## 协作
 
 保留用户现有文档和无关文件。子任务按用户提供的工具映射在主线程顺序执行，不主动分派子 Agent。
