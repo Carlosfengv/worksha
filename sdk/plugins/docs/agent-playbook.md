@@ -102,6 +102,7 @@ manifest:
   - `detail-list`：详情列表
   - `action-bar`：操作栏
   - `markdown-tree`：左侧时间树 + 右侧 Markdown 笔记阅读器（需搭配 `platform.journal`，且不绑定 `collection` / `actions`）
+  - `deliverables-explorer`：跨 Agent 交付产物浏览与多维筛选视图（需搭配 `platform.deliverables`，且不绑定 `collection` / `actions`）
 - 可选字段：`collection`、`primaryField`（必须是该集合中的字段名）、`actions`（最多 5 个）。
 - 支持的 `PlatformAction`（共 5 种）：`records.create`、`records.update`、`records.move`、`records.delete`、`kv.set`。
   - 除 `kv.set` 外，其余 4 个动作均要求视图绑定有效 `collection`。
@@ -193,6 +194,24 @@ platform:
 - 示例插件的「图文报告」沿用当前笔记的 Markdown。新笔记的 `selectedNote.insights` 在本机按整理时段记录项目分布、成功写入或出现异常的会话数，以及网关请求结果。按项目名称归类，最多列出六项，其余合并显示。写入和异常可以发生在同一会话，不能相加推算会话总数。旧笔记缺少明细时只展示已有统计。
 - 趋势图取本篇及之前同频、不重叠的最多七篇，只用时段和计数。用户可手选一张 PNG、JPEG 或 WebP 配图，由桌面应用在本机重新编码，随报告导出为独立 HTML。配图不写入 Markdown，不发送给整理模型，也不向插件提供文件路径。切换笔记或返回正文后清除临时配图。
 
+#### G. `deliverables`（跨 Agent 交付产物收集与浏览）
+
+随附示例 `templates/deliverables-hub.yaml` 默认显示近 30 天的写入。
+- 清单同时声明 `capabilities: [ui.platform@1, deliverables.collector@1]`、`requires: [host.deliverables@1]` 和 `permissions: [{ kind: deliverables.read }]`。宿主仅在进入视图或主动刷新时采集。来源的文件授权不包含项目目录。
+```yaml
+platform:
+  schemaVersion: 1
+  deliverables:
+    defaultDays: 30              # 0（全部）| 1（今天）| 7（近 7 天）| 30（近 30 天）
+    includeGitCommits: true      # 在 Git 仓库交付中关联展示时间窗内的提交记录
+    includeUncommittedGit: true  # 在 Git 仓库交付中展示工作区未提交变更及归属证据
+    separateNonCodeFiles: true   # 兼容旧查询，允许工程内非代码产物同时出现在独立文件清单
+```
+- 宿主按已获准的写入记录展示独立文件、代码工作区和 Git 仓库。未经项目目录授权时文件状态未知。授权后仅检查目录内相关路径，Git 提交与当前工作区变更仅供关联，不能用于证明 Agent 执行了提交。
+- 桌面视图通过 `filter.arrangement` 选择 `outcome`（按成果）、`directory`（按目录）或 `file`（按文件）。省略该字段的旧查询继续使用原有的 `gitRepos`、`workspaces` 和 `files`。新查询使用 `deliverables.nodes`，同一路径合并为一条文件记录，保留最近 30 次匹配的写入明细。不同视图中的写入计数都按调用去重。当前筛选的顶层条目数与实际涉及的文件数分别统计。
+- 按成果浏览时，工程文件沿项目内相对路径展开。无核验许可时可使用已经可见的会话项目路径归组，不额外访问磁盘。项目外的多份文档、表格、演示文稿和配图在同一来源、会话及具体输出目录下可组成一项成果。桌面和下载目录本身不作为项目。分组仅说明文件关联，不能证明任务已经完成。可用 `project`、`document`、`data`、`presentation`、`media`、`audio-video`、`code`、`config`、`archive`、`other` 筛选，不能同时传旧版 `scenario` 分类。
+- `parentId` 为空的是顶层节点。宿主会预载一部分子目录。顶层续页使用响应的 `nextCursor`，展开目录时使用该节点的 `childrenCursor` 作为同一查询的 `cursor`，返回的 `nextCursor` 仅用于该目录后续加载。保留原节点并在对应父级追加，快照失效后重新读取。只接受宿主生成的游标。
+- v1 外部写入事实只声明执行结果。只有实时快照同时提供可核对的 `writeReceipt` v1，且调用、会话、项目、路径、成功结果和时间与当前已授权事实相符时，宿主才将其计入确认写入。单独声明成功的事实列入 `sourceReports`。文件存在与否不改变历史证据。筛选先于分页，`nextCursor` 仅在同一查询、来源版本与授权范围有效。结果不完整时查看 `issues`，不要将缺失范围当作零。
 
 ---
 

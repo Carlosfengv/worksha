@@ -92,6 +92,16 @@ export function PlatformControls({
       {!sinkOnly && (
         <>
           <h4 className="text-title font-medium">插件数据与授权</h4>
+          {definition?.deliverables && (
+            <p className="text-body text-fg-muted">
+              {!plugin.enabled
+                ? "已停用"
+                : plugin.deliverables
+                  ? `最近采集 ${new Date(plugin.deliverables.asOf).toLocaleString()}`
+                  : "尚未采集"}
+              。仅核验所选项目中的文件，来源声明不会授予本机读取权限。
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="plain">
               {plugin.usedRows.toLocaleString()} / 10,000 条记录

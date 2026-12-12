@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -9,6 +10,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { applyHookEvent } from "../sdk/plugins/examples/antigravity/bridge/hook.mjs";
 import {
+  buildFramedSnapshot,
   detectProductId,
   normalizeSession,
   PRODUCTS,
@@ -383,14 +385,20 @@ const runHook = (input) =>
     encoding: "utf8",
   });
 
+let receiver;
 let child;
 let exited;
 let base;
 const token = randomUUID();
 
-async function api(route, body, status = 200) {
+async function api(
+  route,
+  body,
+  status = 200,
+  method = body === undefined ? "GET" : "POST",
+) {
   const response = await fetch(base + route, {
-    method: body === undefined ? "GET" : "POST",
+    method,
     headers: {
       authorization: `Bearer ${token}`,
       "content-type": "application/json",
@@ -525,28 +533,32 @@ try {
   const binary = path.resolve(
     process.env.PLUGIN_TEST_BINARY ?? "target/debug/local-agent-service",
   );
-  child = spawn(binary, ["--data-dir", dataDir], {
-    env: {
-      ...process.env,
-      LOCAL_AGENT_SOURCE_HOME: fakeHome,
-      LOCAL_AGENT_SERVICE_TOKEN: token,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  exited = once(child, "exit");
-  let stderr = "";
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk;
-  });
-  const [line] = await Promise.race([
-    once(createInterface({ input: child.stdout }), "line", {
-      signal: AbortSignal.timeout(15000),
-    }),
-    exited.then(() => {
-      throw new Error(stderr);
-    }),
-  ]);
-  base = `http://127.0.0.1:${JSON.parse(line).port}`;
+  async function startService() {
+    child = spawn(binary, ["--data-dir", dataDir], {
+      env: {
+        ...process.env,
+        LOCAL_AGENT_SOURCE_HOME: fakeHome,
+        LOCAL_AGENT_TEST_MEMORY_VAULT: "1",
+        LOCAL_AGENT_SERVICE_TOKEN: token,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    exited = once(child, "exit");
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const [line] = await Promise.race([
+      once(createInterface({ input: child.stdout }), "line", {
+        signal: AbortSignal.timeout(15000),
+      }),
+      exited.then(() => {
+        throw new Error(stderr);
+      }),
+    ]);
+    base = `http://127.0.0.1:${JSON.parse(line).port}`;
+  }
+  await startService();
 
   // Install DSH first to prove Antigravity's publisher namespace does not collide
   // with net.worksha's pinned signing key.
@@ -689,9 +701,412 @@ try {
   console.log(
     "通过：Worksha local-agent-service 完整端到端验签、Wasm 扫描、三端会话/正文/活动/MCP 与主会话页聚合查询",
   );
+  // Keep the distributed DSH binding unchanged. Only the isolated copy reads this CLI source.
+  const sdk = (...args) =>
+    execFileSync(binary, ["--plugin-sdk", ...args], { encoding: "utf8" });
+  const key = path.join(root, "fixture.key");
+  sdk("keygen", key);
+  async function install(folder, prepare) {
+    const copy = path.join(root, randomUUID());
+    fs.cpSync(path.join("sdk/plugins/examples", folder), copy, {
+      recursive: true,
+    });
+    prepare?.(copy);
+    const file = copy + ".laplug";
+    sdk("pack", copy, file, key);
+    const inspected = await api("/api/plugins/inspect", { path: file });
+    const installed = await api("/api/plugins/install", {
+      packageRef: inspected.packageRef,
+      digest: inspected.digest,
+      approvePublisher: true,
+    });
+    const plugin = {
+      pluginId: installed.manifest.id,
+      digest: installed.digest,
+    };
+    await api("/api/plugins/state", { ...plugin, action: "enable" });
+    return plugin;
+  }
+  const platform = (route, body) => api("/api/plugins/platform/" + route, body);
+  const hub = await install("deliverables-hub");
+  const board = await install("session-kanban/package");
+  const report = await install("source-report/package", (copy) => {
+    const manifestFile = path.join(copy, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+    manifest.publisher = "org.example.fixture";
+    manifest.id = manifest.publisher + ".report";
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    const file = path.join(copy, "contributions.json");
+    const spec = JSON.parse(fs.readFileSync(file, "utf8"));
+    spec.dataQueries[0].sourceId = sourceId;
+    fs.writeFileSync(file, JSON.stringify(spec));
+  });
+  const source = { pluginId: review.manifest.id, digest: review.digest };
+  const projectDir = path.join(root, "fixture-visible-project");
+  fs.mkdirSync(projectDir);
+  fs.writeFileSync(path.join(projectDir, "other.md"), "fixture");
+  const now = new Date(Date.now() - 1000).toISOString();
+  const publish = async (name, evidence = "valid", paths = {}) => {
+    const rows = normalizeSession(
+      {
+        conversationId: "conv-e2e-cli",
+        transcriptPath: cliTranscript,
+        projectPath: projectDir,
+        updatedAt: now,
+        ...paths,
+      },
+      [
+        {
+          type: "USER_INPUT",
+          source: "USER_EXPLICIT",
+          status: "DONE",
+          step_index: 0,
+          content: "CLI 回归验证",
+          created_at: now,
+        },
+        {
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          step_index: 1,
+          model: "fixture",
+          created_at: now,
+          tool_calls: [
+            {
+              id: "attempt",
+              name: "write_to_file",
+              args: { TargetFile: path.join(projectDir, "planned.md") },
+            },
+            {
+              id: "complete",
+              name: "write_to_file",
+              args: { TargetFile: path.join(projectDir, name) },
+            },
+          ],
+        },
+        {
+          type: "TOOL_RESULT",
+          tool_call_id: "complete",
+          success: true,
+          created_at: now,
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n"),
+      now,
+    );
+    assert.deepEqual(
+      rows
+        .filter((row) => row.fact.kind === "write")
+        .map((row) => row.fact.value.relativePath),
+      [name],
+    );
+    const write = rows.find((row) => row.fact.kind === "write");
+    if (evidence === "absent") delete write.writeReceipt;
+    if (evidence === "foreign") write.writeReceipt.result.sessionRef = "other";
+    if (evidence === "failure") write.writeReceipt.result.success = false;
+    if (evidence === "unrecognized") write.writeReceipt.version = 2;
+    if (evidence === "mismatch")
+      write.writeReceipt.result.callKey = "e".repeat(64);
+    fs.writeFileSync(factsPath, buildFramedSnapshot(rows, randomUUID()));
+    await api("/api/domain/source-refresh", source);
+  };
+  const slot = (plugin, slotOrViewId) =>
+    platform("slot", { ...plugin, slotOrViewId });
+  const deliveries = async () =>
+    (await slot(hub, "deliverables_main")).deliverables;
+  const card = async () => (await slot(board, "board")).records[0];
+  const manageBoard = async (kind) =>
+    platform("manage", {
+      ...board,
+      expectedGrantRevision: (await slot(board, "board")).grantRevision,
+      operation: { kind, target: "session" },
+    });
+  const refreshReport = () =>
+    api("/api/plugins/action", {
+      ...report,
+      action: { kind: "refresh", viewId: "sessions" },
+    });
+  const viewReport = (status = 200) =>
+    api(
+      "/api/plugins/view",
+      { pluginId: report.pluginId, viewId: "sessions", cursor: null },
+      status,
+    );
+  await publish("first.md");
+  await api("/api/plugins/action", {
+    ...report,
+    action: { kind: "authorize-report" },
+  });
+  await refreshReport();
+  assert.equal((await viewReport()).report.sources[0].sessions, "1");
+  const before = await slot(board, "board");
+  await platform("action", {
+    ...board,
+    expectedEpoch: before.epoch,
+    expectedGrantRevision: before.grantRevision,
+    actionId: "records.create",
+    collection: "cards",
+    values: {
+      title: "用户独立卡片",
+      session: cliSession.record.id,
+      state: "待处理",
+    },
+  });
+  await manageBoard("grant-entity");
+  assert.equal((await card())._hydrated.session.title, "CLI 回归验证");
+  for (const evidence of [
+    "absent",
+    "foreign",
+    "failure",
+    "unrecognized",
+    "mismatch",
+  ]) {
+    await publish("first.md", evidence);
+    const old = await deliveries();
+    assert.equal(old.writeCount, 0);
+    assert.equal(old.sourceReports.length, 1);
+    assert.equal(old.sourceReports[0].sessionId, cliSession.record.id);
+  }
+  const byProduct = async (agent) =>
+    (
+      await platform("slot", {
+        ...hub,
+        slotOrViewId: "deliverables_main",
+        filter: { agent },
+      })
+    ).deliverables;
+  const sessionsFor = (agent) =>
+    api(`/api/sessions?includeGateway=true&agent=${encodeURIComponent(agent)}`);
+  await publish("first.md", "valid", { transcriptPath: "/synthetic/unknown" });
+  const unknown = (await api("/api/sessions?includeGateway=true")).items[0];
+  assert.deepEqual(unknown.agentProducts, []);
+  assert.ok(!unknown.agentProductId);
+  assert.match((await deliveries()).files[0].agentLabel, /未知客户端/);
+  for (const agent of [PRODUCTS.cli, PRODUCTS.app]) {
+    assert.equal((await sessionsFor(agent)).total, 0);
+    assert.equal((await byProduct(agent)).writeCount, 0);
+  }
+  await publish("first.md", "valid", {
+    artifactDirectoryPath: "/synthetic/antigravity",
+  });
+  for (const agent of [PRODUCTS.cli, PRODUCTS.app]) {
+    const page = await sessionsFor(agent);
+    assert.equal(page.total, 1);
+    assert.deepEqual(
+      new Set(page.items[0].agentProducts),
+      new Set([PRODUCTS.app, PRODUCTS.cli]),
+    );
+    const matching = await byProduct(agent);
+    assert.equal(matching.writeCount, 1);
+    assert.equal(matching.files[0].sessionId, cliSession.record.id);
+  }
+  assert.equal((await deliveries()).writeCount, 1);
+  console.log(
+    "通过：未知客户端不进入已知筛选，多产品均能定位同一事件且不重复计入",
+  );
+  await publish("first.md");
+  const first = await deliveries();
+  assert.equal(first.sourceReports.length, 0);
+  assert.equal(first.writeCount, 1);
+  assert.equal(first.files.length, 1);
+  assert.equal(first.files[0].sourceId, sourceId);
+  assert.equal(first.files[0].attribution, "confirmed-write");
+  assert.equal(first.files[0].sessionId, cliSession.record.id);
+  assert.equal(first.files[0].path, path.join(projectDir, "first.md"));
+  assert.equal(first.files[0].agentLabel, "Antigravity CLI");
+  assert.equal(first.files[0].diskState, "unknown");
+  await publish("other.md");
+  assert.deepEqual(
+    (await deliveries()).files.map((r) => r.path),
+    [path.join(projectDir, "other.md")],
+  );
+  await publish("other.md");
+  assert.equal((await deliveries()).writeCount, 1);
+  const purpose = "deliverable-project";
+  assert.equal((await deliveries()).files[0].diskState, "unknown");
+  await platform("directory", {
+    request: { ...hub, purpose },
+    path: projectDir,
+    expectedGrantRevision: (await slot(hub, "deliverables_main")).grantRevision,
+  });
+  assert.equal((await deliveries()).files[0].diskState, "exists");
+  await platform("manage", {
+    ...hub,
+    expectedGrantRevision: (await slot(hub, "deliverables_main")).grantRevision,
+    operation: { kind: "revoke-directory", purpose },
+  });
+  assert.equal((await deliveries()).files[0].diskState, "unknown");
+
+  const messages = [];
+  receiver = createServer(async (req, res) => {
+    let data = "";
+    for await (const part of req) data += part;
+    messages.push(data);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        choices: [{ message: { content: "模拟引擎生成的活动笔记" } }],
+      }),
+    );
+  });
+  receiver.listen(0, "127.0.0.1");
+  await once(receiver, "listening");
+  const targetId = "custom-" + randomUUID();
+  await api(
+    "/api/providers",
+    {
+      id: targetId,
+      name: "本机模拟引擎",
+      vendor: "custom",
+      protocol: "chat-completions",
+      endpoint: "http://127.0.0.1:" + receiver.address().port,
+      model: "fixture",
+      models: ["fixture"],
+      configured: true,
+      credentialRef: null,
+      credentialLabel: null,
+      revision: 0,
+      category: "local",
+    },
+    200,
+    "PUT",
+  );
+  const journal = await install("activity-journal");
+  const notes = () => slot(journal, "notes");
+  const configure = async (operation) =>
+    platform("manage", {
+      ...journal,
+      expectedGrantRevision: (await notes()).grantRevision,
+      operation,
+    });
+  await configure({
+    kind: "configure-journal",
+    cadence: "manual",
+    targetKind: "provider",
+    targetId,
+  });
+  assert.equal((await notes()).journal.sendAuthorized, false);
+  await configure({
+    kind: "authorize-journal",
+    reviewRef: (await notes()).journal.sendReview,
+    diagnostics: false,
+    excerpts: false,
+  });
+  const runNote = () => configure({ kind: "run-journal", cadence: "1h" });
+  const initialNote = await runNote();
+  assert.equal(initialNote.notes[0].requestCount, 0);
+  assert.equal(initialNote.notes[0].sessionCount, 1);
+  assert.equal(messages.length, 1);
+  assert.ok(messages[0].includes("fixture-visible-project"));
+  const projects = await api("/api/domain/facts", {
+    scope: { kind: "external", sourceIds: [sourceId] },
+    kind: "project",
+  });
+  const visibility = { sourceId, projectId: projects.items[0].id };
+  await api("/api/domain/project-visibility", { ...visibility, hidden: true });
+  assert.equal((await deliveries()).sourceReports.length, 0);
+  assert.equal((await deliveries()).writeCount, 0);
+  const hidden = await api("/api/sessions?includeGateway=true");
+  assert.equal(hidden.total, 1);
+  await runNote();
+  assert.equal(messages.length, 2);
+  assert.ok(!messages[1].includes("fixture-visible-project"));
+  assert.ok(messages[1].includes("CLI 回归验证"));
+  for (const name of ["projectPath", "projectName", "projectId", "projectRoot"])
+    assert.ok(!hidden.items[0][name]);
+  assert.equal((await card())._hydrated.session.title, "CLI 回归验证");
+  await refreshReport();
+  assert.equal((await viewReport()).report.sources[0].sessions, "1");
+  await api("/api/domain/project-visibility", { ...visibility, hidden: false });
+  await manageBoard("revoke-entity");
+  assert.ok(!JSON.stringify(await card()).includes("CLI 回归验证"));
+  assert.ok(JSON.stringify(await card()).includes("用户独立卡片"));
+  assert.equal((await deliveries()).writeCount, 1);
+  await manageBoard("grant-entity");
+  assert.equal((await card())._hydrated.session.title, "CLI 回归验证");
+  await api("/api/domain/consent", {
+    ...source,
+    enabled: false,
+    persistMetadata: false,
+    persistWatch: false,
+    reviewRef: "",
+  });
+  await viewReport(403);
+  const retired = (await notes()).journal;
+  assert.equal(retired.sendAuthorized, false);
+  assert.equal(retired.noteCount, 2);
+  assert.equal(messages.length, 2);
+  assert.equal((await deliveries()).sourceReports.length, 0);
+  assert.equal((await deliveries()).writeCount, 0);
+  assert.ok(!JSON.stringify(await card()).includes("CLI 回归验证"));
+  assert.ok(JSON.stringify(await card()).includes("用户独立卡片"));
+  console.log(
+    "通过：CLI 会话、成功回执、等量刷新、项目隐藏恢复、看板与来源双侧撤权及报表隔离",
+  );
+  const output = path.join(root, "journal-output");
+  fs.mkdirSync(output);
+  const selectOutput = async () =>
+    platform("directory", {
+      request: { ...journal, purpose: "journal-output" },
+      path: output,
+      expectedGrantRevision: (await notes()).grantRevision,
+    });
+  await selectOutput();
+  assert.equal((await notes()).journal.storageMode, "custom-directory");
+  fs.renameSync(output, output + "-original");
+  fs.mkdirSync(output);
+  assert.equal((await notes()).journal.needsDirectory, true);
+  await configure({ kind: "reset-journal-directory" });
+  assert.equal((await notes()).journal.needsDirectory, false);
+  await selectOutput();
+  await api("/api/plugins/state", { ...journal, action: "disable" });
+  await api("/api/plugins/state", { ...journal, action: "enable" });
+  await configure({
+    kind: "configure-journal",
+    cadence: "manual",
+    targetKind: "provider",
+    targetId,
+  });
+  await api("/api/runtime/shutdown", {});
+  assert.equal((await exited)[0], 0);
+  await startService();
+  const generated = new Set();
+  for (let i = 0; i < 2; i++) {
+    const result = await runNote();
+    assert.equal(result.storageMode, "app-default");
+    const file = path.join(result.storagePath, result.notes[0].relativePath);
+    assert.ok(fs.statSync(file).isFile());
+    generated.add(file);
+  }
+  assert.equal(generated.size, 2);
+  assert.deepEqual(fs.readdirSync(output + "-original"), []);
+  assert.deepEqual(fs.readdirSync(output), []);
+  assert.equal(messages.length, 2);
+  await selectOutput();
+  const beforeUpgrade = (await notes()).journal;
+  assert.equal(beforeUpgrade.storagePath, output);
+  assert.equal(beforeUpgrade.sendAuthorized, false);
+  const upgraded = await install("activity-journal", (copy) => {
+    const file = path.join(copy, "plugin.yaml");
+    fs.writeFileSync(
+      file,
+      fs.readFileSync(file, "utf8").replace("version: 1.0.0", "version: 1.0.1"),
+    );
+  });
+  assert.notEqual(upgraded.digest, journal.digest);
+  const replacement = (await slot(upgraded, "notes")).journal;
+  assert.equal(replacement.storageMode, "custom-directory");
+  assert.equal(replacement.storagePath, output);
+  assert.equal(replacement.needsDirectory, false);
+  assert.equal(replacement.noteCount, 4);
+  assert.equal(replacement.sendAuthorized, false);
+  console.log(
+    "通过：笔记目录同路径替换、明确重置、停用再启用、重启后连续生成、升级保留新目录且不恢复发送授权",
+  );
   await api("/api/runtime/shutdown", {});
   assert.equal((await exited)[0], 0);
 } finally {
+  receiver?.close();
   if (child && child.exitCode === null) {
     child.kill("SIGTERM");
     await exited?.catch(() => {});

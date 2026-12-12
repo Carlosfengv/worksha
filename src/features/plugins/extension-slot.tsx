@@ -28,6 +28,10 @@ import type {
 } from "../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "./api";
 import { CollectionBlock } from "./blocks/collection-block";
+import {
+  DeliverablesExplorerBlock,
+  type DeliverablesFilterState,
+} from "./blocks/deliverables-explorer-block";
 import { MarkdownTreeBlock } from "./blocks/markdown-tree-block";
 import type { RecordValues } from "./blocks/record-form";
 import { PluginDetailSlots } from "./detail-slots";
@@ -61,10 +65,19 @@ export function PlatformSlotContent({
   compact?: boolean;
 }) {
   const [access, setAccess] = useState(0);
+  const [deliverableExpansion, setDeliverableExpansion] = useState<
+    Record<string, boolean>
+  >({});
   useEffect(
     () =>
       subscribeCapabilityAccess(() => {
         setAccess((current) => current + 1);
+        setDeliverableExpansion({});
+        setDeliverablesFilter((previous) =>
+          previous.onlyExisting
+            ? { ...previous, onlyExisting: false }
+            : previous,
+        );
         setCursors([]);
         setSelectedNoteId(undefined);
       }),
@@ -77,6 +90,25 @@ export function PlatformSlotContent({
     to: string;
     key: string;
   }>();
+  const [deliverablesFilter, setDeliverablesFilter] =
+    useState<DeliverablesFilterState>(() => ({
+      days: plugin.definition?.deliverables?.defaultDays ?? 30,
+      agent: "all",
+      arrangement: "outcome",
+      category: "all",
+      query: "",
+      onlyExisting: false,
+    }));
+  const isDeliverablesView = Boolean(
+    plugin.definition?.deliverables &&
+    (() => {
+      const slot = plugin.definition?.slots?.find((s) => s.id === id);
+      const viewId = slot ? slot.viewId : id;
+      return (
+        plugin.definition?.views?.[viewId]?.kind === "deliverables-explorer"
+      );
+    })(),
+  );
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -84,18 +116,41 @@ export function PlatformSlotContent({
   const cursor = cursors.at(-1);
   const { pluginId, digest, epoch } = plugin;
   const serializedContext = stableSerialize(context ?? null);
-  const load = useCallback(
-    () =>
+  const serializedDeliverablesFilter = isDeliverablesView
+    ? stableSerialize(deliverablesFilter)
+    : "";
+  const loadPage = useCallback(
+    (pageCursor?: string) =>
       platformPluginsApi.query({
         pluginId,
         digest,
         slotOrViewId: id,
         context: JSON.parse(serializedContext),
-        cursor,
-        filter: selectedNoteId ? { noteId: selectedNoteId } : undefined,
+        cursor: pageCursor,
+        filter: isDeliverablesView
+          ? {
+              days: deliverablesFilter.days,
+              agent: deliverablesFilter.agent,
+              arrangement: deliverablesFilter.arrangement,
+              category: deliverablesFilter.category,
+              query: deliverablesFilter.query,
+              onlyExisting: deliverablesFilter.onlyExisting,
+            }
+          : selectedNoteId
+            ? { noteId: selectedNoteId }
+            : undefined,
       }),
-    [pluginId, digest, id, serializedContext, cursor, selectedNoteId],
+    [
+      pluginId,
+      digest,
+      id,
+      serializedContext,
+      isDeliverablesView,
+      deliverablesFilter,
+      selectedNoteId,
+    ],
   );
+  const load = useCallback(() => loadPage(cursor), [loadPage, cursor]);
   // Keep the current tree only across the revision acknowledged by our own
   // cadence write. Any other grant or access change still clears the slot.
   const grantKey =
@@ -113,12 +168,13 @@ export function PlatformSlotContent({
       serializedContext,
       cursor ?? null,
       // Changing the note restarts the loader, but stays in the same journal.
+      serializedDeliverablesFilter,
       grantKey,
       access,
     ]),
     load,
-    plugin.enabled,
-    8_000,
+    plugin.enabled && !(compact && isDeliverablesView),
+    isDeliverablesView ? 0 : 8_000,
   );
   const view = resource.data?.blocks[0];
   const collection = view?.collection
@@ -184,15 +240,21 @@ export function PlatformSlotContent({
         ].filter((target) => !plugin.entityGrants.includes(target))
       : [];
 
+  if (!plugin.enabled || (compact && isDeliverablesView)) return null;
   if (resource.error)
     return (
       <Button
         size="sm"
         variant="tertiary"
         title={resource.error}
-        onClick={() => void resource.reload()}
+        onClick={() => {
+          if (isDeliverablesView && cursor) setCursors([]);
+          else void resource.reload();
+        }}
       >
-        重试扩展
+        {isDeliverablesView && cursor
+          ? "数据可能已变化，返回首页重试"
+          : "重试扩展"}
       </Button>
     );
   if (!resource.data || !view)
@@ -249,6 +311,29 @@ export function PlatformSlotContent({
             {view.title}
           </a>
         </Button>
+      ) : view.kind === "deliverables-explorer" &&
+        plugin.definition?.deliverables &&
+        resource.data.deliverables ? (
+        <DeliverablesExplorerBlock
+          key={resource.data.deliverables.asOf}
+          plugin={plugin}
+          view={view}
+          expansion={deliverableExpansion}
+          onExpansion={setDeliverableExpansion}
+          nextCursor={next}
+          loadPage={loadPage}
+          deliverables={resource.data.deliverables}
+          grantRevision={resource.data.grantRevision}
+          filter={deliverablesFilter}
+          onChangeFilter={(nextFilter) => {
+            setCursors([]);
+            setDeliverablesFilter(nextFilter);
+          }}
+          onRefresh={async () => {
+            if (cursor) setCursors([]);
+            else await resource.invalidate();
+          }}
+        />
       ) : view.kind === "markdown-tree" &&
         plugin.definition?.journal &&
         resource.data.journal ? (
@@ -292,6 +377,18 @@ export function PlatformSlotContent({
       ) : (
         <h3 className="text-title font-medium">{view.title}</h3>
       )}
+      {!compact &&
+        isDeliverablesView &&
+        !resource.data.deliverables?.nodes &&
+        next && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setCursors((items) => [...items, next])}
+          >
+            下一页
+          </Button>
+        )}
       {!compact && cursors.length > 0 && (
         <Button
           size="sm"

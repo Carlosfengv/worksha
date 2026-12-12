@@ -12,6 +12,7 @@ import type {
 } from "../../../../contracts/plugins/platform/types";
 import type { PluginStatus } from "@/features/plugins/types";
 import { activityConversation, activitySessions } from "../../activity-fixture";
+import { sampleOutputs } from "./deliverables";
 
 declare global {
   interface Window {
@@ -149,20 +150,35 @@ export function installPlatformFixture() {
       { id: "overview-slot", point: "overview.section", viewId: "overview" },
     ],
   };
+  let sourceGranted = true;
   window.revokeFixtureSource = () => {
+    sourceGranted = false;
     invalidateCapabilityAccess();
   };
   if (new URLSearchParams(location.search).has("consumers")) {
+    definition.deliverables = { defaultDays: 30 };
     definition.journal = { defaultCadence: "manual" };
     if (!new URLSearchParams(location.search).has("legacyJournal"))
       definition.wasm = { journalDocument: true };
+    definition.views!.outputs = {
+      title: "交付回归",
+      kind: "deliverables-explorer",
+    };
     definition.views!.notes = { title: "笔记回归", kind: "markdown-tree" };
-    definition.slots!.push({
-      id: "notes-nav",
-      point: "nav.home-sidebar",
-      viewId: "notes",
-      group: "observation",
-    });
+    definition.slots!.push(
+      {
+        id: "outputs-nav",
+        point: "nav.home-sidebar",
+        viewId: "outputs",
+        group: "observation",
+      },
+      {
+        id: "notes-nav",
+        point: "nav.home-sidebar",
+        viewId: "notes",
+        group: "observation",
+      },
+    );
   }
   const rows: PlatformRecord[] = [
     {
@@ -275,6 +291,64 @@ export function installPlatformFixture() {
     if (!view) throw Error("未声明的视图");
     window.platformReads[slotOrViewId] =
       (window.platformReads[slotOrViewId] ?? 0) + 1;
+    if (view.kind === "deliverables-explorer") {
+      const show = sourceGranted;
+      if (show && new URLSearchParams(location.search).has("catalog")) {
+        if (request.cursor === "src-more")
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        return {
+          authorization: "authorized",
+          freshness: "current",
+          coverage: "partial",
+          epoch,
+          grantRevision,
+          records: [],
+          blocks: [view],
+          deliverables: sampleOutputs(request),
+        };
+      }
+      if (request.filter?.query === "delayed" && show)
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      return {
+        authorization: "authorized",
+        freshness: "current",
+        coverage: "partial",
+        epoch,
+        grantRevision,
+        records: [],
+        blocks: [view],
+        nextCursor: show && !request.cursor ? "batch2" : null,
+        deliverables: {
+          appliedDays: 30,
+          asOf: "2026-12-12T12:00:00Z",
+          coverage: "partial",
+          writeCount: 0,
+          issues: ["未取得项目目录许可"],
+          stats: {
+            existingFiles: 0,
+            missingFiles: 0,
+            totalFilesTouched: 0,
+            totalDeliverables: 0,
+            gitRepoCount: 0,
+            workspaceCount: 0,
+            fileCount: 0,
+            gitCommitCount: 0,
+          },
+          sourceReports: show
+            ? [
+                {
+                  sourceId: "org.example:source",
+                  sessionId: "cli:1",
+                  title: "CLI 会话",
+                  agentLabel: "Antigravity CLI",
+                  path: request.cursor ? "second.md" : "first.md",
+                  diskState: "unknown",
+                },
+              ]
+            : [],
+        },
+      };
+    }
     if (view.kind === "markdown-tree") {
       const notes: JournalNoteSummary[] = Array.from(
         { length: 24 },

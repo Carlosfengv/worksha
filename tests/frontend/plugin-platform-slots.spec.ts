@@ -181,6 +181,87 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
   ).toBeVisible();
 });
 
+test("按成果展示工程与办公套件，保留目录、历史和查询前的折叠状态", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture + "&consumers&catalog" + board.replace("/board", "/outputs"),
+  );
+  await expect(
+    page.getByRole("checkbox", { name: "仅看本机存在" }),
+  ).toBeDisabled();
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await expect(page.getByText("README.md", { exact: true })).toHaveCount(1);
+  await button("/demo/login.ts").click();
+  await expect(page.getByRole("link", { name: "补充测试" })).toHaveAttribute(
+    "href",
+    "#/sessions/s1",
+  );
+  await button("加载更多 · src").click();
+  await expect(button("/demo/later.ts")).toBeVisible();
+  await expect(button("atlas")).toHaveCount(1);
+  await button("src").press("Enter");
+  await expect(button("/demo/login.ts")).toHaveCount(0);
+  await page.getByLabel("搜索交付物").fill("login");
+  await page.getByLabel("搜索交付物").press("Enter");
+  await expect(button("/demo/login.ts")).toBeVisible();
+  await button("清除").click();
+  await expect(button("src")).toHaveAttribute("aria-expanded", "false");
+  await button("市场调研").click();
+  await expect(button("/demo/竞品汇报.pptx")).toBeVisible();
+  await page.getByRole("tab", { name: "按目录" }).click();
+  await expect(button("研究资料")).toBeVisible();
+  await page.getByRole("tab", { name: "按文件" }).click();
+  await expect(button("atlas")).toHaveCount(0);
+  await page.getByRole("combobox", { name: "交付物类型" }).click();
+  await page.getByRole("option", { name: "演示文稿" }).click();
+  await expect(button("/demo/竞品汇报.pptx")).toBeVisible();
+  await expect(button("/demo/调研报告.docx")).toHaveCount(0);
+});
+
+test("目录续页期间撤权，旧目录和在途文件不再可见", async ({ page }) => {
+  await page.goto(
+    fixture + "&consumers&catalog" + board.replace("/board", "/outputs"),
+  );
+  await page.getByRole("button", { name: "加载更多 · src" }).click();
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(page.getByText("未取得项目目录许可")).toBeVisible();
+  await page.waitForTimeout(400);
+  await expect(page.getByText(/login\.ts|later\.ts|市场调研/)).toHaveCount(0);
+});
+
+test("交付物按宿主游标翻页，撤权立即清空来源报告并丢弃在途响应", async ({
+  page,
+}) => {
+  await page.goto(fixture + "&consumers" + board.replace("/board", "/outputs"));
+  await expect(page.getByText("first.md", { exact: true })).toBeVisible();
+  await expect(page.getByText("未取得项目目录许可")).toBeVisible();
+  await expect(page.getByRole("link", { name: "CLI 会话" })).toHaveAttribute(
+    "href",
+    "#/sessions/cli%3A1?scope=unified&source=org.example%3Asource",
+  );
+  await page.getByRole("button", { name: "下一页", exact: true }).click();
+  await expect(page.getByText("second.md", { exact: true })).toBeVisible();
+  await expect(page.getByText("first.md", { exact: true })).toHaveCount(0);
+  const count = await page.evaluate(() =>
+    Object.values(window.platformReads).reduce((a, b) => a + b, 0),
+  );
+  await page.getByLabel("搜索交付物").fill("delayed");
+  await page.getByLabel("搜索交付物").press("Enter");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Object.values(window.platformReads).reduce((a, b) => a + b, 0),
+      ),
+    )
+    .toBeGreaterThan(count);
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(page.getByText("未取得项目目录许可")).toBeVisible();
+  await page.waitForTimeout(750);
+  await expect(page.getByText(/first\.md|second\.md|CLI 会话/)).toHaveCount(0);
+});
+
 test("笔记需重新选择目录时保留历史口径并阻止发送和生成", async ({ page }) => {
   await page.goto(fixture + "&consumers" + board.replace("/board", "/notes"));
   await expect(page.getByRole("button", { name: "立即整理" })).toBeDisabled();
