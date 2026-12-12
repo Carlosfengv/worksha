@@ -7,6 +7,7 @@ const run = (cmd, args) => { const result = spawnSync(cmd, args, { stdio: "inher
 run("cargo", ["build", "--manifest-path", "sdk/plugins/Cargo.toml", "--locked", "--workspace", "--release", "--target", "wasm32-unknown-unknown"]);
 run("cargo", ["build", "--manifest-path", "sdk/plugins/Cargo.toml", "--locked", "-p", "model-catalog-plugin", "--examples", "--release", "--target", "wasm32-unknown-unknown"]);
 for (const [crate, target] of [
+  ["activity_journal_plugin", "sdk/plugins/examples/activity-journal-renderer/package/plugin.wasm"],
   ["aurora_agent_plugin", "sdk/plugins/examples/aurora-agent/package/plugin.wasm"],
   ["pulse_quota_plugin", "sdk/plugins/examples/pulse-quota/package/plugin.wasm"],
   ["envelope_protocol_plugin", "sdk/plugins/examples/envelope-protocol/package/plugin.wasm"],
@@ -33,6 +34,7 @@ try {
   const key = path.join(scratch, "fixture.key");
   run(binary, ["--plugin-sdk", "keygen", key]);
   for (const [index, files] of [
+    "activity-journal-renderer/package",
     "session-kanban/package",
     "gateway-log-archive/package",
     "gateway-log-archive/otel-package",

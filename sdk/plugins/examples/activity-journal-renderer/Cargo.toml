@@ -1,0 +1,13 @@
+[package]
+name = "activity-journal-plugin"
+version = "3.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "=0.43.0"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

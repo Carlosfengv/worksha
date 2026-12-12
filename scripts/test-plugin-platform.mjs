@@ -1235,6 +1235,45 @@ schemaVersion = 1
   );
   assert.equal(version(main), 18);
 
+  // Use the signed Wasm example on an existing declarative journal. Rendering
+  // the stored document must work without a provider or another model request.
+  const legacyNotes = await install("activity-journal");
+  const output = path.join(root, "journal-output");
+  fs.mkdirSync(output);
+  await directory(legacyNotes, "journal-output", output);
+  const noteId = randomUUID().replaceAll("-", "");
+  const markdown = "## 相册 · 排序\n\n**没有日期的放在最后**。\n\n![外部图片](https://invalid.example/photo)";
+  sql(store, (db) =>
+    db.prepare(
+      `INSERT INTO ext_journal_notes
+       (plugin_id,note_id,cadence,window_start,window_end,date_key,time_label,
+        title,generator_label,request_count,relative_path,markdown,created_at,session_count)
+       VALUES (?,?,'1h','2026-12-12T00:00:00Z','2026-12-12T01:00:00Z','2026-12-12','09:00',
+               '示例笔记','本地夹具',0,'private-source.md',?,?,1)`,
+    ).run(legacyNotes.pluginId, noteId, markdown, timestamp),
+  );
+  const renderedNotes = await install("activity-journal-renderer/package");
+  const journal = (await query(renderedNotes, "journal-notes")).journal;
+  assert.equal(journal.storagePath, output);
+  assert.equal(journal.selectedNote.markdown, markdown);
+  assert.equal(journal.selectedNote.document, undefined);
+  const documentQuery = (filter, expected) =>
+    platform("slot", { ...renderedNotes, slotOrViewId: "journal-notes", filter }, expected);
+  await documentQuery({ document: "note" }, 400);
+  await documentQuery({ noteId, document: "report", markdown: "forged" }, 400);
+  await documentQuery({ noteId: "missing", document: "report" }, 404);
+  for (const document of ["note", "report"]) {
+    const result = await documentQuery({ noteId, document });
+    const { html, css } = result.journal.selectedNote.document;
+    assert(html.includes("<h2>相册 · 排序</h2>"));
+    assert(html.includes("<strong>没有日期的放在最后</strong>"));
+    assert(!/private-source|invalid\.example|<img/.test(html));
+    assert(css.includes(".jr-prose"));
+    assert.equal(html.includes("活动洞察"), document === "report");
+    assert.equal(html.includes("data-illustration"), document === "report");
+  }
+  console.log("已验证声明式日报升级、目录授权继承、插件排版与历史笔记隔离");
+
   const matches = sql(
     store,
     (db) =>
