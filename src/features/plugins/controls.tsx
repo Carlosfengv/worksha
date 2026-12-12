@@ -62,10 +62,7 @@ export function PermissionSummary({ manifest }: { manifest: Manifest }) {
             高权限申请：读取全部网关日志与已观测会话活动（跨所有 Agent）
           </AlertTitle>
           <AlertDescription>
-            此插件将跨所有 Agent
-            读取本机网关记录的全部请求活动，以及已开启只读观测的原生/外部会话记录（含官方订阅会话与摘要），用于在后台按你设置的频率调用选定模型或本机
-            Agent 生成 Markdown
-            活动日报/小时报/周报。安装启用后可随时停用或卸载。
+            宿主汇总本机网关请求和已授权会话的活动摘要。选择接收引擎并确认发送范围后，才能手动或定时生成笔记。原生对话与诊断摘录需要单独勾选。
           </AlertDescription>
         </Alert>
       )}

@@ -26,6 +26,7 @@ import type {
 } from "../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "./api";
 import { pluginViewHref } from "./navigation";
+import { JournalSettings } from "./journal-settings";
 
 const directoryLabel: Record<DirectoryPurpose, string> = {
   "source-read": "会话来源目录",
@@ -44,6 +45,7 @@ export function PlatformControls({
   const [error, setError] = useState<string>();
   const [readStatus, setReadStatus] = useState<string>();
   const [clear, setClear] = useState(false);
+  const [journalSettings, setJournalSettings] = useState(false);
   const { pluginId, digest, definition, grantRevision } = plugin;
   async function perform(operation: () => Promise<unknown>) {
     if (busy) return false;
@@ -106,6 +108,22 @@ export function PlatformControls({
             )}
           </div>
           <div className="flex flex-wrap gap-2">
+            {definition?.journal && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || !plugin.enabled}
+                onClick={() => setJournalSettings(true)}
+              >
+                活动笔记设置
+              </Button>
+            )}
+            {definition?.journal && plugin.enabled && journalSettings && (
+              <JournalSettings
+                plugin={plugin}
+                onClose={() => setJournalSettings(false)}
+              />
+            )}
             {plugin.entityGrants.map((target) => (
               <Button
                 key={target}

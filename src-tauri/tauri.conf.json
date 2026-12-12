@@ -43,6 +43,7 @@
       "../docs/plugin-standard.md": "plugin-sdk/plugin-standard.md",
       "../contracts/plugins": "plugin-sdk/contracts/plugins",
       "../sdk/plugins/examples/session-kanban/package/plugin.yaml": "plugin-sdk/templates/session-kanban.yaml",
+      "../sdk/plugins/examples/activity-journal/plugin.yaml": "plugin-sdk/templates/activity-journal.yaml",
       "../sdk/plugins/examples/cursor-dir-agent/package/plugin.yaml": "plugin-sdk/templates/cursor-dir-agent.yaml",
       "../sdk/plugins/examples/gateway-log-archive/package/plugin.yaml": "plugin-sdk/templates/gateway-log-archive.yaml",
       "../sdk/plugins/examples/unified-provider/package/plugin.yaml": "plugin-sdk/templates/unified-provider.yaml",

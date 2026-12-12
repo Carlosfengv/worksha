@@ -1,4 +1,11 @@
-import { useCallback, useContext, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -9,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabItem, TabPanel } from "@/components/ui/tabs";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
+import { subscribeCapabilityAccess } from "@/shared/lib/capability-access";
 import { stableSerialize } from "@/shared/lib/read-resource";
 import type { ObjectSelector } from "../../../contracts/plugins/objects/types";
 import type {
@@ -25,7 +33,10 @@ import type { RecordValues } from "./blocks/record-form";
 import { PluginDetailSlots } from "./detail-slots";
 import { pluginViewHref } from "./navigation";
 import { ObjectContributionSlots } from "./object-detail-slots";
-import { ExtensionSlotContext } from "./platform-directory";
+import {
+  ExtensionSlotContext,
+  refreshPlatformDirectory,
+} from "./platform-directory";
 import { PlatformControls, SinkReadout } from "./platform-controls";
 import { SlotBoundary, truncateSlotTitle } from "./slot-presentation";
 
@@ -49,8 +60,23 @@ export function PlatformSlotContent({
   context?: PlatformContext;
   compact?: boolean;
 }) {
+  const [access, setAccess] = useState(0);
+  useEffect(
+    () =>
+      subscribeCapabilityAccess(() => {
+        setAccess((current) => current + 1);
+        setCursors([]);
+        setSelectedNoteId(undefined);
+      }),
+    [],
+  );
   const [cursors, setCursors] = useState<string[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState<string>();
+  const [cadenceChange, setCadenceChange] = useState<{
+    from: string;
+    to: string;
+    key: string;
+  }>();
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -70,6 +96,14 @@ export function PlatformSlotContent({
       }),
     [pluginId, digest, id, serializedContext, cursor, selectedNoteId],
   );
+  // Keep the current tree only across the revision acknowledged by our own
+  // cadence write. Any other grant or access change still clears the slot.
+  const grantKey =
+    cadenceChange &&
+    (plugin.grantRevision === cadenceChange.from ||
+      plugin.grantRevision === cadenceChange.to)
+      ? cadenceChange.key
+      : plugin.grantRevision;
   const resource = usePollingResource(
     stableSerialize([
       pluginId,
@@ -78,11 +112,12 @@ export function PlatformSlotContent({
       id,
       serializedContext,
       cursor ?? null,
-      selectedNoteId ?? null,
-      plugin.grantRevision,
+      // Changing the note restarts the loader, but stays in the same journal.
+      grantKey,
+      access,
     ]),
     load,
-    true,
+    plugin.enabled,
     8_000,
   );
   const view = resource.data?.blocks[0];
@@ -225,7 +260,19 @@ export function PlatformSlotContent({
           grantRevision={resource.data.grantRevision}
           selectedNoteId={selectedNoteId}
           onSelectNote={setSelectedNoteId}
-          onRefresh={async () => {
+          onRefresh={async (cadenceRevision) => {
+            if (cadenceRevision) {
+              setCadenceChange({
+                from: plugin.grantRevision,
+                to: cadenceRevision,
+                key: grantKey,
+              });
+              await Promise.all([
+                resource.invalidate(),
+                refreshPlatformDirectory(),
+              ]);
+              return;
+            }
             await resource.invalidate();
           }}
         />

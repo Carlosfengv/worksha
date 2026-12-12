@@ -25,6 +25,8 @@ const platformDirectory = createReadResource(() => platformPluginsApi.list(), {
   interval: false,
 });
 
+export const refreshPlatformDirectory = () => platformDirectory.invalidate();
+
 export const usePlatformDirectory = (directory?: PluginList | null) =>
   useSharedRead(
     platformDirectory,

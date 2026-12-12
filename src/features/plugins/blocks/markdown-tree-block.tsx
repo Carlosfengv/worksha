@@ -1,17 +1,16 @@
 import { useMemo, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { JournalSettings } from "../journal-settings";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Markdown } from "@/components/ui/markdown";
 import {
   Select,
   SelectContent,
@@ -30,6 +29,7 @@ import type {
   PlatformViewDef,
 } from "../../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "../api";
+import { Markdown } from "@/components/ui/markdown";
 
 const cadenceLabels: Record<JournalCadence, string> = {
   "1h": "每 1 小时",
@@ -139,7 +139,7 @@ export function MarkdownTreeBlock({
   grantRevision: string;
   selectedNoteId?: string;
   onSelectNote: (noteId: string) => void;
-  onRefresh: () => Promise<void>;
+  onRefresh: (cadenceRevision?: string) => Promise<void>;
 }) {
   const ChevronDown = useIcon("chevron-down");
   const ChevronRight = useIcon("chevron-right");
@@ -154,7 +154,19 @@ export function MarkdownTreeBlock({
   const [busy, setBusy] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string>();
-  const [copied, setCopied] = useState(false);
+  const [runFailure, setRunFailure] = useState<{
+    message: string;
+    previous: JournalStatus["lastRunAt"];
+  }>();
+  const warning =
+    error ??
+    (running || journal.running
+      ? null
+      : journal.lastError ||
+        (runFailure?.previous === journal.lastRunAt
+          ? runFailure?.message
+          : null));
+  const [copiedNoteId, setCopiedNoteId] = useState<string>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleting, setDeleting] = useState<JournalNoteSummary>();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -168,11 +180,15 @@ export function MarkdownTreeBlock({
     () => buildTimeTree(journal.notes ?? []),
     [journal.notes],
   );
-  const activeNoteId =
-    selectedNoteId ??
-    journal.selectedNote?.noteId ??
-    journal.notes?.[0]?.noteId;
-  const activeMeta = journal.notes?.find((n) => n.noteId === activeNoteId);
+  // The host falls back to the most recent note if a selection disappeared.
+  const activeMeta =
+    journal.notes?.find((note) => note.noteId === selectedNoteId) ??
+    journal.notes?.find(
+      (note) => note.noteId === journal.selectedNote?.noteId,
+    ) ??
+    journal.notes?.[0];
+  const activeNoteId = activeMeta?.noteId;
+  const copied = activeNoteId !== undefined && copiedNoteId === activeNoteId;
   const activeMarkdown =
     journal.selectedNote?.noteId === activeNoteId
       ? journal.selectedNote?.markdown
@@ -184,18 +200,37 @@ export function MarkdownTreeBlock({
   );
   const targetOptions = journal.targets ?? [];
 
-  const manage = async (operation: PlatformManagement) => {
+  const targetAvailable = targetOptions.some(
+    (target) =>
+      target.available &&
+      encodeTarget(target.kind, target.id) === selectedTargetValue,
+  );
+
+  const manage = async (
+    operation:
+      PlatformManagement | { kind: "set-cadence"; cadence: JournalCadence },
+  ) => {
     if (busy || running) return false;
     setBusy(true);
     setError(undefined);
+    setRunFailure(undefined);
     try {
-      await platformPluginsApi.manage({
+      const identity = {
         pluginId: plugin.pluginId,
         digest: plugin.digest,
         expectedGrantRevision: grantRevision,
-        operation,
-      });
-      await onRefresh();
+      };
+      if (operation.kind === "set-cadence") {
+        const revision = await platformPluginsApi.setJournalCadence(
+          identity,
+          journal,
+          operation.cadence,
+        );
+        await onRefresh(revision);
+      } else {
+        await platformPluginsApi.manage({ ...identity, operation });
+        await onRefresh();
+      }
       return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -206,9 +241,10 @@ export function MarkdownTreeBlock({
   };
 
   const runDigestNow = async () => {
-    if (busy || running) return;
+    if (busy || running || journal.running || !journal.sendAuthorized) return;
     setRunning(true);
     setError(undefined);
+    setRunFailure(undefined);
     try {
       const result = (await platformPluginsApi.manage({
         pluginId: plugin.pluginId,
@@ -224,27 +260,14 @@ export function MarkdownTreeBlock({
       }
       await onRefresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setRunFailure({
+        message: reason instanceof Error ? reason.message : String(reason),
+        previous: journal.lastRunAt,
+      });
+      // Read the persisted error and delivery receipt now, before enabling retry.
+      await onRefresh();
     } finally {
       setRunning(false);
-    }
-  };
-
-  const chooseCustomDirectory = async () => {
-    if (busy || running) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      await platformPluginsApi.chooseDirectory({
-        pluginId: plugin.pluginId,
-        digest: plugin.digest,
-        purpose: "journal-output",
-      });
-      await onRefresh();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -255,8 +278,11 @@ export function MarkdownTreeBlock({
     if (!activeMarkdown) return;
     try {
       await navigator.clipboard.writeText(activeMarkdown);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      setCopiedNoteId(activeNoteId);
+      window.setTimeout(
+        () => setCopiedNoteId((id) => (id === activeNoteId ? undefined : id)),
+        1800,
+      );
     } catch {
       setError("复制 Markdown 失败，请手动选中复制。");
     }
@@ -273,10 +299,8 @@ export function MarkdownTreeBlock({
               onValueChange={(next) => {
                 if (!next || next === journal.cadence) return;
                 void manage({
-                  kind: "configure-journal",
+                  kind: "set-cadence",
                   cadence: next as JournalCadence,
-                  targetKind: journal.targetKind ?? null,
-                  targetId: journal.targetId ?? null,
                 });
               }}
             >
@@ -298,7 +322,7 @@ export function MarkdownTreeBlock({
             <Select
               value={selectedTargetValue || undefined}
               onValueChange={(next) => {
-                if (!next) return;
+                if (!next || next === selectedTargetValue) return;
                 const parsed = decodeTarget(next);
                 if (!parsed) return;
                 void manage({
@@ -340,46 +364,73 @@ export function MarkdownTreeBlock({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            leadingIcon={Play}
-            loading={running || journal.running}
-            disabled={
-              busy || running || journal.running || !selectedTargetValue
-            }
-            onClick={() => void runDigestNow()}
-          >
-            立即整理
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            leadingIcon={Settings}
-            disabled={busy || running}
-            onClick={() => setSettingsOpen(true)}
-          >
-            目录设置
-          </Button>
+          {targetAvailable &&
+          !journal.sendAuthorized &&
+          !journal.needsDirectory &&
+          !journal.running &&
+          !running ? (
+            <Button
+              size="sm"
+              leadingIcon={Settings}
+              disabled={busy}
+              onClick={() => setSettingsOpen(true)}
+            >
+              设置发送范围
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                leadingIcon={Play}
+                loading={running || journal.running}
+                disabled={
+                  busy ||
+                  running ||
+                  journal.running ||
+                  !targetAvailable ||
+                  !journal.sendAuthorized ||
+                  journal.needsDirectory
+                }
+                onClick={() => void runDigestNow()}
+              >
+                立即整理
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                leadingIcon={Settings}
+                disabled={busy || running}
+                onClick={() => setSettingsOpen(true)}
+              >
+                插件设置
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
+      {selectedTargetValue && !targetAvailable && (
+        <Alert status="warning">
+          <AlertTitle>无法确定当前接收引擎，请重新选择</AlertTitle>
+          <AlertDescription>
+            请选择可用的直接服务商、默认模型明确的模型服务或本机 Agent。
+          </AlertDescription>
+        </Alert>
+      )}
       {!selectedTargetValue && (
         <Alert status="info">
           <AlertTitle>请先选择整理所用模型或本机 Agent</AlertTitle>
           <AlertDescription>
             从上方下拉框直接选择一个已配置的模型服务、Provider 或本机安装的
-            Claude Code / OpenCode，随后即可按设定频率自动整理跨 Agent
-            网关日志与已观测会话活动，或点击「立即整理」生成首篇 Markdown 笔记。
+            Claude Code / OpenCode。确认发送范围后即可整理活动笔记。
           </AlertDescription>
         </Alert>
       )}
 
-      {(error || journal.lastError) && (
+      {warning && (
         <Alert status="warning" role="alert">
           <AlertTitle>活动整理未完成</AlertTitle>
-          <AlertDescription>
-            {error ?? `最近一次整理返回错误（${journal.lastError}）`}
-          </AlertDescription>
+          <AlertDescription>{warning}</AlertDescription>
         </Alert>
       )}
 
@@ -411,6 +462,7 @@ export function MarkdownTreeBlock({
                   <div key={month.monthKey} className="space-y-1">
                     <button
                       type="button"
+                      aria-expanded={!monthClosed}
                       className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-label font-medium text-fg-muted hover:bg-surface-raised hover:text-fg-default"
                       onClick={() => toggleNode(`m:${month.monthKey}`)}
                     >
@@ -429,6 +481,7 @@ export function MarkdownTreeBlock({
                             <div key={group.dateKey} className="space-y-0.5">
                               <button
                                 type="button"
+                                aria-expanded={!dateClosed}
                                 className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-label text-fg-default hover:bg-surface-raised"
                                 onClick={() => toggleNode(dateKey)}
                               >
@@ -449,14 +502,18 @@ export function MarkdownTreeBlock({
                                       <button
                                         key={note.noteId}
                                         type="button"
+                                        aria-current={
+                                          active ? "page" : undefined
+                                        }
                                         className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-label transition-colors ${
                                           active
                                             ? "bg-surface-raised font-medium text-fg-default"
                                             : "text-fg-muted hover:bg-surface-base hover:text-fg-default"
                                         }`}
-                                        onClick={() =>
-                                          onSelectNote(note.noteId)
-                                        }
+                                        onClick={() => {
+                                          if (!active)
+                                            onSelectNote(note.noteId);
+                                        }}
                                       >
                                         <FileText className="size-3.5 shrink-0 text-fg-subtle" />
                                         <span className="min-w-0 flex-1 truncate">
@@ -484,6 +541,7 @@ export function MarkdownTreeBlock({
 
         <article
           aria-label="活动笔记内容"
+          aria-busy={Boolean(activeMeta && activeMarkdown === undefined)}
           className="min-h-80 min-w-0 flex-1 rounded-xl border border-border bg-surface p-5"
         >
           {activeMeta ? (
@@ -499,7 +557,9 @@ export function MarkdownTreeBlock({
                     </Badge>
                     <Badge variant="plain">{activeMeta.generatorLabel}</Badge>
                     <Badge variant="plain">
-                      覆盖 {activeMeta.requestCount} 条活动记录
+                      {activeMeta.sessionCount == null
+                        ? `历史活动记录 ${activeMeta.requestCount} 条（混合口径）`
+                        : `网关请求 ${activeMeta.requestCount} 条 · 活跃会话 ${activeMeta.sessionCount} 个`}
                     </Badge>
                     <span className="font-mono text-label text-fg-subtle">
                       {activeMeta.relativePath}
@@ -520,7 +580,7 @@ export function MarkdownTreeBlock({
                     size="sm"
                     variant="tertiary"
                     leadingIcon={Trash}
-                    disabled={busy || running}
+                    disabled={busy || running || activeMarkdown === undefined}
                     onClick={() => setDeleting(activeMeta)}
                   >
                     删除
@@ -528,10 +588,8 @@ export function MarkdownTreeBlock({
                 </div>
               </header>
 
-              {activeMarkdown ? (
-                <div className="min-w-0 text-body text-fg-default">
-                  <Markdown text={activeMarkdown} />
-                </div>
+              {activeMarkdown !== undefined ? (
+                <Markdown text={activeMarkdown} />
               ) : (
                 <p role="status" className="text-body text-fg-muted">
                   正在读取笔记正文…
@@ -544,62 +602,20 @@ export function MarkdownTreeBlock({
                 从左侧时间树选择一篇活动笔记
               </p>
               <p className="max-w-md text-label text-fg-muted">
-                系统将不分 Agent
-                汇总本机网关及已观测会话的近期活动，按你设定的频率输出 Markdown
-                小时报、日报与周报，默认保存在 App
-                内，也可在「目录设置」中指定到 Obsidian 笔记目录。
+                选择整理引擎并确认发送范围后，即可手动生成笔记或设置定时整理。在「插件设置」中可以更改发送范围和保存位置。
               </p>
             </div>
           )}
         </article>
       </div>
 
-      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>活动笔记保存目录</DialogTitle>
-            <DialogDescription>
-              默认保存在 App
-              内部受管目录，开箱即用；你也可以指定自定义文件夹（例如你的
-              Obsidian 笔记库）以便直接同步阅读。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="text-label text-fg-muted">当前模式</span>
-              <Badge variant="plain">
-                {journal.storageMode === "custom-directory"
-                  ? "自定义目录"
-                  : "App 默认目录"}
-              </Badge>
-            </div>
-            <div className="rounded-lg border border-border-subtle bg-surface-base p-3 font-mono text-label break-all text-fg-default">
-              {journal.storagePath}
-            </div>
-          </div>
-          <DialogFooter>
-            {journal.storageMode === "custom-directory" && (
-              <Button
-                variant="tertiary"
-                disabled={busy || running}
-                onClick={() => {
-                  void manage({ kind: "reset-journal-directory" });
-                }}
-              >
-                恢复 App 默认目录
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              disabled={busy || running}
-              onClick={() => void chooseCustomDirectory()}
-            >
-              选择自定义目录
-            </Button>
-            <Button onClick={() => setSettingsOpen(false)}>完成</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {settingsOpen && (
+        <JournalSettings
+          plugin={plugin}
+          snapshot={{ journal, grantRevision, refresh: onRefresh }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       {deleting && (
         <Dialog

@@ -527,12 +527,17 @@ import platformCatalogSchema from "../../../contracts/plugins/platform/contribut
 import platformSlotSchema from "../../../contracts/plugins/platform/slot-view.schema.json";
 import type {
   DirectoryGrantRequest,
+  JournalCadence,
+  JournalStatus,
   PlatformActionRequest,
   PlatformContributionList,
   PlatformManageRequest,
   PlatformSlotQuery,
   PlatformSlotView,
 } from "../../../contracts/plugins/platform/types";
+
+const managePlatform = (request: PlatformManageRequest) =>
+  command<unknown>("manage_plugin_platform", { request });
 
 export const platformPluginsApi = {
   async list() {
@@ -557,14 +562,48 @@ export const platformPluginsApi = {
     const result = await command<unknown>("choose_plugin_directory_grant", {
       request,
     });
-    if (result !== null) invalidateBackendReads();
+    if (result !== null) {
+      invalidateCapabilityAccess();
+      invalidateBackendReads();
+    }
     return result;
   },
+  async setJournalCadence(
+    identity: Omit<PlatformManageRequest, "operation">,
+    journal: JournalStatus,
+    cadence: JournalCadence,
+  ) {
+    // Only this operation retains the current recipient and permissions.
+    // The caller refreshes the journal and platform directory after a confirmed write.
+    try {
+      const result = await managePlatform({
+        ...identity,
+        operation: {
+          kind: "configure-journal",
+          cadence,
+          targetKind: journal.targetKind ?? null,
+          targetId: journal.targetId ?? null,
+        },
+      });
+      if (!object(result) || typeof result.grantRevision !== "string")
+        throw Error("整理频率保存结果未确认，请重新读取。");
+      return result.grantRevision;
+    } catch (error) {
+      invalidateBackendReads();
+      throw error;
+    }
+  },
   async manage(request: PlatformManageRequest) {
-    const result = await command<unknown>("manage_plugin_platform", {
-      request,
-    });
-    invalidateBackendReads();
-    return result;
+    const changingAccess =
+      request.operation.kind.startsWith("revoke-") ||
+      request.operation.kind === "reset-journal-directory" ||
+      request.operation.kind === "clear-data";
+    if (changingAccess) invalidateCapabilityAccess();
+    try {
+      return await managePlatform(request);
+    } finally {
+      if (changingAccess) invalidateCapabilityAccess();
+      invalidateBackendReads();
+    }
   },
 };

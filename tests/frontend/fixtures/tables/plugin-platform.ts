@@ -1,8 +1,11 @@
+import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 import { appApi } from "@/app/api";
 import { sessionsApi } from "@/features/sessions/api";
 import { platformPluginsApi, pluginsApi } from "@/features/plugins/api";
 import { invalidateBackendReads } from "@/shared/lib/backend-recovery";
 import type {
+  JournalCadence,
+  JournalNoteSummary,
   PlatformContribution,
   PlatformDefinition,
   PlatformRecord,
@@ -13,7 +16,9 @@ import { activityConversation, activitySessions } from "../../activity-fixture";
 declare global {
   interface Window {
     platformReads: Record<string, number>;
+    revokeFixtureSource: () => void;
     platformPatchCard: (patch: Record<string, unknown>) => void;
+    finishJournalRead?: () => void;
   }
 }
 
@@ -24,7 +29,34 @@ export function installPlatformFixture() {
   const digest = "d".repeat(64);
   let enabled = true;
   const epoch = "1";
-  const grantRevision = "1.1";
+  let grantRevision = "1.1";
+  let cadence: JournalCadence = "manual";
+  const retryJournal = new URLSearchParams(location.search).has("retryJournal");
+  let sendAuthorized = false;
+  let excerpts = retryJournal;
+  let diagnostics = false;
+  let runs = 0;
+  if (retryJournal) {
+    platformPluginsApi.manage = async ({ operation }) => {
+      if (operation.kind === "revoke-journal") {
+        sendAuthorized = excerpts = diagnostics = false;
+        return {};
+      }
+      if (
+        operation.kind === "authorize-journal" &&
+        operation.reviewRef === "fixture-review"
+      ) {
+        excerpts = operation.excerpts;
+        diagnostics = operation.diagnostics;
+        sendAuthorized = true;
+        return {};
+      }
+      if (operation.kind !== "run-journal" || !sendAuthorized)
+        throw Error("发送范围错误");
+      if (++runs === 1) throw Error("整理引擎未能生成笔记");
+      return { selectedNote: { noteId: "0" } };
+    };
+  }
   const definition: PlatformDefinition = {
     schemaVersion: 1,
     collections: {
@@ -107,6 +139,19 @@ export function installPlatformFixture() {
       { id: "overview-slot", point: "overview.section", viewId: "overview" },
     ],
   };
+  window.revokeFixtureSource = () => {
+    invalidateCapabilityAccess();
+  };
+  if (new URLSearchParams(location.search).has("consumers")) {
+    definition.journal = { defaultCadence: "manual" };
+    definition.views!.notes = { title: "笔记回归", kind: "markdown-tree" };
+    definition.slots!.push({
+      id: "notes-nav",
+      point: "nav.home-sidebar",
+      viewId: "notes",
+      group: "observation",
+    });
+  }
   const rows: PlatformRecord[] = [
     {
       recordId: "fixture-card",
@@ -200,6 +245,16 @@ export function installPlatformFixture() {
       } satisfies PlatformContribution,
     ],
   });
+  platformPluginsApi.setJournalCadence = async (identity, journal, next) => {
+    if (
+      identity.expectedGrantRevision !== grantRevision ||
+      journal.targetId !== "fixture"
+    )
+      throw Error("笔记配置已变化");
+    cadence = next;
+    grantRevision = `1.${Number(grantRevision.split(".")[1]) + 1}`;
+    return grantRevision;
+  };
   platformPluginsApi.query = async (request) => {
     if (!enabled) throw Error("插件已停用");
     const { slotOrViewId, context } = request;
@@ -208,6 +263,98 @@ export function installPlatformFixture() {
     if (!view) throw Error("未声明的视图");
     window.platformReads[slotOrViewId] =
       (window.platformReads[slotOrViewId] ?? 0) + 1;
+    if (view.kind === "markdown-tree") {
+      const notes: JournalNoteSummary[] = Array.from(
+        { length: 24 },
+        (_, index) => {
+          const day = index === 0 ? "12" : "11";
+          const dateKey = `2026-12-${day}`;
+          const timeLabel = `${String(23 - index).padStart(2, "0")}:00`;
+          const createdAt = `${dateKey}T${timeLabel}:00Z`;
+          return {
+            noteId: String(index),
+            cadence: "1h",
+            windowStart: `${dateKey}T00:00:00Z`,
+            windowEnd: createdAt,
+            dateKey,
+            timeLabel,
+            title: index ? `活动笔记 ${timeLabel}` : "旧版笔记",
+            generatorLabel: "fixture",
+            requestCount: 8,
+            relativePath: `log-${index}.md`,
+            createdAt,
+          };
+        },
+      );
+      const selected =
+        notes.find((note) => note.noteId === request.filter?.noteId) ??
+        notes[0];
+      let markdown = `笔记正文 ${selected.timeLabel}`;
+      if (selected === notes[0]) {
+        markdown = runs > 1 ? "重试成功的笔记" : "保留的历史正文";
+      } else if (selected.timeLabel === "22:00") {
+        markdown = [
+          "## 相册 · 照片排序",
+          "",
+          "按拍摄时间排序，**没有日期的放在最后**。",
+          "",
+          "- 在 `v2.1` 里重新打开相册，顺序没变。",
+          "- 旧手机导入的照片还没试。",
+          "",
+          "```text",
+          "sort by date",
+          "```",
+        ].join("\n");
+      }
+      if (selected.timeLabel === "02:00" && !window.finishJournalRead) {
+        await new Promise<void>((resolve) => {
+          window.finishJournalRead = resolve;
+        });
+      }
+      return {
+        authorization: "authorized",
+        freshness: "current",
+        coverage: "complete",
+        epoch,
+        grantRevision,
+        records: [],
+        blocks: [view],
+        journal: {
+          cadence,
+          targetKind: "provider",
+          targetId: "fixture",
+          storageMode: "app-default",
+          storagePath: "/owned/default",
+          needsDirectory: !retryJournal,
+          running: false,
+          noteCount: notes.length,
+          sendAuthorized,
+          sendReview: retryJournal ? "fixture-review" : null,
+          excerpts,
+          diagnostics,
+          lastError:
+            retryJournal && !sendAuthorized
+              ? "无法确认上次请求是否已送达。自动整理已暂停。"
+              : runs === 1
+                ? "整理引擎返回 HTTP 429。请求受限，请稍后再试。"
+                : null,
+          targets: [
+            {
+              kind: "provider",
+              id: "fixture",
+              label: "本机模拟引擎",
+              available: true,
+            },
+          ],
+          sources: ["fixture-cli"],
+          notes,
+          selectedNote: {
+            noteId: selected.noteId,
+            markdown,
+          },
+        },
+      };
+    }
     return {
       authorization: "authorized",
       freshness: "current",

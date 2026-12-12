@@ -180,3 +180,163 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
       .getByText("跨页卡片"),
   ).toBeVisible();
 });
+
+test("笔记需重新选择目录时保留历史口径并阻止发送和生成", async ({ page }) => {
+  await page.goto(fixture + "&consumers" + board.replace("/board", "/notes"));
+  await expect(page.getByRole("button", { name: "立即整理" })).toBeDisabled();
+  await expect(page.getByText(/历史活动记录 8 条（混合口径）/)).toBeVisible();
+  await page.getByRole("button", { name: "插件设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "活动笔记设置" });
+  const region = dialog.getByRole("region", { name: "笔记发送范围" });
+  await expect(region).toContainText("fixture-cli");
+  await expect(region).toContainText("在本机按时段筛选");
+  await expect(region).toContainText("项目名、会话标题和事件类型");
+  await expect(region).toContainText("标题可能取自第一条提问");
+  await expect(region.getByRole("checkbox")).toHaveCount(2);
+  await expect(region.getByRole("checkbox").first()).not.toBeChecked();
+  await expect(region.getByRole("checkbox").last()).not.toBeChecked();
+  await expect(
+    dialog.getByRole("button", { name: "确认发送范围" }),
+  ).toBeDisabled();
+  await expect(
+    dialog.getByRole("button", { name: "恢复 App 默认目录" }),
+  ).toBeVisible();
+  await expect(dialog).not.toContainText("/owned/default");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("确认之前的摘录范围后，明确失败显示原因并允许直接重试", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture + "&consumers&retryJournal" + board.replace("/board", "/notes"),
+  );
+  const region = page.getByRole("region", { name: "笔记发送范围" });
+  const run = page.getByRole("button", { name: "立即整理" });
+  await expect(region).toHaveCount(0);
+  await page.getByRole("button", { name: "设置发送范围" }).click();
+  await expect(region.getByRole("checkbox").first()).toBeChecked();
+  await expect(region.getByRole("checkbox").last()).not.toBeChecked();
+  await page.getByRole("button", { name: "确认发送范围" }).click();
+  await expect(region).toHaveCount(0);
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(page.getByRole("alert")).toContainText("HTTP 429");
+  await expect(region).toHaveCount(0);
+  await expect(page.getByText(/已授权发送|撤销发送授权/)).toHaveCount(0);
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(
+    page.getByRole("article", { name: "活动笔记内容" }),
+  ).toContainText("重试成功的笔记");
+  await expect(page.getByText("活动整理未完成")).toHaveCount(0);
+});
+
+test("笔记设置允许改选摘录与撤销，插件中心使用同一份发送授权", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture + "&consumers&retryJournal" + board.replace("/board", "/notes"),
+  );
+  await page.getByRole("button", { name: "设置发送范围" }).click();
+  const dialog = page.getByRole("dialog", { name: "活动笔记设置" });
+  await dialog.getByRole("button", { name: "确认发送范围" }).click();
+  await page.getByRole("button", { name: "插件设置" }).click();
+  await expect(dialog).toContainText("已授权发送");
+  await dialog.getByRole("checkbox").last().click();
+  await dialog.getByRole("button", { name: "保存发送范围" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => {
+    location.hash = "#/plugins";
+  });
+  await page.getByRole("row").filter({ hasText: "测试插件" }).click();
+  await page.getByRole("button", { name: "活动笔记设置" }).click();
+  await expect(dialog.getByRole("checkbox").last()).toBeChecked();
+  await dialog.getByRole("button", { name: "撤销发送授权" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(
+    (hash) => {
+      location.hash = hash;
+    },
+    board.replace("/board", "/notes"),
+  );
+  await expect(
+    page.getByRole("button", { name: "设置发送范围" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "立即整理" })).toHaveCount(0);
+});
+
+test("连点笔记只替换正文，晚到的旧正文不会覆盖当前笔记", async ({ page }) => {
+  await page.goto(fixture + "&consumers" + board.replace("/board", "/notes"));
+  const tree = page.getByLabel("活动笔记时间树").getByRole("navigation");
+  const article = page.getByRole("article", { name: "活动笔记内容" });
+  await expect(article).toContainText("保留的历史正文");
+  const originalTree = await tree.elementHandle();
+  const group = tree.getByRole("button", { name: /2026-12-12/ });
+  await group.click();
+  const settings = page.getByRole("button", { name: "插件设置" });
+  await settings.click();
+  const draft = page
+    .getByRole("region", { name: "笔记发送范围" })
+    .getByRole("checkbox")
+    .first();
+  await draft.click();
+  await expect(draft).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(draft).toHaveCount(0);
+  const offset = await tree.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(offset).toBeGreaterThan(0);
+  await tree.getByRole("button", { name: /02:00/ }).click();
+  await expect(article).toHaveAttribute("aria-busy", "true");
+  await expect(article).not.toContainText("保留的历史正文");
+  await expect(article.getByRole("button", { name: "复制" })).toBeDisabled();
+  await expect(article.getByRole("button", { name: "删除" })).toBeDisabled();
+  await expect
+    .poll(() => page.evaluate(() => Boolean(window.finishJournalRead)))
+    .toBe(true);
+  const latest = tree.getByRole("button", { name: /01:00/ });
+  await latest.click();
+  await expect(article).toContainText("笔记正文 01:00");
+  await page.evaluate(() => {
+    window.finishJournalRead!();
+    return new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+  await expect(article).toContainText("笔记正文 01:00");
+  await expect(latest).toHaveAttribute("aria-current", "page");
+  await expect(article.getByRole("button", { name: "复制" })).toBeEnabled();
+  await expect(group).toHaveAttribute("aria-expanded", "false");
+  expect(
+    await originalTree!.evaluate((el) => el.isConnected && el.scrollTop),
+  ).toBe(offset);
+  await settings.click();
+  await expect(draft).not.toBeChecked();
+});
+
+test("更改整理频率后保留当前笔记和目录，撤权后清除选择", async ({ page }) => {
+  await page.goto(fixture + "&consumers" + board.replace("/board", "/notes"));
+  const tree = page.getByLabel("活动笔记时间树").getByRole("navigation");
+  const originalTree = await tree.elementHandle();
+  await tree.getByRole("button", { name: /2026-12-12/ }).click();
+  await tree.getByRole("button", { name: /21:00/ }).click();
+  const cadence = page.locator("#journal-cadence");
+  for (const name of ["每天（日报）", "每周（周报）"]) {
+    await cadence.click();
+    await page.getByRole("option", { name }).click();
+    await expect(cadence).toContainText(name);
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await expect(page.getByText("笔记正文 21:00")).toBeVisible();
+    await expect(
+      tree.getByRole("button", { name: /2026-12-12/ }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(await originalTree!.evaluate((el) => el.isConnected)).toBe(true);
+  }
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(page.getByText("保留的历史正文")).toBeVisible();
+  expect(await originalTree!.evaluate((el) => el.isConnected)).toBe(false);
+});
