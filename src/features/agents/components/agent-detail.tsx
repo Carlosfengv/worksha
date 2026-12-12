@@ -392,7 +392,7 @@ export function AgentDetail({
                   <DetailListLabel>观测模式</DetailListLabel>
                   <DetailListValue>
                     {agent.family === "hermes"
-                      ? "原生会话历史，授权后定期更新；API 网关请求另行观测"
+                      ? "默认只读索引会话与用量，可在此关闭。仅在查看对话或核验写入时读取相应消息。"
                       : "原生历史与活动；API 网关请求另行观测"}
                   </DetailListValue>
                 </DetailListItem>

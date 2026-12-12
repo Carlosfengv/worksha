@@ -26,7 +26,7 @@ Local Agent 使用 Tauri 2 和 Rust，界面与本地服务随 macOS 应用包�
 
 项目是默认关闭的内置插件，可在插件中心启用，项目页面和监听随它启停。任务工作台待接入，已有数据保留。现有任务实现见[架构说明](docs/architecture.md#agent-任务工作台)。
 
-Hermes Agent 会话来源默认关闭。在「插件中心 → 系统模块」启用后，前往「本机 Agents → Hermes Agent → 连接与观测」选择「读取本机会话」。授权后应用只读 `~/.hermes/state.db` 和 `~/.hermes/profiles/*/state.db`，自动刷新会话与用量。[Hermes 会话存储](https://hermesagent.com/docs/developer-guide/session-storage)
+Hermes Agent 与其他内置原生会话来源一样默认开启只读观测。可在「本机 Agents → Hermes Agent → 连接与观测」关闭，已有选择在升级和重启后保留。应用只读 `~/.hermes/state.db` 和 `~/.hermes/profiles/*/state.db`，自动刷新会话与用量。[Hermes 会话存储](https://hermesagent.com/docs/developer-guide/session-storage)
 
 支持 Chat Completions 的本机客户端可在「Agents → 添加本机连接」获取授权模型目录和连接文件。文件含回环 Base URL 与 Key，通过系统保存面板交付，权限为 `0600`。绑定详情支持轮换 Key、撤销绑定、配置预算和核查冻结用量。总览提供熔断原因、会话链接与可用的放行操作。详见[模型服务](docs/model-services.md#本机-chat-completions-连接和预算)与[轮次保护](docs/dynamic-routing.md#轮次保护与放行)。
 

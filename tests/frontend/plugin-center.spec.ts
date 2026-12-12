@@ -130,7 +130,7 @@ test("DeepSeek Harness 从系统模块开关启停，文件授权独立", async 
   ]);
 });
 
-test("Hermes 默认关闭，沿用系统模块启停与 Agent 详情入口", async ({ page }) => {
+test("Hermes 已停用时可从系统模块启用并进入 Agent 详情", async ({ page }) => {
   await page.goto("/tests/frontend/plugin-center.html");
   await page.getByRole("tab", { name: "系统模块" }).click();
   const row = page.getByRole("row").filter({ hasText: "Hermes Agent" });
@@ -232,7 +232,7 @@ test("DeepSeek Harness 已启用的会话来源仍可在自身详情授权", asy
   await page.goto(
     "/tests/frontend/plugin-center.html?mode=agent-parity-source#/agents/net.worksha.dsh-desktop%3Adesktop?tab=connection",
   );
-  await expect(page.getByText("来源文件：未授权")).toBeVisible();
+  await expect(page.getByText("会话来源：未授权")).toBeVisible();
   await expect(
     page.getByRole("combobox", { name: "DeepSeek Harness 桌面端 模型连接" }),
   ).toBeVisible();
@@ -240,7 +240,7 @@ test("DeepSeek Harness 已启用的会话来源仍可在自身详情授权", asy
     page.getByRole("button", { name: "读取会话数据" }),
   ).toBeDisabled();
   await page.getByRole("button", { name: "选择数据文件" }).click();
-  await expect(page.getByText("来源文件：fixture.jsonl")).toBeVisible();
+  await expect(page.getByText("会话来源：fixture.jsonl")).toBeVisible();
   await expect(page.getByLabel("连接方式与采集范围")).toContainText(
     "已授权读取 · 待授权统一展示",
   );

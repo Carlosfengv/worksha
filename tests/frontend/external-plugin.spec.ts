@@ -7,7 +7,10 @@ test("取消原生插件包选择不会安装、启用或留下确认弹层", as
   await expect(page.locator("#calls")).toHaveText('["package-picker-cancel"]');
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const list = page.getByRole("region", { name: "插件列表", exact: true });
-  await expect(list.getByRole("row")).toHaveCount(2);
+  await expect(list.getByRole("row")).toHaveCount(3);
+  await expect(
+    list.getByRole("switch", { name: "启用 Antigravity" }),
+  ).not.toBeChecked();
   await expect(
     list.getByRole("switch", { name: "启用 DeepSeek Harness 桌面端" }),
   ).not.toBeChecked();

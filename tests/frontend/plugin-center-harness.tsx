@@ -140,7 +140,7 @@ const builtinCatalog: CompositionCatalog = {
         displayName: "Hermes Agent",
         version: "1.0.0",
         executionKind: "builtin",
-        optIn: true,
+        optIn: false,
         desiredEnabled: false,
         runtimeActive: false,
         activationEpoch: "0",

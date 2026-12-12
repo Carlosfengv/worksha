@@ -273,7 +273,7 @@ try {
       .map((source) => source.agentId).sort(),
     ["claude", "codex", "hermes", "opencode"],
   );
-  passed("目录登记默认关闭的项目与 Hermes 插件，原有三个内置会话来源保持默认开启");
+  passed("目录登记默认关闭的项目插件，Hermes 与其他三个内置会话来源默认开启只读观测");
   const before = await catalog();
   for (const input of [
     await request({
