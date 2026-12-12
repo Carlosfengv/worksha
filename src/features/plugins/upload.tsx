@@ -65,11 +65,16 @@ export function PluginAdmissionRules() {
 
 export function PluginUpload({
   storeId,
+  installedPackage,
   onUploaded,
   disabled = false,
   onBusyChange,
 }: {
   storeId?: string;
+  installedPackage: (
+    kind: UploadedPluginIdentity["kind"],
+    id: string,
+  ) => { digest: string; manifest: { version: string } } | undefined;
   onUploaded: (identity: UploadedPluginIdentity) => Promise<void>;
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
@@ -86,6 +91,9 @@ export function PluginUpload({
     review?.kind === "source"
       ? sourcePluginName(review.review)
       : (review?.review.manifest.displayName ?? "");
+  const current =
+    review && installedPackage(review.kind, review.review.manifest.id);
+  const replacing = current && current.digest !== review?.review.digest;
   const inspect = async () => {
     if (gate.current || disabled) return;
     gate.current = true;
@@ -212,9 +220,18 @@ export function PluginUpload({
           className="flex max-h-[calc(100dvh-2rem)] flex-col"
         >
           <DialogHeader className="shrink-0">
-            <DialogTitle>确认安装并启用插件</DialogTitle>
+            <DialogTitle>
+              {replacing ? "确认更新插件" : "确认安装并启用插件"}
+            </DialogTitle>
             <DialogDescription>
-              兼容性、包结构、能力声明和签名检查已通过。核对发布者与权限后，安装并启用；具体文件和账户仍需单独授权。
+              {replacing
+                ? `当前版本为 ${current.manifest.version}。新版本启用成功后将替换当前版本，插件列表只保留一项。`
+                : "包校验已通过。确认发布者与权限后安装，文件和账户另行授权。"}
+              {replacing &&
+                review?.review.manifest.capabilities?.includes(
+                  "activity.journal@1",
+                ) &&
+                " 同一发布者签名的升级会保留笔记。权限和发送范围不变时，继续使用现有发送授权。"}
             </DialogDescription>
           </DialogHeader>
           {review && (
@@ -342,7 +359,7 @@ export function PluginUpload({
               }
               onClick={() => void install()}
             >
-              安装并启用
+              {replacing ? "更新并启用" : "安装并启用"}
             </Button>
           </DialogFooter>
         </DialogContent>

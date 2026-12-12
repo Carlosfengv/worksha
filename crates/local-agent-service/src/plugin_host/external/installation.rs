@@ -1,6 +1,6 @@
 //! One installation budget across capability hosts. No worker or read path uses this gate.
 use super::{Checked, Result, fail};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
 mod cache;
 pub(super) use cache::{check_archives, check_staging};
 
@@ -20,11 +20,15 @@ pub(super) struct Entry {
     pub bytes: u64,
 }
 
-pub(super) fn check(db: &Connection, full: &[Entry], candidate: &Entry) -> Result<()> {
+pub(super) fn check(
+    db: &Connection,
+    mut full: Vec<Entry>,
+    candidate: &Entry,
+) -> Result<Option<Entry>> {
     let mut statement = db.prepare(
         "SELECT digest,plugin_id,version,manifest,public_key,bytes FROM ext_host_packages WHERE removed=0 LIMIT 65",
     ).checked("unavailable")?;
-    let legacy = statement
+    let mut legacy = statement
         .query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -54,7 +58,121 @@ pub(super) fn check(db: &Connection, full: &[Entry], candidate: &Entry) -> Resul
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    check_entries(&legacy, full, candidate)
+    // The public catalog follows the selection. Keep the active archive and
+    // one rollback target intact until activation of the new package succeeds.
+    let versions = legacy.iter().chain(&full).filter(|p| p.id == candidate.id);
+    let mut retired = None;
+    if versions.clone().count() >= 3
+        && !versions.clone().any(|p| p.digest == candidate.digest)
+        && let Some((current, previous)) = candidate.selection(db)?
+    {
+        let inventory = match candidate.host_kind {
+            HostKind::General => &mut legacy,
+            _ => &mut full,
+        };
+        let next = semver::Version::parse(&candidate.version).checked("invalid_input")?;
+        if let Some(index) = inventory.iter().position(|p| {
+            p.id == candidate.id
+                && p.host_kind == candidate.host_kind
+                && p.publisher == candidate.publisher
+                && p.key == candidate.key
+                && p.digest != current
+                && Some(&p.digest) != previous.as_ref()
+                && semver::Version::parse(&p.version).is_ok_and(|v| v.cmp_precedence(&next).is_lt())
+        }) {
+            retired = Some(inventory.remove(index));
+        }
+    }
+    check_entries(&legacy, &full, candidate)?;
+    Ok(retired)
+}
+
+impl Entry {
+    fn selection(&self, db: &Connection) -> Result<Option<(String, Option<String>)>> {
+        let sql = match self.host_kind {
+            HostKind::General => {
+                "SELECT digest,previous FROM ext_host_selections WHERE plugin_id=?1"
+            }
+            HostKind::History => {
+                "SELECT json_extract(record,'$.digest'),json_extract(record,'$.previous') FROM ext_source_full_selections WHERE plugin_id=?1"
+            }
+            HostKind::Routing => {
+                "SELECT json_extract(record,'$.digest'),json_extract(record,'$.previous') FROM ext_policy_policy_selections WHERE id=?1"
+            }
+        };
+        db.query_row(sql, [&self.id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .checked("unavailable")
+    }
+
+    /// Called in the very transaction that publishes the replacement. A rollback
+    /// or a concurrent activation must not lose its selected package.
+    pub(super) fn retire(&self, tx: &rusqlite::Transaction<'_>) -> Result<()> {
+        let (current, previous) = self.selection(tx)?.ok_or(fail("stale_snapshot"))?;
+        if self.digest == current || Some(&self.digest) == previous.as_ref() {
+            return Err(fail("stale_snapshot"));
+        }
+        let sql = match self.host_kind {
+            HostKind::General => {
+                let bound: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM ext_adv_protocols
+                     WHERE plugin_id=?1 AND json_extract(record,'$.lease.digest')=?2)",
+                        params![self.id, self.digest],
+                        |row| row.get(0),
+                    )
+                    .checked("unavailable")?;
+                if bound {
+                    return Err(fail("protocol_binding_active"));
+                }
+                "UPDATE ext_host_packages SET removed=1 WHERE plugin_id=?1 AND digest=?2 AND removed=0"
+            }
+            HostKind::History => {
+                "UPDATE ext_source_full_packages SET removed=1 WHERE plugin_id=?1 AND digest=?2 AND removed=0"
+            }
+            HostKind::Routing => "DELETE FROM ext_policy_policy_packages WHERE id=?1 AND digest=?2",
+        };
+        if tx
+            .execute(sql, params![self.id, self.digest])
+            .checked("unavailable")?
+            != 1
+        {
+            return Err(fail("stale_snapshot"));
+        }
+        Ok(())
+    }
+
+    /// Only discard a matching owned archive. Any residue still counts toward
+    /// the physical cache budget and does not undo a committed installation.
+    pub(super) fn discard_archive(&self, root: &std::path::Path) {
+        use super::package;
+        if !package::valid_id(&self.id)
+            || semver::Version::parse(&self.version).is_err()
+            || package::unhex::<32>(&self.digest).is_err()
+        {
+            return;
+        }
+        let mut dir = root.join("packages");
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return;
+        }
+        for part in [&self.id, &self.version, &self.digest] {
+            dir.push(part);
+            if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return;
+            }
+        }
+        let file = dir.join("package.laplug");
+        if package::read_file(&file, package::MAX_ARCHIVE)
+            .is_ok_and(|bytes| package::hash(&bytes) == self.digest)
+            && std::fs::remove_file(&file).is_ok()
+        {
+            let _ = std::fs::remove_dir(&dir);
+            if let Some(version) = dir.parent() {
+                let _ = std::fs::remove_dir(version);
+            }
+        }
+    }
 }
 
 fn check_entries(legacy: &[Entry], full: &[Entry], candidate: &Entry) -> Result<()> {

@@ -82,19 +82,11 @@ async fn apply(
         action => {
             run_sync(move || match action {
                 p::Action::List { store_id } => {
-                    let (packages, controls, intents) = {
+                    let packages = state.plugins.policy_list()?;
+                    let (controls, intents) = {
                         let h = state.plugins.policy.lock().checked("unavailable")?;
-                        (h.packages()?, h.controls(&store_id)?, h.intents(&store_id)?)
+                        (h.controls(&store_id)?, h.intents(&store_id)?)
                     };
-                    let packages = packages
-                        .iter()
-                        .map(|i| {
-                            state.plugins.policy_status(&p::PackageQuery {
-                                plugin_id: i.manifest.id.clone(),
-                                digest: i.digest.clone(),
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?;
                     let scopes = controls
                         .iter()
                         .map(|c| p::ScopeStatus {

@@ -91,10 +91,22 @@ impl Manager {
         self.policy.try_lock().checked("busy")?.inventory()
     }
     pub(in crate::plugin_host::external) fn policy_list(&self) -> Result<Vec<p::PackageStatus>> {
-        let packages = self.policy.lock().checked("unavailable")?.packages()?;
+        let packages = {
+            let host = self.policy.lock().checked("unavailable")?;
+            let mut selected = Vec::new();
+            for p in host.packages()? {
+                if !p.removed
+                    && host
+                        .selection(&p.manifest.id)?
+                        .is_some_and(|s| s.digest == p.digest)
+                {
+                    selected.push(p);
+                }
+            }
+            selected
+        };
         packages
             .into_iter()
-            .filter(|installed| !installed.removed)
             .map(|installed| {
                 self.policy_status(&p::PackageQuery {
                     plugin_id: installed.manifest.id,
@@ -282,11 +294,11 @@ impl Manager {
                 .installation_inventory()?
         };
         inventory.extend(self.policy_inventory()?);
-        {
+        let retired = {
             let db = self.db.lock()?;
-            super::super::installation::check(
+            let retired = super::super::installation::check(
                 &db,
-                &inventory,
+                inventory,
                 &super::super::installation::Entry {
                     host_kind: super::super::installation::HostKind::Routing,
                     id: p.manifest.id.clone(),
@@ -321,7 +333,8 @@ impl Manager {
                 )
                 .checked("unavailable")?;
             }
-        }
+            retired
+        };
         {
             let full = self.full.try_lock().checked("busy")?;
             let h = self.policy.lock().checked("unavailable")?;
@@ -330,6 +343,9 @@ impl Manager {
             full.write_private(&target, &bytes)?;
             let db = h.db()?;
             let tx = db.unchecked_transaction().checked("unavailable")?;
+            if let Some(old) = &retired {
+                old.retire(&tx)?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO ext_policy_policy_packages VALUES(?1,?2,?3)",
                 params![p.digest, p.manifest.id, store::encode(&p)?],
@@ -360,6 +376,9 @@ impl Manager {
             )
             .checked("unavailable")?;
             tx.commit().checked("unavailable")?;
+            if let Some(old) = retired {
+                old.discard_archive(&h.cache);
+            }
             if legacy::read_file(&stage, legacy::MAX_ARCHIVE)
                 .is_ok_and(|b| legacy::hash(&b) == p.digest)
             {

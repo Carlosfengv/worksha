@@ -679,9 +679,9 @@ impl Manager {
         if package.signing_key.is_some() && trusted.is_none() && !request.approve_publisher {
             return Err(fail("publisher_untrusted"));
         }
-        super::installation::check(
+        let retired = super::installation::check(
             &db,
-            &full_inventory,
+            full_inventory,
             &super::installation::Entry {
                 host_kind: super::installation::HostKind::General,
                 id: package.manifest.id.clone(),
@@ -742,6 +742,9 @@ impl Manager {
             )
             .checked("unavailable")?;
         }
+        if let Some(old) = &retired {
+            old.retire(&tx)?;
+        }
         tx.execute("INSERT INTO ext_host_packages(digest,plugin_id,version,manifest,public_key,bytes) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(digest) DO UPDATE SET removed=0",params![package.digest,package.manifest.id,package.manifest.version,serde_json::to_string(&package.manifest).checked("invalid_input")?,package.signing_key,bytes.len() as i64]).checked("unavailable")?;
         tx.execute("INSERT OR IGNORE INTO ext_host_selections(plugin_id,digest,status) VALUES(?1,?2,'awaiting_permission')",params![package.manifest.id,package.digest]).checked("unavailable")?;
         let previous_settings: Option<String> = tx.query_row("SELECT p.settings FROM ext_host_private_settings p JOIN ext_host_selections s ON s.digest=p.digest WHERE s.plugin_id=?1",[&package.manifest.id],|r|r.get(0)).optional().checked("unavailable")?;
@@ -785,6 +788,9 @@ impl Manager {
         .checked("unavailable")?;
         tx.commit().checked("unavailable")?;
         drop(db);
+        if let Some(old) = retired {
+            old.discard_archive(&self.root);
+        }
         self.status(&package.manifest.id, &package.digest)
     }
     pub(crate) fn installed(&self, id: &str, digest: &str) -> Result<Installed> {
@@ -901,7 +907,7 @@ impl Manager {
     pub(crate) fn list(&self) -> Result<Vec<Status>> {
         let rows: Vec<(String, String)> = {
             let db = self.db.lock().checked("unavailable")?;
-            let mut stmt=db.prepare("SELECT plugin_id,digest FROM ext_host_packages WHERE removed=0 ORDER BY plugin_id,version,digest").checked("unavailable")?;
+            let mut stmt=db.prepare("SELECT s.plugin_id,s.digest FROM ext_host_selections s JOIN ext_host_packages p ON s.plugin_id=p.plugin_id AND s.digest=p.digest WHERE p.removed=0 ORDER BY s.plugin_id").checked("unavailable")?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .checked("unavailable")?
                 .collect::<std::result::Result<_, _>>()
@@ -927,27 +933,16 @@ impl Manager {
     pub(super) fn dependencies(&self, candidate: &Installed) -> Result<()> {
         let target = &candidate.manifest;
         let mut graph: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut packages = self.list()?;
-        packages.sort_by(|a, b| {
-            semver::Version::parse(&a.manifest.version)
-                .unwrap()
-                .cmp(&semver::Version::parse(&b.manifest.version).unwrap())
-                .then(a.enabled.cmp(&b.enabled))
-        });
+        let packages = self.list()?;
         let active: std::collections::BTreeSet<_> = packages
             .iter()
             .filter(|p| p.enabled && p.runtime_status == "active")
             .map(|p| p.manifest.id.clone())
             .collect();
-        let mut selected = BTreeMap::new();
-        for s in packages {
-            if !selected.contains_key(&s.manifest.id)
-                || s.enabled
-                || !active.contains(&s.manifest.id)
-            {
-                selected.insert(s.manifest.id.clone(), (s.manifest, s.digest));
-            }
-        }
+        let mut selected: BTreeMap<_, _> = packages
+            .into_iter()
+            .map(|s| (s.manifest.id.clone(), (s.manifest, s.digest)))
+            .collect();
         selected.insert(
             target.id.clone(),
             (target.clone(), candidate.digest.clone()),
@@ -1139,7 +1134,9 @@ impl Manager {
             }
         }
         let previous = if selected.digest != digest {
-            Some(selected.digest.clone())
+            tx.query_row("SELECT digest FROM ext_host_packages WHERE plugin_id=?1 AND digest=?2 AND removed=0",
+                params![request.plugin_id, selected.digest],|row| row.get::<_,String>(0))
+                .optional().checked("unavailable")?
         } else {
             selected.previous
         };

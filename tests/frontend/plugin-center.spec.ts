@@ -78,6 +78,31 @@ for (const mode of ["plugin", "source", "policy"]) {
     if (mode !== "policy") await expect(row).toContainText("数据文件待配置");
   });
 }
+test("同一插件更新前展示新旧版本，更新后列表和详情指向新版", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/plugin-center.html?mode=upgrade");
+  const row = page.getByRole("row").filter({ hasText: "Aurora 只读会话" });
+  await expect(row).toContainText("1.0.0");
+  await page.getByRole("button", { name: "上传插件", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "确认更新插件" });
+  await expect(dialog).toContainText("当前版本为 1.0.0");
+  await expect(dialog).toContainText("1.1.0");
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "更新并启用" }).click();
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("1.1.0");
+  await expect(row).not.toContainText("1.0.0");
+  await expect(
+    page.getByRole("complementary", { name: "插件详情" }),
+  ).toContainText("1.1.0");
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([
+    "inspect",
+    "plugin:install",
+    "plugin:enable",
+  ]);
+});
+
 test("校验拒绝或用户取消不能触发安装和运行", async ({ page }) => {
   for (const mode of ["invalid", "cancel"]) {
     await page.goto(`/tests/frontend/plugin-center.html?mode=${mode}`);

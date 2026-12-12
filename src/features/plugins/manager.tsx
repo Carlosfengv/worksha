@@ -329,6 +329,15 @@ export function PluginManager({
         <PageActions>
           <PluginUpload
             storeId={storeId}
+            installedPackage={(kind, id) => {
+              const packages =
+                kind === "plugin"
+                  ? general.data?.items
+                  : kind === "source"
+                    ? source.data?.items
+                    : policy.data?.packages;
+              return packages?.find((item) => item.manifest.id === id);
+            }}
             onUploaded={uploaded}
             disabled={busy || !!confirmation}
             onBusyChange={setBusy}

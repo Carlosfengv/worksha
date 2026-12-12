@@ -234,7 +234,16 @@ impl Manager {
         })
     }
     pub(in crate::plugin_host::external) fn full_list(&self) -> Result<Vec<f::Status>> {
-        let packages = self.full.lock().checked("unavailable")?.packages()?;
+        let packages = {
+            let host = self.full.lock().checked("unavailable")?;
+            let mut selected = Vec::new();
+            for p in host.packages()? {
+                if host.selection(&p.manifest.id)?.digest == p.digest {
+                    selected.push(p);
+                }
+            }
+            selected
+        };
         packages
             .into_iter()
             .map(|p| {
@@ -400,11 +409,11 @@ impl Manager {
             )
         };
         full_inventory.extend(self.policy_inventory()?);
-        {
+        let retired = {
             let db = self.db.lock()?;
-            super::super::installation::check(
+            let retired = super::super::installation::check(
                 &db,
-                &full_inventory,
+                full_inventory,
                 &super::super::installation::Entry {
                     host_kind: super::super::installation::HostKind::History,
                     id: p.manifest.id.clone(),
@@ -420,10 +429,14 @@ impl Manager {
                 &target,
                 bytes.len() as u64,
             )?;
-        }
+            retired
+        };
         {
             let host = self.full.lock().checked("unavailable")?;
-            host.publish_package(&p, &bytes)?;
+            host.publish_package(&p, &bytes, retired.as_ref())?;
+            if let Some(old) = retired {
+                old.discard_archive(&full_root);
+            }
         }
         // This is the one shared publisher trust table. Installation never enables a source.
         let db = self.db.lock()?;

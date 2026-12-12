@@ -148,7 +148,9 @@ fn failed_package_insert_cleans_new_archive_without_trusting_or_selecting_it() {
     p.digest = super::super::package::hash(b"owned archive");
     p.compressed_bytes = b"owned archive".len() as u64;
     assert_eq!(
-        host.publish_package(&p, b"owned archive").unwrap_err().code,
+        host.publish_package(&p, b"owned archive", None)
+            .unwrap_err()
+            .code,
         "unavailable"
     );
     assert!(!host.package_path(&p).exists());

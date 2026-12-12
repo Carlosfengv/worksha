@@ -194,7 +194,12 @@ pub(super) fn reconcile(host: &Host, db: &Connection) -> Result<()> {
 }
 
 impl Host {
-    pub(super) fn publish_package(&self, p: &Installed, bytes: &[u8]) -> Result<()> {
+    pub(super) fn publish_package(
+        &self,
+        p: &Installed,
+        bytes: &[u8],
+        retired: Option<&super::super::installation::Entry>,
+    ) -> Result<()> {
         store::validate_installed(
             &f::PackageQuery {
                 plugin_id: p.manifest.id.clone(),
@@ -226,6 +231,9 @@ impl Host {
         }
         let result = (|| {
             let tx = db.unchecked_transaction().checked("unavailable")?;
+            if let Some(old) = retired {
+                old.retire(&tx)?;
+            }
             tx.execute("INSERT INTO ext_source_full_packages VALUES(?1,?2,?3,0) ON CONFLICT(digest) DO UPDATE SET removed=0",params![p.digest,p.manifest.id,store::encode(p)?]).checked("unavailable")?;
             tx.execute(
                 "INSERT OR IGNORE INTO ext_source_full_selections VALUES(?1,?2)",

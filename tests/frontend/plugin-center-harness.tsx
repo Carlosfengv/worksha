@@ -453,8 +453,9 @@ pluginUploadsApi.inspect = async () => {
   const p = mode === "source" ? source : mode === "policy" ? policy : plugin;
   const review = {
     packageRef: "fixture-review",
-    digest: p.digest,
-    manifest: p.manifest,
+    digest: mode === "upgrade" ? "e".repeat(64) : p.digest,
+    manifest:
+      mode === "upgrade" ? { ...p.manifest, version: "1.1.0" } : p.manifest,
     signingKey: p.signingKey!,
     trustedPublisher: false,
   };
@@ -488,6 +489,13 @@ pluginsApi.change = async (input) => {
   if (mode === "enable-failed") throw Error("初始化失败");
   plugin = {
     ...plugin,
+    ...(mode === "upgrade"
+      ? {
+          digest: input.digest,
+          previousDigest: plugin.digest,
+          manifest: { ...plugin.manifest, version: "1.1.0" },
+        }
+      : {}),
     enabled: input.action === "enable",
     runtimeStatus: input.action === "enable" ? "active" : "disabled",
   };
