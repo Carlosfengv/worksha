@@ -641,6 +641,7 @@ async fn object_readers_keep_frozen_session_project_and_request_filters_without_
     let projects = facts::facts(
         state,
         d::facts::query::FactQuery {
+            product_id: None,
             scope: scope.clone(),
             kind: d::facts::FactKind::Project,
             project_id: None,

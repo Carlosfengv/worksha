@@ -164,6 +164,7 @@ fn graph_filters_keep_summary_units_and_hide_only_project_evidence() {
     let snapshot = finish(records()).unwrap();
     let source = &identity().source_id;
     let mut query = super::super::query::FactQuery {
+        product_id: None,
         scope: crate::domain::QueryScope {
             kind: crate::domain::ScopeKind::External,
             source_ids: vec![source.clone()],
@@ -175,6 +176,14 @@ fn graph_filters_keep_summary_units_and_hide_only_project_evidence() {
         snapshot_token: None,
         cursor: None,
     };
+    let mut scoped = query.clone();
+    scoped.product_id = Some("org.example.reader:cli".into());
+    assert!(!query.same_selection(&scoped));
+    assert_eq!(snapshot.filtered_graph(&scoped, &[]).len(), 7);
+    scoped.product_id = Some("org.example.reader:ide".into());
+    assert!(snapshot.filtered_graph(&scoped, &[]).is_empty());
+    scoped.scope.kind = crate::domain::ScopeKind::Combined;
+    assert!(scoped.validate().is_err());
     let graph = snapshot.filtered_graph(&query, &[]);
     assert_eq!(graph.len(), 7);
     let summary = snapshot.summary(&graph).unwrap();

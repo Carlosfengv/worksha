@@ -258,6 +258,7 @@ fn query_with(
         if let Some(snapshot) = snapshot.filter(|s| s.available_kinds.contains(&FactKind::Activity))
         {
             let selection = d::facts::query::FactQuery {
+                product_id: None,
                 scope: input.scope.clone(),
                 kind: FactKind::Activity,
                 session_id: input.session_id.clone(),
@@ -285,14 +286,21 @@ fn query_with(
                 };
                 let activity_state = if let SourceView::Directory(source) = view {
                     source.activity_state(value, now_ms)
-                } else if value.phase == d::facts::ActivityPhase::Running {
+                } else if matches!(
+                    value.phase,
+                    d::facts::ActivityPhase::Running
+                        | d::facts::ActivityPhase::Thinking
+                        | d::facts::ActivityPhase::Generating
+                        | d::facts::ActivityPhase::Tool
+                ) {
                     reported_window.map_or(a::ActivityState::Historical, |seconds| {
                         let recent = value
                             .occurred_at
                             .as_deref()
                             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                             .is_some_and(|at| {
-                                (0..=i64::from(seconds) * 1000)
+                                // A retained transcript may be valid long after its last live signal.
+                                (0..=i64::from(seconds.min(30)) * 1000)
                                     .contains(&now_ms.saturating_sub(at.timestamp_millis()))
                             });
                         if recent

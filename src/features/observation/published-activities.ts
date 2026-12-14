@@ -3,7 +3,7 @@ import type { AgentDiscovery } from "@/shared/types/agent";
 import { durationLabel, elapsedLabel } from "./activity-performance";
 import { latestSessionActivities } from "./session-activities";
 
-const phaseLabels: Record<string, string> = {
+export const phaseLabels: Record<string, string> = {
   running: "执行中",
   thinking: "思考中",
   generating: "正在输出",

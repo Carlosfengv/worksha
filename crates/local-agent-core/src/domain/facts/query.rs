@@ -11,6 +11,9 @@ use std::{
 pub struct FactQuery {
     pub scope: QueryScope,
     pub kind: FactKind,
+    /// Optional filter on an authorized external source, applied before paging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
     pub project_id: Option<String>,
     pub session_id: Option<String>,
     pub response_id: Option<String>,
@@ -19,7 +22,9 @@ pub struct FactQuery {
 }
 impl FactQuery {
     pub fn validate(&self) -> Result<()> {
-        if [&self.project_id, &self.session_id, &self.response_id]
+        if self.product_id.as_ref().is_some_and(|id| {
+            id.is_empty() || id.len() > 240 || self.scope.kind != crate::domain::ScopeKind::External
+        }) || [&self.project_id, &self.session_id, &self.response_id]
             .into_iter()
             .flatten()
             .any(|s| s.is_empty() || s.len() > 320)
@@ -33,6 +38,7 @@ impl FactQuery {
     pub fn same_selection(&self, other: &Self) -> bool {
         self.scope == other.scope
             && self.kind == other.kind
+            && self.product_id == other.product_id
             && self.project_id == other.project_id
             && self.session_id == other.session_id
             && self.response_id == other.response_id
@@ -149,8 +155,10 @@ impl FactSnapshot {
     /// Hidden projects lose their references; independently authorized sessions remain readable.
     /// No source path is interpreted here or forwarded to native project readers.
     pub fn filtered_graph(&self, query: &FactQuery, hidden: &[String]) -> Vec<FactRecord> {
-        let constrained =
-            query.project_id.is_some() || query.session_id.is_some() || query.response_id.is_some();
+        let constrained = query.product_id.is_some()
+            || query.project_id.is_some()
+            || query.session_id.is_some()
+            || query.response_id.is_some();
         let responses: BTreeSet<_> = self
             .records
             .iter()
@@ -168,7 +176,9 @@ impl FactSnapshot {
             .iter()
             .filter_map(|f| match &f.value {
                 FactCandidate::Session(s)
-                    if query.session_id.as_ref().is_none_or(|id| id == &f.id)
+                    if query.product_id.as_ref().is_none_or(|id| {
+                        s.product_ids.len() == 1 && s.product_ids.contains(id)
+                    }) && query.session_id.as_ref().is_none_or(|id| id == &f.id)
                         && query.project_id.as_ref().is_none_or(|id| {
                             !hidden.contains(id) && s.project_ref.as_ref() == Some(id)
                         })
@@ -215,6 +225,7 @@ impl FactSnapshot {
                         && (!constrained
                             || projects.contains(f.id.as_str())
                             || query.project_id.as_ref() == Some(&f.id)
+                                && query.product_id.is_none()
                                 && query.session_id.is_none()
                                 && query.response_id.is_none())
                 }

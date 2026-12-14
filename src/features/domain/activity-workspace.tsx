@@ -9,6 +9,8 @@ import {
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select";
+import { elapsedLabel } from "@/features/observation/activity-performance";
+import { phaseLabels } from "@/features/observation/published-activities";
 import { useSharedQuery } from "@/shared/hooks/use-shared-read";
 import { formatDateTime } from "@/shared/lib/date-time";
 import type {
@@ -23,7 +25,7 @@ import { unifiedActivityResource } from "./queries";
 const kindNames: Record<ActivityKind, string> = {
   "native-message": "原生消息",
   "gateway-attempt": "网关尝试",
-  "source-event": "来源历史事件",
+  "source-event": "来源事件",
 };
 const counts = (n: string | null | undefined) =>
   n == null ? "未知" : BigInt(n).toLocaleString("zh-CN");
@@ -43,6 +45,7 @@ function liveRate(row: ActivityRecord, now: number) {
 type DisplayRecord = ActivityRecord & {
   sourceName: string;
   stateLabel: string;
+  elapsed: string | null;
   rateLabel: string;
 };
 const columns: ColumnDef<DisplayRecord>[] = [
@@ -120,12 +123,14 @@ export function ActivityWorkspace({
     () =>
       (page?.items ?? []).map((row) => {
         const staleSample =
-          row.kind !== "source-event" &&
           row.state === "current" &&
-          Date.parse(row.observedAt) < now - 15000;
+          (row.kind === "source-event"
+            ? !(Date.parse(page?.asOf ?? "") >= now - 15000) ||
+              Date.parse(row.occurredAt ?? "") < now - 30000
+            : Date.parse(row.observedAt) < now - 15000);
         const rate = staleSample ? null : liveRate(row, now);
         const reportedRunning =
-          row.state === "current" && Date.parse(page?.asOf ?? "") >= now - 15000
+          row.state === "current" && !staleSample
             ? row.reportedMeasurements?.runningTokensPerSecond
             : null;
         const reportedRate =
@@ -133,13 +138,19 @@ export function ActivityWorkspace({
         return {
           ...row,
           sourceName: names[row.sourceId] ?? row.sourceId,
+          elapsed:
+            row.kind === "source-event" &&
+            row.state === "current" &&
+            !staleSample
+              ? elapsedLabel(row.messageStartedAt, null, now)
+              : null,
           stateLabel:
             row.state === "historical"
               ? "历史记录"
               : row.state === "expired" || staleSample
                 ? "观测已过期"
                 : row.kind === "source-event"
-                  ? "来源报告运行中"
+                  ? (phaseLabels[row.phase] ?? "来源报告运行中")
                   : "当前观测",
           rateLabel:
             row.kind === "source-event"
@@ -325,6 +336,15 @@ export function ActivityWorkspace({
                 {kindNames[active.kind]} · {active.stateLabel}
               </p>
               <p className="text-label">{active.rateLabel}</p>
+              {active.elapsed && (
+                <p className="text-label">本轮已用时 {active.elapsed}</p>
+              )}
+              {active.kind === "source-event" && (
+                <p className="text-label">
+                  本轮已报告输出{" "}
+                  {counts(active.reportedMeasurements?.outputTokens)} Token
+                </p>
+              )}
               {active.reportedMeasurements?.firstTokenMs != null && (
                 <p className="text-label">
                   {active.sourceName} · 上报首出{" "}

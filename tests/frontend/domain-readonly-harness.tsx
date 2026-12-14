@@ -112,6 +112,10 @@ const items: SessionItem[] = ["Alpha", "Beta"].map((name, n) => ({
       : usage,
   },
 }));
+if (params.has("multipleClients")) {
+  items[0].record.unknownClient = false;
+  items[1].record.productIds = [];
+}
 if (params.get("many") === "1") {
   const template = items[1];
   items.splice(
@@ -181,6 +185,15 @@ const catalog = (): UnifiedCatalog => {
     ],
     externalProblem: null,
   };
+  if (params.has("multipleClients")) {
+    result.catalog.products.push({
+      id: plugin + ":app",
+      sourceId: source,
+      displayName: "Reader App",
+      configId: null,
+    });
+    result.catalog.sources[0].productIds.push(plugin + ":app");
+  }
   if (params.get("builtins") === "1")
     for (const [id, name] of [
       ["opencode", "OpenCode"],
@@ -560,6 +573,7 @@ domainApi.conversation = async (query) => {
       throw new Error("快照已失效，请重新读取。");
   }
   const name = query.sessionId.slice(query.sessionId.lastIndexOf(":") + 1);
+  const paged = params.has("longBody");
   const result: UnifiedConversation = {
     sourceId: source,
     snapshotToken: query.snapshotToken,
@@ -573,7 +587,11 @@ domainApi.conversation = async (query) => {
           kind: "message",
           role: "assistant",
           status: "recorded",
-          text: name + " private body",
+          text: paged
+            ? query.cursor
+              ? "第二页正文"
+              : "正文😀".repeat(1200) + "完整末尾"
+            : name + " private body",
           input: null,
           output: null,
           model: null,
@@ -581,8 +599,8 @@ domainApi.conversation = async (query) => {
           usage: null,
         },
       ],
-      nextCursor: null,
-      complete: true,
+      nextCursor: paged && !query.cursor ? "40" : null,
+      complete: !paged || !!query.cursor,
     },
   };
   if (params.get("delay") === "1" && name === "Alpha")
@@ -806,6 +824,7 @@ domainApi.activity = async (query) => {
       failure !== "unavailable" &&
       (external ? authorized && query.includeHistorical : true);
     const kind = external ? "source-event" : "native-message";
+    const activeSource = external && params.has("activeSource");
     result.sourceStates.push({
       kind,
       state: {
@@ -853,8 +872,12 @@ domainApi.activity = async (query) => {
         unknownClient: external,
         title: `${external ? "历史事件" : "原生活动"}-${String(n).padStart(3, "0")}`,
         model: external ? null : "fixture",
-        phase: "streaming",
-        state: external ? "historical" : "current",
+        phase: activeSource ? "thinking" : "streaming",
+        messageStartedAt: activeSource
+          ? new Date(activityAt - 3000).toISOString()
+          : null,
+        reportedMeasurements: activeSource ? { outputTokens: "40" } : null,
+        state: external && !activeSource ? "historical" : "current",
         toolNames: Array.from({ length: 32 }, (_, i) => `fixture_tool_${i}`),
         logicalRequestId: null,
         historicalDurationMs: external ? "9007199254740993" : null,

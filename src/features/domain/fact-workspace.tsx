@@ -12,6 +12,7 @@ import {
 import { useSharedQuery } from "@/shared/hooks/use-shared-read";
 import { formatDateTime } from "@/shared/lib/date-time";
 import { unifiedFactsResource, factConversationResource } from "./queries";
+import { MessageText } from "./message-text";
 import type {
   FactQuery,
   FactKind,
@@ -86,7 +87,7 @@ const columns: ColumnDef<FactRecord>[] = [
 ];
 type Selection = Pick<
   FactQuery,
-  "kind" | "sessionId" | "projectId" | "responseId"
+  "kind" | "sessionId" | "projectId" | "responseId" | "productId"
 >;
 type FactView = {
   selection: Selection;
@@ -102,6 +103,7 @@ const initialView = (selection: Selection): FactView => ({
 });
 export function FactWorkspace({
   scope,
+  productId,
   sessionId = null,
   names,
   onClose,
@@ -110,6 +112,7 @@ export function FactWorkspace({
 }: {
   scope: QueryScope;
   sessionId?: string | null;
+  productId?: string;
   names: Record<string, string>;
   onClose: () => void;
   returnLabel?: string;
@@ -118,6 +121,7 @@ export function FactWorkspace({
   const [history, setHistory] = useState<FactView[]>([
     initialView({
       kind: initialKind,
+      productId,
       sessionId,
       projectId: null,
       responseId: null,
@@ -137,7 +141,7 @@ export function FactWorkspace({
             snapshotToken: current.snapshotToken ?? page.snapshotToken,
           })),
         },
-        initialView(next),
+        initialView({ ...next, productId }),
       ];
     });
   return (
@@ -723,14 +727,16 @@ function FactSessionBody({
       {conversation?.events.map((event) => (
         <div key={event.id} className="space-y-1 border-b border-border py-2">
           <p className="text-fg-muted">
-            {event.kind === "runtime-context" ? "运行上下文" : event.role}
+            {event.kind === "runtime-context"
+              ? "运行上下文"
+              : event.kind === "message-part"
+                ? "长消息续文"
+                : event.role}
           </p>
           {[event.text, event.input, event.output]
             .filter((text): text is string => text !== null)
             .map((text, index) => (
-              <p key={index} className="whitespace-pre-wrap break-words">
-                {text}
-              </p>
+              <MessageText key={index} text={text} />
             ))}
         </div>
       ))}

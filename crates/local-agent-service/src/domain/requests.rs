@@ -232,6 +232,7 @@ fn publication(
         };
         if let Some(snapshot) = snapshot {
             let selection = d::facts::query::FactQuery {
+                product_id: None,
                 scope: input.scope.clone(),
                 kind: FactKind::Response,
                 session_id: input.filter.session_id.clone(),

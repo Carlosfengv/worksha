@@ -187,6 +187,7 @@ fn domain_native_fact_queries_preserve_links_hide_project_evidence_and_only_coun
     let native_session = &catalog.sessions[0];
     let project_id = native_session.project_id.clone().unwrap();
     let mut query = FactQuery {
+        product_id: None,
         scope: d::QueryScope {
             kind: d::ScopeKind::Builtin,
             source_ids: vec!["claude".into()],
@@ -313,6 +314,7 @@ fn domain_native_mcp_links_require_the_exact_indexed_parent_not_a_reported_id() 
         .id
         .clone();
     let mut query = FactQuery {
+        product_id: None,
         scope: d::QueryScope {
             kind: d::ScopeKind::Builtin,
             source_ids: vec!["claude".into()],
@@ -395,6 +397,7 @@ fn domain_native_activity_facts_keep_distinct_recent_messages_and_bound_coverage
         d::Coverage::Complete
     );
     let query = FactQuery {
+        product_id: None,
         scope: d::QueryScope {
             kind: d::ScopeKind::Builtin,
             source_ids: vec!["claude".into()],

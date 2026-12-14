@@ -85,6 +85,21 @@ test("historical activity keeps unknown time, explicit body access and keyboard 
   ).toEqual([]);
 });
 
+test("来源事件显示本轮实测时间与输出量，缺少解码数据时保持未知", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/domain-readonly.html?unified=1&activeSource=1",
+  );
+  await page.getByRole("button", { name: "查看活动快照", exact: true }).click();
+  await page.getByRole("row").filter({ hasText: "历史事件-000" }).click();
+  const detail = page.getByLabel("活动观测详情", { exact: true });
+  await expect(detail).toContainText("思考中");
+  await expect(detail).toContainText("本轮已用时");
+  await expect(detail).toContainText("本轮已报告输出 40 Token");
+  await expect(detail).toContainText("不提供实时采样");
+});
+
 test("gateway attempts and logical requests remain separate and live samples expire locally", async ({
   page,
 }) => {

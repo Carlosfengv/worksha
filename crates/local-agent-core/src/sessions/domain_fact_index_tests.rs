@@ -51,6 +51,7 @@ fn replace(native: &NativeSessions, calls: Vec<CallSummary>) {
 }
 fn query(kind: FactKind) -> FactQuery {
     FactQuery {
+        product_id: None,
         scope: d::QueryScope {
             kind: d::ScopeKind::Builtin,
             source_ids: vec!["claude".into()],

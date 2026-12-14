@@ -4,19 +4,69 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 mod save;
 
+fn dashboard_path(query: Query) -> Result<String, String> {
+    // IPC checks the shape of a namespaced product ID. The service checks
+    // membership against the live, authorized source catalog on every query.
+    let candidates = query
+        .agent
+        .iter()
+        .filter(|id| {
+            id.split_once(':').is_some_and(|(plugin, product)| {
+                (5..=100).contains(&plugin.len())
+                    && plugin.contains('.')
+                    && plugin.split('.').all(|part| {
+                        !part.is_empty()
+                            && part
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    })
+                    && (1..=64).contains(&product.len())
+                    && product
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+            })
+        })
+        .cloned()
+        .collect();
+    query.validate_with_external(local_agent_core::agents::builtin_directory(), &candidates)?;
+    query_path("/api/request-dashboard", query)
+}
+
 #[tauri::command]
 pub(crate) async fn query_request_dashboard(
     backend: tauri::State<'_, Backend>,
     query: Query,
 ) -> Result<serde_json::Value, String> {
-    query.validate()?;
     backend
-        .request(
-            reqwest::Method::GET,
-            &query_path("/api/request-dashboard", query)?,
-            None,
-        )
+        .request(reqwest::Method::GET, &dashboard_path(query)?, None)
         .await
+}
+
+#[test]
+fn antigravity_dashboard_accepts_product_filters_without_relaxing_other_fields() {
+    for client in ["app", "cli"] {
+        let mut query = Query {
+            agent: Some(format!("net.worksha.antigravity.source:{client}")),
+            source: Some("unified".into()),
+            ..Default::default()
+        };
+        assert!(
+            dashboard_path(query.clone())
+                .unwrap()
+                .contains(&format!("agent=net.worksha.antigravity.source%3A{client}"))
+        );
+        query.sort = Some("invalid".into());
+        assert!(dashboard_path(query).is_err());
+    }
+    for agent in ["unknown-agent", "x.y.z:", "x.y.z:a:b", "x.y.z:a&sort=time"] {
+        assert!(
+            dashboard_path(Query {
+                agent: Some(agent.into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
 }
 #[tauri::command]
 pub(crate) async fn get_request_detail(

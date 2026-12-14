@@ -167,13 +167,15 @@ pub(crate) fn external_full_catalog(state: &AppState) -> ExternalCatalog {
         for product in &view.products {
             out.agents.insert(product.id.clone());
         }
-        let default_product = view.products.first().map(|p| p.id.clone());
-        let provider_label = view
-            .products
-            .first()
-            .map(|p| p.display_name.clone())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| view.plugin_id.clone());
+        // Product order is not attribution evidence. Keep the single-client
+        // label stable, but never imply a client or upstream for shared sources.
+        let (default_product, provider_label) = match view.products.as_slice() {
+            [product] => (Some(product.id.clone()), product.display_name.clone()),
+            _ => (
+                None,
+                format!("{} 原生观测 · 上游未区分", view.display_name()),
+            ),
+        };
         let hidden: HashSet<&str> = view.hidden_projects.iter().map(String::as_str).collect();
         let mut projects: HashMap<&str, &str> = HashMap::new();
         let mut sessions: HashMap<&str, (&str, Option<&str>)> = HashMap::new();

@@ -22,6 +22,7 @@ import type { QueryScope } from "./types";
 import { FactWorkspace } from "./fact-workspace";
 import { unifiedRequestsResource } from "./queries";
 import { RequestExport } from "./request-export";
+import { ResponseUsage } from "./response-usage";
 import {
   RequestEvidenceDetails,
   RequestEvidenceTotals,
@@ -416,6 +417,12 @@ function RequestResults({
                 />
               )}
               <p>发生于 {formatDateTime(active.record.occurredAt)}</p>
+              {active.evidence === "source-reported" && (
+                <ResponseUsage
+                  usage={active.record.usage}
+                  model={active.record.model}
+                />
+              )}
               <p>
                 已知用量 {number(active.record.usage.totalTokens)} Token；尝试{" "}
                 {number(active.record.attempts)}。

@@ -23,10 +23,18 @@ import {
   unifiedConversationResource,
   unifiedSessionsResource,
 } from "./queries";
-import type { QueryScope, SessionItem, UnifiedSessionPage } from "./types";
+import type {
+  QueryScope,
+  SessionItem,
+  UnifiedCatalog,
+  UnifiedSessionPage,
+} from "./types";
 import { FactWorkspace } from "./fact-workspace";
+import { MessageText } from "./message-text";
 import { ActivityWorkspace } from "./activity-workspace";
 import { RequestWorkspace } from "./request-workspace";
+import { ANTIGRAVITY_PLUGIN_ID } from "@/features/plugins/bundled-sources";
+import { ReplyUsageSummary, ResponseUsage, TurnUsage } from "./response-usage";
 
 export const domainNumber = (value: string | null | undefined) =>
   value === null || value === undefined
@@ -47,9 +55,25 @@ const stateNames: Record<string, string> = {
 const sessionHref = (item: SessionItem) =>
   `#/sessions/${encodeURIComponent(item.record.id)}?scope=unified&source=${encodeURIComponent(item.sourceId)}`;
 
-const columnsFor = (
-  names: Record<string, string>,
-): ColumnDef<SessionItem>[] => [
+type Products = UnifiedCatalog["catalog"]["products"];
+
+function sessionClient(item: SessionItem, products: Products) {
+  const names = products
+    .filter(
+      (p) =>
+        p.sourceId === item.sourceId && item.record.productIds.includes(p.id),
+    )
+    .map((p) => p.displayName);
+  if (
+    item.record.unknownClient ||
+    !names.length ||
+    names.length < item.record.productIds.length
+  )
+    names.push("客户端未知");
+  return names.join(" / ");
+}
+
+const columnsFor = (products: Products): ColumnDef<SessionItem>[] => [
   {
     id: "title",
     header: "会话",
@@ -80,7 +104,7 @@ const columnsFor = (
         title={row.original.sourceId}
         className="block max-w-48 whitespace-normal break-words text-label"
       >
-        {names[row.original.sourceId] ?? row.original.sourceId}
+        {sessionClient(row.original, products)}
       </span>
     ),
   },
@@ -247,6 +271,7 @@ export function UnifiedWorkspace({
           scope={scope}
           search={query}
           names={names}
+          products={directory.data?.catalog.products ?? []}
           productId={initialProduct ?? null}
           directSession={
             initialSession &&
@@ -269,12 +294,14 @@ function UnifiedPane({
   scope,
   search,
   names,
+  products,
   productId,
   directSession,
 }: {
   scope: QueryScope;
   search: string;
   names: Record<string, string>;
+  products: Products;
   productId: string | null;
   directSession?: { id: string; sourceId: string };
 }) {
@@ -449,14 +476,17 @@ function UnifiedPane({
                         {items.length} 个会话
                       </AccordionTrigger>
                       <AccordionContent>
-                        <UnifiedSessionTable names={names} items={items} />
+                        <UnifiedSessionTable
+                          products={products}
+                          items={items}
+                        />
                       </AccordionContent>
                     </AccordionItem>
                   ))}
                 </Accordion>
               ) : (
                 <UnifiedSessionTable
-                  names={names}
+                  products={products}
                   items={rows}
                   loading={resource.loading && !page}
                   complete={page?.coverage === "complete"}
@@ -538,7 +568,9 @@ function UnifiedPane({
               sessionId={activeId}
               scope={scope}
               snapshotToken={page.snapshotToken}
-              sourceName={names[activeSource] ?? activeSource}
+              sourceName={
+                active ? sessionClient(active, products) : activeSource
+              }
               onRetry={() => refresh(active)}
             />
           ) : (
@@ -558,17 +590,17 @@ function UnifiedPane({
   );
 }
 function UnifiedSessionTable({
-  names,
+  products,
   items,
   loading,
   complete,
 }: {
-  names: Record<string, string>;
+  products: Products;
   items: SessionItem[];
   loading?: boolean;
   complete?: boolean;
 }) {
-  const columns = useMemo(() => columnsFor(names), [names]);
+  const columns = useMemo(() => columnsFor(products), [products]);
   const { table } = useDataTable({
     data: items,
     columns,
@@ -643,6 +675,9 @@ function UnifiedBody({
     resource.error || resource.loading
       ? undefined
       : resource.data?.conversation;
+  const antigravity = item?.sourceId === ANTIGRAVITY_PLUGIN_ID + ":antigravity";
+  const replies =
+    body?.events.filter((event) => event.role === "assistant") ?? [];
   return (
     <section
       className="flex min-h-0 min-w-0 flex-col"
@@ -657,6 +692,7 @@ function UnifiedBody({
           {item
             ? ` · ${domainNumber(item.record.usage.totalTokens)} Token`
             : ""}
+          {item?.record.partial && " · 记录不完整"}
         </p>
         <div className="flex flex-wrap gap-2">
           {item && (
@@ -677,6 +713,12 @@ function UnifiedBody({
           >
             上一页正文
           </Button>
+          <span
+            className="text-label text-fg-muted tabular-nums"
+            aria-live="polite"
+          >
+            第 {cursors.length} 页{body?.complete ? " · 末页" : ""}
+          </span>
           <Button
             variant="tertiary"
             size="sm"
@@ -717,6 +759,19 @@ function UnifiedBody({
           />
         )}
         {resource.loading && !body && <p role="status">正在读取正文…</p>}
+        {antigravity && body && item.record.partial && (
+          <p className="text-label text-fg-muted">
+            {body.events.some((e) => e.status === "truncated")
+              ? "旧版桥接已截断正文。更新桥接并重新同步后可读取日志中保留的内容。"
+              : "快照不完整，部分正文或用量可能缺失。"}
+          </p>
+        )}
+        {antigravity && body && (cursors.length > 1 || !body.complete) && (
+          <p className="text-label text-fg-muted">
+            同一轮对话可能跨页，以下用量仅统计本页调用。
+          </p>
+        )}
+        {body && <ReplyUsageSummary events={replies} />}
         {resource.error ? (
           <div role="alert" className="space-y-2">
             <p>{resource.error}</p>
@@ -737,17 +792,29 @@ function UnifiedBody({
                     ? "用户"
                     : event.kind === "runtime-context"
                       ? "运行上下文"
-                      : event.kind}
+                      : event.kind === "message-part"
+                        ? "长消息续文"
+                        : event.kind}
               </p>
+              {antigravity && event.role === "user" && (
+                <TurnUsage turnId={event.turnId} replies={replies} />
+              )}
+              {antigravity && event.role === "assistant" && !event.text && (
+                <p className="text-label text-fg-muted">
+                  本次调用没有记录回复正文
+                </p>
+              )}
+              {event.role === "assistant" && event.usage && (
+                <ResponseUsage
+                  usage={event.usage}
+                  model={event.model}
+                  previous={replies[replies.indexOf(event) - 1]}
+                />
+              )}
               {[event.text, event.input, event.output]
                 .filter((s): s is string => s !== null)
                 .map((text, n) => (
-                  <p
-                    key={n}
-                    className="whitespace-pre-wrap break-words text-body"
-                  >
-                    {text}
-                  </p>
+                  <MessageText key={n} text={text} />
                 ))}
             </article>
           ))

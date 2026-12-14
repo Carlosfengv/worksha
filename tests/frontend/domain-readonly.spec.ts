@@ -293,6 +293,43 @@ test("server pages retain the same snapshot and full-scope totals across back na
   ).toEqual([]);
 });
 
+test("load the selected page on demand and preserve the full long message", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/domain-readonly.html?unified=1&longBody");
+  await page.getByRole("link", { name: "Alpha" }).click();
+  const detail = page.getByRole("region", { name: "统一会话正文" });
+  await expect(detail).toContainText("完整末尾");
+  await detail.getByRole("button", { name: "收起长消息" }).click();
+  await expect(detail).not.toContainText("完整末尾");
+  await detail.getByRole("button", { name: "展开完整消息" }).click();
+  await expect(detail).toContainText("正文😀".repeat(1200) + "完整末尾");
+  const next = detail.getByRole("button", { name: "下一页正文" });
+  await next.click();
+  await expect(detail).toContainText("第二页正文");
+  await expect(detail).not.toContainText("完整末尾");
+  await expect(next).toBeDisabled();
+  await detail.getByRole("button", { name: "上一页正文" }).click();
+  await expect(detail).toContainText("完整末尾");
+});
+
+test("session labels follow the reported client within a shared source", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/domain-readonly.html?unified=1&multipleClients",
+  );
+  const alpha = page.getByRole("row").filter({ hasText: "Alpha" });
+  const beta = page.getByRole("row").filter({ hasText: "Beta" });
+  await expect(alpha.getByText("Reader", { exact: true })).toBeVisible();
+  await expect(beta).toContainText("客户端未知");
+  await expect(beta).not.toContainText("Reader App");
+  await alpha.getByRole("link", { name: "Alpha" }).click();
+  const detail = page.getByRole("region", { name: "统一会话正文" });
+  await expect(detail).toContainText("Reader ·");
+  await expect(detail).not.toContainText("Reader App");
+});
+
 test("a session link opens the scoped conversation even outside the first page", async ({
   page,
 }) => {

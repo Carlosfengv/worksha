@@ -189,7 +189,10 @@ fn capture(state: &AppState, query: &FactQuery) -> Result<query::Capture> {
         state,
         &d::UnifiedSessionQuery {
             scope: query.scope.clone(),
-            filter: d::SessionFilter::default(),
+            filter: d::SessionFilter {
+                product_id: query.product_id.clone(),
+                ..Default::default()
+            },
             snapshot_token: None,
             cursor: None,
         },
@@ -264,8 +267,27 @@ pub(super) fn facts(state: &AppState, query: FactQuery) -> Result<FactPage> {
                 coverage: status.coverage.clone(),
                 records: vec![],
             };
+            let product_projects: Option<std::collections::HashSet<_>> =
+                query.product_id.as_ref().map(|product| {
+                    snapshot
+                        .records
+                        .iter()
+                        .filter_map(|row| match &row.value {
+                            d::facts::FactCandidate::Session(session)
+                                if session.product_ids.len() == 1
+                                    && session.product_ids.contains(product) =>
+                            {
+                                session.project_ref.as_deref()
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                });
             for fact in &snapshot.records {
                 if let d::facts::FactCandidate::Project(project) = &fact.value
+                    && product_projects
+                        .as_ref()
+                        .is_none_or(|set| set.contains(fact.id.as_str()))
                     && before.hidden.contains(&fact.id)
                 {
                     hidden_projects.push(d::facts::query::HiddenProject {

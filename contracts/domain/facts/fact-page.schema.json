@@ -273,6 +273,13 @@
         "kind": {
           "$ref": "#/$defs/FactKind"
         },
+        "productId": {
+          "description": "Optional filter on an authorized external source, applied before paging.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "projectId": {
           "type": [
             "string",

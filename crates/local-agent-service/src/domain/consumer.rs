@@ -233,6 +233,7 @@ impl Scope {
                 continue;
             };
             let query = FactQuery {
+                product_id: None,
                 scope: d::QueryScope {
                     kind: d::ScopeKind::External,
                     source_ids: vec![view.source().id.clone()],

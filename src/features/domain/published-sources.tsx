@@ -78,7 +78,9 @@ export function PublishedSources({
     sources.map((s) => [
       s.id,
       directory.data?.catalog.products
-        .filter((p) => p.sourceId === s.id)
+        .filter(
+          (p) => p.sourceId === s.id && (!productId || p.id === productId),
+        )
         .map((p) => p.displayName)
         .join(" / ") || s.id,
     ]),
@@ -137,6 +139,8 @@ export function PublishedSources({
           />
         ) : (
           <FactWorkspace
+            key={productId}
+            productId={productId}
             scope={scope}
             names={names}
             initialKind={mode === "mcp" ? "mcp-execution" : "project"}

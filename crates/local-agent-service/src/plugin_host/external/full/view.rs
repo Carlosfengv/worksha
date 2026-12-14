@@ -68,6 +68,10 @@ pub(crate) struct SourceView {
     problem: Option<String>,
 }
 impl SourceView {
+    pub(crate) fn display_name(&self) -> &str {
+        &self.manifest.display_name
+    }
+
     pub fn live_report_window(&self) -> Option<u32> {
         self.manifest.source.as_ref()?.max_age_seconds
     }
