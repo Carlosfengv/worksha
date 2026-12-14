@@ -131,19 +131,23 @@ function JournalSettingsForm({
     !!journal.sendReview &&
     (!journal.sendAuthorized || changed);
   const perform = async (
-    operation: PlatformManagement | "choose-directory",
+    operation: PlatformManagement | "choose-directory" | "choose-images",
   ) => {
     if (busy) return;
     setBusy(true);
     setError(undefined);
     const { pluginId, digest } = plugin;
     try {
-      if (operation === "choose-directory") {
+      if (typeof operation === "string") {
         if (
           (await platformPluginsApi.chooseDirectory({
             pluginId,
             digest,
-            purpose: "journal-output",
+            ...(operation === "choose-images" && { saveSnapshots: true }),
+            purpose:
+              operation === "choose-images"
+                ? "journal-images"
+                : "journal-output",
           })) === null
         )
           return;
@@ -157,7 +161,7 @@ function JournalSettingsForm({
       }
       await refresh();
       if (
-        operation !== "choose-directory" &&
+        typeof operation !== "string" &&
         (operation.kind === "authorize-journal" ||
           operation.kind === "revoke-journal")
       )
@@ -237,6 +241,57 @@ function JournalSettingsForm({
           </div>
         )}
       </section>
+      {plugin.definition?.wasm?.journalDocument && (
+        <section
+          aria-label="产物快照"
+          className="mt-4 space-y-2 border-t border-border pt-4"
+        >
+          <h3 className="text-body font-medium">产物快照</h3>
+          <p className="text-label text-fg-muted">
+            选择存放产物的目录。整理时优先保存会话中的截图和效果图，也能预览二进制
+            STL 和带缩略图的 3MF 模型。每个项目最多一张，每篇最多四张。
+          </p>
+          <p className="text-label text-fg-muted">
+            预览只保存在本机，导出 HTML
+            时会一并嵌入。不会截取桌面或把图片发给模型。更换目录或撤权会清除已存的快照。
+          </p>
+          {journal.imageDirectory && (
+            <p className="break-all text-label text-fg-muted">
+              {!journal.imageAccess
+                ? "产物目录不可用，请重新选择。"
+                : journal.snapshotEnabled
+                  ? "已开启快照，目录为 "
+                  : "目前仅在查看时读取图片，重新选择目录即可保存快照。"}
+              {journal.imageDirectory}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || journal.running}
+              onClick={() => void perform("choose-images")}
+            >
+              {journal.imageDirectory ? "重新选择产物目录" : "选择产物目录"}
+            </Button>
+            {journal.imageDirectory && (
+              <Button
+                size="sm"
+                variant="tertiary"
+                disabled={busy}
+                onClick={() =>
+                  void perform({
+                    kind: "revoke-directory",
+                    purpose: "journal-images",
+                  })
+                }
+              >
+                撤销读取并清除快照
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
       <section
         aria-label="活动笔记保存目录"
         className="mt-4 space-y-2 border-t border-border pt-4"

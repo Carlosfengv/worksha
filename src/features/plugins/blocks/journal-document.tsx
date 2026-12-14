@@ -43,6 +43,7 @@ type DocumentProps = {
   plugin: PlatformContribution;
   slotOrViewId: string;
   grantRevision: string;
+  imageAccess?: string | null;
   note: JournalNoteSummary;
   markdown: string;
   onBack?: () => void;
@@ -52,6 +53,7 @@ export function JournalDocument({
   plugin,
   slotOrViewId,
   grantRevision,
+  imageAccess,
   note,
   markdown,
   onBack,
@@ -72,17 +74,22 @@ export function JournalDocument({
       result.grantRevision !== grantRevision ||
       result.epoch !== epoch ||
       selected?.noteId !== noteId ||
+      result.journal?.imageAccess !== imageAccess ||
       selected.markdown !== markdown ||
       !selected.document
     ) {
       throw Error("笔记或插件授权已变化。");
     }
-    return staticDocument(selected.document);
+    return staticDocument(
+      selected.document,
+      imageAccess ? selected.sessionImages : [],
+    );
   }, [
     pluginId,
     digest,
     epoch,
     grantRevision,
+    imageAccess,
     slotOrViewId,
     noteId,
     mode,
@@ -100,6 +107,7 @@ export function JournalDocument({
       digest,
       epoch,
       grantRevision,
+      imageAccess,
       slotOrViewId,
       noteId,
       mode,
@@ -207,6 +215,11 @@ export function JournalDocument({
             </Button>
           </div>
         </div>
+      )}
+      {onBack && !!data?.sessionImageCount && (
+        <p className="text-label text-fg-muted">
+          导出的 HTML 会包含下方 {data.sessionImageCount} 张会话配图。
+        </p>
       )}
       {image && (
         <p className="text-label text-fg-muted">

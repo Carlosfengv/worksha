@@ -612,11 +612,13 @@ export function MarkdownTreeBlock({
                     plugin.epoch,
                     grantRevision,
                     activeMeta.noteId,
+                    journal.imageAccess,
                     showReport,
                   ])}
                   plugin={plugin}
                   slotOrViewId={slotOrViewId}
                   grantRevision={grantRevision}
+                  imageAccess={journal.imageAccess}
                   note={activeMeta}
                   markdown={activeMarkdown}
                   onBack={showReport ? () => setShowReport(false) : undefined}

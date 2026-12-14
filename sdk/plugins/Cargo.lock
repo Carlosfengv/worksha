@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "activity-journal-plugin"
-version = "3.0.0"
+version = "3.3.1"
 dependencies = [
  "pulldown-cmark",
  "serde",

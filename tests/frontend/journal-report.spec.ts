@@ -109,3 +109,56 @@ test("旧版插件仍可复制原文，排版失败保留重试入口", async ({
     }
   }
 });
+
+test("会话配图单独授权，笔记和离线报告共用，切换和撤权后不残留", async ({
+  page,
+}) => {
+  await page.goto(
+    notes.replace("&reportJournal", "&reportJournal&sessionPictures"),
+  );
+  const article = page.getByRole("region", { name: "笔记正文" });
+  await expect(article).toContainText("没有日期的放在最后");
+  await expect(article.locator("img")).toHaveCount(0);
+  const settings = page.getByRole("button", { name: "插件设置" });
+  const dialog = page.getByRole("dialog", { name: "活动笔记设置" });
+  await settings.click();
+  await dialog.getByRole("button", { name: "选择产物目录" }).click();
+  await expect(dialog).toContainText("/approved/pictures");
+  await expect(dialog).toContainText("已开启快照");
+  await dialog
+    .getByRole("button", { name: "关闭", exact: true })
+    .last()
+    .click();
+  await expect(article.locator("img")).toHaveCount(1);
+  await expect(
+    article.getByRole("img", { name: "相册 · 产物截图 · 22:52" }),
+  ).toHaveJSProperty("naturalWidth", 300);
+  await page.getByRole("button", { name: "图文报告" }).click();
+  await expect(
+    page.getByText("导出的 HTML 会包含下方 1 张会话配图。"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "导出 HTML" }).click();
+  const saved = await page.evaluate(() => window.savedReport?.body);
+  expect(saved).toContain("<figcaption>相册 · 产物截图 · 22:52</figcaption>");
+  expect(saved?.match(/data:image\/jpeg;base64,/g)).toHaveLength(1);
+  expect(saved).not.toMatch(/file:|approved\/pictures|data-session-image/);
+  const tree = page.getByLabel("活动笔记时间树").getByRole("navigation");
+  await tree.getByRole("button", { name: /22:00/ }).click();
+  await expect(
+    page.getByRole("region", { name: "活动洞察报告" }).locator("img"),
+  ).toHaveCount(0);
+  await tree.getByRole("button", { name: /23:00/ }).click();
+  await page.getByRole("button", { name: "返回笔记" }).click();
+  await expect(article.locator("img")).toHaveCount(1);
+  await settings.click();
+  await dialog.getByRole("button", { name: "撤销读取并清除快照" }).click();
+  await expect(
+    dialog.getByRole("button", { name: "选择产物目录" }),
+  ).toBeVisible();
+  await dialog
+    .getByRole("button", { name: "关闭", exact: true })
+    .last()
+    .click();
+  await expect(article).toContainText("没有日期的放在最后");
+  await expect(article.locator("img")).toHaveCount(0);
+});

@@ -31,7 +31,7 @@ pub(super) struct Point {
 }
 
 // All interpolated strings except generated Markdown go into text nodes.
-fn text(value: &str) -> String {
+pub(super) fn text(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -200,7 +200,18 @@ pub(super) fn page(input: &Document, body: &str) -> String {
         text(&input.time_label),
         text(&input.title)
     );
-    insights(input, &mut out);
-    write!(out, r#"<figure class="jr-image" data-illustration></figure><div class="jr-prose">{body}</div></article>"#).unwrap();
+    let visuals_first = !input.image_info.is_empty();
+    if !visuals_first {
+        insights(input, &mut out);
+    }
+    write!(
+        out,
+        r#"<figure class="jr-image" data-illustration></figure><div class="jr-prose">{body}</div>"#
+    )
+    .unwrap();
+    if visuals_first {
+        insights(input, &mut out);
+    }
+    out.push_str("</article>");
     out
 }

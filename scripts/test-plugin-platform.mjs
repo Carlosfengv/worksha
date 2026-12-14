@@ -128,12 +128,12 @@ async function record(
     status,
   );
 }
-async function directory(plugin, purpose, path, status = 200) {
+async function directory(plugin, purpose, path, status = 200, saveSnapshots = false) {
   const current = await catalog(plugin);
   return platform(
     "directory",
     {
-      request: { ...plugin, purpose },
+      request: { ...plugin, purpose, saveSnapshots },
       path,
       expectedGrantRevision: current.grantRevision,
     },
@@ -151,13 +151,25 @@ async function attempt(fn) {
 
 try {
   fs.mkdirSync(source, { recursive: true });
+  const album = path.join(root, "相册");
+  fs.mkdirSync(album);
+  const imagePath = path.join(album, "result.png");
+  const photo = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  fs.writeFileSync(imagePath, photo);
+  fs.utimesSync(imagePath, new Date(timestamp), new Date(timestamp));
+  const otherImage = path.join(album, "logo.png");
+  fs.copyFileSync(imagePath, otherImage);
+  fs.utimesSync(otherImage, new Date(timestamp), new Date(timestamp));
   const nativeRows = [
     {
       type: "user",
       sessionId: "platform-native",
       uuid: "u",
       timestamp,
-      cwd: root,
+      cwd: album,
       message: { content: "本机夹具会话" },
     },
     {
@@ -168,7 +180,7 @@ try {
       message: {
         id: "platform-reply",
         model: "fixture",
-        content: [{ type: "text", text: "离线测试" }],
+        content: [{ type: "text", text: "离线测试\n\n![图标](" + otherImage + ")\n[排序后的截图](" + imagePath + ")" }],
         usage: { input_tokens: 10, output_tokens: 3 },
       },
     },
@@ -1002,6 +1014,8 @@ schemaVersion = 1
   const quotaSecret = "platform-local-quota-fixture";
   let catalogCalls = 0;
   const modelCalls = [];
+  let journalTest = false;
+  let journalPrompt;
   upstream = http.createServer(async (request, response) => {
     if (request.headers.authorization !== "Bearer " + quotaSecret) {
       response.writeHead(401).end();
@@ -1024,6 +1038,19 @@ schemaVersion = 1
           unit: "credits",
           expiresAt: null,
         }),
+      );
+      return;
+    }
+    if (journalTest && request.method === "POST" &&
+        ["/v1/responses", "/v1/chat/completions"].includes(request.url)) {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      journalPrompt = Buffer.concat(chunks).toString("utf8");
+      // Overwrite the artifact *while* the model is producing its response.
+      fs.writeFileSync(imagePath, "new revision");
+      const text = "## 相册 · 排序\n\n把没有日期的照片放到了最后。";
+      response.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({output_text:text,choices:[{message:{content:text}}]}),
       );
       return;
     }
@@ -1272,7 +1299,89 @@ schemaVersion = 1
     assert.equal(html.includes("活动洞察"), document === "report");
     assert.equal(html.includes("data-illustration"), document === "report");
   }
-  console.log("已验证声明式日报升级、目录授权继承、插件排版与历史笔记隔离");
+  // Reopen a saved note with real, time-matched evidence. The output folder
+  // and send scope alone never authorize reading images.
+  const insight = { projects: [{ name: "相册", sessions: 1 }], partial: false,
+    unassignedSessions: 0, sessionsWithWrites: 0, sessionsWithIssues: 0,
+    successfulRequests: 0, failedRequests: 0, interruptedRequests: 0 };
+  sql(store, (db) => db.prepare(
+    "UPDATE ext_journal_notes SET window_start=?,window_end=?,insights=? WHERE note_id=?",
+  ).run(new Date(Date.parse(timestamp)-10000).toISOString(),
+        new Date(Date.parse(timestamp)+10000).toISOString(), JSON.stringify(insight), noteId));
+  const illustrated = async (document = "note") =>
+    (await documentQuery({ noteId, document })).journal.selectedNote;
+  assert.equal((await illustrated()).sessionImages, undefined);
+  await directory(renderedNotes, "journal-images", album);
+  assert.equal((await query(renderedNotes, "journal-notes")).journal.selectedNote.sessionImages, undefined);
+  for (const mode of ["note", "report"]) {
+    const selected = await illustrated(mode);
+    assert.equal(selected.sessionImages?.length, 1, "授权目录内有这段时间的助手配图");
+    const [local] = selected.sessionImages;
+    assert.equal(local.project, "相册");
+    assert.equal(local.kind, "screenshot");
+    assert(selected.document.html.includes("相册 · 产物截图 · "));
+    assert(local.jpeg.startsWith("/9j/"));
+    assert(selected.document.html.includes('data-session-image="0"'));
+    assert(!selected.document.html.includes(local.jpeg));
+    assert(!JSON.stringify(selected).includes(imagePath));
+  }
+  fs.unlinkSync(otherImage);
+  fs.renameSync(imagePath, imagePath + ".old");
+  fs.symlinkSync(imagePath + ".old", imagePath);
+  assert.equal((await illustrated()).sessionImages, undefined);
+  fs.unlinkSync(imagePath);
+  fs.renameSync(imagePath + ".old", imagePath);
+  const replaced = new Date(Date.parse(timestamp) + 5000);
+  fs.utimesSync(imagePath, replaced, replaced);
+  assert.equal((await illustrated()).sessionImages, undefined, "展示后又被覆盖的图片不能冒充旧结果");
+  fs.utimesSync(imagePath, new Date(timestamp), new Date(timestamp));
+  fs.linkSync(imagePath, imagePath + ".link");
+  assert.equal((await illustrated()).sessionImages, undefined, "不跟随硬链接");
+  fs.unlinkSync(imagePath + ".link");
+  assert.equal((await illustrated()).sessionImages?.length, 1);
+  assert(!((await query(renderedNotes, "journal-notes")).journal.snapshotEnabled));
+  const original = (await illustrated()).sessionImages[0];
+  await directory(renderedNotes, "journal-images", album, 200, true);
+  const setJournal = async (operation) => manage(await catalog(renderedNotes), operation);
+  await setJournal({
+    kind: "configure-journal", cadence: "manual", targetKind: "provider", targetId: saved.id,
+  });
+  const settings = (await query(renderedNotes, "journal-notes")).journal;
+  assert(settings.snapshotEnabled);
+  await setJournal({kind:"authorize-journal", reviewRef:settings.sendReview, excerpts:true, diagnostics:false});
+  journalTest = true;
+  const fresh = await setJournal({kind:"run-journal", cadence:"1h"});
+  assert(!journalPrompt.includes(imagePath) && !journalPrompt.includes(original.jpeg));
+  assert.equal(fs.readFileSync(imagePath, "utf8"), "new revision");
+  const snapshotId = fresh.selectedNote.noteId;
+  const retainedStage = async (document) =>
+    (await documentQuery({noteId:snapshotId,document})).journal.selectedNote;
+  assert.equal((await illustrated()).sessionImages, undefined, "旧笔记不能借用另一篇的快照");
+  fs.unlinkSync(imagePath);
+  for (const mode of ["note","report"]) {
+    const detail = await retainedStage(mode);
+    assert.deepEqual(detail.sessionImages,[original]);
+    assert(detail.document.html.includes("相册 · 产物截图 · "));
+  }
+  const stored = () => sql(store, db => db.prepare("SELECT COUNT(*) AS n FROM ext_journal_snapshots").get().n);
+  assert.equal(stored(),1);
+  fs.writeFileSync(imagePath,photo);
+  fs.utimesSync(imagePath,new Date(timestamp),new Date(timestamp));
+  const daily = await setJournal({kind:"run-journal",cadence:"daily"});
+  assert.equal(daily.selectedNote.sessionImages,undefined, "日常轮询不返回图片数据");
+  assert.equal(stored(),2);
+  const dailyId = daily.selectedNote.noteId;
+  const day = await documentQuery({noteId:dailyId,document:"report"});
+  assert.equal(day.journal.selectedNote.sessionImages[0].jpeg,original.jpeg);
+  await setJournal({kind:"delete-journal-note",noteId:dailyId});
+  assert.equal(stored(),1);
+  await setJournal({kind:"revoke-directory",purpose:"journal-images"});
+  assert.equal(stored(),0);
+  assert.equal((await retainedStage("note")).sessionImages,undefined);
+  console.log("通过：优先选择成果截图、生成时保留原版、旧笔记隔离、撤权清除快照");
+  assert.equal((await illustrated()).sessionImages, undefined);
+  assert.equal((await illustrated()).markdown, markdown);
+  console.log("已验证声明式日报升级、目录授权继承、历史笔记隔离、会话配图及单独撤权");
 
   const matches = sql(
     store,

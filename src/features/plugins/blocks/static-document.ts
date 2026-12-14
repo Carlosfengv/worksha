@@ -1,4 +1,7 @@
-import type { PluginDocument } from "../../../../contracts/plugins/platform/types";
+import type {
+  JournalImage,
+  PluginDocument,
+} from "../../../../contracts/plugins/platform/types";
 
 // No custom elements, URLs, form controls, active content or arbitrary attributes.
 // Parse in an inert template and construct a fresh tree for both display and export.
@@ -68,7 +71,10 @@ function safeStyles(css: string) {
   return output.join("\n");
 }
 
-export function staticDocument(input: PluginDocument) {
+export function staticDocument(
+  input: PluginDocument,
+  images: JournalImage[] = [],
+) {
   if (!input.html || input.html.length > 524288) throw Error("插件文档无效。");
   const template = document.createElement("template");
   template.innerHTML = input.html;
@@ -78,6 +84,7 @@ export function staticDocument(input: PluginDocument) {
   content.append(style);
   let count = 0;
   let illustration = false;
+  const placed = new Set<number>();
   function append(source: Node, parent: Node, depth: number) {
     if (++count > 12000 || depth > 64) throw Error("插件文档过于复杂。");
     if (source.nodeType === Node.TEXT_NODE) {
@@ -105,7 +112,38 @@ export function staticDocument(input: PluginDocument) {
     const start = source.getAttribute("start");
     if (source.localName === "ol" && start && /^\d{1,9}$/.test(start))
       node.setAttribute("start", start);
+    // The plugin can position a host-verified preview but cannot supply a URL,
+    // a filename, data bytes or any other attributes for the image.
     if (
+      source.localName === "figure" &&
+      source.hasAttribute("data-session-image")
+    ) {
+      const key = source.getAttribute("data-session-image") ?? "";
+      const index = Number(key);
+      const output = images[index];
+      if (
+        !/^[0-3]$/.test(key) ||
+        placed.has(index) ||
+        !output ||
+        output.jpeg.length > 1024 * 1024 ||
+        !output.jpeg.startsWith("/9j/") ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(output.jpeg)
+      )
+        return;
+      placed.add(index);
+      // A document plugin may label a host-provided picture. Keep only
+      // the caption's text and never import embedded nodes or attributes.
+      const label = source
+        .querySelector(":scope > figcaption")
+        ?.textContent?.trim()
+        .slice(0, 180);
+      const img = document.createElement("img");
+      img.alt = label || output.project + "的会话配图";
+      img.src = "data:image/jpeg;base64," + output.jpeg;
+      const caption = document.createElement("figcaption");
+      caption.textContent = label || output.project + " · 会话配图";
+      node.append(img, caption);
+    } else if (
       !illustration &&
       source.localName === "figure" &&
       source.hasAttribute("data-illustration")
@@ -119,7 +157,7 @@ export function staticDocument(input: PluginDocument) {
   }
   for (const child of template.content.childNodes) append(child, content, 0);
   if (content.childElementCount < 2) throw Error("插件未提供可展示的内容。");
-  return { content, illustration };
+  return { content, illustration, sessionImageCount: placed.size };
 }
 
 export function mountDocument(

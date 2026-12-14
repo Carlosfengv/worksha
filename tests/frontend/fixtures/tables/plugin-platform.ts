@@ -43,6 +43,26 @@ export function installPlatformFixture() {
       return true;
     };
   }
+  let imageDirectory: string | undefined;
+  if (new URLSearchParams(location.search).has("sessionPictures")) {
+    platformPluginsApi.chooseDirectory = async ({ purpose, saveSnapshots }) => {
+      if (purpose !== "journal-images" || !saveSnapshots)
+        throw Error("应授权保存本地快照");
+      imageDirectory = "/approved/pictures";
+      grantRevision = "1.2";
+      return {};
+    };
+    platformPluginsApi.manage = async ({ operation }) => {
+      if (
+        operation.kind !== "revoke-directory" ||
+        operation.purpose !== "journal-images"
+      )
+        throw Error("应单独撤销配图");
+      imageDirectory = undefined;
+      grantRevision = "1.3";
+      return {};
+    };
+  }
   let sendAuthorized = false;
   let excerpts = retryJournal;
   let diagnostics = false;
@@ -438,6 +458,24 @@ export function installPlatformFixture() {
             css: ".fixture-layout {display:grid; position:fixed; background-image:url(https://invalid.example/bg)} :host{display:none} .passive {font-weight:700}",
           }
         : undefined;
+      const sessionImages =
+        imageDirectory && document && selected === notes[0]
+          ? [
+              {
+                project: "相册",
+                kind: "screenshot",
+                timeLabel: "22:52",
+                jpeg: window.document
+                  .createElement("canvas")
+                  .toDataURL("image/jpeg")
+                  .split(",")[1],
+              },
+            ]
+          : undefined;
+      if (sessionImages && document) {
+        document.html +=
+          '<figure data-session-image="0"><img src="file:///fake"><figcaption onclick="alert(1)">相册 · 产物截图 · 22:52</figcaption></figure><figure data-session-image="0"></figure><figure data-session-image="1"></figure>';
+      }
       if (selected.timeLabel === "02:00" && !window.finishJournalRead) {
         await new Promise<void>((resolve) => {
           window.finishJournalRead = resolve;
@@ -452,6 +490,9 @@ export function installPlatformFixture() {
         records: [],
         blocks: [view],
         journal: {
+          imageDirectory,
+          snapshotEnabled: !!imageDirectory,
+          imageAccess: imageDirectory ? "visible" : undefined,
           cadence,
           targetKind: "provider",
           targetId: "fixture",
@@ -483,6 +524,7 @@ export function installPlatformFixture() {
           selectedNote: {
             noteId: selected.noteId,
             markdown,
+            sessionImages,
             document,
             insights:
               reportJournal && selected === notes[0]
