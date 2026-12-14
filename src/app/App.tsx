@@ -1,3 +1,4 @@
+import { countActiveAgents } from "@/features/agents/bundled-source";
 import {
   Suspense,
   useCallback,
@@ -575,9 +576,7 @@ function Workspace() {
       (sum, source) => sum + (source.sessionCount || 0),
       0,
     );
-    const activeAgents = data.agents.filter(
-      (agent) => agent.connected || agent.found,
-    ).length;
+    const activeAgents = countActiveAgents(data.agents);
     const configuredProviders = data.providers.filter(
       (provider) => provider.configured,
     ).length;

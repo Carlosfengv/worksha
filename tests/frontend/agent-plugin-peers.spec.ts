@@ -171,6 +171,63 @@ test("声明模型连接能力的新 Agent 复用列表入口和模型服务恢�
   await expect(current).toHaveText("dsh · native");
 });
 
+test("Antigravity 的本机入口只展示 App 和 CLI，保留历史 IDE 详情链接", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/tables.html?mode=agents&antigravity#/agents",
+  );
+  const table = page.getByLabel("Agent 列表", { exact: true });
+  await expect(
+    table.getByRole("row").filter({ hasText: "Antigravity App" }),
+  ).toHaveCount(1);
+  await expect(
+    table.getByRole("row").filter({ hasText: "Antigravity CLI" }),
+  ).toHaveCount(1);
+  await expect(
+    table.getByRole("row").filter({ hasText: "Antigravity IDE" }),
+  ).toHaveCount(0);
+  await page.goto(
+    "/tests/frontend/tables.html?mode=agents&antigravity#/agents/net.worksha.antigravity.source%3Aide",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Antigravity IDE", exact: true }),
+  ).toBeVisible();
+});
+
+test("调用日志只提供有读取权限的双端模型筛选，切换工具和网关时清除", async ({
+  page,
+}) => {
+  const path = "/tests/frontend/tables.html?mode=workspace&antigravity";
+  await page.goto(path + "#/requests");
+  const picker = page.getByRole("combobox", { name: "调用日志 Agent" });
+  const client = (name: string) =>
+    page.getByRole("option", { name: "Antigravity " + name, exact: true });
+  await picker.click();
+  await expect(client("App")).toBeVisible();
+  await expect(client("IDE")).toHaveCount(0);
+  await client("CLI").click();
+  await expect(picker).toContainText("Antigravity CLI");
+  await expect(page).toHaveURL(/agent=net.worksha.antigravity.source%3Acli/);
+  await page.getByRole("tab", { name: "MCP", exact: true }).click();
+  await expect(picker).toContainText("全部 Agents");
+  await picker.click();
+  await expect(client("CLI")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("tab", { name: "模型", exact: true }).click();
+  await picker.click();
+  await client("App").click();
+  await page.getByRole("combobox", { name: "调用来源" }).click();
+  await page.getByRole("option", { name: "网关", exact: true }).click();
+  await expect(picker).toContainText("全部 Agents");
+  await picker.click();
+  await expect(client("App")).toHaveCount(0);
+  await page.goto(path + "&revoked#/requests");
+  await picker.click();
+  await expect(client("App")).toHaveCount(0);
+  await expect(client("CLI")).toHaveCount(0);
+});
+
 test("模型详情可把所选模型接入 DeepSeek Harness 并回读当前连接", async ({
   page,
 }) => {

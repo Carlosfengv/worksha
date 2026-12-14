@@ -1,3 +1,4 @@
+import { countActiveAgents } from "@/features/agents/bundled-source";
 import { Badge } from "@/components/ui/badge";
 import type { BillingAccount } from "@/features/accounts/types";
 import type { Snapshot } from "./types";
@@ -45,9 +46,7 @@ export function SidebarQuotaCard({
     const active = provider.models.filter((model) => !disabled.has(model));
     return sum + Math.max(active.length, provider.model ? 1 : 0);
   }, 0);
-  const connectedAgents = data.agents.filter(
-    (agent) => agent.connected || agent.found,
-  ).length;
+  const connectedAgents = countActiveAgents(data.agents);
   const subWindow = readPrimarySubscriptionWindow(accounts);
   const subscriptionCount =
     accounts?.filter((account) => account.accountType === "subscription")

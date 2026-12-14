@@ -57,6 +57,30 @@ export function installTableFixtures() {
     agentConnectionApi.status = async () => ({
       state: "authorization-required",
     });
+  if (context.params.has("antigravity")) {
+    const snapshot = appApi.snapshot;
+    const pluginId = "net.worksha.antigravity.source";
+    appApi.snapshot = async () => {
+      const data = await snapshot();
+      const clients = ["App", "CLI", "IDE"].map((name) => {
+        const id = `${pluginId}:${name.toLowerCase()}`;
+        return {
+          id,
+          configId: id,
+          family: pluginId,
+          pluginId,
+          name: "Antigravity " + name,
+          capabilities: ["domain.call-source@1"],
+          sourceId: pluginId + ":antigravity",
+          readonly: true,
+          found: true,
+          connected: !context.params.has("revoked"),
+          location: null,
+        };
+      });
+      return { ...data, agents: [...data.agents, ...clients] };
+    };
+  }
   if (context.mode === "agents" && context.params.has("uploadedAgent")) {
     const snapshot = appApi.snapshot;
     const plugin = context.params.has("genericAgent")

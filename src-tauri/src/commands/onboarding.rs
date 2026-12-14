@@ -15,13 +15,14 @@ const ANTIGRAVITY_PLUGIN_ID: &str = "net.worksha.antigravity.source";
 const DSH_PLUGIN_ID: &str = "net.worksha.dsh-desktop";
 const ANTIGRAVITY_BRIDGE_NAME: &str = "worksha-readonly-bridge";
 const ANTIGRAVITY_BRIDGE_FILES: &[&str] = &[
-    "plugin.json",
     "hooks.json",
     "hook.mjs",
     "normalize.mjs",
     "run-hook.sh",
     "README.md",
     "skills/worksha-observability/SKILL.md",
+    // Publish the manifest only once all files for this version are in place.
+    "plugin.json",
 ];
 
 #[derive(Deserialize)]
@@ -106,7 +107,7 @@ struct BundledDecl {
     digest: String,
 }
 
-fn resolve_home() -> Result<PathBuf, String> {
+pub(super) fn resolve_home() -> Result<PathBuf, String> {
     std::env::var_os("LOCAL_AGENT_SOURCE_HOME")
         .filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("HOME").filter(|value| !value.is_empty()))
@@ -163,12 +164,56 @@ fn antigravity_bridge_dir(home: &Path) -> PathBuf {
         .join(ANTIGRAVITY_BRIDGE_NAME)
 }
 
-fn antigravity_snapshot_path(home: &Path) -> PathBuf {
+pub(super) fn antigravity_snapshot_path(home: &Path) -> PathBuf {
     home.join(".local")
         .join("share")
         .join("local-agent")
         .join("antigravity")
         .join("facts.jsonl")
+}
+
+fn antigravity_node_check(home: &Path) -> OnboardingPathCheck {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(
+            std::env::split_paths(&path)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("node")),
+        );
+    }
+    candidates.push(PathBuf::from("/opt/homebrew/bin/node"));
+    candidates.push(PathBuf::from("/usr/local/bin/node"));
+    if let Ok(entries) = fs::read_dir(home.join(".nvm/versions/node")) {
+        candidates.extend(entries.flatten().map(|entry| entry.path().join("bin/node")));
+    }
+    candidates.push(home.join(".volta/bin/node"));
+    candidates.push(home.join(".fnm/current/bin/node"));
+    let found = candidates
+        .into_iter()
+        .find(|p| fs::metadata(p).is_ok_and(|stat| stat.is_file() && stat.mode() & 0o111 != 0));
+    OnboardingPathCheck {
+        id: "antigravity-node".into(),
+        label: "桥接运行环境".into(),
+        path: found
+            .as_deref()
+            .map(path_str)
+            .unwrap_or_else(|| "Node.js".into()),
+        kind: "runtime".into(),
+        status: if found.is_some() {
+            "present"
+        } else {
+            "missing"
+        }
+        .into(),
+        detail: Some(
+            if found.is_some() {
+                "已发现可执行文件，实际运行以收到快照为准。"
+            } else {
+                "未找到 Node.js，桥接可能无法生成快照。请检查 Antigravity 运行环境。"
+            }
+            .into(),
+        ),
+    }
 }
 
 fn dsh_snapshot_path(home: &Path) -> PathBuf {
@@ -179,20 +224,58 @@ fn dsh_snapshot_path(home: &Path) -> PathBuf {
         .join("facts.jsonl")
 }
 
-fn is_managed_antigravity_bridge(dir: &Path) -> Result<bool, String> {
+fn bundled_bridge_version() -> String {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../sdk/plugins/examples/antigravity/bridge/plugin.json"
+    ))
+    .expect("bundled Antigravity plugin.json");
+    manifest["version"]
+        .as_str()
+        .expect("bundled bridge version")
+        .to_owned()
+}
+
+// Only display a version number, never arbitrary text from a local manifest.
+fn bridge_version(value: &str) -> Option<[u32; 3]> {
+    let mut parts = value.split('.');
+    let mut version = [0; 3];
+    for part in &mut version {
+        let s = parts.next()?;
+        if !s.bytes().all(|c| c.is_ascii_digit()) || s.len() > 10 {
+            return None;
+        }
+        *part = s.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
+fn managed_bridge_version(dir: &Path) -> Result<Option<String>, String> {
     let manifest_path = dir.join("plugin.json");
     let meta = match fs::symlink_metadata(&manifest_path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("无法核对已有插件目录中的 plugin.json".to_owned()),
     };
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Ok(false);
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 64 * 1024 {
+        return Ok(None);
     }
     let bytes = fs::read(&manifest_path).map_err(|_| "无法读取已有 plugin.json".to_owned())?;
     let parsed: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "已有 plugin.json 格式无效".to_owned())?;
-    Ok(parsed.get("name").and_then(serde_json::Value::as_str) == Some(ANTIGRAVITY_BRIDGE_NAME))
+    if parsed["name"].as_str() != Some(ANTIGRAVITY_BRIDGE_NAME) {
+        return Ok(None);
+    }
+    let version = parsed["version"]
+        .as_str()
+        .ok_or("无法核对已有桥接版本，已拒绝覆盖")?;
+    let installed = bridge_version(version).ok_or("无法核对已有桥接版本，已拒绝覆盖")?;
+    let bundled = bundled_bridge_version();
+    if installed > bridge_version(&bundled).ok_or("无法核对随附桥接版本")? {
+        return Err(format!(
+            "本机桥接 {version} 高于随附版本 {bundled}，已拒绝降级"
+        ));
+    }
+    Ok(Some(version.to_owned()))
 }
 
 fn inspect_antigravity_bridge(home: &Path) -> (&'static str, Option<String>) {
@@ -214,18 +297,28 @@ fn inspect_antigravity_bridge(home: &Path) -> (&'static str, Option<String>) {
     match fs::symlink_metadata(&target) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => (
             "missing",
-            Some("确认后将自动安装随附的只读桥接插件".to_owned()),
+            Some(format!(
+                "确认后将安装随附的只读桥接插件 {}",
+                bundled_bridge_version()
+            )),
         ),
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => (
             "unmanaged_conflict",
             Some("目标路径为符号链接或非目录，已拒绝覆盖".to_owned()),
         ),
-        Ok(_) => match is_managed_antigravity_bridge(&target) {
-            Ok(true) => (
-                "present",
-                Some("已安装受管的只读桥接插件，确认后可同步最新版本".to_owned()),
-            ),
-            Ok(false) => (
+        Ok(_) => match managed_bridge_version(&target) {
+            Ok(Some(installed)) => {
+                let bundled = bundled_bridge_version();
+                let detail = if installed == bundled {
+                    format!("本机桥接 {installed} 与随附版本一致。请通过新对话确认快照是否更新。")
+                } else {
+                    format!(
+                        "本机桥接 {installed}，随附版本 {bundled}。请确认同步后再发起新对话，核对模型调用数和用量。"
+                    )
+                };
+                ("present", Some(detail))
+            }
+            Ok(None) => (
                 "unmanaged_conflict",
                 Some("目录已存在且不是受管的 worksha-readonly-bridge，已拒绝覆盖".to_owned()),
             ),
@@ -247,7 +340,6 @@ fn preview_for_home(
             let surfaces = [
                 ("app", "Antigravity App", home.join(".gemini").join("antigravity")),
                 ("cli", "Antigravity CLI", home.join(".gemini").join("antigravity-cli")),
-                ("ide", "Antigravity IDE", home.join(".gemini").join("antigravity-ide")),
             ]
             .into_iter()
             .map(|(id, name, path)| OnboardingSurface {
@@ -260,11 +352,26 @@ fn preview_for_home(
             let bridge_path = antigravity_bridge_dir(home);
             let (bridge_status, bridge_detail) = inspect_antigravity_bridge(home);
             let snapshot_path = antigravity_snapshot_path(home);
-            let (snapshot_status, snapshot_detail) = check_regular_file_status(
+            let (snapshot_status, mut snapshot_detail) = check_regular_file_status(
                 &snapshot_path,
                 "已发现快照文件，可直接授权读取",
                 "尚未生成，确认后将初始化受保护空快照（0600）等待首次对话",
             );
+            if snapshot_status == "present"
+                && let Ok(meta) = fs::symlink_metadata(&snapshot_path)
+            {
+                if meta.len() <= 128 {
+                    snapshot_detail = Some("可能仍是初始化快照，等待首次对话发布数据。".into());
+                } else if let Some(age) = meta.modified().ok().and_then(|t| t.elapsed().ok()) {
+                    let hint = if age.as_secs() > 900 {
+                        "可能已过期，请确认桥接仍在运行。"
+                    } else {
+                        "实际内容和覆盖范围以授权后的读取结果为准。"
+                    };
+                    let minutes = age.as_secs() / 60;
+                    snapshot_detail = Some(format!("文件最后更新于 {minutes} 分钟前。{hint}"));
+                }
+            }
             let can_install_bridge = matches!(bridge_status, "missing" | "present");
             let can_authorize_default_source = matches!(snapshot_status, "missing" | "present");
             Ok(OnboardingPreview {
@@ -287,6 +394,7 @@ fn preview_for_home(
                         status: snapshot_status.to_owned(),
                         detail: snapshot_detail,
                     },
+                    antigravity_node_check(home),
                 ],
                 can_install_bridge,
                 bridge_already_installed: bridge_status == "present",
@@ -294,7 +402,8 @@ fn preview_for_home(
                 default_source_ready: snapshot_status == "present",
                 can_persist_watch: true,
                 notes: vec![
-                    "仅向 Antigravity 官方插件发现目录写入只读桥接，不修改 config.json、settings.json 或系统钥匙串。".to_owned(),
+                    "全局桥接覆盖所有工作区，默认导出最近 64 个会话的用户与助手正文，按需分页读取。快照上限为 8 MiB、4096 条事实。撤销 Worksha 读取授权后，仍需在 Antigravity 停用桥接才能停止导出。".to_owned(),
+                    "桥接需本机 Node.js。不会修改 Antigravity 配置、凭据或工具审批规则。".to_owned(),
                     "完成授权后，如尚未在 Antigravity 发起新对话，Worksha 会等待首次对话触发钩子后自动更新。".to_owned(),
                 ],
             })
@@ -548,7 +657,7 @@ fn install_antigravity_bridge(source_dir: &Path, home: &Path) -> Result<PathBuf,
             return Err("目标路径为符号链接或非目录，已拒绝覆盖。".to_owned());
         }
         Ok(_) => {
-            if !is_managed_antigravity_bridge(&target)? {
+            if managed_bridge_version(&target)?.is_none() {
                 return Err(
                     "目标目录已存在且不是受管的 worksha-readonly-bridge，已拒绝覆盖。".to_owned(),
                 );
@@ -1067,6 +1176,48 @@ mod tests {
         .unwrap();
         assert!(preview.bridge_already_installed);
         assert!(preview.can_install_bridge);
+        assert_eq!(
+            preview
+                .detected_surfaces
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["app", "cli"]
+        );
+        let detail = preview
+            .paths
+            .iter()
+            .find(|p| p.id == "antigravity-bridge")
+            .unwrap()
+            .detail
+            .as_deref()
+            .unwrap();
+        assert!(detail.contains("1.0.0") && detail.contains(&bundled_bridge_version()));
+        assert!(detail.contains("同步"));
+
+        let manifest = installed.join("plugin.json");
+        let write_version = |v: &str| {
+            fs::write(
+                &manifest,
+                serde_json::json!({"name":ANTIGRAVITY_BRIDGE_NAME,"version":v}).to_string(),
+            )
+            .unwrap();
+        };
+        write_version(&bundled_bridge_version());
+        assert!(
+            inspect_antigravity_bridge(&home)
+                .1
+                .unwrap()
+                .contains("版本一致")
+        );
+        for version in ["99.0.0", "untrusted text", "1.2.0.1"] {
+            write_version(version);
+            let (status, message) = inspect_antigravity_bridge(&home);
+            assert_eq!(status, "unmanaged_conflict");
+            assert!(!message.unwrap().contains("untrusted text"));
+            assert!(install_antigravity_bridge(&source, &home).is_err());
+            assert!(fs::read_to_string(&manifest).unwrap().contains(version));
+        }
 
         // Unmanaged directory with another plugin name is refused without overwriting.
         fs::write(

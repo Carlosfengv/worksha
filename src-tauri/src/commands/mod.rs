@@ -1,4 +1,5 @@
 pub(crate) mod accounts;
+pub(crate) mod antigravity;
 pub(crate) mod backend;
 pub(crate) mod credential_recovery;
 pub(crate) mod domain;

@@ -6,7 +6,7 @@ import { useIcon } from "@/lib/icon-context";
 import { AgentList } from "@/features/agents/components/agent-list";
 import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
-import { bundledDshAgent } from "./bundled-source";
+import { bundledDshAgent, isListedAgent } from "./bundled-source";
 import { AgentDetail } from "./components/agent-detail";
 import { SourceAgentDetail } from "./components/source-agent-detail";
 import { LocalConnectionsPanel } from "./components/local-connections";
@@ -88,16 +88,17 @@ export function AgentsPage({
       />
     );
 
+  const listedAgents = agents.filter(isListedAgent);
   const inspected =
     inspectedId === undefined
-      ? agents.find((agent) => !agent.sourceId && agent.found)
-      : agents.find((agent) => agent.id === inspectedId);
+      ? listedAgents.find((agent) => !agent.sourceId && agent.found)
+      : listedAgents.find((agent) => agent.id === inspectedId);
 
   return (
     <div className="min-w-0 space-y-3">
       <AgentList
         data={data}
-        agents={agents}
+        agents={listedAgents}
         refresh={refresh}
         onInspectAgent={(agent) => setInspectedId(agent.id)}
         activeId={inspected?.id}

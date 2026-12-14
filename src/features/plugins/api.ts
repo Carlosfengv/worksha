@@ -194,13 +194,31 @@ import type {
 } from "../../../contracts/plugins/sources/types";
 
 import type {
+  AntigravityQuota,
+  AntigravityStatus,
   OnboardingApplyInput,
   OnboardingApplyResult,
   OnboardingInspectInput,
   OnboardingPreview,
 } from "./onboarding-types";
 
+type CliResults = {
+  quota: AntigravityQuota;
+  status: AntigravityStatus;
+  history: { ids: string[]; limited: boolean; observedAtMs: number };
+};
+function readCli<K extends keyof CliResults>(kind: K) {
+  return command<CliResults[K]>("read_antigravity_cli", { kind });
+}
+
 export const agentOnboardingApi = {
+  async previewAntigravityRule() {
+    return command<{ name: string; text: string } | null>(
+      "preview_antigravity_rule",
+    );
+  },
+  readAntigravityHistory: () => readCli("history"),
+  readAntigravityCli: (kind: "quota" | "status") => readCli(kind),
   async inspect(input: OnboardingInspectInput): Promise<OnboardingPreview> {
     return command<OnboardingPreview>("inspect_agent_onboarding", { input });
   },

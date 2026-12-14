@@ -1,6 +1,27 @@
 export type OnboardingKind =
   "native" | "antigravity" | "dsh" | "grok" | "external";
 
+export type AntigravityQuota = {
+  observedAtMs: number;
+  buckets: {
+    id: string;
+    remaining: number | null;
+    amount: number | null;
+    reset: string | null;
+    disabled: boolean;
+  }[];
+};
+
+export type AntigravityStatus = {
+  observedAtMs: number;
+  usedPercent: number | null;
+  runningAgents: number | null;
+  completedAgents: number | null;
+  backgroundTasks: number | null;
+  confirmationPending: boolean;
+  estimatedUsd: number | null;
+};
+
 export type OnboardingInspectInput = {
   kind: OnboardingKind;
   agentId?: string | null;

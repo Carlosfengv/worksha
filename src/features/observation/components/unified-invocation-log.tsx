@@ -35,6 +35,8 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import { TabItem, Tabs, TabsList } from "@/components/ui/tabs";
+import { isListedAgent } from "@/features/agents/bundled-source";
+import { sourceProvides } from "@/features/domain/published-sources";
 import { modelServicesApi } from "@/features/model-services/api";
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
 import { ProjectPicker } from "@/features/projects/project-picker";
@@ -465,6 +467,12 @@ export function UnifiedInvocationLog({
   const resultFilter = synced ? (result ?? "all") : localResult;
   const providerFilter = synced ? provider : localProvider;
   const agentFilter = synced ? (agent ?? "all") : localAgent;
+  const externalAgent = agentProducts.some(
+    (item) => item.id === agentFilter && item.sourceId,
+  );
+  // External response facts are queried through the model dashboard.
+  // The separate native tool log only accepts built-in client IDs.
+  const queryKind = externalAgent && kind === "all" ? "model" : kind;
   const projectFilter = synced ? (project ?? null) : localProject;
   const search =
     searchInput.source === (controlledSearch ?? "")
@@ -478,18 +486,26 @@ export function UnifiedInvocationLog({
       onFilterChange({
         kind: next === "all" ? undefined : next,
         ...(clearProvider ? { provider: undefined } : {}),
+        ...(clearProvider && externalAgent ? { agent: undefined } : {}),
       });
     else {
       setLocalKind(next);
       if (clearProvider) setLocalProvider(undefined);
+      if (clearProvider && externalAgent) setLocalAgent("all");
     }
   };
   const setSource = (next: InvocationSource) => {
+    const clearAgent =
+      externalAgent && (next === "gateway" || next === "linked");
     if (onFilterChange)
       onFilterChange({
         source: next === "unified" ? undefined : next,
+        ...(clearAgent ? { agent: undefined } : {}),
       });
-    else setLocalSource(next);
+    else {
+      setLocalSource(next);
+      if (clearAgent) setLocalAgent("all");
+    }
   };
   const setRange = (next: InvocationRange) => {
     if (onFilterChange)
@@ -530,7 +546,7 @@ export function UnifiedInvocationLog({
     agentFilter,
     sessionId,
     projectFilter,
-    kind,
+    queryKind,
     source,
     range,
     start,
@@ -552,7 +568,7 @@ export function UnifiedInvocationLog({
           session: sessionId,
           project: projectFilter ?? undefined,
           search: deferredSearch || undefined,
-          kind,
+          kind: queryKind,
           source,
           range,
           start,
@@ -572,7 +588,7 @@ export function UnifiedInvocationLog({
       sessionId,
       projectFilter,
       deferredSearch,
-      kind,
+      queryKind,
       source,
       range,
       start,
@@ -645,7 +661,17 @@ export function UnifiedInvocationLog({
       : source === "native"
         ? "模型响应记录"
         : "请求";
-  const localAgents = agentProducts.filter((product) => !product.sourceId);
+  const localAgents = agentProducts.filter(
+    (product) =>
+      !product.sourceId ||
+      (canReadSessionCalls &&
+        (kind === "all" || kind === "model") &&
+        (source === "unified" || source === "native") &&
+        "connected" in product &&
+        product.connected === true &&
+        isListedAgent(product) &&
+        sourceProvides(product, "requests")),
+  );
 
   async function exportCsv() {
     if (!exportSnapshot || exportState.running) return;

@@ -17,6 +17,7 @@ import {
   ANTIGRAVITY_PLUGIN_ID,
   GROK_PLUGIN_ID,
   isGrokSource,
+  matchesBundledSource,
   sourceCatalogEntries,
 } from "@/features/plugins/bundled-sources";
 import { fullPluginDirectoryResource } from "@/features/plugins/queries";
@@ -34,6 +35,7 @@ import {
   Stat,
 } from "./agent-detail-layout";
 import { PluginAgentConnection } from "./plugin-agent-connection";
+import { AntigravityOverview } from "./antigravity-overview";
 
 const views = [
   { ...agentDetailTabs.calls, mode: "requests" },
@@ -82,6 +84,13 @@ export function SourceAgentDetail({
     packages.find((item) => item.enabled) ??
     (packages.length === 1 ? packages[0] : undefined);
   const versionChoiceRequired = !current && packages.length > 1;
+  const antigravitySourceId =
+    bundledAntigravity &&
+    current?.runtimeActive &&
+    current.publisherTrusted &&
+    matchesBundledSource(current) &&
+    current.sourceAuthorized &&
+    agent.sourceId;
   const summary =
     current?.sourceAuthorized &&
     current.freshness === "current" &&
@@ -170,6 +179,20 @@ export function SourceAgentDetail({
       }
     >
       <TabPanel value="overview" className="space-y-4 pt-4">
+        {value === "overview" && antigravitySourceId && (
+          <AntigravityOverview
+            sourceId={antigravitySourceId}
+            productId={agent.id}
+            unified={current.unifiedAuthorized}
+            fresh={current.freshness === "current"}
+            key={[
+              agent.id,
+              current.digest,
+              current.activationEpoch,
+              current.grantRevision,
+            ].join(":")}
+          />
+        )}
         {summary && summary.coverage !== "unavailable" ? (
           <>
             <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -199,7 +222,7 @@ export function SourceAgentDetail({
               {summary.coverage === "partial" ? "，当前覆盖范围不完整" : ""}。
             </p>
           </>
-        ) : (
+        ) : antigravitySourceId ? null : (
           <Alert>
             <AlertTitle>
               {catalog.error ? "来源状态暂不可读取" : description}

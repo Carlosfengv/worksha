@@ -88,6 +88,8 @@ pub fn run() {
             commands::plugins::get_plugin_authoring_kit,
             commands::plugins::open_bundled_dsh_bridges,
             commands::plugins::open_bundled_antigravity_bridge,
+            commands::antigravity::read_antigravity_cli,
+            commands::antigravity::preview_antigravity_rule,
             commands::onboarding::inspect_agent_onboarding,
             commands::onboarding::apply_agent_onboarding,
             commands::plugins::install_plugin_package,
