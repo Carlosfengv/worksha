@@ -21,6 +21,7 @@ pub(crate) struct RuntimeConfiguration {
 }
 pub(crate) struct ReadonlyRuntime {
     pub(crate) memory_shares: crate::task_memory::Shares,
+    pub(crate) memory_automation: crate::task_memory::Automation,
     pub(crate) retain_request_views: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) projects: Arc<ProjectReaders>,
     pub(crate) accounts: Arc<crate::billing::sources::AccountSources>,
@@ -54,6 +55,7 @@ impl ReadonlyRuntime {
         Ok((
             Self {
                 memory_shares: Default::default(),
+                memory_automation: Default::default(),
                 retain_request_views: Arc::new(std::sync::atomic::AtomicBool::new(
                     enabled.contains("builtin.requests"),
                 )),

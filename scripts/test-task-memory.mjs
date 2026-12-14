@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import {
+  copyFileSync,
   mkdirSync,
+  renameSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -206,6 +209,518 @@ async function call(config, method, params, expected = 200, headers = {}) {
   if (expected === 200) return r.json();
   await r.body?.cancel();
 }
+async function automation(projectId) {
+  const calls = [],
+    prompts = [];
+  const dynamic = process.env.WORKSHA_MEMORY_FIXED !== "1";
+  let refused = 0;
+  let broken = false,
+    hold = false,
+    release;
+  const upstream = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const content = body.messages?.[0]?.content;
+    let text = "OK";
+    if (
+      body.model === "primary" &&
+      JSON.stringify(body).includes("Worksha task memory v1")
+    ) {
+      refused++;
+      res.writeHead(429, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "rate_limit_error", message: "test" },
+        }),
+      );
+      return;
+    }
+    if (
+      typeof content === "string" &&
+      content.startsWith("Worksha task memory v1")
+    ) {
+      prompts.push(content);
+      if (hold)
+        await new Promise((resolve) => {
+          release = resolve;
+        });
+      const items = JSON.parse(content.split("\n").at(-1));
+      const goal =
+        items.find((i) => i.text.includes("请导出账单")) ??
+        items.find((i) => i.text.includes("时区边界"));
+      const decision =
+        items.find((i) => i.text.includes("改为 JSON")) ??
+        items.find((i) => i.text.includes("只允许导出"));
+      text = JSON.stringify({
+        tasks: [
+          {
+            title: "自动账单任务",
+            concepts: ["invoice export", "票据下载"],
+            items: [
+              {
+                n: broken ? 12345 : goal?.n,
+                kind: "goal",
+                facts: [{ field: "目标", quote: goal?.text.split(" ")[0] }],
+              },
+              {
+                n: decision?.n,
+                kind: "decision",
+                facts: [{ field: "格式", quote: decision?.text }],
+              },
+            ],
+          },
+        ],
+      });
+    } else calls.push(body);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        id: "msg_" + randomUUID(),
+        type: "message",
+        role: "assistant",
+        model: body.model,
+        content: [{ type: "text", text }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 30, output_tokens: 8 },
+      }),
+    );
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  try {
+    const provider = {
+      id: "custom-" + randomUUID(),
+      name: "Fixture",
+      model: "memory",
+      models: ["memory"],
+      vendor: "custom",
+      protocol: "messages",
+      endpoint: "http://127.0.0.1:" + upstream.address().port,
+      configured: true,
+      credentialRef: null,
+      credentialLabel: null,
+      revision: 0,
+      category: "local",
+    };
+    await api("/api/providers", provider, 200, "PUT");
+    assert.equal(
+      (
+        await api("/api/providers/" + provider.id + "/verify", {
+          expectedRevision: 1,
+          model: provider.model,
+        })
+      ).state,
+      "verified",
+    );
+    const model = {
+      id: randomUUID(),
+      name: "Assistant",
+      providerId: provider.id,
+      model: provider.model,
+      capabilities: {
+        contextWindow: 48000,
+        maxOutputTokens: 4096,
+        tools: true,
+        thinking: false,
+        inputModalities: ["text"],
+      },
+    };
+    const primary = {
+      ...model,
+      id: randomUUID(),
+      model: "primary",
+      name: "Primary",
+    };
+    if (dynamic) {
+      const credential = await api("/api/provider-credentials", {
+        operationId: randomUUID(),
+        label: "Isolated primary",
+        secret: randomUUID(),
+      });
+      primary.providerId = "custom-" + randomUUID();
+      await api(
+        "/api/providers",
+        {
+          ...provider,
+          id: primary.providerId,
+          name: "Rate limited",
+          model: primary.model,
+          models: [primary.model],
+          credentialRef: credential.credentialRef,
+          credentialLabel: credential.credentialLabel,
+        },
+        200,
+        "PUT",
+      );
+      assert.equal(
+        (
+          await api("/api/providers/" + primary.providerId + "/verify", {
+            expectedRevision: 1,
+            model: primary.model,
+          })
+        ).state,
+        "verified",
+      );
+    }
+    const service = await api(
+      "/api/model-services",
+      {
+        id: randomUUID(),
+        revision: 0,
+        name: "Accounts",
+        defaultModelId: dynamic ? primary.id : model.id,
+        models: dynamic ? [primary, model] : [model],
+        routingPolicy: { enabled: dynamic },
+      },
+      200,
+      "PUT",
+    );
+    const agentId = "opencode";
+    const source = (await api("/api/provider-status")).configs.find(
+      (c) => c.agentId === agentId,
+    );
+    const plan = await api("/api/model-service-connections", {
+      agentId,
+      expectedRevision: source.revision,
+      serviceId: service.id,
+      expectedServiceRevision: service.revision,
+    });
+    await api("/api/provider-switches/" + plan.id + "/apply", {});
+    const local = JSON.parse(
+      readFileSync(path.join(home, ".config/opencode/opencode.json"), "utf8"),
+    );
+    const route = local.provider[local.model.split("/")[0]].options;
+    const query = async (sessionId, content) => {
+      const reply = await fetch(route.baseURL + "/messages", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + route.apiKey,
+          "content-type": "application/json",
+          "x-opencode-session": sessionId,
+        },
+        body: JSON.stringify({
+          model: "local-agent-default",
+          max_tokens: 80,
+          messages: [{ role: "user", content }],
+        }),
+      });
+      assert.equal(reply.status, 200, await reply.text());
+      return JSON.stringify(calls.at(-1));
+    };
+    const hermesSource = (await api("/api/provider-status")).configs.find(
+      (c) => c.agentId === "hermes",
+    );
+    const hermesPlan = await api("/api/model-service-connections", {
+      agentId: "hermes",
+      expectedRevision: hermesSource.revision,
+      serviceId: service.id,
+      expectedServiceRevision: service.revision,
+    });
+    await api("/api/provider-switches/" + hermesPlan.id + "/apply", {});
+    const yaml = readFileSync(path.join(hermes, "config.yaml"), "utf8");
+    const base = yaml.match(/^\s{2}base_url:\s*"([^"]+)"/m)[1];
+    const key = yaml.match(/^\s{4}api_key:\s*"([^"]+)"/m)[1];
+    const queryHermes = async () => {
+      const reply = await fetch(base + "/chat/completions", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + key,
+          "content-type": "application/json",
+          "x-hermes-session-id": "h1",
+        },
+        body: JSON.stringify({
+          model: "local-agent-default",
+          max_tokens: 80,
+          messages: [{ role: "user", content: "继续导出账单" }],
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      assert.equal(reply.status, 200, await reply.text());
+      return JSON.stringify(calls.at(-1));
+    };
+    const get = () => memory({ action: "automation" });
+    const view = await get();
+    assert.equal(view.data.services.length, 1);
+    if (dynamic)
+      assert.match(view.data.services[0].label, /动态路由.*primary.*memory/);
+    assert.equal(view.data.rules.length, 0);
+    const config = {
+      projectId,
+      agents: ["claude", "opencode", "hermes"],
+      organizer: view.data.services[0].id,
+      recipients: [view.data.services[0].id],
+    };
+    const configure = (expected) =>
+      memory({ action: "configure", config, expected }, view.scope);
+    const wait = async (pattern) => {
+      let rule;
+      for (let tries = 0; tries < 80; tries++) {
+        rule = (await get()).data.rules[0];
+        if (pattern.test(rule.status)) return rule;
+        await delay(150);
+      }
+      throw Error("automation did not finish: " + rule?.status);
+    };
+    assert.equal(prompts.length, 0);
+    await configure();
+    const rule = await wait(/已整理 1 项/);
+    assert.equal(prompts.length, 1);
+    assert.doesNotMatch(
+      prompts[0],
+      /samplecredential|private-project|不要修改原始账单|之前的交接/,
+    );
+    const list = async () =>
+      (await memory({ action: "list", query: "" })).data.items;
+    const task = (await list())[0];
+    assert(task.automatic);
+    if (dynamic) {
+      assert.equal(refused, 1);
+      const recent = await api("/api/requests");
+      const rows = Array.isArray(recent)
+        ? recent
+        : (recent.items ?? recent.requests ?? []);
+      const successful = rows.find(
+        (r) => r.agentId === "task-memory" && r.httpStatus === 200,
+      );
+      assert.equal(successful?.routing?.service?.modelId, model.id);
+      assert.equal(successful?.routing?.service?.attempt, 2);
+      assert.doesNotMatch(
+        JSON.stringify(successful),
+        /Worksha task memory v1|请导出账单/,
+      );
+    }
+    assert.equal(
+      (await memory({ action: "list", query: "票据下载" })).data.items.length,
+      1,
+    );
+    const shortQuery = "Resume the invoices";
+    assert.equal(
+      (await memory({ action: "list", query: shortQuery })).data.items.length,
+      1,
+    );
+    assert.match(
+      await query("ses_one", shortQuery),
+      /Worksha 历史参考.*请导出账单/s,
+    );
+    assert.doesNotMatch(
+      await query("ses_one", "Export my travel photos"),
+      /Worksha 历史参考/,
+    );
+    const paraphrase = await query("ses_one", "Resume the invoice export");
+    assert.match(paraphrase, /Worksha 历史参考.*请导出账单/s);
+    assert.doesNotMatch(paraphrase, /票据下载/);
+    if (dynamic) assert.equal(calls.at(-1).model, "memory");
+    assert.match(prompts[0], /时区边界/);
+    const relevant = await query("ses_one", "继续导出账单，检查跨日结果");
+    assert.match(relevant, /Worksha 历史参考/);
+    assert.match(relevant, /请导出账单/);
+    assert.doesNotMatch(relevant, /samplecredential|CSV|已经完成/);
+    assert.doesNotMatch(
+      await query("ses_other", "继续导出账单"),
+      /Worksha 历史参考/,
+    );
+    assert.doesNotMatch(
+      await query("ses_one", "调整首页按钮颜色"),
+      /Worksha 历史参考/,
+    );
+    assert.match(await queryHermes(), /Worksha 历史参考.*请导出账单/s);
+    const profile = path.join(hermes, "profiles", "duplicate");
+    mkdirSync(profile, { recursive: true });
+    const duplicate = path.join(profile, "state.db");
+    copyFileSync(path.join(hermes, "state.db"), duplicate);
+    const alternate = new DatabaseSync(duplicate);
+    alternate.prepare("UPDATE sessions SET cwd = ?").run(other);
+    alternate.close();
+    await sources(6);
+    assert.doesNotMatch(
+      await queryHermes(),
+      /Worksha 历史参考/,
+      "ambiguous Hermes native id must not select a project",
+    );
+    assert.equal((await get()).data.rules[0].injections, 4);
+    // New clients can send a request before their first native write.
+    // Exercise the shared Claude Code / OpenCode refresh path with the
+    // fixture gateway. No explicit refresh or follow-up prompt is allowed.
+    const late = new DatabaseSync(path.join(open, "opencode.db"));
+    try {
+      const pending = query("ses_late", "继续导出账单");
+      await delay(65);
+      late.exec("BEGIN");
+      late
+        .prepare(
+          "INSERT INTO session VALUES('ses_late','First turn',?,'1.18.15',?,?)",
+        )
+        .run(project, instant + 50, instant + 50);
+      late
+        .prepare("INSERT INTO message VALUES('msg_late','ses_late',?,?,?)")
+        .run(instant + 50, instant + 50, JSON.stringify({ role: "user" }));
+      late
+        .prepare(
+          "INSERT INTO part VALUES('prt_late','msg_late','ses_late',?,?,?)",
+        )
+        .run(
+          instant + 50,
+          instant + 50,
+          JSON.stringify({ type: "text", text: "继续导出账单" }),
+        );
+      late.exec("COMMIT");
+      assert.match(await pending, /Worksha 历史参考.*请导出账单/s);
+      assert.doesNotMatch(
+        await query("ses_missing", "继续导出账单"),
+        /Worksha 历史参考/,
+      );
+      assert.equal((await get()).data.rules[0].injections, 5);
+    } finally {
+      late.exec("DELETE FROM part WHERE id='prt_late'");
+      late.exec("DELETE FROM message WHERE id='msg_late'");
+      late.exec("DELETE FROM session WHERE id='ses_late'");
+      late.close();
+    }
+    renameSync(duplicate, path.join(root, "duplicate.db"));
+    await sources();
+    const check = () =>
+      memory({ action: "check", projectId, expected: rule.id }, view.scope);
+    await check();
+    await delay(400);
+    assert.equal(
+      prompts.length,
+      1,
+      "unchanged evidence should not repeat billing",
+    );
+    const addMessage = new DatabaseSync(path.join(open, "opencode.db"));
+    addMessage
+      .prepare("INSERT INTO message VALUES('msg_two','ses_one',?,?,?)")
+      .run(instant + 55, instant + 55, JSON.stringify({ role: "assistant" }));
+    addMessage
+      .prepare("INSERT INTO part VALUES('prt_two','msg_two','ses_one',?,?,?)")
+      .run(
+        instant + 55,
+        instant + 55,
+        JSON.stringify({ type: "text", text: "最新对话回执" }),
+      );
+    addMessage
+      .prepare("UPDATE session SET time_updated=? WHERE id='ses_one'")
+      .run(instant + 55);
+    addMessage.close();
+    broken = true;
+    await sources();
+    for (let n = 0; n < 30 && prompts.length === 1; n++) {
+      await check();
+      await delay(150);
+    }
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /最新对话回执/);
+    const failed = await wait(/无效/);
+    assert.equal((await list())[0].id, task.id);
+    broken = false;
+    hold = true;
+    await configure(failed.id);
+    const pending = await wait(/正在整理/);
+    for (let n = 0; n < 40 && !release; n++) await delay(50);
+    assert(release);
+    await memory(
+      { action: "pause", projectId, expected: pending.id },
+      view.scope,
+    );
+    release();
+    await delay(180);
+    assert.equal(
+      (await list())[0].id,
+      task.id,
+      "late replies after pause must be ignored",
+    );
+    assert.doesNotMatch(
+      await query("ses_one", "请继续导出账单"),
+      /Worksha 历史参考/,
+    );
+    release = undefined;
+    await configure((await get()).data.rules[0].id);
+    const editing = await wait(/正在整理/);
+    for (let n = 0; n < 40 && !release; n++) await delay(50);
+    assert(release);
+    const detail = (
+      await memory(
+        { action: "read", id: task.id, revision: task.revision },
+        view.scope,
+      )
+    ).data;
+    const confirmed = await memory(
+      {
+        action: "save",
+        id: task.id,
+        revision: task.revision,
+        title: "手动核对的任务",
+        sessionIds: detail.sources.map((s) => s.id),
+        entries: detail.task.entries.map(({ key, kind, text }) => ({
+          key,
+          kind,
+          text,
+        })),
+      },
+      view.scope,
+    );
+    release();
+    await delay(200);
+    const reviewed = await list();
+    assert.equal(reviewed.length, 1);
+    assert.equal(reviewed[0].title, "手动核对的任务");
+    assert(!reviewed[0].automatic);
+    assert.match(await query("ses_one", "继续导出账单"), /Worksha 历史参考/);
+    release = undefined;
+    await configure(editing.id);
+    const running = await wait(/正在整理/);
+    for (let n = 0; n < 40 && !release; n++) await delay(50);
+    assert(release);
+    await memory({ action: "forget", ...confirmed }, view.scope);
+    assert.doesNotMatch(
+      prompts.at(-1),
+      /请导出账单|改为 JSON/,
+      "manually confirmed evidence must not be resent",
+    );
+    release();
+    hold = false;
+    await delay(220);
+    assert.equal(
+      (await list()).length,
+      0,
+      "forgotten task must not be recreated",
+    );
+    if (dynamic) {
+      assert.equal((await get()).data.rules[0].active, true);
+      await api(
+        "/api/model-services",
+        {
+          id: service.id,
+          revision: service.revision,
+          name: "Published again",
+          defaultModelId: model.id,
+          models: [primary, model],
+          routingPolicy: { enabled: true },
+        },
+        200,
+        "PUT",
+      );
+      assert.equal((await get()).data.rules[0].active, false);
+      await memory(
+        { action: "check", projectId, expected: running.id },
+        view.scope,
+        409,
+      );
+    }
+    await memory(
+      { action: "pause", projectId, expected: running.id },
+      view.scope,
+    );
+    assert.equal((await list()).length, 0);
+    console.log(
+      "PASS automatic memory • isolated model service, source attribution, OpenCode and Hermes gateways, relevance, pause and malformed output",
+    );
+  } finally {
+    upstream.closeAllConnections();
+    upstream.close();
+  }
+}
 try {
   mkdirSync(path.join(home, ".config/opencode"), { recursive: true });
   writeFileSync(path.join(home, ".config/opencode/opencode.json"), "{}\n");
@@ -219,6 +734,9 @@ try {
     .filter((s) => s.project === "alpha")
     .map((s) => s.id);
   assert.equal(selected.length, 4);
+  await automation(
+    first.data.items.find((s) => s.project === "alpha").projectId,
+  );
   await memory(
     { action: "preview", sessionIds: first.data.items.map((s) => s.id) },
     scope,

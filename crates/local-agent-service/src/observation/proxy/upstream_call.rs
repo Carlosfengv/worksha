@@ -203,9 +203,15 @@ pub(super) async fn send_upstream(
     }
     drop(remote);
     let send = async {
-        let call = call.build()?;
+        let mut call = call.build()?;
         if let Some((recording, request_id)) = recording.as_ref().zip(request_id.as_deref()) {
             recording.sent(request_id, &id, &call, wire.diagnostic_context.take());
+        }
+        // Local diagnostics retain the original input, never the recalled excerpts.
+        if let Some(plan) = wire.memory.take()
+            && let Some(bytes) = plan.release(state).await
+        {
+            *call.body_mut() = Some(bytes.into());
         }
         request_client.execute(call).await
     };

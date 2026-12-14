@@ -286,6 +286,18 @@ pub(super) async fn resolve_dynamic_route(
                 &policy_turn,
             ));
     }
+    // Check publication before policy evaluation can invoke an intent classifier.
+    if let Some(internal) = ingress
+        .parts
+        .extensions
+        .get::<crate::task_memory::Organization>()
+        && !internal.permits(selected.service.as_ref())
+    {
+        return DynamicRouteOutcome::Respond(reject(
+            StatusCode::FORBIDDEN,
+            "记忆整理服务版本已变化",
+        ));
+    }
     let monitor = ingress.client.is_none()
         && policy_turn.session.is_some()
         && ingress

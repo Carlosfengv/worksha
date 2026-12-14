@@ -1,6 +1,32 @@
 //! Local matching for the project library and automatic cross-session recall.
 use std::collections::{HashMap, HashSet};
 
+// Apply to new candidates and to older automatic excerpts on read. Users
+// can still explicitly save a temporary request in a reviewed task.
+pub(super) fn one_off(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "this week",
+        "today",
+        "this time",
+        "right now",
+        "本周",
+        "今天",
+        "这次",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+        && ["answer unknown", "write unknown", "写未知", "回答未知"]
+            .iter()
+            .any(|p| lower.contains(p))
+        && ![
+            "every ", "always ", "from now", "must ", "decided", "每周", "每天", "以后", "长期",
+            "固定", "决定", "改为", "必须",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
+}
+
 // A user explicitly starting a separate task takes precedence over lexical overlap.
 // Keep the original message as evidence for later questions about that new task.
 pub(super) fn query_terms(raw: &str) -> HashSet<String> {

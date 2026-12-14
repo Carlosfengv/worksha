@@ -1,4 +1,4 @@
-//! Owner-managed tasks. Store evidence-linked excerpts only.
+//! Owner-managed tasks and opt-in model curation. Store evidence-linked excerpts only.
 use crate::{ApiResult, AppState, blocking, error, json_value, native_error, projects, sessions};
 use axum::{Json, extract::State, http::StatusCode, routing::post};
 use local_agent_core::{
@@ -11,8 +11,20 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+mod assets;
+mod automatic;
+mod bge;
+mod confidence;
+mod e5;
+mod hybrid;
+mod injection;
 mod mcp;
+mod multilingual;
 mod retrieval;
+mod scope;
+pub(crate) use automatic::{Automation, Organization, run};
+pub(crate) use injection::{Injection, inject};
 mod store;
 pub(crate) use mcp::{Shares, mcp_routes};
 pub(crate) const PLUGIN: &str = "builtin.task-memory";
@@ -44,6 +56,19 @@ enum Action {
         #[serde(default)]
         offset: usize,
         limit: Option<usize>,
+    },
+    Automation,
+    Check {
+        project_id: String,
+        expected: String,
+    },
+    Configure {
+        config: automatic::Config,
+        expected: Option<String>,
+    },
+    Pause {
+        project_id: String,
+        expected: String,
     },
     Preview {
         session_ids: Vec<String>,
@@ -309,14 +334,27 @@ impl<'a> Context<'a> {
                 }
             }
             store::save(self.state, &task)?;
+            automatic::manual_change(self.state, &task.project_id)?;
             tx.commit().map_err(|_| unavailable())?;
             self.state.readonly.memory_shares.revoke(&task.id)?;
             json_value(json!({"id":task.id,"revision":task.revision}))
         })
     }
 
-    fn handle(&self, action: Action) -> ApiResult {
+    fn handle(&self, action: Action, owner: Option<[u8; 32]>) -> ApiResult {
         let value = match action {
+            Action::Automation => automatic::options(self, owner)?,
+            Action::Check {
+                project_id,
+                expected,
+            } => return self.publish(|| automatic::check(self, &project_id, &expected, owner)),
+            Action::Configure { config, expected } => {
+                return self.publish(|| automatic::configure(self, owner, config, expected));
+            }
+            Action::Pause {
+                project_id,
+                expected,
+            } => return self.publish(|| automatic::pause(self, &project_id, &expected)),
             Action::Sources {
                 query,
                 project_id,
@@ -366,16 +404,47 @@ impl<'a> Context<'a> {
                 let terms = retrieval::query_terms(&q);
                 let tasks = store::tasks(self.state)?;
                 let mut items = Vec::new();
+                let scores = if terms.is_empty() {
+                    Vec::new()
+                } else {
+                    let docs: Vec<_> = tasks
+                        .iter()
+                        .filter(|t| self.visible(t))
+                        .map(|t| hybrid::Document {
+                            title: &t.title,
+                            concepts: &t.concepts,
+                            evidence: "",
+                        })
+                        .collect();
+                    self.state.readonly.memory_automation.library.rank(
+                        &q,
+                        &terms,
+                        &docs,
+                        std::time::Duration::from_millis(75),
+                    )
+                };
+                let mut ranked = scores.iter();
                 for t in &tasks {
                     if !self.visible(t) {
                         if q.is_empty() {
-                            items.push(json!({"id":t.id,"revision":t.revision,"unavailable":true}));
+                            items.push((
+                                0.0_f32,
+                                json!({"id":t.id,"revision":t.revision,"unavailable":true}),
+                            ));
                         }
                         continue;
                     }
                     let sources: Vec<_> = t.origins.keys().map(|k| &self.sources[k]).collect();
+                    let score = ranked.next();
                     if !q.is_empty()
                         && !t.matches(&q, &terms)
+                        && !score.is_some_and(|s| {
+                            if s.reranked {
+                                s.total >= 0.81
+                            } else {
+                                s.semantic.is_some_and(|v| v >= 0.72)
+                            }
+                        })
                         && !sources
                             .iter()
                             .any(|s| s.project.to_lowercase().contains(&q) || s.agent.contains(&q))
@@ -383,9 +452,11 @@ impl<'a> Context<'a> {
                         continue;
                     }
                     let share = self.state.readonly.memory_shares.status(t, &self.scope)?;
-                    items.push(json!({"id":t.id,"title":t.title,"revision":t.revision,"automatic":t.automatic,"project":sources[0].project,
-                        "sources":sources,"count":t.entries.len(),"updatedAt":t.updated_at,"share":share}));
+                    items.push((score.map_or(0.0, |s| s.total), json!({"id":t.id,"title":t.title,"revision":t.revision,"automatic":t.automatic,"project":sources[0].project,
+                        "sources":sources,"count":t.entries.len(),"updatedAt":t.updated_at,"share":share})));
                 }
+                items.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let items = items.into_iter().map(|(_, row)| row).collect::<Vec<_>>();
                 json!({"items":items})
             }
             Action::Preview { session_ids } => {
@@ -482,14 +553,21 @@ impl Task {
     }
 }
 
-async fn manage(State(state): State<AppState>, Json(request): Json<Request>) -> ApiResult {
+async fn manage(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<Request>,
+) -> ApiResult {
+    let owner = crate::iam::session_digest(&headers);
     blocking::query(state.query_capacity.clone(), move || {
-        if !matches!(request.action, Action::List { .. } | Action::Sources { .. })
-            && request.scope.is_none()
+        if !matches!(
+            request.action,
+            Action::List { .. } | Action::Sources { .. } | Action::Automation
+        ) && request.scope.is_none()
         {
             return Err(changed());
         }
-        Context::open(&state, request.scope.as_deref())?.handle(request.action)
+        Context::open(&state, request.scope.as_deref())?.handle(request.action, owner)
     })
     .await
 }

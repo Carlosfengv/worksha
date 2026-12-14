@@ -143,15 +143,20 @@ pub async fn forward(state: AppState, mut binding: Forward, request: Request) ->
         Ok(data) => data,
         Err(response) => return response,
     };
-    let recording = (ingress.parts.extensions.get::<Recording>().is_none())
-        .then(|| {
-            state.observation.diagnostics.begin(
-                binding.diagnostic_connection.clone(),
-                &ingress.parts,
-                &ingress.parsed,
-            )
-        })
-        .flatten();
+    let recording = (ingress.parts.extensions.get::<Recording>().is_none()
+        && ingress
+            .parts
+            .extensions
+            .get::<crate::task_memory::Organization>()
+            .is_none())
+    .then(|| {
+        state.observation.diagnostics.begin(
+            binding.diagnostic_connection.clone(),
+            &ingress.parts,
+            &ingress.parsed,
+        )
+    })
+    .flatten();
     if let Some(recording) = &recording {
         ingress.parts.extensions.insert(recording.clone());
     }
@@ -186,7 +191,7 @@ async fn forward_ingress(
     mut binding: Forward,
     mut ingress: ingress::IngressData,
 ) -> Response {
-    let (routing, fallback_notice) =
+    let (mut routing, fallback_notice) =
         match dynamic_route::resolve_dynamic_route(&state, &mut binding, &mut ingress).await {
             dynamic_route::DynamicRouteOutcome::Continue {
                 routing,
@@ -199,6 +204,67 @@ async fn forward_ingress(
             Ok(wire) => wire,
             Err(response) => return response,
         };
+    // Only local authenticated model-service traffic. Never change router input,
+    // classifier prompts, tool continuations, or member / LAN gateway requests.
+    if binding.managed
+        && !state.readonly.memory_automation.empty()
+        && !ingress.chat
+        && ingress.client.is_none()
+        && ingress.classifier.is_none()
+        && wire.external_protocol.is_none()
+        && ingress
+            .parts
+            .extensions
+            .get::<crate::iam::member_gateway::SendFence>()
+            .is_none()
+        && ingress
+            .parts
+            .extensions
+            .get::<crate::iam::client::binding::SendTarget>()
+            .is_none()
+        && ingress
+            .parts
+            .extensions
+            .get::<super::budget::Scope>()
+            .is_some_and(|s| !s.continuation && s.quote_override.is_none())
+        && !(ingress.agent == "opencode"
+            && serde_json::from_slice(&ingress.body)
+                .is_ok_and(|body| super::dynamic_turn::opencode_auxiliary_title(&body)))
+        && let Some(session) = ingress.session_id.as_deref()
+        && let Some(service) = routing.as_mut().and_then(|r| r.service.as_mut())
+        && let Some(plan) = crate::task_memory::inject(
+            &state,
+            &ingress.agent,
+            session,
+            service,
+            &binding.provider,
+            &wire.outgoing,
+        )
+        .await
+        && let Some(evaluation) = ingress
+            .parts
+            .extensions
+            .get_mut::<super::context_budget::Evaluation>()
+    {
+        evaluation.budget.input_tokens += plan.extra;
+        evaluation.budget.estimated = true;
+        service.budget = Some(evaluation.budget.clone());
+        wire.memory = Some(plan);
+    }
+    if let Some(internal) = ingress
+        .parts
+        .extensions
+        .get::<crate::task_memory::Organization>()
+        && !internal
+            .authorized(
+                &state,
+                routing.as_ref().and_then(|r| r.service.as_ref()),
+                &binding.provider,
+            )
+            .await
+    {
+        return reject(StatusCode::FORBIDDEN, "任务记忆授权已变化");
+    }
     let gate = match send_gate::admit_send(
         &state,
         &binding,

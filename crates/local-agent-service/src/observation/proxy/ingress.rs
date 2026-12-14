@@ -289,8 +289,8 @@ pub(super) async fn parse_ingress(
             "当前观测入口不支持后台响应模式",
         ));
     }
-    let user_input = classifier
-        .is_none()
+    let organization = parts.extensions.get::<crate::task_memory::Organization>();
+    let user_input = (classifier.is_none() && organization.is_none())
         .then(|| local_agent_core::sessions::activity_input::request(&parsed))
         .flatten()
         .map(
@@ -325,7 +325,9 @@ pub(super) async fn parse_ingress(
             .extensions
             .get::<local_agent_core::routing::chat::SendFence>()
             .is_some();
-    let session = if chat {
+    let session = if let Some(internal) = organization {
+        Some(internal.session.clone())
+    } else if chat {
         match crate::observation::dynamic_turn::chat_session(&parts.headers) {
             Ok(session) => session,
             Err(message) => return Err(reject(StatusCode::BAD_REQUEST, message)),

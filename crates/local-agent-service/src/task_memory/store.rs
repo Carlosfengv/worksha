@@ -81,6 +81,7 @@ pub(super) fn forget(state: &AppState, id: &str, revision: u32) -> Result<()> {
     let task = get(state, id, revision)?;
     let db = open(state)?;
     let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
+    automatic::manual_change(state, &task.project_id)?;
     for entry in task.entries {
         tx.execute(
             "INSERT OR IGNORE INTO task_memory_excluded(key) VALUES(?)",
