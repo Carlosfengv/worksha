@@ -11,8 +11,6 @@ export const PRODUCTS = {
 };
 
 const MAX_U64 = 18446744073709551615n;
-const MAX_CONVERSATION_MESSAGES = 40;
-const MAX_MESSAGE_CHARS = 4096;
 
 export function sanitizeSingleLine(value, maxBytes) {
   if (typeof value !== "string") return null;
@@ -73,11 +71,13 @@ export function usageFromStep(step) {
   if (cacheWrite !== null) usage.cacheWriteInputTokens = cacheWrite;
   if (output !== null) usage.outputTokens = output;
 
-  if (uncachedInput !== null) {
+  if (
+    uncachedInput !== null &&
+    (cachedInput !== null ||
+      (step.cache_read_tokens == null && step.cacheReadTokens == null))
+  ) {
     const totalInput = BigInt(uncachedInput) + BigInt(cachedInput ?? "0");
     usage.inputTokens = totalInput <= MAX_U64 ? totalInput.toString() : null;
-  } else if (cachedInput !== null) {
-    usage.inputTokens = cachedInput;
   }
 
   if (
@@ -130,7 +130,7 @@ export function extractUserRequestText(raw) {
   return trimmed || null;
 }
 
-export function activityPhaseFromHook(hookEventName) {
+export function activityPhaseFromHook(hookEventName, fullyIdle) {
   switch (hookEventName) {
     case "PreInvocation":
       return "thinking";
@@ -141,7 +141,11 @@ export function activityPhaseFromHook(hookEventName) {
     case "PostInvocation":
       return "running";
     case "Stop":
-      return "idle";
+      return fullyIdle === true
+        ? "idle"
+        : fullyIdle === false
+          ? "running"
+          : "unknown";
     default:
       return "unknown";
   }
@@ -189,7 +193,21 @@ export function extractMcpDescriptor(toolName, args) {
     if (!cleanTool) return null;
     return { serverName, toolName: cleanTool };
   }
+  // Eager MCP names do not escape underscores in either component.
+  if (/^mcp_[A-Za-z0-9.-][A-Za-z0-9_.-]*_[A-Za-z0-9_.-]+$/.test(toolName)) {
+    return { serverName: null, toolName: sanitizeSingleLine(toolName, 200) };
+  }
   return null;
+}
+
+export function mcpId(conversationId, id) {
+  if (typeof id !== "string" || !id.trim() || id.length > 256) return null;
+  return (
+    "mcp:" +
+    createHash("sha256")
+      .update(JSON.stringify([conversationId, id]))
+      .digest("hex")
+  );
 }
 
 const WRITE_TOOL_NAMES = new Set([
@@ -251,6 +269,7 @@ export function parseTranscriptText(text) {
     return { steps: [], partial: false };
   }
   const steps = [];
+  const positions = new Map();
   let partial = false;
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -258,6 +277,19 @@ export function parseTranscriptText(text) {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        // A replay may contain identical rows or a fork which reuses step IDs.
+        const index = parsed.step_index;
+        if (Number.isSafeInteger(index) && index >= 0) {
+          const previous = positions.get(index);
+          if (previous !== undefined) {
+            if (JSON.stringify(steps[previous]) === JSON.stringify(parsed))
+              continue;
+            partial = true;
+            for (const removed of steps.splice(previous))
+              positions.delete(removed.step_index);
+          }
+          positions.set(index, steps.length);
+        }
         steps.push(parsed);
       } else {
         partial = true;
@@ -269,7 +301,7 @@ export function parseTranscriptText(text) {
   return { steps, partial };
 }
 
-function writeFailed(value) {
+function toolFailed(value) {
   return (
     value?.success === false ||
     value?.ok === false ||
@@ -336,7 +368,7 @@ export function writeSucceeded(value, project, relative, requirePath = false) {
     }
     if (!item || typeof item !== "object") return true;
     if (Array.isArray(item)) return item.every(consistent);
-    if (writeFailed(item)) return false;
+    if (toolFailed(item)) return false;
     for (const key of ["path", "filePath", "file_path", "TargetFile", "Path"]) {
       if (
         typeof item[key] === "string" &&
@@ -385,7 +417,12 @@ function sumUsage(responses) {
   return summary;
 }
 
-export function normalizeSession(sessionState, transcriptText, observedAt) {
+export function normalizeSession(
+  sessionState,
+  transcriptText,
+  observedAt,
+  prefix = null,
+) {
   const conversationId = sanitizeSingleLine(sessionState?.conversationId, 200);
   if (!conversationId) return [];
 
@@ -404,7 +441,10 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
     ),
   ];
   const productId = productIds.length === 1 ? productIds[0] : null;
-  const { steps, partial: parsePartial } = parseTranscriptText(transcriptText);
+  const { steps, partial: parsePartial } =
+    typeof transcriptText === "string"
+      ? parseTranscriptText(transcriptText)
+      : transcriptText;
   const partial = Boolean(sessionState.partial || parsePartial);
 
   const projectPath = sanitizeSingleLine(
@@ -417,8 +457,9 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
     ? `cwd:${createHash("sha256").update(projectPath).digest("hex")}`
     : null;
 
-  const conversation = [];
-  const responses = [];
+  const previous = prefix?.find((row) => row.fact.kind === "session");
+  const conversation = previous ? [...previous.conversation] : [];
+  const responses = prefix?.filter((row) => row.fact.kind === "response") ?? [];
   const writes = [];
   const toolResults = new Map();
   const receipts = new Map();
@@ -439,11 +480,17 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
     toolResults.get(id).push(step);
   }
   const mcpById = new Map();
+  const plannedMcp = new Map();
   const mcpCatalogs = new Map();
 
-  let createdAt = timestamp(sessionState.createdAt);
+  let createdAt = timestamp(
+    previous?.fact.value.createdAt ?? sessionState.createdAt,
+  );
   let updatedAt = timestamp(sessionState.updatedAt);
-  let firstUserPrompt = null;
+  let firstUserPrompt = previous?.fact.value.title ?? null;
+  // A step is a message or a model invocation. Multiple invocations can
+  // belong to the same explicit user turn, including tool-only responses.
+  let turn = previous?.activityTiming ? { ...previous.activityTiming } : null;
 
   const updateBounds = (iso) => {
     if (!iso) return;
@@ -455,11 +502,17 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
     const step = steps[i];
     const stepIndex = Number.isSafeInteger(step.step_index)
       ? String(step.step_index)
-      : String(i);
+      : "line-" + i;
     const at = timestamp(step.created_at);
     updateBounds(at);
 
     if (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT") {
+      turn = {
+        messageNativeId: stepIndex,
+        messageStartedAtMs: at ? Date.parse(at) : null,
+        model: null,
+        outputTokens: null,
+      };
       const text = extractUserRequestText(step.content);
       if (text) {
         firstUserPrompt ??= text;
@@ -470,7 +523,7 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
           kind: "message",
           role: "user",
           status: "recorded",
-          text: text.slice(0, MAX_MESSAGE_CHARS),
+          text: text.toWellFormed(),
           input: null,
           output: null,
           model: null,
@@ -483,11 +536,9 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
 
     if (step.type === "PLANNER_RESPONSE") {
       const responseId = `${conversationId}:response:${stepIndex}`;
-      const model = sanitizeSingleLine(
-        step.model ?? sessionState.modelName,
-        200,
-      );
+      const model = sanitizeSingleLine(step.model, 200);
       const usage = usageFromStep(step);
+      if (turn) turn.model = model;
       responses.push({
         fact: {
           kind: "response",
@@ -505,22 +556,22 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
         },
       });
 
-      if (typeof step.content === "string" && step.content.trim()) {
-        conversation.push({
-          id: stepIndex,
-          nativeId: stepIndex,
-          turnId: stepIndex,
-          kind: "message",
-          role: "assistant",
-          status: "recorded",
-          text: step.content.trim().slice(0, MAX_MESSAGE_CHARS),
-          input: null,
-          output: null,
-          model,
-          responseId,
-          usage: null,
-        });
-      }
+      const content =
+        typeof step.content === "string" ? step.content.trim() : "";
+      conversation.push({
+        id: stepIndex,
+        nativeId: stepIndex,
+        turnId: turn?.messageNativeId ?? stepIndex,
+        kind: "message",
+        role: "assistant",
+        status: "recorded",
+        text: content.toWellFormed() || null,
+        input: null,
+        output: null,
+        model,
+        responseId,
+        usage,
+      });
 
       if (Array.isArray(step.tool_calls)) {
         // Real Antigravity transcripts omit tool call IDs and record 1-to-1
@@ -548,8 +599,8 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
           );
           if (
             relPath &&
-            !writeFailed(call) &&
-            !writeFailed(step) &&
+            !toolFailed(call) &&
+            !toolFailed(step) &&
             outcomeOfStep(step) !== "failure"
           ) {
             const hook = receipts.get(id);
@@ -625,7 +676,7 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
           }
           const mcp = extractMcpDescriptor(call?.name, call?.args);
           if (!mcp) continue;
-          const nativeId = `${conversationId}:mcp:step:${stepIndex}:${callIndex}`;
+          const nativeId = mcpId(conversationId, id);
           let serverRef = null;
           if (mcp.serverName) {
             serverRef = `mcp-server:${createHash("sha256").update(mcp.serverName).digest("hex").slice(0, 24)}`;
@@ -642,7 +693,9 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
               });
             }
           }
-          mcpById.set(nativeId, {
+          // A plan alone is not proof of execution. Only link unambiguous calls.
+          if (!nativeId || callCounts.get(id) !== 1) continue;
+          const plan = {
             nativeId,
             serverRef,
             sessionRef: conversationId,
@@ -650,18 +703,44 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
             toolName: mcp.toolName,
             occurredAt: at,
             durationMs: null,
-            outcome: "unknown",
+          };
+          plannedMcp.set(nativeId, plan);
+          const results = toolResults.get(id);
+          if (
+            !results?.length ||
+            results.some((r) => r.tool_name && r.tool_name !== call.name)
+          )
+            continue;
+          const outcome = results.some(
+            (r) => toolFailed(r) || outcomeOfStep(r) === "failure",
+          )
+            ? "failure"
+            : results.every(
+                  (r) =>
+                    r.success === true ||
+                    r.ok === true ||
+                    outcomeOfStep(r) === "success",
+                )
+              ? "success"
+              : "unknown";
+          mcpById.set(nativeId, {
+            ...plan,
+            outcome,
+            occurredAt: timestamp(results.at(-1).created_at) ?? at,
           });
         }
       }
     }
   }
 
-  // Merge hook-observed MCP executions (which carry exact duration and outcome
-  // without persisting private tool input or output payloads).
+  // PostToolUse confirms execution. Preserve the response association when
+  // the transcript and the hook describe the same call.
   if (Array.isArray(sessionState.mcpExecutions)) {
     for (const item of sessionState.mcpExecutions) {
-      const nativeId = sanitizeSingleLine(item?.nativeId, 256);
+      const legacy = conversationId + ":mcp:hook:";
+      const nativeId = item?.nativeId?.startsWith(legacy)
+        ? mcpId(conversationId, item.nativeId.slice(legacy.length))
+        : sanitizeSingleLine(item?.nativeId, 256);
       const toolName = sanitizeSingleLine(item?.toolName, 200);
       if (!nativeId || !toolName) continue;
       let serverRef = null;
@@ -685,15 +764,23 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
         item.outcome === "success" || item.outcome === "failure"
           ? item.outcome
           : "unknown";
+      const plan = plannedMcp.get(nativeId);
+      const previous = mcpById.get(nativeId);
+      const mismatch =
+        plan && (plan.toolName !== toolName || plan.serverRef !== serverRef);
       mcpById.set(nativeId, {
         nativeId,
         serverRef,
         sessionRef: conversationId,
-        responseRef: null,
+        responseRef: mismatch ? null : (plan?.responseRef ?? null),
         toolName,
         occurredAt: timestamp(item.occurredAt),
         durationMs: decimal(item.durationMs),
-        outcome,
+        outcome: mismatch
+          ? "unknown"
+          : previous?.outcome === "failure"
+            ? "failure"
+            : outcome,
       });
     }
   }
@@ -710,7 +797,7 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
         kind: "message",
         role: "user",
         status: "recorded",
-        text: fallbackPrompt.slice(0, MAX_MESSAGE_CHARS),
+        text: fallbackPrompt.toWellFormed(),
         input: null,
         output: null,
         model: null,
@@ -720,11 +807,12 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
     }
   }
 
-  const title =
-    sanitizeSingleLine(
-      sessionState.title ?? firstUserPrompt ?? sessionState.lastUserInput,
-      500,
-    ) ?? `Antigravity ${conversationId.slice(0, 12)}`;
+  const title = sessionState.metadataOnly
+    ? "Antigravity " + conversationId.slice(0, 12)
+    : (sanitizeSingleLine(
+        sessionState.title ?? firstUserPrompt ?? sessionState.lastUserInput,
+        500,
+      ) ?? `Antigravity ${conversationId.slice(0, 12)}`);
 
   const phase =
     typeof sessionState.phase === "string" &&
@@ -756,6 +844,31 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
   }
 
   facts.push(...mcpCatalogs.values());
+  // A turn may span many pages. Keep its measurements independent of paging.
+  const timing =
+    !sessionState.metadataOnly &&
+    turn &&
+    conversation.some(
+      (e) => e.role === "user" && e.nativeId === turn.messageNativeId,
+    )
+      ? turn
+      : null;
+  if (timing) {
+    const calls = conversation.filter(
+      (e) => e.role === "assistant" && e.turnId === timing.messageNativeId,
+    );
+    if (
+      !partial &&
+      calls.length &&
+      calls.every((e) => e.usage.outputTokens != null)
+    ) {
+      const output = calls.reduce(
+        (n, e) => n + BigInt(e.usage.outputTokens),
+        0n,
+      );
+      timing.outputTokens = output <= MAX_U64 ? String(output) : null;
+    } else timing.outputTokens = null;
+  }
 
   facts.push({
     fact: {
@@ -772,7 +885,8 @@ export function normalizeSession(sessionState, transcriptText, observedAt) {
         partial,
       },
     },
-    conversation: conversation.slice(-MAX_CONVERSATION_MESSAGES),
+    conversation: sessionState.metadataOnly ? [] : conversation,
+    ...(timing ? { activityTiming: timing } : {}),
   });
 
   facts.push(...responses);
@@ -804,6 +918,7 @@ export function buildFramedSnapshot(records, generation) {
   const header = JSON.stringify({
     snapshot: generation,
     records: records.length,
+    conversationPages: 1,
   });
   const footer = JSON.stringify({ commit: generation });
   return (

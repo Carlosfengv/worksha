@@ -1,5 +1,6 @@
 //! Additive source package and fact host. Legacy package and database formats stay separate.
 mod activity;
+mod antigravity;
 pub(super) mod api;
 mod connection;
 mod consent;
@@ -14,6 +15,7 @@ mod manage;
 pub(super) mod package;
 mod recovery;
 mod runtime;
+pub(super) use runtime::{BASE_FUEL, history_fuel};
 pub(in crate::plugin_host::external) mod store;
 mod watch;
 pub(super) use store::Host;

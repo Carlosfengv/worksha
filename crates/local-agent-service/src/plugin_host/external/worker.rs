@@ -1,4 +1,4 @@
-use super::{Checked, Result, fail, package};
+use super::{Checked, Result, fail, full, package};
 use local_agent_core::plugin::external::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -220,7 +220,7 @@ fn run_package(path: &Path, digest: &str) -> Result<()> {
         },
     );
     store.limiter(|s| &mut s.limits);
-    store.set_fuel(100_000_000).checked("resource_limit")?;
+    store.set_fuel(full::BASE_FUEL).checked("resource_limit")?;
     store.set_epoch_deadline(1);
     let clock = engine.clone();
     std::thread::spawn(move || {
@@ -320,10 +320,13 @@ fn run_package(path: &Path, digest: &str) -> Result<()> {
         if request.method == "plugin.initialize" {
             let init: Initialize =
                 serde_json::from_value(request.params.clone()).checked("invalid_input")?;
+            let fuel = init.fuel.parse::<u64>().checked("incompatible_api")?;
             if init.api_version != API_VERSION
                 || init.package_digest != digest
                 || init.capabilities != package.capabilities
-                || init.fuel != "100000000"
+                || init.fuel != fuel.to_string()
+                || fuel < full::BASE_FUEL
+                || (fuel > full::BASE_FUEL && fuel > full::history_fuel(digest, MAX_SOURCE))
                 || init.max_memory_bytes != "134217728"
                 || uuid::Uuid::parse_str(&init.context_id).is_err()
             {
@@ -337,6 +340,13 @@ fn run_package(path: &Path, digest: &str) -> Result<()> {
                 })
             {
                 return Err(fail("invalid_input"));
+            }
+            if fuel > full::BASE_FUEL {
+                // Initialization is allowed once. Preserve the cost of instantiation.
+                let remaining = store.get_fuel().checked("resource_limit")?;
+                store
+                    .set_fuel(remaining + (fuel - full::BASE_FUEL))
+                    .checked("resource_limit")?;
             }
             store.data_mut().context = Some(init);
         }

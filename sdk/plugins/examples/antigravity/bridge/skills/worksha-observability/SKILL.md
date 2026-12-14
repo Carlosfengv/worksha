@@ -11,15 +11,23 @@ description: >-
 This plugin publishes a read-only, bounded snapshot of Antigravity lifecycle
 events and transcripts for **Worksha (Local Agent)** to observe.
 
+Version 1.3.0 groups model invocations under the latest explicit user input.
+Worksha reads up to 40 events per page and continues oversized messages
+across pages. A response without text can still report usage.
+Worksha can compare CLI history IDs on demand, preview one selected rule
+as inert text and export a read-only task handoff for manual MCP setup.
+These actions require user interaction in Worksha.
+
 ## Compliance & Privacy Boundaries
 
 - **Read-only observation only**: Does not modify Antigravity model settings,
   authentication, keychains, or execution permissions.
-- **No tool arguments or tool outputs**: Records only session metadata, bounded
-  recent user/assistant text (last 40 messages, 4,096 chars max), model token
+- **No tool arguments or tool outputs**. Records only session metadata,
+  user/assistant text within the 8 MiB snapshot budget, model token
   counts, activity phases, and MCP tool names/outcomes/durations.
-- **Fail-open hooks**: All `hooks.json` handlers emit `{}` and exit `0` so they
-  never block or alter the agent loop.
+- **Observation only**. The bridge does not register PreToolUse. Stop returns a non-continuation decision. Other registered handlers return empty JSON. Missing tool times stay unknown.
+- **Metadata only**. Set `WORKSHA_ANTIGRAVITY_METADATA_ONLY=1` in Antigravity's environment to omit message text and prompt-derived titles on the next successful export.
+- **Optional CLI indicators**. A separately configured status line exports only numeric context, task, agent and cost indicators plus confirmation state and observation time. The quota button uses the signed official CLI on demand.
 - **Private local storage**: Exports to
   `~/.local/share/local-agent/antigravity/facts.jsonl` (directory `0700`, file
   `0600`), unless overridden via `WORKSHA_ANTIGRAVITY_EXPORT_DIR`.
@@ -28,5 +36,4 @@ events and transcripts for **Worksha (Local Agent)** to observe.
 
 - Inspect export status at `~/.local/share/local-agent/antigravity/status.json`.
 - Disable via Antigravity Settings → Plugins or `agy plugin disable worksha-readonly-bridge`.
-- Worksha stops reading immediately when the plugin or file grant is revoked in
-  Worksha.
+- Revoking the file grant stops Worksha reads. Disable this plugin and restore any separately configured status line to stop local exports.

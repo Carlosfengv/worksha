@@ -26,8 +26,12 @@ else
 fi
 
 if [ -n "$NODE_BIN" ]; then
-  exec "$NODE_BIN" ./hook.mjs
+  "$NODE_BIN" "$(dirname "$0")/hook.mjs" "$@" && exit 0
 fi
 
-printf '{}\n'
+case "$1" in
+  --stop) printf '{"decision":"stop"}\n' ;;
+  --status-line) : ;;
+  *) printf '{}\n' ;;
+esac
 exit 0

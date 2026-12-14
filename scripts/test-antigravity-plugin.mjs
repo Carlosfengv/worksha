@@ -294,7 +294,11 @@ assert.equal(
   assert.equal(session.fact.value.usage.totalTokens, "650");
   assert.equal(session.conversation.length, 2);
   assert.equal(facts.filter((r) => r.fact.kind === "mcp-catalog").length, 1);
-  assert.equal(facts.filter((r) => r.fact.kind === "mcp-execution").length, 1);
+  assert.equal(
+    facts.filter((r) => r.fact.kind === "mcp-execution").length,
+    0,
+    "a model plan is not an execution",
+  );
   assert.equal(
     facts.find((r) => r.fact.kind === "activity").fact.value.durationMs,
     "1200",
@@ -344,6 +348,13 @@ fs.writeFileSync(
       cache_read_tokens: 800,
       output_tokens: 90,
       content: "工作区状态正常。",
+      tool_calls: [
+        {
+          id: "toolu_mcp_1",
+          name: "call_mcp_tool",
+          args: { ServerName: "worksha-mcp", ToolName: "query_usage" },
+        },
+      ],
     },
   ]
     .map((row) => JSON.stringify(row))
@@ -455,7 +466,7 @@ try {
       workspacePaths: ["/owned/worksha"],
       transcriptPath: appTranscript,
       modelName: "gemini-4-neon-high",
-      hookEventName: "PreToolUse",
+      hookEventName: "PostToolUse",
       stepIdx: 1,
       toolCall: {
         id: "toolu_mcp_1",
@@ -465,23 +476,6 @@ try {
           ToolName: "query_usage",
           Arguments: { secret: "must-not-appear" },
         },
-      },
-      cwd: "/owned/worksha",
-    }),
-    '{"decision":"allow"}\n',
-  );
-  assert.equal(
-    runHook({
-      conversationId: "conv-e2e-app",
-      workspacePaths: ["/owned/worksha"],
-      transcriptPath: appTranscript,
-      modelName: "gemini-4-neon-high",
-      hookEventName: "PostToolUse",
-      stepIdx: 1,
-      toolCall: {
-        id: "toolu_mcp_1",
-        name: "call_mcp_tool",
-        args: { ServerName: "worksha-mcp", ToolName: "query_usage" },
       },
       cwd: "/owned/worksha",
     }),
@@ -498,7 +492,7 @@ try {
       fullyIdle: true,
       cwd: "/owned/worksha",
     }),
-    "{}\n",
+    '{"decision":"stop"}\n',
   );
   assert.equal(
     runHook({
@@ -512,6 +506,21 @@ try {
     }),
     "{}\n",
   );
+  const appAndCli = fs.readFileSync(factsPath, "utf8");
+  assert.equal(
+    runHook({
+      conversationId: "conv-ignored-ide",
+      transcriptPath: path.join(
+        fakeHome,
+        ".gemini",
+        "antigravity-ide",
+        "transcript.jsonl",
+      ),
+      hookEventName: "SessionStart",
+    }),
+    "{}\n",
+  );
+  assert.equal(fs.readFileSync(factsPath, "utf8"), appAndCli);
   // Malformed stdin must fail open cleanly.
   assert.equal(runHook("{malformed-json"), "{}\n");
 
@@ -612,6 +621,12 @@ try {
     reviewRef: consentReview.reviewRef,
   });
 
+  // Consent rotates the lease. Read live evidence from a post-consent frame,
+  // just as the source watcher does on its next tick.
+  await api("/api/domain/source-refresh", {
+    pluginId: review.manifest.id,
+    digest: review.digest,
+  });
   const sourceId = "net.worksha.antigravity.source:antigravity";
   const sessions = await api("/api/domain/sessions", {
     scope: { kind: "external", sourceIds: [sourceId] },
@@ -640,13 +655,36 @@ try {
   assert.equal(conversation.conversation.events.length, 2);
   assert.equal(conversation.conversation.events[0].role, "user");
   assert.equal(conversation.conversation.events[1].role, "assistant");
+  assert.equal(
+    conversation.conversation.events[1].usage.cachedInputTokens,
+    "800",
+  );
 
+  assert.equal(
+    conversation.conversation.events[1].turnId,
+    conversation.conversation.events[0].turnId,
+  );
+  const scoped = (productId, kind) =>
+    api("/api/domain/facts", {
+      scope: { kind: "external", sourceIds: [sourceId] },
+      kind,
+      productId,
+    });
+  const cliPage = await scoped(PRODUCTS.cli, "response");
+  assert.equal(cliPage.items.length, 1);
+  assert.equal(cliPage.sourceSummaries[0].sessions.records, "1");
+  assert.equal(cliPage.sourceSummaries[0].responses.usage.totalTokens, "160");
+  assert.equal(cliPage.items[0].value.value.productId, PRODUCTS.cli);
+  assert.equal((await scoped(PRODUCTS.cli, "mcp-execution")).items.length, 0);
+  assert.equal((await scoped(PRODUCTS.app, "mcp-execution")).items.length, 1);
+  assert.equal((await scoped(PRODUCTS.ide, "project")).items.length, 0);
+  assert.equal((await scoped(PRODUCTS.ide, "session")).items.length, 0);
   const activity = await api("/api/domain/activity", {
     scope: { kind: "external", sourceIds: [sourceId] },
     productId: null,
     sessionId: null,
     includeGateway: false,
-    includeHistorical: true,
+    includeHistorical: false,
     rangeSeconds: 3600,
   });
   assert.ok(
@@ -657,6 +695,17 @@ try {
     "expected thinking activity for CLI session",
   );
 
+  const live = activity.items.find((item) =>
+    item.productIds.includes(PRODUCTS.cli),
+  );
+  assert.equal(live.state, "current");
+  assert.equal(live.reportedMeasurements.outputTokens, "40");
+  assert.equal(
+    Date.parse(live.messageStartedAt),
+    Date.parse("2026-12-10T15:11:00Z"),
+  );
+  assert.equal(live.model, "gemini-4-hydrogen");
+  assert.ok(live.reportedMeasurements.firstTokenMs == null);
   const mcpFacts = await api("/api/domain/facts", {
     scope: { kind: "external", sourceIds: [sourceId] },
     kind: "mcp-execution",
@@ -672,6 +721,8 @@ try {
     "worksha-mcp/query_usage",
   );
   assert.equal(mcpFacts.items[0].value.value.outcome, "success");
+  assert.ok(mcpFacts.items[0].value.value.responseRef);
+  assert.equal(mcpFacts.items[0].value.value.durationMs, null);
 
   // Unified main Sessions & Task Flow (/api/sessions?includeGateway=true) MUST
   // seamlessly include authorized external source sessions & support Agent filtering.
@@ -691,6 +742,32 @@ try {
   assert.equal(mainApp.mcpCalls, 1);
   assert.equal(mainApp.usage.totalTokens, 1090);
 
+  const requestLog = (agent) =>
+    api(
+      "/api/request-dashboard?" +
+        new URLSearchParams({
+          source: "unified",
+          sort: "time",
+          ...(agent ? { agent } : {}),
+        }),
+    );
+  const requests = await requestLog();
+  assert.equal(requests.total, 2);
+  assert.deepEqual(
+    requests.providers.map((p) => p.label),
+    ["Antigravity 原生观测 · 上游未区分"],
+  );
+  for (const [client, tokens] of [
+    [PRODUCTS.app, 1090],
+    [PRODUCTS.cli, 160],
+  ]) {
+    const log = await requestLog(client);
+    assert.equal(log.total, 1);
+    assert.equal(log.items[0].agentProductId, client);
+    assert.equal(log.items[0].provider, requests.providers[0].label);
+    assert.equal(log.items[0].usage.totalTokens, tokens);
+  }
+
   const filteredApp = await api(
     `/api/sessions?includeGateway=true&agent=${encodeURIComponent(PRODUCTS.app)}`,
   );
@@ -699,7 +776,7 @@ try {
   assert.equal(filteredApp.items[0].externalSourceId, sourceId);
 
   console.log(
-    "通过：Worksha local-agent-service 完整端到端验签、Wasm 扫描、三端会话/正文/活动/MCP 与主会话页聚合查询",
+    "通过：Worksha 来源验签、Wasm 扫描、App 与 CLI 的会话、正文、活动、MCP 和聚合查询，已跳过 IDE 事件",
   );
   // Keep the distributed DSH binding unchanged. Only the isolated copy reads this CLI source.
   const sdk = (...args) =>
@@ -746,6 +823,85 @@ try {
   fs.mkdirSync(projectDir);
   fs.writeFileSync(path.join(projectDir, "other.md"), "fixture");
   const now = new Date(Date.now() - 1000).toISOString();
+  // Cross both scan and conversation boundaries through the signed reader.
+  {
+    const count = 1200;
+    const oversized = "测😀".repeat(54000);
+    const message = (step) => (step === 40 ? oversized : "历史回复 " + step);
+    const history = normalizeSession(
+      {
+        conversationId: randomUUID(),
+        transcriptPath: appTranscript,
+        updatedAt: now,
+      },
+      Array.from({ length: count }, (_, step) =>
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          step_index: step,
+          model: "gemini-4-neon-high",
+          created_at: now,
+          input_tokens: 100,
+          cache_read_tokens: 10,
+          output_tokens: 20,
+          content: message(step),
+        }),
+      ).join("\n"),
+      now,
+    );
+    fs.writeFileSync(factsPath, buildFramedSnapshot(history, randomUUID()));
+    await api("/api/domain/source-refresh", source);
+    const page = await scoped(PRODUCTS.app, "response");
+    assert.equal(page.sourceSummaries[0].responses.records, String(count));
+    assert.equal(
+      page.sourceSummaries[0].responses.usage.totalTokens,
+      String(count * 130),
+    );
+    assert.equal((await requestLog(PRODUCTS.app)).total, count);
+    assert.equal((await requestLog(PRODUCTS.cli)).total, 0);
+    const list = await api("/api/domain/sessions", {
+      scope: { kind: "external", sourceIds: [sourceId] },
+      filter: { query: null, productId: PRODUCTS.app, days: null },
+      snapshotToken: null,
+      cursor: null,
+    });
+    const record = list.items[0].record;
+    assert.equal(record.partial, false);
+    const readPage = async (cursor, anchor = null) =>
+      (
+        await api("/api/domain/conversation", {
+          sessionId: record.id,
+          snapshotToken: list.snapshotToken,
+          cursor,
+          anchor,
+        })
+      ).conversation;
+    const first = await readPage(null);
+    assert.equal(first.events.length, 40);
+    assert.equal(first.events[0].text, message(0));
+    assert.equal(first.events[39].text, message(39));
+    let cursor = first.nextCursor;
+    let rebuilt = "";
+    let calls = 0;
+    for (let i = 0; i < 15 && cursor !== "41"; i++) {
+      const part = await readPage(cursor);
+      assert.equal(part.events.length, 1);
+      const event = part.events[0];
+      assert.equal(event.kind, i ? "message-part" : "message");
+      if (event.usage) calls++;
+      rebuilt += event.text;
+      assert.ok(part.nextCursor && part.nextCursor !== cursor);
+      cursor = part.nextCursor;
+    }
+    assert.equal(cursor, "41");
+    assert.equal(calls, 1);
+    assert.ok(rebuilt === oversized);
+    assert.equal((await readPage(cursor)).events[0].text, message(41));
+    const last = await readPage(null, "1199");
+    assert.equal(last.events[0].text, message(1199));
+    assert.equal(last.complete, true);
+    assert.equal(last.nextCursor, null);
+  }
   const publish = async (name, evidence = "valid", paths = {}) => {
     const rows = normalizeSession(
       {
@@ -753,6 +909,22 @@ try {
         transcriptPath: cliTranscript,
         projectPath: projectDir,
         updatedAt: now,
+        mcpExecutions: [
+          {
+            nativeId: "recent-failure",
+            serverName: "fixture",
+            toolName: "lookup",
+            occurredAt: now,
+            outcome: "failure",
+          },
+          {
+            nativeId: "prior-success",
+            serverName: "fixture",
+            toolName: "lookup",
+            occurredAt: new Date(Date.now() - 86400000).toISOString(),
+            outcome: "success",
+          },
+        ],
         ...paths,
       },
       [
@@ -877,19 +1049,45 @@ try {
     ).deliverables;
   const sessionsFor = (agent) =>
     api(`/api/sessions?includeGateway=true&agent=${encodeURIComponent(agent)}`);
+  for (const [phase, age, state] of [
+    ["generating", 2000, "current"],
+    ["tool", 45000, "expired"],
+  ]) {
+    await publish("first.md", "valid", {
+      phase,
+      activityAt: new Date(Date.now() - age).toISOString(),
+    });
+    const livePage = await api("/api/domain/activity", {
+      scope: { kind: "external", sourceIds: [sourceId] },
+      productId: PRODUCTS.cli,
+      sessionId: null,
+      includeGateway: false,
+      includeHistorical: false,
+      rangeSeconds: 3600,
+    });
+    assert.equal(livePage.items[0]?.state, state);
+    assert.equal(livePage.items[0]?.phase, phase);
+  }
   await publish("first.md", "valid", { transcriptPath: "/synthetic/unknown" });
   const unknown = (await api("/api/sessions?includeGateway=true")).items[0];
   assert.deepEqual(unknown.agentProducts, []);
   assert.ok(!unknown.agentProductId);
+  const unknownRequests = await requestLog();
+  assert.equal(unknownRequests.total, 1);
+  assert.ok(!unknownRequests.items[0].agentProductId);
   assert.match((await deliveries()).files[0].agentLabel, /未知客户端/);
   for (const agent of [PRODUCTS.cli, PRODUCTS.app]) {
     assert.equal((await sessionsFor(agent)).total, 0);
+    assert.equal((await requestLog(agent)).total, 0);
     assert.equal((await byProduct(agent)).writeCount, 0);
   }
   await publish("first.md", "valid", {
     artifactDirectoryPath: "/synthetic/antigravity",
   });
   for (const agent of [PRODUCTS.cli, PRODUCTS.app]) {
+    // Shared sessions stay navigable, but cannot be billed to either product.
+    assert.equal((await scoped(agent, "response")).items.length, 0);
+    assert.equal((await requestLog(agent)).total, 0);
     const page = await sessionsFor(agent);
     assert.equal(page.total, 1);
     assert.deepEqual(
@@ -998,6 +1196,9 @@ try {
   assert.equal(initialNote.notes[0].sessionCount, 1);
   assert.equal(messages.length, 1);
   assert.ok(messages[0].includes("fixture-visible-project"));
+  assert.match(messages[0], /快照消息数\D{0,9}2/);
+  assert.match(messages[0], /本时段已报告 MCP 调用数\D{0,9}1/);
+  assert.ok(!messages[0].includes("对话摘录"));
   const projects = await api("/api/domain/facts", {
     scope: { kind: "external", sourceIds: [sourceId] },
     kind: "project",
@@ -1006,6 +1207,14 @@ try {
   await api("/api/domain/project-visibility", { ...visibility, hidden: true });
   assert.equal((await deliveries()).sourceReports.length, 0);
   assert.equal((await deliveries()).writeCount, 0);
+  assert.equal(
+    (await scoped(PRODUCTS.app, "project")).hiddenProjects.length,
+    0,
+  );
+  assert.equal(
+    (await scoped(PRODUCTS.cli, "project")).hiddenProjects.length,
+    1,
+  );
   const hidden = await api("/api/sessions?includeGateway=true");
   assert.equal(hidden.total, 1);
   await runNote();

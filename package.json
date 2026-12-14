@@ -59,7 +59,7 @@
     "test:plugin-source-worker": "node scripts/test-plugin-source-worker.mjs",
     "test:plugin-source-host": "node scripts/test-plugin-source-host.mjs",
     "test:plugin-source-sdk": "node scripts/test-plugin-source-sdk.mjs",
-    "test:antigravity-plugin": "node scripts/test-antigravity-plugin.mjs",
+    "test:antigravity-plugin": "node --test scripts/test-antigravity-bridge.mjs && node scripts/test-antigravity-plugin.mjs",
     "prepare:plugins": "node scripts/prepare-plugin-fixtures.mjs",
     "test:iam": "node scripts/test-iam.mjs",
     "test:iam-member-gateway": "node scripts/test-iam-member-gateway.mjs",

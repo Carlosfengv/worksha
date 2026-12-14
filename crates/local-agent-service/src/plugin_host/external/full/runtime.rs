@@ -17,6 +17,35 @@ use local_agent_core::{
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
+pub(in crate::plugin_host::external) const BASE_FUEL: u64 = 100_000_000;
+
+// Both host optimizations require a byte-for-byte match with a bundled package.
+pub(super) fn bundled_source(digest: &str) -> Option<&'static str> {
+    static SOURCES: std::sync::LazyLock<serde_json::Map<String, Value>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../sdk/plugins/bundled-sources.json"
+            )))
+            .unwrap_or_default()
+        });
+    SOURCES
+        .iter()
+        .find_map(|(id, source)| (source["digest"].as_str() == Some(digest)).then_some(id.as_str()))
+}
+
+// The bundled history reader decodes the entire JSONL frame before returning
+// its first page. Charge once for the host-measured input, never per cursor.
+// An uploaded source with the same name must not inherit this allowance.
+pub(in crate::plugin_host::external) fn history_fuel(digest: &str, bytes: u64) -> u64 {
+    let budget = bytes.min(common::MAX_SOURCE) * 320;
+    if budget > BASE_FUEL && bundled_source(digest).is_some() {
+        budget
+    } else {
+        BASE_FUEL
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FileStamp {
     device: u64,
@@ -304,6 +333,13 @@ impl Manager {
         let permit = self.workers.try_acquire().await?;
         let lease_rx = self.subscribe_lease_changes();
         self.full_alive(&c).await?;
+        // Project only this invocation's copy. The live frame, revision, grant
+        // and activity evidence remain attached to the original snapshot.
+        let (c, job, projected) = if super::antigravity::enabled(&c) {
+            super::super::run_sync(move || super::antigravity::project(c, job)).await?
+        } else {
+            (c, job, None)
+        };
         let mut process = WorkerProcess::spawn(&c.path, &c.package.digest, None, lease_rx, permit)?;
         let pid = process.pid()?;
         let exchange_policy = ExchangePolicy {
@@ -349,7 +385,11 @@ impl Manager {
                 activation_epoch: c.lease.epoch.to_string(),
                 grant_revision: c.lease.revision.to_string(),
                 context_id: c.id.clone(),
-                fuel: "100000000".into(),
+                fuel: history_fuel(
+                    &c.package.digest,
+                    c.source.as_ref().map_or(0, |s| s.text.len() as u64),
+                )
+                .to_string(),
                 max_memory_bytes: "134217728".into(),
                 settings: Default::default(),
             };
@@ -474,7 +514,7 @@ impl Manager {
                         cursor: cursor.clone(),
                         anchor,
                     };
-                    let page: d::ConversationPage = serde_json::from_value(
+                    let mut page: d::ConversationPage = serde_json::from_value(
                         step(
                             self,
                             &c,
@@ -486,6 +526,9 @@ impl Manager {
                         .await?,
                     )
                     .checked_with("invalid_record", ErrorCategory::SchemaMismatch)?;
+                    if let Some(window) = projected {
+                        window.finish(&mut page)?;
+                    }
                     if page.session_id != native_id
                         || page.events.len() > 40
                         || page.complete != page.next_cursor.is_none()
@@ -589,4 +632,30 @@ fn full_host_call(c: &Context, params: &Value) -> Result<String> {
         source_revision: source.revision.clone(),
     };
     serde_json::to_string(&chunk).checked_with("invalid_record", ErrorCategory::SchemaMismatch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_fuel_is_bounded_and_requires_the_exact_bundled_package() {
+        let digest = legacy::hash(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src-tauri/resources/antigravity.laplug"
+        )));
+        assert_eq!(
+            bundled_source(&digest),
+            Some("net.worksha.antigravity.source")
+        );
+        assert_eq!(bundled_source("net.worksha.antigravity.source"), None);
+        assert_eq!(history_fuel(&digest, 0), BASE_FUEL);
+        assert_eq!(history_fuel(&digest, 64 * 1024), BASE_FUEL);
+        assert!(history_fuel(&digest, 700 * 1024) > BASE_FUEL);
+        assert_eq!(
+            history_fuel(&digest, u64::MAX),
+            history_fuel(&digest, common::MAX_SOURCE)
+        );
+        assert_eq!(history_fuel(&"0".repeat(64), u64::MAX), BASE_FUEL);
+    }
 }

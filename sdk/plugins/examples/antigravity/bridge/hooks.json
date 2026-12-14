@@ -36,7 +36,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "sh ./run-hook.sh",
+        "command": "sh ./run-hook.sh --stop",
         "timeout": 5
       }
     ]

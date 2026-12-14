@@ -1,14 +1,26 @@
 # 接入 Google Antigravity（只读观测）
 
-本插件包含 Antigravity 侧的原生只读桥接插件（`bridge/`）与 Worksha（Local Agent）侧的签名完整来源包（`package/`）。两者严格遵循 Antigravity 官方规范与 Worksha 插件准入标准，仅提供只读观测，不劫持模型流量或修改 Antigravity 认证与配置。
+本插件包含 Antigravity 侧的原生只读桥接插件（`bridge/`）与 Worksha（Local Agent）侧的签名完整来源包（`package/`）。桥接 1.3.0 沿用签名来源包 1.0.0。请先更新 Worksha，再在「连接与观测」选择同步桥接。
 
 ## 已支持的合规能力
 
-- **三端独立归属**：依据 Antigravity 官方目录自动区分 **Antigravity App**（`antigravity/`）、**Antigravity CLI**（`antigravity-cli/`）与 **Antigravity IDE**（`antigravity-ide/`），无法确认时保留未知。
-- **会话与上下文**：最近 40 条用户/助手消息、标题、创建/更新时间与项目路径关联。
+- **客户端归属**。本机 Agent 列表与接入向导只列出 **Antigravity App**（`antigravity/`）和 **Antigravity CLI**（`antigravity-cli/`）。桥接 1.2.0 跳过已识别的 IDE 事件，不再读取 IDE 会话日志。历史记录保留 `antigravity-ide/` 的独立归属和详情链接，避免混入 App 或 CLI 统计。无法确认时保留未知。
+- **会话与上下文**。保留快照预算内的用户与助手正文、标题、时间和项目归属。新版帧头的 `conversationPages: 1` 让宿主为随附的签名读取器分开提供统计记录和正文页。每页最多 40 条，正文事件预算为 320 KiB。超过整页的单条正文按 UTF-8 边界续读，用量仅计一次。翻页沿用同一份快照和文件授权。
 - **模型响应与 Token**：记录每步 `PLANNER_RESPONSE` 的模型标识、输入/缓存读取/输出/总 Token 与结束状态（网关实测 TTFT 与精确费用保持未知，不伪造）。
-- **实时活动状态**：由 `SessionStart`、`PreInvocation`、`PostInvocation`、`PreToolUse`、`PostToolUse`、`Stop` 钩子驱动，展示思考、工具调用、运行中与空闲状态。
-- **MCP 调用观测**：记录 `call_mcp_tool` 与 `mcp__*` 工具名称、服务端目录、结果与耗时，不持久化工具参数或返回正文。
+- **实时活动状态**：由 `SessionStart`、`PreInvocation`、`PostInvocation`、`PostToolUse`、`Stop` 钩子驱动。后台任务未结束时保留运行中。
+- **MCP 调用观测**：按会话和调用 ID 合并 `call_mcp_tool`、`mcp_<server>_<tool>` 与旧式 `mcp__*` 的执行证据。计划不算执行，缺少可靠时间或服务归属时保留未知。
+- **用量分析**：统一会话正文按本页有用量的回复分模型统计缓存命中率和 Token，用量字段完整时显示相邻同模型回复的变化。
+- **可选 CLI 查询**：按需查询官方额度和读取状态栏元数据。配置方法、隐私、范围和停用流程见 [桥接说明](bridge/README.md)。
+
+## 按客户端核对
+
+授权统一展示后，概览按单一可确认的客户端汇总已保留的会话、调用、项目和 MCP 执行。归属未知或同时指向多端的会话不计入单端概览。最近一页最多 40 次调用，按模型对比有明确时间的相邻调用。额度只在 CLI 按需查询，不用它推算其他客户端的余额。
+
+CLI 可按次执行官方 [`agy conversations list --sort age --limit 100`](https://antigravity.google/docs/cli/conversations/)，按 ID 与快照核对。标题与原始列表不传给界面。未匹配的会话可能在快照窗口之外，目录结果不能用来恢复历史正文或用量。
+
+可在文件选择器中单独选择 [规则文件](https://antigravity.google/docs/rules/) 预览。支持 `AGENTS.md`、`GEMINI.md`、`.agents/rules/*.md` 和 `~/.gemini/config/rules/*.md`。仅读取本人拥有、无链接、最大 64 KiB 的 UTF-8 文件。敏感字段经本地脱敏，文本引用不展开。预览不代表客户端已应用该规则。
+
+在任务记忆中可将单项只读交接导出为 [Antigravity MCP 配置](https://antigravity.google/docs/cli/mcp/)，手动合并到可信的本机配置。外部快照不用于自动提取任务记忆。已获授权的工作日志区分快照消息数、时段内 MCP 执行和有回执的写入，摘录需要单独授权。隐藏项目或撤销来源授权后，对应交付物不再展示。
 
 ## 写入回执
 
@@ -23,7 +35,7 @@
 ## 使用步骤
 
 1. 在 Worksha「插件中心 → 系统模块」启用 **Antigravity**。
-2. 前往「本机 Agents → Antigravity App（或 CLI / IDE）→ 连接与观测」，点击「打开 Antigravity 桥接插件文件夹」。
+2. 前往「本机 Agents → Antigravity App 或 Antigravity CLI→ 连接与观测」，点击「打开 Antigravity 桥接插件文件夹」。
 3. 按 `bridge/README.md` 将 `bridge` 复制到 `~/.gemini/config/plugins/worksha-readonly-bridge`。
 4. 在 Antigravity 开始或继续一次对话后，桥接插件会生成 `~/.local/share/local-agent/antigravity/facts.jsonl`。
 5. 回到 Worksha「连接与观测」，选择该 `facts.jsonl` 文件并确认「统一会话展示」（可按需勾选「跨重启继续自动读取并监听」）。

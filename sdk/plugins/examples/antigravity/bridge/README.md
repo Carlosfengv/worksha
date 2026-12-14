@@ -1,31 +1,48 @@
-# Antigravity 只读桥接插件（`worksha-readonly-bridge`）
+# Antigravity 只读桥接 1.3.0
 
-本目录是一个严格遵循 Google Antigravity 原生插件与 `hooks.json` 规范的只读观测插件，用于将 Antigravity（App / CLI / IDE）的会话、响应、活动和 MCP 执行元数据发布给 Worksha（Local Agent）。
+桥接由 Antigravity 的[原生插件](https://antigravity.google/docs/build-plugins/)和[生命周期钩子](https://antigravity.google/docs/hooks/)驱动。Worksha 只读已授权的本地导出，不修改 Google 登录、模型、权限或网络设置。
 
-## 合规边界
+## 安装和更新
 
-- **严格只读**：不读取系统钥匙串，不修改 Antigravity 模型配置、认证状态、权限策略或沙箱设置，不探测未公开端口。
-- **不拦截执行**：`hooks.json` 位于插件根目录，仅使用标准 camelCase protojson 契约，所有钩子限时 5 秒、fail-open，仅输出 `{}`。
-- **隐私脱敏**：不持久化工具调用参数或工具返回正文；仅导出最近 40 条用户/助手消息（每条最多 4096 字符）、模型 Token 计数、活动阶段和 MCP 工具名称/耗时/状态。
-- **独立产品归属**：按 Antigravity 官方目录（`antigravity/`、`antigravity-cli/`、`antigravity-ide/`）区分 App / CLI / IDE，无法确认时保留未知状态。
+在 Worksha 的「本机 Agents → Antigravity → 连接与观测 → 一键配置与接入」中核对路径，选择安装或同步桥接。预检会列出本机版本与随附版本。同步旧版后，请在 App 或 CLI 里发起新对话，再核对快照中的模型调用数。无法核实版本或本机版本更高时，Worksha 会保留原插件并拒绝覆盖。也可手动把本目录安装到 `~/.gemini/config/plugins/worksha-readonly-bridge`。全局安装覆盖所有工作区，若只需要单个项目，可手动安装到项目的 `.agents/plugins/worksha-readonly-bridge`，避免同一工作区重复安装。
 
-## 安装到 Antigravity
+外部桥接需要本机 Node.js（使用 Node 24 验证）。在 Antigravity 中启用后开始新会话，再到 Worksha 授权读取 `~/.local/share/local-agent/antigravity/facts.jsonl`。可通过 `WORKSHA_ANTIGRAVITY_EXPORT_DIR` 指定允许写入的私有绝对路径，使用自定义路径时需手动授权对应快照。Worksha 桌面应用本身不依赖 Node。
 
-将本目录（`bridge/`）复制为 Antigravity 全局插件（需要本机有 `node` 在 `PATH` 中）：
+## 数据范围
 
-```sh
-mkdir -p ~/.gemini/config/plugins
-cp -R /path/to/bridge ~/.gemini/config/plugins/worksha-readonly-bridge
+- 仅接入 App 和 CLI。全局 Hook 收到可识别的 IDE 事件时直接应答，不读取其会话日志。同步时仅保留通过摘要校验且隐私设置一致的历史 IDE 快照记录。旧版缺少校验信息的记录不会重新导出。已保存在 Worksha 中的历史数据仍按原客户端归类。
+- 本地导出目录权限为 0700，文件为 0600。默认在单个快照预算内保留最近 64 个会话的用户与助手正文。Worksha 打开会话后按时间顺序每页读取最多 40 条记录，超长消息可以跨页续读。标题可能包含用户输入。在启动 Antigravity 的环境中设置 `WORKSHA_ANTIGRAVITY_METADATA_ONLY=1` 后，下次成功发布将省略正文并使用会话标识代替标题。路径、模型、用量及工具执行元数据仍保留。此设置不会清除已授权保留的历史记录。
+- 升级后首次发布会从索引中的 App 和 CLI 日志重建正文。也可以在本目录执行 `node hook.mjs --sync`，使用与 Hook 相同的导出目录和隐私设置，无需发起模型调用。Worksha 仍只读原来授权的 `facts.jsonl`。
+- `sessions-index.json` 用于跟踪本地会话、路径和回执，下一次成功发布会从旧索引移除最后一条用户输入。`status.json` 记录最近一次发布的时间、响应数、部分会话数，以及是否有更早的会话移出窗口（`historyTruncated`）。工具参数、返回正文及原始错误不写入快照。
+- 对话日志最多读取末尾 16 MiB。每次快照最多 4096 条事实、8 MiB。超限时保留近期窗口并标注部分覆盖。重复步骤与存在冲突的分支分开处理。缓存只复用通过摘要核对的已发布事实，简单追加日志仅解析增量，涉及工具回执时重新匹配。
+- 不注册 `PreToolUse`。收到 `Stop` 时返回不继续执行的决定，其他已注册事件返回空 JSON。没有开始时间的工具耗时为未知，后台任务仍在执行时保留运行中。
+
+## 轮次与用量
+
+- 兼容官方 Hooks 示例中的 `~/` 路径和绝对路径。路径不可读时标记部分覆盖。每次显式用户输入开始一轮，后续模型调用沿用本轮标识，包括未返回正文的工具调用。
+- 正文截断时仍可保留证据完整的调用合计。原始数据不完整、响应超限或缺少字段时，对应会话总量显示未知。仅元数据模式不提供原文或依赖用户消息的本轮计时。
+- 最新显式输入的时间来自日志，输出量只累加该轮可核对的调用。缺少流式证据时不提供首字延迟或解码速度。最长 30 秒没有新的活跃事件即标为过期，快照本身仍按来源有效期判断。
+- 分端概览、CLI 历史核对、规则预览及任务记忆交接见 [Worksha 来源说明](../README.md)。这些操作不向桥接添加后台轮询、规则扫描或配置写入。
+
+## 可选的 CLI 状态与额度
+
+Worksha 的「Antigravity CLI → 概览」提供两个独立按钮。仅在来源已启用、已授权时可用，不会在每次钩子或页面打开时查询。
+
+1. 「联网查询额度」仅调用 macOS 默认位置 `~/.local/bin/agy` 下通过 Google 签名检查的官方 CLI，核对版本后执行 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。需要 1.5.22 或更新版本和 CLI 账号登录，Gemini API Key 登录不支持。结果只属于当前 CLI 登录环境，15 分钟后标记过期。
+2. 「读取本地状态」读取默认导出目录内的 `cli-status.json`。需另行启用 [CLI 状态栏](https://antigravity.google/docs/cli/statusline/)。若全局桥接已同步，且没有现成的自定义状态栏，可将以下字段合入 `~/.gemini/antigravity-cli/settings.json`。请保留其他设置，不要覆盖已有脚本。
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "sh \"$HOME/.gemini/config/plugins/worksha-readonly-bridge/run-hook.sh\" --status-line",
+    "stack_with_default": true
+  }
+}
 ```
 
-安装后重启或开启新的 Antigravity 对话，插件会在触发钩子时向 `~/.local/share/local-agent/antigravity/facts.jsonl`（目录 `0700`、文件 `0600`）写入带帧校验的只读快照，并在同目录写入 `status.json`。
+状态栏只导出更新时间、上下文占比、运行中和已完成的子代理数量、后台任务数、工具待确认状态与参考美元费用。多个 CLI 会话共用最新快照，90 秒后标记过期。费用包含子代理，实际账单以服务商为准。不会把状态栏累计用量再次计入 Worksha。自定义导出目录不适用此默认路径按钮。
 
-> 如开启了 Antigravity Terminal Sandbox 且限制了工作区外路径写入，请确保允许钩子写入导出目录，或通过环境变量 `WORKSHA_ANTIGRAVITY_EXPORT_DIR` 指定受允许的绝对路径。
+## 停止与撤权
 
-## 可选：接入 Worksha MCP 观测入口
-
-Worksha 的 `integration.connector@1` 扩展支持导出带认证凭据的回环 **Streamable HTTP** MCP 入口。若需在 Worksha 中统一观测外部 MCP 调用，可将导出的 `url` 写入 `~/.gemini/config/mcp_config.json`（Antigravity 仅支持 Stdio 与 Streamable HTTP，不支持旧版 HTTP+SSE）。
-
-## 停用与卸载
-
-在 Antigravity 设置 → 插件中停用 `worksha-readonly-bridge`（或运行 `agy plugin disable worksha-readonly-bridge`），或删除 `~/.gemini/config/plugins/worksha-readonly-bridge`。停用后原有对话与导出文件均保留。
+在 Worksha 撤权会停止宿主读取。若要停止本地导出，还需在 Antigravity 插件设置中停用桥接或运行 `agy plugin disable worksha-readonly-bridge`。若另行配置了状态栏，请在 CLI 中停用该自定义命令或恢复原设置。已有本地导出文件会保留。
