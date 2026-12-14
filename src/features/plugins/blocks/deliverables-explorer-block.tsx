@@ -23,6 +23,7 @@ import type {
 } from "../../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "../api";
 import { DeliverablesTree } from "./deliverables-tree";
+import type { GitRequest } from "./deliverables-git";
 
 export type DeliverablesFilterState = {
   days: number;
@@ -131,7 +132,10 @@ export function DeliverablesExplorerBlock({
   onChangeFilter: (next: DeliverablesFilterState) => void;
   onRefresh: () => Promise<void>;
   nextCursor?: string | null;
-  loadPage: (cursor: string) => Promise<PlatformSlotView>;
+  loadPage: (
+    cursor?: string,
+    gitDetail?: GitRequest & { revision: string },
+  ) => Promise<PlatformSlotView>;
   expansion: Record<string, boolean>;
   onExpansion: Dispatch<SetStateAction<Record<string, boolean>>>;
 }) {
@@ -390,6 +394,9 @@ export function DeliverablesExplorerBlock({
           {stats.totalDeliverables} {units}
           {grouped ? ` · ${stats.totalFilesTouched} 个文件` : ""} ·{" "}
           {deliverables.writeCount ?? "未知"} 次确认写入
+          {filter.arrangement === "outcome" &&
+            stats.gitCommitCount > 0 &&
+            ` · ${stats.gitCommitCount} 条相关提交`}
         </span>
         <span>更新于 {formatDateTime(deliverables.asOf)}</span>
       </div>
@@ -406,6 +413,19 @@ export function DeliverablesExplorerBlock({
       )}
       <DeliverablesTree
         nodes={nodes}
+        outcome={filter.arrangement === "outcome"}
+        readGit={async (request) => {
+          const page = await loadPage(undefined, {
+            ...request,
+            revision: grantRevision,
+          });
+          if (
+            page.grantRevision !== grantRevision ||
+            !page.deliverables?.gitDetail
+          )
+            throw Error("授权已变化，请刷新");
+          return page.deliverables.gitDetail;
+        }}
         onMore={more}
         busy={busy}
         expansion={filter.query ? searchExpansion : expansion}

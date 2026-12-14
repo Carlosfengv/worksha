@@ -28,6 +28,7 @@ import type {
 } from "../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "./api";
 import { CollectionBlock } from "./blocks/collection-block";
+import type { GitRequest } from "./blocks/deliverables-git";
 import {
   DeliverablesExplorerBlock,
   type DeliverablesFilterState,
@@ -120,7 +121,7 @@ export function PlatformSlotContent({
     ? stableSerialize(deliverablesFilter)
     : "";
   const loadPage = useCallback(
-    (pageCursor?: string) =>
+    (pageCursor?: string, gitDetail?: GitRequest & { revision: string }) =>
       platformPluginsApi.query({
         pluginId,
         digest,
@@ -135,6 +136,7 @@ export function PlatformSlotContent({
               category: deliverablesFilter.category,
               query: deliverablesFilter.query,
               onlyExisting: deliverablesFilter.onlyExisting,
+              ...(gitDetail ? { gitDetail } : {}),
             }
           : selectedNoteId
             ? { noteId: selectedNoteId }

@@ -55,11 +55,126 @@ export function sampleOutputs(
         })),
     };
   };
+  const params = new URLSearchParams(location.search);
+  if (params.has("git")) {
+    const lab = params.has("lab");
+    const remote = lab ? "gitlab.com/team/atlas" : "github.com/team/atlas";
+    const requestDetail = request.filter?.gitDetail as
+      | {
+          kind: string;
+          id: string;
+          revision: string;
+          remote?: string;
+          hashes?: string[];
+        }
+      | undefined;
+    const commits = ["修复登录校验", "补充登录测试", "更新独立文档"].map(
+      (subject, i) => ({
+        subject,
+        hash: String(i + 1).repeat(40),
+        shortHash: String(i + 1).repeat(8),
+        files: [i === 2 ? "README.md" : "login.ts"],
+        filesChanged: 1,
+        insertions: 5,
+        deletions: 1,
+        occurredAt: "2026-12-12T10:00:00Z",
+        attribution: "unconfirmed-git" as const,
+      }),
+    );
+    const root = folder("atlas", "atlas", null, "repository", 2);
+    root.path = "/demo";
+    root.git = {
+      id: "atlas",
+      name: "atlas",
+      gitState: "ready",
+      rootPath: root.path,
+      branch: "main",
+      remote,
+      commits,
+      totalAdded: 15,
+      totalRemoved: 3,
+    };
+    const dirty = file("login.ts", "dirty", "code");
+    if (dirty.file) dirty.file.gitStatus = "M";
+    const urls = lab ? "-/merge_requests" : "pull";
+    if (requestDetail && requestDetail.revision !== "1.1") throw Error("stale");
+    if (
+      requestDetail?.kind === "reviews" &&
+      (requestDetail.id !== root.id ||
+        requestDetail.remote !== remote ||
+        requestDetail.hashes?.join() !== commits.map((c) => c.hash).join())
+    )
+      throw Error("unexpected review query");
+    return {
+      asOf: "2026-12-12T10:10:00Z",
+      coverage: "complete",
+      appliedDays: 30,
+      writeCount: 2,
+      stats: {
+        existingFiles: 2,
+        missingFiles: 0,
+        totalFilesTouched: 2,
+        totalDeliverables: 1,
+        gitRepoCount: 1,
+        workspaceCount: 0,
+        fileCount: 0,
+        gitCommitCount: 3,
+      },
+      nodes: [
+        root,
+        ...commits.flatMap((c) => [
+          {
+            ...folder(c.hash, c.subject, root.id, "commit", 1),
+            commitHash: c.hash,
+          },
+          {
+            ...file(c.files[0], c.hash, "code"),
+            id: "f" + c.hash,
+            commitHash: c.hash,
+          },
+        ]),
+        folder("dirty", "未提交变更", root.id, "working-tree", 1),
+        dirty,
+      ],
+      gitDetail:
+        requestDetail?.kind === "reviews"
+          ? {
+              reviews: [
+                {
+                  number: 42,
+                  title: "修复登录流程",
+                  state: "merged",
+                  sourceBranch: "login",
+                  targetBranch: "main",
+                  url: `https://${remote}/${urls}/42`,
+                  description: "检查登录失败时的提示。",
+                  commits: commits.slice(0, 2).map((c) => c.hash),
+                },
+              ],
+            }
+          : requestDetail?.kind === "diff"
+            ? {
+                reviews: [],
+                diff: requestDetail.id.startsWith("f")
+                  ? "--- a/login.ts\n+++ b/login.ts\n@@ -3,2 +3,3 @@\n-before\n+validation\n+second line\n common\n@@ -10 +11 @@\n-old\n+new\n"
+                  : "@@ -1 +1 @@\n-validation\n+working\n",
+              }
+            : null,
+    };
+  }
   const fileMode = request.filter?.arrangement === "file";
   const directory = request.filter?.arrangement === "directory";
   const slides = request.filter?.category === "presentation";
   const searching = !!request.filter?.query;
-  const root = folder("atlas", "atlas", null, "project", 3);
+  const root: DeliverableNode = {
+    ...folder("atlas", "atlas", null, "project", searching ? 1 : 4),
+    overview: {
+      categoryCounts: searching ? { code: 1 } : { code: 3, document: 1 },
+      latestPath: "src/login.ts",
+      operation: "edit",
+      sessionTitle: "补充登录测试",
+    },
+  };
   const src = {
     ...folder("src", "src", "atlas", "folder", 2),
     childrenCursor: searching ? null : "src-more",
@@ -81,7 +196,14 @@ export function sampleOutputs(
                 root,
                 src,
                 file("login.ts", "src", "code", 2),
-                ...(!searching ? [file("README.md", "atlas", "document")] : []),
+                ...(!searching
+                  ? [
+                      folder("repeat", "repeat", "atlas", "folder", 1),
+                      folder("tests", "tests", "repeat", "folder", 1),
+                      file("login.spec.ts", "tests", "code"),
+                      file("README.md", "atlas", "document"),
+                    ]
+                  : []),
               ]
             : []),
           ...(!searching

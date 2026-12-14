@@ -181,6 +181,30 @@ test("会话、项目和全宽看板同步，保护草稿并停止后台轮询",
   ).toBeVisible();
 });
 
+test("项目收起后仍可看清改动类型、最近文件和会话，单一路径保留目录名", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture + "&consumers&catalog" + board.replace("/board", "/outputs"),
+  );
+  const project = page.getByRole("button", { name: "atlas", exact: true });
+  const summary = page.getByRole("row").filter({ has: project });
+  const tests = page.getByRole("button", { name: "repeat/tests", exact: true });
+  await expect(tests).toBeVisible();
+  await expect(page.getByText("login.spec.ts", { exact: true })).toBeVisible();
+  await tests.click();
+  await expect(page.getByText("login.spec.ts", { exact: true })).toHaveCount(0);
+  await project.click();
+  await expect(tests).toHaveCount(0);
+  await expect(summary).toContainText("代码 3 · 文档 1");
+  await expect(summary).toContainText("最近编辑 src/login.ts");
+  await expect(summary).toContainText("最近会话 · 补充登录测试");
+  await page.getByLabel("搜索交付物").fill("login");
+  await page.getByLabel("搜索交付物").press("Enter");
+  await expect(summary).toContainText("代码 1");
+  await expect(summary).not.toContainText("文档 1");
+});
+
 test("按成果展示工程与办公套件，保留目录、历史和查询前的折叠状态", async ({
   page,
 }) => {
@@ -219,6 +243,116 @@ test("按成果展示工程与办公套件，保留目录、历史和查询前�
   await expect(button("/demo/竞品汇报.pptx")).toBeVisible();
   await expect(button("/demo/调研报告.docx")).toHaveCount(0);
 });
+
+test("按目录逐层浏览并用面包屑返回，按文件保留独立路径", async ({ page }) => {
+  await page.goto(
+    fixture + "&consumers&catalog" + board.replace("/board", "/outputs"),
+  );
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await page.getByRole("tab", { name: "按目录" }).click();
+  await button("atlas").click();
+  await button("repeat").click();
+  await button("tests").click();
+  await expect(button("/demo/login.spec.ts")).toBeVisible();
+  await button("返回上级目录").click();
+  await expect(button("tests")).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "文件路径" })
+    .getByRole("button", { name: "atlas" })
+    .click();
+  await button("src").click();
+  await button("加载更多 · src").click();
+  await expect(button("/demo/later.ts")).toBeVisible();
+  await button("全部目录").click();
+  await expect(button("研究资料")).toBeVisible();
+  await page.getByRole("tab", { name: "按文件" }).click();
+  await expect(button("/demo/README.md")).toBeVisible();
+});
+
+test("Git 文件视图合并重复路径，工作区差异和对应提交可分别查看", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture + "&consumers&catalog&git" + board.replace("/board", "/outputs"),
+  );
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("查询关联 PR").click();
+  await page.getByRole("tab", { name: /^文件/ }).click();
+  const login = page.getByRole("row").filter({ has: button("/demo/login.ts") });
+  await expect(login).toHaveCount(1);
+  await expect(login).toContainText("已修改");
+  await login.getByRole("button", { name: "查看差异" }).click();
+  await expect(page.getByRole("dialog")).toContainText("+working");
+  await page.keyboard.press("Escape");
+  await login.getByRole("button", { name: "修复登录校验" }).click();
+  await expect(button("PR #42 修复登录流程")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(button("修复登录校验")).toHaveAttribute("aria-expanded", "true");
+  await expect(button("修复登录校验")).toBeFocused();
+  await expect(button("复制完整 SHA")).toHaveCount(3);
+});
+
+for (const lab of [false, true]) {
+  const name = lab ? "MR" : "PR";
+  test(`Git 提交按需归入 ${name}，保留独立提交和同路径工作区差异`, async ({
+    page,
+  }) => {
+    await page.goto(
+      fixture +
+        "&consumers&catalog&git" +
+        (lab ? "&lab" : "") +
+        board.replace("/board", "/outputs"),
+    );
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const title = lab ? "MR !42 修复登录流程" : "PR #42 修复登录流程";
+    await expect(button("修复登录校验")).toHaveCount(1);
+    await expect(button(title)).toHaveCount(0);
+    await button("查询关联 " + name).click();
+    await expect(button(title)).toBeVisible();
+    await expect(button("修复登录校验")).toHaveCount(0);
+    await expect(button("补充登录测试")).toHaveCount(0);
+    await expect(button("更新独立文档")).toHaveCount(1);
+    await expect(page.getByText("已合并 · 2 条提交")).toBeVisible();
+    await button(title).press("Enter");
+    await expect(page.getByText("检查登录失败时的提示。")).toBeVisible();
+    await expect(page.getByRole("link", { name: /查看详情/ })).toHaveAttribute(
+      "href",
+      lab
+        ? "https://gitlab.com/team/atlas/-/merge_requests/42"
+        : "https://github.com/team/atlas/pull/42",
+    );
+    await expect(button("修复登录校验")).toHaveCount(1);
+    await button("修复登录校验").click();
+    await button("查看差异").click();
+    await expect(page.getByRole("dialog")).toContainText("+validation");
+    await page.getByRole("tab", { name: "并排" }).click();
+    const patch = page.getByRole("dialog").getByRole("table");
+    await expect(
+      patch.getByRole("row").filter({ hasText: "+validation" }),
+    ).toContainText("-before");
+    await expect(
+      patch.getByRole("row").filter({ hasText: "+new" }).locator("td"),
+    ).toHaveText(["10", "-old", "11", "+new"]);
+    await page.getByRole("tab", { name: "统一" }).click();
+    await expect(
+      patch.getByRole("row").filter({ hasText: " common" }).locator("td"),
+    ).toHaveText(["4", "5", " common"]);
+    await page.keyboard.press("Escape");
+    await button(title).click();
+    await button("未提交变更").click();
+    await button("查看差异").click();
+    await expect(page.getByRole("dialog")).toContainText("+working");
+    await page.evaluate(() => window.revokeFixtureSource());
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByText("未取得项目目录许可")).toBeVisible();
+    await expect(button(title)).toHaveCount(0);
+  });
+}
 
 test("目录续页期间撤权，旧目录和在途文件不再可见", async ({ page }) => {
   await page.goto(
