@@ -33,6 +33,7 @@ const directoryLabel: Record<DirectoryPurpose, string> = {
   "log-sink": "日志归档目录",
   "deliverable-project": "产物核验目录（文件状态和相关 Git 记录）",
   "journal-output": "活动笔记自定义保存目录",
+  "journal-images": "活动笔记产物目录（撤销后清除快照）",
 };
 
 export function PlatformControls({

@@ -252,7 +252,7 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             }
             (vec![], None)
         };
-        let journal_status = if let Some(def) = &definition.journal {
+        let mut journal_status = if let Some(def) = &definition.journal {
             if view.kind == ViewKind::MarkdownTree {
                 let selected_note = request
                     .filter
@@ -286,6 +286,12 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
         };
         transaction.commit().checked("unavailable")?;
         let mut data_signature = None;
+        if request.filter.contains_key("document")
+            && let Some(status) = &mut journal_status
+        {
+            data_signature =
+                journal::images::attach(&state, &store.0, &request.plugin_id, &selection, status);
+        }
         let deliverables_snapshot = if let Some(def) = &definition.deliverables {
             if view.kind == ViewKind::DeliverablesExplorer {
                 let parsed = deliverables::parse_filter(&request.filter)?;
@@ -735,8 +741,8 @@ pub(super) fn main_store_id(state: &AppState) -> Result<String> {
 }
 
 impl Manager {
-    /// Only the two journal grants belong to the user-selected recipient and
-    /// output directory. Other capabilities stay bound to the original package.
+    /// Only the journal grants belong to the user-selected recipient and
+    /// directories. Other capabilities stay bound to the original package.
     pub(super) fn journal_upgrade_store(
         &self,
         selected: &Selection,

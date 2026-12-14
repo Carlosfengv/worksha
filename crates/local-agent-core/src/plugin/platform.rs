@@ -401,6 +401,20 @@ pub struct JournalNoteDetail {
     pub insights: Option<JournalInsights>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<PluginDocument>,
+    /// Local JPEG previews, only on explicit document queries. Never passed to the guest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_images: Vec<JournalImage>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalImage {
+    pub project: String,
+    pub jpeg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_label: Option<String>,
 }
 
 /// Untrusted static content. The desktop validates and isolates both fields.
@@ -435,6 +449,12 @@ pub struct JournalProjectCount {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JournalStatus {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snapshot_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_access: Option<String>,
     #[serde(default)]
     pub needs_directory: bool,
     #[serde(default)]
@@ -888,6 +908,7 @@ pub enum DirectoryPurpose {
     SourceRead,
     LogSink,
     JournalOutput,
+    JournalImages,
     DeliverableProject,
 }
 
@@ -897,6 +918,9 @@ pub struct DirectoryGrantRequest {
     pub plugin_id: String,
     pub digest: String,
     pub purpose: DirectoryPurpose,
+    /// Only a new, explicit journal picker choice enables local retention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save_snapshots: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

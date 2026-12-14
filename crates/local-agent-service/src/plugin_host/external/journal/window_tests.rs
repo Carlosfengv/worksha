@@ -137,10 +137,11 @@ fn document_only_exposes_selected_text_and_comparable_aggregate_windows() {
     notes[2].title = "selected".into();
     notes[3].window_end = "2026-12-12T09:30:00Z".into();
     notes[4].session_count = None;
-    let detail = JournalNoteDetail {
+    let mut detail = JournalNoteDetail {
         note_id: notes[2].note_id.clone(),
         markdown: "selected text".into(),
         document: None,
+        session_images: vec![],
         insights: Some(JournalInsights::default()),
     };
     let plain = document_input("note", &notes[2], &detail, &notes);
@@ -148,6 +149,23 @@ fn document_only_exposes_selected_text_and_comparable_aggregate_windows() {
         plain,
         json!({"mode":"note","markdown":"selected text","title":"selected","timeLabel":"time"})
     );
+    detail
+        .session_images
+        .push(local_agent_core::plugin::platform::JournalImage {
+            project: "排风模型".into(),
+            jpeg: "private-bytes".into(),
+            kind: Some("screenshot".into()),
+            time_label: Some("10:03".into()),
+        });
+    for mode in ["note", "report"] {
+        let input = document_input(mode, &notes[2], &detail, &notes);
+        assert_eq!(input["imageProjects"], json!(["排风模型"]));
+        assert_eq!(
+            input["imageInfo"],
+            json!([{"kind":"screenshot","timeLabel":"10:03"}])
+        );
+        assert!(!input.to_string().contains("private-bytes"));
+    }
     let report = document_input("report", &notes[2], &detail, &notes);
     assert!(!report.to_string().contains("private-"));
     assert_eq!(

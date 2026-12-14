@@ -1164,7 +1164,17 @@ impl Manager {
             // Do not renew revoked grants. The recipient/source hash, excerpt
             // choices, directory identity and any uncertain receipts survive
             // unchanged and are still checked on every read and send.
-            for table in ["ext_journal_consents", "ext_journal_directories"] {
+            for table in [
+                "ext_journal_consents",
+                "ext_journal_directories",
+                "ext_journal_image_directories",
+            ] {
+                if table == "ext_journal_image_directories"
+                    && candidate.manifest.runtime
+                        == local_agent_core::plugin::external::Runtime::Declarative
+                {
+                    continue;
+                }
                 grants
                     .execute(
                         &format!(

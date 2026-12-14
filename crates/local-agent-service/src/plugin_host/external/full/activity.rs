@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 pub(crate) struct Task {
     pub(crate) native_id: String,
     pub(crate) title: String,
+    pub(crate) window_messages: usize,
     pub(crate) started_at: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) measurements: Option<ReportedActivityMeasurements>,
@@ -86,6 +87,14 @@ pub(super) fn latest_tasks(frame: &str) -> BTreeMap<String, Task> {
             if title.is_empty() {
                 return None;
             }
+            let window_messages = row["conversation"]
+                .as_array()?
+                .iter()
+                .filter(|event| {
+                    event["kind"] == "message"
+                        && matches!(event["role"].as_str(), Some("user" | "assistant"))
+                })
+                .count();
             let session = session.to_owned();
             let native_id = native_id.to_owned();
             let timing = serde_json::from_value::<BridgeTiming>(row["activityTiming"].take())
@@ -109,6 +118,7 @@ pub(super) fn latest_tasks(frame: &str) -> BTreeMap<String, Task> {
                 Task {
                     native_id,
                     title,
+                    window_messages,
                     started_at,
                     model,
                     measurements,

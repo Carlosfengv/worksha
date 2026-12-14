@@ -603,6 +603,15 @@ pub(crate) async fn choose_plugin_directory_grant(
         {
             "允许核验所选项目内的写入文件及相关 Git 记录"
         }
+        DirectoryPurpose::JournalImages
+            if plugin["definition"]["wasm"]["journalDocument"] == true =>
+        {
+            if request.save_snapshots {
+                "允许读取此目录内会话产出的图片、STL 和 3MF，随笔记在本机保存预览"
+            } else {
+                "仅在本机读取此目录内会话产出的图片，用于活动笔记和离线报告"
+            }
+        }
         DirectoryPurpose::JournalOutput if plugin["definition"]["journal"].is_object() => {
             "选择活动日志 Markdown 笔记保存目录"
         }

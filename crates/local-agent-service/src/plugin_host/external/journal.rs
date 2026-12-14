@@ -66,6 +66,22 @@ pub(super) fn document_input(
     notes: &[JournalNoteSummary],
 ) -> Value {
     let mut input = json!({"mode":mode, "markdown":detail.markdown, "title":note.title, "timeLabel":note.time_label});
+    if !detail.session_images.is_empty() {
+        input["imageInfo"] = json!(
+            detail
+                .session_images
+                .iter()
+                .map(|image| json!({"kind":image.kind,"timeLabel":image.time_label}))
+                .collect::<Vec<_>>()
+        );
+        input["imageProjects"] = json!(
+            detail
+                .session_images
+                .iter()
+                .map(|image| &image.project)
+                .collect::<Vec<_>>()
+        );
+    }
     if mode != "report" {
         return input;
     }
@@ -288,6 +304,7 @@ fn load_note_detail(
         note_id: note_id.to_owned(),
         markdown,
         document: None,
+        session_images: vec![],
         // An unavailable chart must not prevent reading or copying the note.
         insights: insights.and_then(|raw| serde_json::from_str(&raw).ok()),
     }))
@@ -362,6 +379,9 @@ pub(super) fn status_summary(
         ),
     };
     Ok(JournalStatus {
+        snapshot_enabled: false,
+        image_directory: None,
+        image_access: None,
         needs_directory: config.needs_directory,
         send_authorized: false,
         send_review: None,
@@ -399,6 +419,18 @@ pub(super) fn slot_status(
     let config = load_config(db, plugin_id, selection, def)?;
     let scope = Scope::capture(state)?;
     summary.sources = scope.sources();
+    if let Some(directory) = directory::load(
+        db,
+        plugin_id,
+        selection,
+        local_agent_core::plugin::platform::DirectoryPurpose::JournalImages,
+    )? {
+        if directory.open().is_ok() {
+            summary.image_access = Some(scope.journal_access.clone());
+            summary.snapshot_enabled = images::enabled(db, plugin_id, selection);
+        }
+        summary.image_directory = Some(directory.path);
+    }
     summary.send_review = target_hash(state, &config, &scope).ok();
     let consent = consent(db, plugin_id, selection)?;
     if let Some(approved) = consent
@@ -576,6 +608,12 @@ pub(super) fn authorize(
 #[cfg(test)]
 #[path = "journal/event_tests.rs"]
 mod event_tests;
+#[path = "journal/excerpts.rs"]
+mod excerpts;
+#[path = "journal/images.rs"]
+pub(super) mod images;
+#[path = "journal/models.rs"]
+mod models;
 #[path = "journal/writing.rs"]
 mod writing;
 #[cfg(test)]
@@ -625,7 +663,8 @@ fn extract_prompt_snippet(
                     .find_map(|part| part["text"].as_str())
             })?
             .trim();
-        (!text.is_empty()).then(|| truncate_chars(text, 240))
+        let text = local_agent_core::sessions::journal_text(text);
+        (!text.is_empty()).then(|| truncate_chars(&text, 240))
     })
 }
 
@@ -666,6 +705,17 @@ fn load_diagnostic_snippets(
     snippets
 }
 
+enum JournalCounts {
+    Native {
+        messages: usize,
+        tools: usize,
+    },
+    Reported {
+        window_messages: Option<usize>,
+        mcp_in_period: Option<usize>,
+    },
+}
+
 struct ObservedSessionItem {
     id: String,
     events: JournalEvents,
@@ -677,8 +727,7 @@ struct ObservedSessionItem {
     updated_at: DateTime<Utc>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
-    message_count: usize,
-    tool_calls: usize,
+    counts: JournalCounts,
     highlights: Vec<String>,
 }
 
@@ -698,7 +747,7 @@ fn extract_conversation_highlights(
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
 ) -> Vec<String> {
-    let mut in_window_entries: Vec<String> = Vec::new();
+    let mut entries = Vec::new();
 
     let mut cursor: Option<String> = None;
     for remaining in (0..4).rev() {
@@ -727,25 +776,18 @@ fn extract_conversation_highlights(
                 Some("assistant") => "助手",
                 _ => continue,
             };
-            let clean = truncate_chars(&text.replace(['\r', '\n'], " "), 180);
-            in_window_entries.push(format!("{role}：{clean}"));
+            let clean = local_agent_core::sessions::journal_text(text);
+            if clean.is_empty() {
+                continue;
+            }
+            entries.push(excerpts::Excerpt::new(role, event.commentary, &clean));
         }
         cursor = conv.next_cursor_for_tail(remaining);
         if cursor.is_none() {
             break;
         }
     }
-    // A long run of assistant progress updates should not displace the user's
-    // latest request. Keep the same six-entry budget and chronological order.
-    let start = in_window_entries.len().saturating_sub(6);
-    if let Some(i) = in_window_entries
-        .iter()
-        .rposition(|line| line.starts_with("用户："))
-        && i < start
-    {
-        in_window_entries.swap(i, start);
-    }
-    in_window_entries.into_iter().skip(start).collect()
+    excerpts::select(entries)
 }
 
 fn journal_project(session: &SessionSummary, scope: &Scope) -> Option<String> {
@@ -810,14 +852,16 @@ fn collect_observed_sessions(
             title: if session.title.trim().is_empty() {
                 "未命名会话".into()
             } else {
-                session.title.clone()
+                local_agent_core::sessions::journal_text(&session.title)
             },
             model: session.primary_model.clone(),
             updated_at: activity.updated_at,
             input_tokens: session.usage.input_tokens,
             output_tokens: session.usage.output_tokens,
-            message_count: session.message_count,
-            tool_calls: session.tool_calls,
+            counts: JournalCounts::Native {
+                messages: session.message_count,
+                tools: session.tool_calls,
+            },
             highlights,
         });
     }
@@ -826,6 +870,7 @@ fn collect_observed_sessions(
         let mut projects = BTreeMap::new();
         let mut responses = BTreeMap::new();
         let mut activity = BTreeMap::<&str, JournalEvents>::new();
+        let mut mcp_in_period = BTreeMap::<&str, usize>::new();
         let mut writes = BTreeMap::new();
         for r in &records {
             if let FactCandidate::Project(p) = &r.value {
@@ -858,6 +903,7 @@ fn collect_observed_sessions(
                     let Some(session) = call.session_ref.as_deref() else {
                         continue;
                     };
+                    *mcp_in_period.entry(session).or_default() += 1;
                     (
                         session,
                         if call.outcome == Outcome::Failure {
@@ -867,7 +913,9 @@ fn collect_observed_sessions(
                         },
                     )
                 }
-                FactCandidate::Write(write) if write.outcome == Outcome::Success => {
+                FactCandidate::Write(write)
+                    if write.outcome == Outcome::Success && view.write_tool(&r.id).is_some() =>
+                {
                     let key = (&write.session_ref, &write.project_ref);
                     let stamp = writes.entry(key).or_insert(at);
                     *stamp = at.max(*stamp);
@@ -897,6 +945,26 @@ fn collect_observed_sessions(
             if !seen_ids.insert(record.id.clone()) {
                 continue;
             }
+            let task = match view {
+                crate::domain::sources::SourceView::Full(source) => {
+                    source.reported_task(&s.native_id)
+                }
+                _ => None,
+            };
+            let highlights = task
+                .filter(|task| {
+                    excerpts
+                        && items.len() < 12
+                        && in_window(task.started_at.as_deref(), window_start, window_end)
+                })
+                .map(|task| {
+                    local_agent_core::sessions::journal_text(
+                        &local_agent_core::sessions::sanitize_label(&task.title, 240),
+                    )
+                })
+                .filter(|text| !text.is_empty())
+                .map(|text| vec![format!("用户：{}", truncate_chars(&text, 160))])
+                .unwrap_or_default();
             items.push(ObservedSessionItem {
                 id: record.id.clone(),
                 events,
@@ -912,9 +980,11 @@ fn collect_observed_sessions(
                 updated_at: stamp,
                 input_tokens: s.usage.input_tokens.as_ref().map(|d| d.value()),
                 output_tokens: s.usage.output_tokens.as_ref().map(|d| d.value()),
-                message_count: 0,
-                tool_calls: 0,
-                highlights: vec![],
+                counts: JournalCounts::Reported {
+                    window_messages: task.map(|t| t.window_messages),
+                    mcp_in_period: mcp_in_period.get(record.id.as_str()).copied(),
+                },
+                highlights,
             });
         }
     }
@@ -1195,11 +1265,22 @@ fn collect_gateway_window(
             if let Some(model) = session.model.as_deref() {
                 block.push_str(&format!(" 模型={model}"));
             }
-            if session.message_count > 0 || session.tool_calls > 0 {
-                block.push_str(&format!(
-                    " 消息数={} 工具调用={}",
-                    session.message_count, session.tool_calls
-                ));
+            match session.counts {
+                JournalCounts::Native { messages, tools } if messages > 0 || tools > 0 => {
+                    block.push_str(&format!(" 消息数={messages} 工具调用={tools}"));
+                }
+                JournalCounts::Reported {
+                    window_messages,
+                    mcp_in_period,
+                } => {
+                    if let Some(messages) = window_messages {
+                        block.push_str(&format!(" 快照消息数={messages}"));
+                    }
+                    if let Some(calls) = mcp_in_period {
+                        block.push_str(&format!(" 本时段已报告 MCP 调用={calls}"));
+                    }
+                }
+                _ => {}
             }
             if session.input_tokens.is_some() || session.output_tokens.is_some() {
                 block.push_str(&format!(
@@ -1842,7 +1923,7 @@ pub(super) async fn run_now(
     let collect_state = state.clone();
     let collect_lease = lease.clone();
     let template = def.prompt_template.clone();
-    let window = run_sync(move || {
+    let (window, snapshot) = run_sync(move || {
         collect_lease.ensure(&collect_state, &open_store(&collect_state)?.0)?;
         let window = collect_gateway_window(
             &collect_state,
@@ -1853,8 +1934,18 @@ pub(super) async fn run_now(
             collect_lease.approved.as_ref(),
             template.as_deref(),
         )?;
-        collect_lease.ensure(&collect_state, &open_store(&collect_state)?.0)?;
-        Ok(window)
+        let db = open_store(&collect_state)?;
+        collect_lease.ensure(&collect_state, &db.0)?;
+        let snapshot = images::capture(
+            &collect_state,
+            &db.0,
+            &collect_lease,
+            &scope,
+            window_start,
+            &window.insights,
+        );
+        collect_lease.ensure(&collect_state, &db.0)?;
+        Ok((window, snapshot))
     })
     .await?;
 
@@ -1928,6 +2019,11 @@ pub(super) async fn run_now(
     let time_label = match effective_cadence {
         JournalCadence::Daily => format!("{} 日报", local_end.format("%m-%d")),
         JournalCadence::Weekly => format!("{} 周报", local_end.format("%G-W%V")),
+        _ if local_start.date_naive() != local_end.date_naive() => format!(
+            "{} ~ {}",
+            local_start.format("%m-%d %H:%M"),
+            local_end.format("%m-%d %H:%M")
+        ),
         _ => format!(
             "{} ~ {}",
             local_start.format("%H:%M"),
@@ -1937,6 +2033,12 @@ pub(super) async fn run_now(
     let title = match effective_cadence {
         JournalCadence::Daily => format!("{} 活动日报", local_end.format("%Y-%m-%d")),
         JournalCadence::Weekly => format!("{} 活动周报", local_end.format("%G-W%V")),
+        _ if local_start.date_naive() != local_end.date_naive() => format!(
+            "{} 至 {}（{}）",
+            local_start.format("%Y-%m-%d %H:%M"),
+            local_end.format("%Y-%m-%d %H:%M"),
+            cadence_label(effective_cadence)
+        ),
         _ => format!(
             "{} {}（{}）",
             local_end.format("%Y-%m-%d"),
@@ -2008,6 +2110,9 @@ pub(super) async fn run_now(
             ],
         )
         .checked("unavailable")?;
+        if let Some(snapshot) = snapshot {
+            snapshot.publish(&tx,&lease)?;
+        }
         tx.execute("UPDATE ext_journal_runs SET stage='published' WHERE plugin_id=?1 AND note_id=?2",
             params![plugin_copy,note_id_copy]).checked("unavailable")?;
         write_markdown_file(&commit_state,&plugin_copy,&config,&relative_path,&file_content,||lease.ensure(&commit_state,&tx))?;

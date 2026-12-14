@@ -101,6 +101,7 @@ fn table(purpose: DirectoryPurpose) -> &'static str {
         DirectoryPurpose::SourceRead => "ext_source_directory_grants",
         DirectoryPurpose::LogSink => "ext_sink_grants",
         DirectoryPurpose::JournalOutput => "ext_journal_directories",
+        DirectoryPurpose::JournalImages => "ext_journal_image_directories",
         DirectoryPurpose::DeliverableProject => "ext_deliverable_directories",
     }
 }
@@ -115,12 +116,15 @@ pub(super) fn purposes(
         DirectoryPurpose::SourceRead,
         DirectoryPurpose::LogSink,
         DirectoryPurpose::JournalOutput,
+        DirectoryPurpose::JournalImages,
         DirectoryPurpose::DeliverableProject,
     ] {
         let extra = match purpose {
             DirectoryPurpose::SourceRead => "",
             DirectoryPurpose::LogSink => " AND enabled = 1",
-            DirectoryPurpose::JournalOutput | DirectoryPurpose::DeliverableProject => "",
+            DirectoryPurpose::JournalOutput
+            | DirectoryPurpose::JournalImages
+            | DirectoryPurpose::DeliverableProject => "",
         };
         let present: bool = db
             .query_row(
@@ -136,7 +140,9 @@ pub(super) fn purposes(
         if present
             && (!matches!(
                 purpose,
-                DirectoryPurpose::JournalOutput | DirectoryPurpose::DeliverableProject
+                DirectoryPurpose::JournalOutput
+                    | DirectoryPurpose::JournalImages
+                    | DirectoryPurpose::DeliverableProject
             ) || load(db, plugin, selection, purpose)?
                 .is_some_and(|grant| grant.open().is_ok()))
         {
@@ -158,6 +164,9 @@ pub(super) fn revoke(db: &Connection, plugin: &str, purpose: DirectoryPurpose) -
             DirectoryPurpose::DeliverableProject => {
                 "DELETE FROM ext_deliverable_directories WHERE plugin_id=?1"
             }
+            DirectoryPurpose::JournalImages => {
+                "DELETE FROM ext_journal_image_directories WHERE plugin_id=?1"
+            }
             DirectoryPurpose::JournalOutput => {
                 return super::journal::reset_directory(db, plugin);
             }
@@ -170,6 +179,9 @@ pub(super) fn revoke(db: &Connection, plugin: &str, purpose: DirectoryPurpose) -
 
 pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<serde_json::Value> {
     let request = selection.request;
+    if request.save_snapshots && !matches!(request.purpose, DirectoryPurpose::JournalImages) {
+        return Err(fail("invalid_input"));
+    }
     let (active, definition) = state
         .plugins
         .active_platform(&request.plugin_id, &request.digest)?;
@@ -179,6 +191,10 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
         }
         DirectoryPurpose::LogSink => definition.log_sink.is_some(),
         DirectoryPurpose::JournalOutput => definition.journal.is_some(),
+        DirectoryPurpose::JournalImages => {
+            definition.journal.is_some()
+                && definition.wasm.as_ref().is_some_and(|w| w.journal_document)
+        }
         DirectoryPurpose::DeliverableProject => definition.deliverables.is_some(),
     } {
         return Err(fail("permission_denied"));
@@ -246,6 +262,27 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
             tx.execute(
                 "INSERT OR REPLACE INTO ext_deliverable_directories VALUES (?1,?2,?3,?4,?5,?6)",
                 identity,
+            )
+            .checked("unavailable")?;
+        }
+        DirectoryPurpose::JournalImages => {
+            // Changing the folder also removes previews for the previous grant.
+            // Re-selecting the same authorized directory preserves existing history.
+            tx.execute("DELETE FROM ext_journal_image_directories WHERE plugin_id=?1 AND NOT
+                (digest=?2 AND host_revision=?3 AND dir_path=?4 AND device=?5 AND inode=?6 AND save_snapshots=?7)",
+                params![plugin, request.digest, active.revision.to_string(), path,
+                    meta.dev() as i64, meta.ino() as i64, request.save_snapshots]).checked("unavailable")?;
+            tx.execute(
+                "INSERT OR IGNORE INTO ext_journal_image_directories VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    plugin,
+                    request.digest,
+                    active.revision.to_string(),
+                    path,
+                    meta.dev() as i64,
+                    meta.ino() as i64,
+                    request.save_snapshots
+                ],
             )
             .checked("unavailable")?;
         }

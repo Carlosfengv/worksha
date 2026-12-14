@@ -723,6 +723,34 @@
       ],
       "type": "string"
     },
+    "JournalImage": {
+      "additionalProperties": false,
+      "properties": {
+        "jpeg": {
+          "type": "string"
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        },
+        "timeLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "jpeg"
+      ],
+      "type": "object"
+    },
     "JournalInsights": {
       "additionalProperties": false,
       "description": "Local aggregates captured with the note, never reconstructed from generated prose.",
@@ -807,6 +835,13 @@
         },
         "noteId": {
           "type": "string"
+        },
+        "sessionImages": {
+          "description": "Local JPEG previews, only on explicit document queries. Never passed to the guest.",
+          "items": {
+            "$ref": "#/$defs/JournalImage"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -909,6 +944,18 @@
           "default": false,
           "type": "boolean"
         },
+        "imageAccess": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageDirectory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "lastError": {
           "type": [
             "string",
@@ -959,6 +1006,9 @@
             "string",
             "null"
           ]
+        },
+        "snapshotEnabled": {
+          "type": "boolean"
         },
         "sources": {
           "default": [],

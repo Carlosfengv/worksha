@@ -60,6 +60,7 @@ async fn journal_upgrades_keep_current_grants_and_one_catalog_entry_only() {
         state,
         DirectorySelection {
             request: DirectoryGrantRequest {
+                save_snapshots: false,
                 plugin_id: id.clone(),
                 digest: plugin.digest.clone(),
                 purpose: DirectoryPurpose::JournalOutput,
@@ -221,6 +222,7 @@ async fn deliverables_refresh_reads_new_native_receipts_and_reports_real_coverag
         state,
         DirectorySelection {
             request: DirectoryGrantRequest {
+                save_snapshots: false,
                 plugin_id: plugin.manifest.id.clone(),
                 digest: plugin.digest.clone(),
                 purpose: DirectoryPurpose::DeliverableProject,
@@ -300,6 +302,7 @@ async fn journal_preferences_and_two_runs_never_restore_a_revoked_directory() {
             state,
             DirectorySelection {
                 request: DirectoryGrantRequest {
+                    save_snapshots: false,
                     plugin_id: plugin_id.clone(),
                     digest: plugin.digest.clone(),
                     purpose: DirectoryPurpose::JournalOutput,

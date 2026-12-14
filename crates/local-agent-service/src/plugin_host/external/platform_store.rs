@@ -100,6 +100,17 @@ const SCHEMA: &str = "
     PRAGMA user_version = 1;
 ";
 
+// SCHEMA creates v1. Each subsequent script upgrades exactly one version.
+const UPGRADES: &[&str] = &[
+    include_str!("platform_v2.sql"),
+    include_str!("platform_v3.sql"),
+    include_str!("platform_v4.sql"),
+    include_str!("platform_v5.sql"),
+    include_str!("platform_v6.sql"),
+    include_str!("platform_v7.sql"),
+];
+const CURRENT_VERSION: u32 = 1 + UPGRADES.len() as u32;
+
 pub(super) struct PlatformStore(pub(super) Connection);
 
 impl PlatformStore {
@@ -126,12 +137,12 @@ impl PlatformStore {
         connection
             .pragma_update(None, "trusted_schema", false)
             .checked("unavailable")?;
-        if Self::validate(&connection, main_store_id)? < 5 {
+        if Self::validate(&connection, main_store_id)? < CURRENT_VERSION {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .checked("unavailable")?;
-            let version = Self::validate(&tx, main_store_id)?;
-            if (1..5).contains(&version) {
+            let mut version = Self::validate(&tx, main_store_id)?;
+            if (1..CURRENT_VERSION).contains(&version) {
                 // The writer lock prevents a change between this consistent WAL snapshot and migration.
                 let backup = root.join(format!(
                     "platform-v{version}-{}.sqlite3",
@@ -171,27 +182,18 @@ impl PlatformStore {
                     [main_store_id],
                 )
                 .checked("unavailable")?;
+                version = Self::validate(&tx, main_store_id)?;
+                if version != 1 {
+                    return Err(fail("invalid_record"));
+                }
             }
-            if Self::validate(&tx, main_store_id)? == 1 {
-                tx.execute_batch(include_str!("platform_v2.sql"))
+            while version < CURRENT_VERSION {
+                tx.execute_batch(UPGRADES[(version - 1) as usize])
                     .checked("unavailable")?;
-                Self::validate(&tx, main_store_id)?;
-            }
-            if Self::validate(&tx, main_store_id)? == 2 {
-                tx.execute_batch(include_str!("platform_v3.sql"))
-                    .checked("unavailable")?;
-                Self::validate(&tx, main_store_id)?;
-            }
-            if Self::validate(&tx, main_store_id)? == 3 {
-                tx.execute_batch(include_str!("platform_v4.sql"))
-                    .checked("unavailable")?;
-            }
-            if Self::validate(&tx, main_store_id)? == 4 {
-                tx.execute_batch(include_str!("platform_v5.sql"))
-                    .checked("unavailable")?;
-            }
-            if Self::validate(&tx, main_store_id)? != 5 {
-                return Err(fail("invalid_record"));
+                version += 1;
+                if Self::validate(&tx, main_store_id)? != version {
+                    return Err(fail("invalid_record"));
+                }
             }
             tx.commit().checked("unavailable")?;
         }
@@ -247,7 +249,7 @@ impl PlatformStore {
         if Self::identity(&connection).checked("unavailable")? != main_store_id {
             return Err(fail("permission_denied"));
         }
-        if Self::validate(&connection, main_store_id).checked("unavailable")? != 5 {
+        if Self::validate(&connection, main_store_id).checked("unavailable")? != CURRENT_VERSION {
             return Err(fail("unavailable"));
         }
         Ok(Some(Self(connection)))
@@ -259,11 +261,14 @@ impl PlatformStore {
             .checked("invalid_record")?;
         let valid = match version {
             0 => connection.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| row.get(0)),
-            1..=5 => connection.query_row(
+            1..=CURRENT_VERSION => connection.query_row(
                 "SELECT (SELECT COUNT(*) FROM platform_meta) = 1
                     AND EXISTS (SELECT 1 FROM platform_meta WHERE id = 1 AND schema_version = ?2 AND main_store_id = ?1)
                     AND (?2 = 1 OR (SELECT COUNT(*) FROM sqlite_schema WHERE type='table'
                         AND name IN ('ext_action_receipts','ext_sink_progress','ext_sink_pending')) = 3)
+                    AND (?2 < 7 OR (EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ext_journal_snapshots')
+                        AND EXISTS(SELECT 1 FROM pragma_table_info('ext_journal_image_directories') WHERE name='save_snapshots')))
+                    AND (?2 < 6 OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ext_journal_image_directories'))
                     AND (?2 < 5 OR EXISTS(SELECT 1 FROM pragma_table_info('ext_journal_notes') WHERE name='insights'))
                     AND (?2 < 4 OR ((SELECT COUNT(*) FROM sqlite_schema WHERE type='table'
                         AND name IN ('ext_journal_directories','ext_deliverable_directories','ext_journal_consents','ext_journal_runs')) = 4
@@ -639,7 +644,14 @@ mod repair_tests {
     use super::*;
     #[test]
     fn platform_backup_preserves_user_data_and_failed_ddl_rolls_back() {
-        for (version, interrupt) in [(2, false), (3, false), (3, true), (4, false)] {
+        for (version, interrupt) in [
+            (2, false),
+            (3, false),
+            (3, true),
+            (4, false),
+            (5, false),
+            (6, false),
+        ] {
             let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             let path = root.path().join("platform.sqlite3");
             OpenOptions::new()
@@ -663,12 +675,19 @@ mod repair_tests {
                 db.execute_batch("INSERT INTO ext_journal_configs VALUES('example','digest','1','2h',NULL,NULL,'/old',1,2,NULL,NULL,NULL,'old');
                     INSERT INTO ext_journal_notes VALUES('example','note','2h','start','end','date','time','title','engine',2,'file.md','owned','old');").unwrap();
             }
-            if version == 4 {
+            if version >= 4 {
                 db.execute_batch(include_str!("platform_v4.sql")).unwrap();
                 db.execute_batch(
                     "INSERT INTO ext_journal_consents VALUES('example','digest','1','target',1,0);",
                 )
                 .unwrap();
+            }
+            if version >= 5 {
+                db.execute_batch(include_str!("platform_v5.sql")).unwrap();
+            }
+            if version == 6 {
+                db.execute_batch(include_str!("platform_v6.sql")).unwrap();
+                db.execute_batch("INSERT INTO ext_journal_image_directories VALUES('example','digest','1','/old',1,2)").unwrap();
             }
             if interrupt {
                 db.execute_batch("CREATE TABLE ext_journal_runs(invalid INTEGER);")
@@ -709,6 +728,17 @@ mod repair_tests {
                 .unwrap()
                 .unwrap();
             let current = &reopened.0;
+            assert_eq!(
+                current
+                    .query_row(
+                        "SELECT COUNT(*), COALESCE(SUM(save_snapshots), 0) FROM ext_journal_image_directories",
+                        [],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                    )
+                    .unwrap(),
+                (i64::from(version == 6), 0),
+                "v6 image permissions must survive as read-only grants"
+            );
             for table in [
                 "ext_data_records",
                 "ext_entity_grants",
@@ -722,7 +752,7 @@ mod repair_tests {
                     1
                 );
             }
-            if version == 4 {
+            if version >= 4 {
                 let saved: (String, Option<String>) = current.query_row(
                     "SELECT target_hash,insights FROM ext_journal_notes JOIN ext_journal_consents USING(plugin_id)",
                     [], |row| Ok((row.get(0)?, row.get(1)?))
@@ -781,7 +811,7 @@ mod repair_tests {
         assert_eq!(PlatformStore::validate(&db, "owned").unwrap(), 1);
         drop(db);
         let store = PlatformStore::open(root.path(), "owned").unwrap();
-        assert_eq!(PlatformStore::validate(&store.0, "owned").unwrap(), 5);
+        assert_eq!(PlatformStore::validate(&store.0, "owned").unwrap(), 7);
         let cursor:(String,String,i64)=store.0.query_row("SELECT legacy_time,legacy_id,exported_rows FROM ext_sink_progress JOIN ext_sink_cursors USING(plugin_id)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(cursor, ("old-time".into(), "old-id".into(), 8));
         let request:PlatformActionRequest=serde_json::from_value(serde_json::json!({"pluginId":"test","digest":"package","expectedEpoch":"1","expectedGrantRevision":"1.0","actionId":"records.create","operationId":uuid::Uuid::new_v4().to_string(),"storeId":"owned"})).unwrap();

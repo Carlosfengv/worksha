@@ -5,6 +5,7 @@
         "source-read",
         "log-sink",
         "journal-output",
+        "journal-images",
         "deliverable-project"
       ],
       "type": "string"
