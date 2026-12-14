@@ -143,7 +143,7 @@ fn secret() -> String {
         uuid::Uuid::new_v4().simple()
     )
 }
-fn session_digest(headers: &HeaderMap) -> Option<[u8; 32]> {
+pub(crate) fn session_digest(headers: &HeaderMap) -> Option<[u8; 32]> {
     let value = headers.get(SESSION_HEADER)?.to_str().ok()?;
     (value.len() == 64).then(|| Sha256::digest(value.as_bytes()).into())
 }
@@ -371,7 +371,26 @@ async fn admit_owner(
     Ok(account)
 }
 
-fn hold_response<P: Send + Unpin + 'static>(reply: impl IntoResponse, permit: P) -> Response {
+pub(crate) async fn memory_reader(
+    state: &AppState,
+    digest: Option<[u8; 32]>,
+) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, Failure> {
+    let guard = state
+        .iam
+        .gate
+        .clone()
+        .try_read_owned()
+        .map_err(|_| busy())?;
+    if admit_owner(state, digest).await?.is_some() {
+        require_plugin(state)?;
+    }
+    Ok(guard)
+}
+
+pub(crate) fn hold_response<P: Send + Unpin + 'static>(
+    reply: impl IntoResponse,
+    permit: P,
+) -> Response {
     let (parts, body) = reply.into_response().into_parts();
     Response::from_parts(
         parts,

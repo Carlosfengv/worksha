@@ -67,6 +67,7 @@
     "test:iam-opencode-binding": "node scripts/test-iam-member-gateway.mjs --opencode-binding",
     "test:plugins": "node scripts/test-plugins.mjs",
     "test:builtin-plugins": "node scripts/test-builtin-plugins.mjs",
+    "test:task-memory": "python3 scripts/build_cache.py --service --run node scripts/test-task-memory.mjs",
     "test:plugin-database": "node scripts/test-plugin-database.mjs",
     "test:plugin-platform": "node scripts/test-plugin-platform.mjs",
     "test:plugin-cache-capacity": "node scripts/test-plugin-cache-capacity.mjs",

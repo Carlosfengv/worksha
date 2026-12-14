@@ -48,6 +48,7 @@ mod parser;
 #[cfg(test)]
 mod scan_bench_tests;
 mod source_plugins;
+pub mod task_memory;
 #[cfg(test)]
 mod tests;
 

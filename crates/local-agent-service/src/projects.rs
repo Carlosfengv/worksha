@@ -93,6 +93,7 @@ pub(crate) async fn set_hidden(
         }
         if let Some(project) = project {
             store.hide_project(&project.into()).map_err(error)?;
+            state.readonly.memory_shares.visibility_changed();
         } else {
             store.restore_project(&change.project_id).map_err(error)?;
         }

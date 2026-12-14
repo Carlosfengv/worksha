@@ -25,6 +25,7 @@ mod runtime;
 mod sessions;
 mod settings;
 mod state;
+mod task_memory;
 mod tasks;
 mod workbench;
 use api::{ApiResult, error, json_value, native_error};

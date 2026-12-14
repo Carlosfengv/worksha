@@ -95,6 +95,12 @@ pub(crate) fn definitions() -> Vec<Arc<dyn BuiltinPlugin>> {
             opt_in: false,
         },
         Feature {
+            id: crate::task_memory::PLUGIN,
+            title: "任务记忆",
+            requires: &["builtin.sessions"],
+            opt_in: true,
+        },
+        Feature {
             id: "builtin.mcp",
             title: "MCP",
             requires: &["builtin.sessions"],

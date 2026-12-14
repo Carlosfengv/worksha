@@ -755,6 +755,49 @@ fn write_rows(home: &Path, agent: &str, name: &str, rows: &[Value]) -> PathBuf {
 }
 
 #[test]
+fn task_memory_first_turn_refresh_is_scoped_and_respects_revocation() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = NativeSessions::new(home.path().into(), &["claude".into(), "codex".into()]);
+    write_rows(home.path(), "claude", "fresh", &claude_rows());
+    write_rows(
+        home.path(),
+        "codex",
+        "other",
+        &[json!({
+            "type": "session_meta", "timestamp":now(), "payload": {"id":"other","cwd":"/projects/other"}
+        })],
+    );
+    let refresh = || sessions.refresh_agent_if_idle("claude", &|| true).unwrap();
+    let total = || sessions.query(SessionQuery::default()).unwrap().total;
+    {
+        let _scan = sessions.scan_lock.lock().unwrap();
+        refresh();
+        assert_eq!(total(), 0);
+    }
+    sessions.refresh_agent_if_idle("claude", &|| false).unwrap();
+    assert_eq!(total(), 0);
+    refresh();
+    assert_eq!(total(), 1);
+    assert!(
+        sessions
+            .cached_route_project("claude", "same-native-id")
+            .is_some()
+    );
+    sessions.refresh().unwrap();
+    assert_eq!(total(), 2);
+    sessions.set_enabled("claude", false).unwrap();
+    refresh();
+    assert_eq!(total(), 1);
+    assert!(
+        sessions
+            .memory_sources(&[])
+            .unwrap()
+            .values()
+            .all(|s| s.agent != "claude")
+    );
+}
+
+#[test]
 fn cross_client_session_is_unique_and_usage_is_attributed_per_response() {
     let home = tempfile::tempdir().unwrap();
     let ts = now();

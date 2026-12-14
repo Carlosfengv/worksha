@@ -541,12 +541,32 @@ impl NativeSessions {
         }))
     }
 
+    /// A new client may reach the gateway before the next scheduled index pass.
+    /// Only scan its authorized native source and never queue behind a full scan.
+    pub fn refresh_agent_if_idle(
+        &self,
+        agent: &str,
+        proceed: &dyn Fn() -> bool,
+    ) -> NativeResult<()> {
+        let Ok(_guard) = self.scan_lock.try_lock() else {
+            return Ok(());
+        };
+        self.scan_sources(Some(agent), proceed)
+    }
+
     pub(super) fn refresh_source_plugins(&self, proceed: &dyn Fn() -> bool) -> NativeResult<()> {
+        self.scan_sources(None, proceed)
+    }
+
+    fn scan_sources(&self, only: Option<&str>, proceed: &dyn Fn() -> bool) -> NativeResult<()> {
         for descriptor in self.directory().sources() {
             let Some(plugin) = self.source_plugins.sources.get(descriptor.id.as_str()) else {
                 continue;
             };
             let agent = plugin.agent();
+            if only.is_some_and(|requested| requested != agent) {
+                continue;
+            }
             let (authorization_revision, previous) = {
                 let state = self.lock()?;
                 let Some(source) = state
@@ -572,6 +592,10 @@ impl NativeSessions {
                 || Ok(proceed() && self.source_authorized(agent, authorization_revision)?);
             let progress_lease = lease.clone();
             let progress = |total, scanned| {
+                // A timed-out single-source lookup must not leave the UI in "scanning".
+                if only.is_some() {
+                    return Ok(());
+                }
                 progress_lease
                     .publish(|| {
                         let mut state = self.lock()?;

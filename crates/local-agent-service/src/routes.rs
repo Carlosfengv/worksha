@@ -141,6 +141,7 @@ pub(crate) fn management(state: AppState) -> Router {
         .merge(crate::plugin_host::external::catalog::api::routes())
         .merge(crate::sessions::routes())
         .merge(crate::sessions::mcp_routes())
+        .merge(crate::task_memory::routes())
         .merge(observation::overview_routes())
         .merge(observation::request_routes())
         .merge(observation::telemetry::routes())
@@ -157,6 +158,7 @@ pub(crate) fn management(state: AppState) -> Router {
         .layer(middleware::from_fn(admission::management_fallback))
         .merge(crate::iam::routes(state.clone()))
         .merge(observation::capture_routes().guarded(state.clone(), false))
+        .merge(crate::task_memory::mcp_routes().guarded(state.clone(), false))
         .with_state(state)
 }
 

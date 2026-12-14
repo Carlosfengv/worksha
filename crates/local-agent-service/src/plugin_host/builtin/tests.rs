@@ -389,6 +389,15 @@ fn profiles_select_one_shared_graph_and_registration_never_grants_source_access(
             .find(|plugin| plugin.id == local_agent_core::iam::PLUGIN_ID)
             .expect("IAM is registered in every profile");
         assert!(iam.opt_in && !iam.runtime_active);
+        let memory = catalog
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == crate::task_memory::PLUGIN)
+            .expect("task memory is registered in every profile");
+        assert!(memory.opt_in && !memory.runtime_active);
+        assert!(memory.requires.iter().any(|dependency| {
+            dependency.name == "business.feature" && dependency.instance == "builtin.sessions"
+        }));
         let hermes = catalog
             .plugins
             .iter()
@@ -406,7 +415,7 @@ fn profiles_select_one_shared_graph_and_registration_never_grants_source_access(
                             .any(|requirement| requirement.instance == projects);
                     assert_eq!(
                         plugin.runtime_active,
-                        !project_scope && plugin.id != iam.id,
+                        !project_scope && plugin.id != iam.id && plugin.id != memory.id,
                         "{}",
                         plugin.id
                     );

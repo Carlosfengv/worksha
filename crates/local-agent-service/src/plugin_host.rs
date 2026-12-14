@@ -20,6 +20,7 @@ pub(crate) struct RuntimeConfiguration {
     pub(crate) problem: Option<String>,
 }
 pub(crate) struct ReadonlyRuntime {
+    pub(crate) memory_shares: crate::task_memory::Shares,
     pub(crate) retain_request_views: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) projects: Arc<ProjectReaders>,
     pub(crate) accounts: Arc<crate::billing::sources::AccountSources>,
@@ -52,6 +53,7 @@ impl ReadonlyRuntime {
         let plugins = sources.mount(host.clone())?;
         Ok((
             Self {
+                memory_shares: Default::default(),
                 retain_request_views: Arc::new(std::sync::atomic::AtomicBool::new(
                     enabled.contains("builtin.requests"),
                 )),
