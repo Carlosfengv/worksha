@@ -69,6 +69,9 @@ pub struct SessionSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
+    /// Keep intermediate progress distinct from a final reply for local excerpt selection.
+    #[serde(skip)]
+    pub commentary: bool,
     pub agent_attribution: Option<&'static str>,
     pub agent_product_id: Option<String>,
     pub id: String,
@@ -101,6 +104,7 @@ pub struct Window<'a> {
     pub anchor: Option<&'a str>,
 }
 pub struct Parsed {
+    pub(super) output_images: Vec<super::journal::OutputImage>,
     pub(super) activity_messages: Vec<super::live::NativeActivity>,
     pub context: super::context::SessionContext,
     pub unknown_non_calls: bool,
@@ -135,6 +139,7 @@ impl ProjectCache {
 
 #[derive(Clone)]
 struct Builder {
+    output_images: super::journal::ImageIndex,
     activity_history: super::activity_history::Collector,
     context: super::context::Collector,
     agent: String,

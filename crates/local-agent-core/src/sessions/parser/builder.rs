@@ -23,6 +23,7 @@ impl Builder {
     }
     pub(super) fn new(agent: &str, fallback: &str, window: Option<usize>) -> Self {
         Self {
+            output_images: Default::default(),
             activity_history: Default::default(),
             context: crate::sessions::context::Collector::new(window.is_some()),
             agent: agent.into(),
@@ -71,6 +72,7 @@ impl Builder {
         }
         let index = self.events.len();
         self.events.push(Event {
+            commentary: false,
             agent_attribution: self.product_evidence,
             agent_product_id: self.product.clone(),
             id: key.into(),
@@ -141,6 +143,10 @@ impl Builder {
         }
     }
     pub(super) fn write_text(&mut self, index: usize, field: &str, text: &str) {
+        if field == "text" && matches!(self.events[index].kind.as_str(), "message" | "model") {
+            self.output_images
+                .message(&self.events[index], text, self.project.as_deref());
+        }
         if !self.content(index) || text.is_empty() {
             return;
         }
@@ -179,6 +185,8 @@ impl Builder {
             ("tool", None)
         };
         let index = self.event(&format!("call:{id}"), kind, name, ts, line);
+        self.output_images
+            .screenshot_request(id, name, input, self.project.as_deref());
         if let Some(cwd) = self.project.as_deref() {
             let files = crate::projects::writes::proposed(name, input, cwd);
             if !files.is_empty() {
@@ -238,6 +246,8 @@ impl Builder {
             )
         });
         self.events[index].status = if error { "error" } else { "returned" }.into();
+        self.output_images
+            .screenshot_result(id, ts, output, false, error);
         // Execution/result provenance can differ from the client that proposed a tool.
         self.events[index].agent_product_id = self.product.clone();
         self.events[index].agent_attribution = self.product_evidence;
@@ -579,7 +589,7 @@ impl Builder {
                 })
             })
             .collect();
-        let deliverable_writes = self
+        let deliverable_writes: Vec<_> = self
             .events
             .iter()
             .filter_map(|event| {
@@ -618,6 +628,7 @@ impl Builder {
             self.events
         };
         Ok(Parsed {
+            output_images: self.output_images.finish(&deliverable_writes),
             activity_messages: self.activity_history.finish(&summary),
             context: self.context.finish(),
             unknown_non_calls,

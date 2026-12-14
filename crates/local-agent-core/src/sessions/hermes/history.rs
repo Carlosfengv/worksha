@@ -194,6 +194,7 @@ fn append(
 ) {
     let ts = timestamp(message.time);
     let event = |native_id: String, kind: &str, name: &str, role: Option<String>| Event {
+        commentary: false,
         id: format!("{}:{native_id}", session.id),
         native_id,
         turn_id: turn.into(),

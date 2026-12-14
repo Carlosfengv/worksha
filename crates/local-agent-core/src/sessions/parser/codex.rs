@@ -65,6 +65,7 @@ impl Builder {
                             line,
                         );
                         self.events[index].role = Some(role.into());
+                        self.events[index].commentary = str_at(p, "phase") == Some("commentary");
                         self.write_text(index, "text", &text);
                     }
                     "function_call" | "custom_tool_call" => {
@@ -136,6 +137,25 @@ impl Builder {
     pub(super) fn codex_event(&mut self, p: &Value, ts: Option<&str>, line: usize) {
         let kind = str_at(p, "type").unwrap_or("");
         match kind {
+            "user_message" => {
+                if let Some(files) = p["local_images"].as_array() {
+                    for file in files.iter().filter_map(Value::as_str) {
+                        self.output_images.input(file, self.project.as_deref());
+                    }
+                }
+            }
+            "image_generation_end" if !is_error(p) => {
+                if let Some(path) = str_at(p, "saved_path")
+                    && matches!(str_at(p, "status"), Some("completed" | "success"))
+                {
+                    self.output_images.record(
+                        ts,
+                        path,
+                        self.project.as_deref(),
+                        super::super::OutputKind::Image,
+                    );
+                }
+            }
             "error" | "stream_error" | "turn_failed" => {
                 if let Some(turn) = str_at(p, "turn_id") {
                     self.turn = turn.into();
@@ -238,6 +258,15 @@ impl Builder {
                     .into();
                     self.events[index].end_time = ts.and_then(normalize_time);
                     self.events[index].duration_ms = duration(&item["duration"]);
+                    if item_kind == "McpToolCall" {
+                        self.output_images.screenshot_result(
+                            id,
+                            ts,
+                            &item["result"],
+                            str_at(item, "status") == Some("completed"),
+                            self.events[index].status != "returned" || !item["error"].is_null(),
+                        );
+                    }
                     if item_kind == "FileChange"
                         && str_at(item, "status") == Some("completed")
                         && self.events[index].status != "error"

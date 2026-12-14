@@ -492,6 +492,7 @@ impl SessionRow {
             stamp: (0, 0, identity.0, identity.1, 0),
             calls: Default::default(),
             writes: Vec::new(),
+            output_images: Vec::new(),
             deliverable_writes: Vec::new(),
         })
     }

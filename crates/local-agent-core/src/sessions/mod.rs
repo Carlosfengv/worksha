@@ -67,7 +67,9 @@ pub(crate) use calls::CallSnapshotIdentity;
 pub use context::{ContextUsage, SessionContext};
 pub use domain_activity::Scope as ActivityAuthorization;
 pub use failure::ModelFailure;
-pub use journal::{JournalEvent, JournalEvents, JournalSession};
+pub use journal::{
+    JournalEvent, JournalEvents, JournalSession, OutputImage, OutputKind, journal_text,
+};
 pub use mcp::{McpQuery, McpSnapshot};
 pub use memory::MemorySnapshot;
 pub use opencode_mcp::{install_reader_worker, read_config_worker};
@@ -323,6 +325,7 @@ pub struct DeliverableWritesSnapshot {
 
 #[derive(Clone)]
 struct IndexedFile {
+    output_images: Vec<journal::OutputImage>,
     fact_calls: domain_facts::CallIndex,
     activity_messages: Arc<[live::NativeActivity]>,
     context: ContextUsage,
