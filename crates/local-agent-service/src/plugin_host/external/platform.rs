@@ -166,8 +166,10 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
     let selector = request.slot_or_view_id.clone();
     let document = request.filter.get("document").cloned();
     let snapshot = state.clone();
-    let (selection, definition, mut view, summary_grants, data_signature) = run_sync(move || {
+    let (selection, definition, mut view, grants, signature, git_job) = run_sync(move || {
         let state = snapshot;
+        let mut request = request;
+        let mut git_job = None;
         let (selection, definition) = state
             .plugins
             .active_platform(&request.plugin_id, &request.digest)?;
@@ -199,6 +201,16 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             &request.slot_or_view_id
         };
         let view = definition.views.get(view_id).ok_or(fail("not_found"))?;
+        let detail = if view.kind == ViewKind::DeliverablesExplorer {
+            request
+                .filter
+                .remove("gitDetail")
+                .map(serde_json::from_value::<deliverables::git_detail::Request>)
+                .transpose()
+                .checked("invalid_input")?
+        } else {
+            None
+        };
         let (mut records, mut next_cursor) = if let Some(collection_id) = &view.collection {
             let collection = &definition.collections[collection_id];
             validate_values(collection, &request.filter, false)?;
@@ -303,7 +315,20 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
                     &revision,
                 );
                 let (mut snapshot, signature, token) = reader.query(def, &parsed, false)?;
-                next_cursor = deliverables::page(&mut snapshot, &token, request.cursor.as_deref())?;
+                if let Some(detail) = detail {
+                    if request.cursor.is_some()
+                        || request.filter.get("arrangement").and_then(|m| m.as_str())
+                            != Some("outcome")
+                    {
+                        return Err(fail("invalid_input"));
+                    }
+                    git_job = Some(reader.git_job(detail, &snapshot)?);
+                    snapshot.nodes = None;
+                    snapshot.source_reports.clear();
+                } else {
+                    next_cursor =
+                        deliverables::page(&mut snapshot, &token, request.cursor.as_deref())?;
+                }
                 data_signature = Some(signature);
                 Some(snapshot)
             } else {
@@ -366,10 +391,18 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             reply,
             std::sync::Arc::new(summary_grants),
             data_signature,
+            git_job,
         ))
     })
     .await?;
-    if let Some(mode) = document.as_ref().and_then(|v| v.as_str())
+    let (summary_grants, data_signature) = (grants, signature);
+    if let Some(job) = git_job {
+        // Host details are never forwarded to a guest renderer.
+        view.deliverables
+            .as_mut()
+            .ok_or(fail("invalid_input"))?
+            .git_detail = Some(job.execute().await);
+    } else if let Some(mode) = document.as_ref().and_then(|v| v.as_str())
         && view
             .blocks
             .first()

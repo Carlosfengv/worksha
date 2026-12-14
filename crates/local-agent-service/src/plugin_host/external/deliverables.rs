@@ -36,6 +36,8 @@ use crate::domain::consumer::Scope;
 
 #[path = "deliverables/catalog.rs"]
 mod catalog;
+#[path = "deliverables/git_detail.rs"]
+pub(super) mod git_detail;
 
 const CACHE_TTL: Duration = Duration::from_secs(15);
 const MAX_ANCESTOR_DEPTH: usize = 16;
@@ -648,19 +650,23 @@ impl ProjectDir<'_> {
         )
     }
 
-    fn git(
-        &self,
-        path: &Path,
-        files: &[&str],
-        history: bool,
-    ) -> std::result::Result<Vec<u8>, String> {
+    fn git_dir(&self, path: &Path) -> std::result::Result<File, String> {
         let dir = self.open_dir(path).map_err(|_| "无法打开项目目录")?;
         if !stat_child(&dir, ".git".as_ref())
             .is_ok_and(|s| s.st_mode & libc::S_IFMT == libc::S_IFDIR)
         {
             return Err("仓库目录已变化".into());
         }
-        projects::git::deliverable_metadata(&dir, files, history)
+        Ok(dir)
+    }
+
+    fn git(
+        &self,
+        path: &Path,
+        files: &[&str],
+        history: bool,
+    ) -> std::result::Result<Vec<u8>, String> {
+        projects::git::deliverable_metadata(&self.git_dir(path)?, files, history)
     }
 }
 
@@ -768,63 +774,88 @@ fn probe_disk(
     }
 }
 
-fn read_git_commits_numstat(output: &[u8], partial: &mut bool) -> Vec<GitCommitDeliverable> {
-    let text = String::from_utf8_lossy(output);
+fn read_git_commits_numstat(
+    output: &[u8],
+    partial: &mut bool,
+    visible: &HashMap<String, &AggregatedFile>,
+    first_writes: &HashMap<&str, i64>,
+) -> Vec<GitCommitDeliverable> {
+    // Only skip record separators here. A commit may have an empty subject.
+    let mut fields = output.split(|b| *b == 0).peekable();
     let mut commits = Vec::new();
-    for chunk in text.split('\x1e') {
-        let trimmed = chunk.trim();
-        if trimmed.is_empty() {
+    while let Some(raw) = fields.next() {
+        if raw.is_empty() {
             continue;
         }
-        let mut parts = trimmed.splitn(4, '\0');
-        let Some(hash) = parts.next().map(str::trim).filter(|h| h.len() >= 7) else {
-            continue;
+        let hash = String::from_utf8_lossy(raw);
+        let Some(time) = fields
+            .next()
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .and_then(|v| parse_rfc3339_utc(Some(v)))
+        else {
+            *partial = true;
+            break;
         };
-        let Some(occurred_at) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
+        let Some(subject) = fields.next() else {
+            *partial = true;
+            break;
         };
-        let Some(subject) = parts.next().map(str::trim) else {
-            continue;
-        };
-        let stat_block = parts.next().unwrap_or("");
+        if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            *partial = true;
+            break;
+        }
+        let mut files = vec![];
         let mut insertions = 0u64;
         let mut deletions = 0u64;
-        let mut files = Vec::new();
-        for line in stat_block.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
+        while let Some(&raw) = fields.peek() {
+            if !raw.contains(&b'\t') {
+                break;
             }
-            let mut cols = line.splitn(3, '\t');
-            let Some(add_s) = cols.next() else {
-                continue;
-            };
-            let Some(del_s) = cols.next() else {
-                continue;
-            };
-            let Some(file_path) = cols.next().map(str::trim).filter(|p| !p.is_empty()) else {
-                continue;
-            };
-            if let Ok(n) = add_s.parse::<u64>() {
-                insertions = insertions.saturating_add(n);
-            }
-            if let Ok(n) = del_s.parse::<u64>() {
-                deletions = deletions.saturating_add(n);
-            }
-            if files.len() < MAX_COMMIT_FILES {
-                files.push(file_path.to_owned());
-            } else {
+            fields.next();
+            let Ok(line) = std::str::from_utf8(raw) else {
                 *partial = true;
+                continue;
+            };
+            let mut cols = line.trim_start_matches('\n').splitn(3, '\t');
+            let (Some(added), Some(removed), Some(path)) = (cols.next(), cols.next(), cols.next())
+            else {
+                *partial = true;
+                continue;
+            };
+            let Some(agg) = visible.get(path) else {
+                continue;
+            };
+            if first_writes
+                .get(agg.path.as_str())
+                .is_some_and(|t| *t > time.timestamp())
+            {
+                continue;
             }
+            if files.len() >= MAX_COMMIT_FILES {
+                *partial = true;
+                continue;
+            }
+            insertions = insertions.saturating_add(added.parse().unwrap_or_default());
+            deletions = deletions.saturating_add(removed.parse().unwrap_or_default());
+            files.push(path.to_owned());
         }
-        let files_changed = files.len() as u64;
-        let short_hash = hash.chars().take(8).collect();
+        if files.is_empty() {
+            continue;
+        }
+        if commits.len() == MAX_GIT_COMMITS {
+            *partial = true;
+            break;
+        }
         commits.push(GitCommitDeliverable {
-            hash: hash.to_owned(),
-            short_hash,
-            occurred_at: occurred_at.to_owned(),
-            subject: subject.chars().take(240).collect(),
-            files_changed,
+            short_hash: hash[..8].to_string(),
+            hash: hash.into_owned(),
+            occurred_at: time.to_rfc3339_opts(SecondsFormat::Millis, true),
+            subject: if subject.is_empty() {
+                "未填写提交说明".into()
+            } else {
+                String::from_utf8_lossy(subject).chars().take(240).collect()
+            },
+            files_changed: files.len() as u64,
             insertions,
             deletions,
             attribution: DeliverableAttribution::UnconfirmedGit,
@@ -832,11 +863,6 @@ fn read_git_commits_numstat(output: &[u8], partial: &mut bool) -> Vec<GitCommitD
             session_ids: vec![],
             files,
         });
-        if commits.len() > MAX_GIT_COMMITS {
-            *partial = true;
-            commits.pop();
-            break;
-        }
     }
     commits
 }
@@ -1325,23 +1351,7 @@ fn build_snapshot(
         res
     };
 
-    let mut catalog = if let Some(arrangement) = filter.arrangement {
-        Some(catalog::build(
-            arrangement,
-            filter,
-            &by_path,
-            &filtered_events,
-            raw_events,
-            days,
-            now,
-            home,
-            &path_containers,
-            &mut disk_info,
-            check,
-        )?)
-    } else {
-        None
-    };
+    let catalog = filter.arrangement;
     let scenario = filter.scenario.as_deref();
     let show_files = scenario.is_none_or(|s| s == "file");
     for (path, agg) in &by_path {
@@ -1413,6 +1423,17 @@ fn build_snapshot(
     if git_repo_paths.len() > MAX_GIT_REPOS || workspace_paths.len() > MAX_WORKSPACES {
         issues.push("仓库或工作区数量已达上限，请缩小范围".into());
     }
+    let mut first_writes = HashMap::new();
+    if catalog == Some(catalog::Arrangement::Outcome) {
+        for event in &filtered_events {
+            if let Some(at) = parse_rfc3339_utc(event.occurred_at.as_deref()) {
+                let first = first_writes
+                    .entry(event.path.as_str())
+                    .or_insert(at.timestamp());
+                *first = (*first).min(at.timestamp());
+            }
+        }
+    }
     for (root, paths) in git_repo_paths.into_iter().take(MAX_GIT_REPOS) {
         if started.elapsed() > Duration::from_secs(6) {
             issues.push("仓库核验达到时间上限".into());
@@ -1468,7 +1489,7 @@ fn build_snapshot(
 
         let mut git_state = "ready".to_owned();
         let mut branch = None;
-        let remote = None;
+        let mut remote = None;
         let mut uncommitted_files = Vec::new();
         let mut commits = Vec::new();
         let mut relative: Vec<_> = touched_by_rel.keys().map(String::as_str).collect();
@@ -1510,7 +1531,12 @@ fn build_snapshot(
             check()?;
             match project.git(&root, &relative, true) {
                 Ok(bytes) => {
-                    commits = read_git_commits_numstat(&bytes, &mut partial);
+                    commits = read_git_commits_numstat(
+                        &bytes,
+                        &mut partial,
+                        &touched_by_rel,
+                        &first_writes,
+                    );
                     let needle = search.as_deref().filter(|q| {
                         !root_str.to_lowercase().contains(q)
                             && !branch
@@ -1519,8 +1545,14 @@ fn build_snapshot(
                     });
                     commits.retain(|c| {
                         in_days_window(Some(&c.occurred_at), days, now)
-                            && commit_matches(c, filter, needle)
+                            && (catalog.is_some() || commit_matches(c, filter, needle))
                     });
+                    if !commits.is_empty() && catalog == Some(catalog::Arrangement::Outcome) {
+                        remote = project
+                            .git_dir(&root)
+                            .ok()
+                            .and_then(|dir| projects::git::deliverable_origin(&dir));
+                    }
                 }
                 Err(_) => partial = true,
             }
@@ -1554,7 +1586,21 @@ fn build_snapshot(
     });
 
     // 5. Build WorkspaceDeliverable list (non-Git coding workspaces grouped by session batch)
-    if let Some(mut result) = catalog.take() {
+    if let Some(arrangement) = catalog {
+        let mut result = catalog::build(
+            arrangement,
+            filter,
+            &by_path,
+            &filtered_events,
+            raw_events,
+            days,
+            now,
+            home,
+            &path_containers,
+            &git_repos,
+            &mut disk_info,
+            check,
+        )?;
         catalog::attach_git(&mut result, git_repos);
         result.issues = issues;
         if !result.issues.is_empty() {
@@ -1661,6 +1707,7 @@ fn build_snapshot(
 
     let stats = compute_stats(&git_repos, &workspaces, &standalone_files);
     let mut result = DeliverablesSnapshot {
+        git_detail: None,
         nodes: None,
         as_of: now.to_rfc3339_opts(SecondsFormat::Millis, true),
         coverage: if issues.is_empty() {

@@ -28,6 +28,9 @@ const operations: Record<string, string> = {
 };
 const kinds: Record<DeliverableNodeKind, string> = {
   repository: "Git 仓库",
+  commit: "提交",
+  "working-tree": "未提交变更",
+  "other-writes": "其他写入",
   workspace: "代码工程",
   project: "按会话路径归组",
   task: "同一会话",

@@ -2,7 +2,7 @@
 //! Filesystem access remains confined to the collector's authorized probes.
 use super::*;
 use local_agent_core::plugin::platform::{
-    DeliverableChange, DeliverableNode as Node, DeliverableNodeKind as Kind,
+    DeliverableChange, DeliverableNode as Node, DeliverableNodeKind as Kind, DeliverableOverview,
 };
 use std::collections::VecDeque;
 
@@ -61,9 +61,57 @@ fn session(ev: &RawWriteEvent) -> Session<'_> {
 
 #[derive(Default)]
 struct Evidence<'a> {
+    verified: bool,
     roots: BTreeSet<&'a Path>,
     sessions: BTreeSet<Session<'a>>,
     title: &'a str,
+}
+
+#[derive(Default)]
+struct DirectoryEvidence<'a> {
+    files: usize,
+    direct: bool,
+    code: bool,
+    project_dirs: BTreeSet<&'a str>,
+}
+
+impl<'a> DirectoryEvidence<'a> {
+    fn include(&mut self, dir: &Path, path: &'a Path, code: bool) {
+        self.files += 1;
+        self.direct |= path.parent() == Some(dir);
+        // A session may work on a temporary checkout outside its recorded cwd.
+        // Only count actual child directories, never a file named "src".
+        if let Some(child) = path
+            .strip_prefix(dir)
+            .ok()
+            .and_then(Path::parent)
+            .and_then(|p| p.iter().next())
+            .and_then(|s| s.to_str())
+            && matches!(
+                child,
+                "src"
+                    | "tests"
+                    | "test"
+                    | "packages"
+                    | "crates"
+                    | "scripts"
+                    | "docs"
+                    | "components"
+                    | "lib"
+                    | "apps"
+                    | "app"
+                    | "examples"
+                    | "spec"
+            )
+        {
+            self.project_dirs.insert(child);
+            self.code |= code;
+        }
+    }
+
+    fn is_project(&self) -> bool {
+        self.code && self.project_dirs.len() >= 2
+    }
 }
 
 // Resolve the boundary before applying category, text and contributor filters.
@@ -72,7 +120,7 @@ struct Evidence<'a> {
 struct Index<'a> {
     evidence: BTreeMap<&'a Path, Evidence<'a>>,
     projects: BTreeSet<&'a Path>,
-    tasks: BTreeMap<(Session<'a>, &'a Path), (usize, bool)>,
+    directories: BTreeMap<(Session<'a>, &'a Path), DirectoryEvidence<'a>>,
 }
 
 impl<'a> Index<'a> {
@@ -85,13 +133,17 @@ impl<'a> Index<'a> {
     ) -> Self {
         let mut evidence = BTreeMap::<&Path, Evidence>::new();
         let mut projects = BTreeSet::new();
-        let mut tasks = BTreeMap::<_, (usize, bool)>::new();
+        let mut directories = BTreeMap::<_, DirectoryEvidence>::new();
         for ev in events {
             if !in_days_window(ev.occurred_at.as_deref(), days, now) {
                 continue;
             }
             let path = Path::new(&ev.path);
             let entry = evidence.entry(path).or_default();
+            entry.verified = matches!(
+                containers.get(&ev.path),
+                Some(ContainerHit::GitRepo(_) | ContainerHit::CodeWorkspace { .. })
+            );
             entry.sessions.insert(session(ev));
             entry.title = &ev.session_title;
             if let Some(root) = ev.session_project_path.as_deref().map(Path::new)
@@ -103,19 +155,20 @@ impl<'a> Index<'a> {
                 if matches!(
                     classify_file_category(path),
                     DeliverableFileCategory::Code | DeliverableFileCategory::Config
-                ) && !matches!(
-                    containers.get(&ev.path),
-                    Some(ContainerHit::GitRepo(_) | ContainerHit::CodeWorkspace { .. })
-                ) {
+                ) && !entry.verified
+                {
                     projects.insert(root);
                 }
             }
         }
         for (path, item) in &evidence {
-            if item.sessions.len() != 1 || item.roots.len() > 1 {
+            if item.roots.len() > 1 || item.verified {
                 continue;
             }
-            let sid = *item.sessions.first().unwrap();
+            let code = matches!(
+                classify_file_category(path),
+                DeliverableFileCategory::Code | DeliverableFileCategory::Config
+            );
             for ancestor in path.ancestors().skip(1).take(MAX_ANCESTOR_DEPTH) {
                 if !specific(ancestor, home)
                     || item
@@ -125,15 +178,18 @@ impl<'a> Index<'a> {
                 {
                     break;
                 }
-                let batch = tasks.entry((sid, ancestor)).or_default();
-                batch.0 += 1;
-                batch.1 |= path.parent() == Some(ancestor);
+                for sid in &item.sessions {
+                    directories
+                        .entry((*sid, ancestor))
+                        .or_default()
+                        .include(ancestor, path, code);
+                }
             }
         }
         Self {
             evidence,
             projects,
-            tasks,
+            directories,
         }
     }
 
@@ -168,6 +224,32 @@ impl<'a> Index<'a> {
         if let Some(root) = hint.filter(|p| self.projects.contains(p)) {
             return Some(group(root, Kind::Project));
         }
+        // Scope inference to the same source and session. Do not join separate
+        // checkouts by session title or absorb a verified nested repository.
+        if item.roots.is_empty() {
+            let mut inferred = None;
+            for sid in &item.sessions {
+                let root = parent
+                    .ancestors()
+                    .take(MAX_ANCESTOR_DEPTH)
+                    .take_while(|dir| specific(dir, home))
+                    .filter(|dir| {
+                        self.directories
+                            .get(&(*sid, *dir))
+                            .is_some_and(DirectoryEvidence::is_project)
+                    })
+                    .last();
+                if let Some(root) = root {
+                    if inferred.is_some_and(|other| other != root) {
+                        return None;
+                    }
+                    inferred = Some(root);
+                }
+            }
+            if let Some(root) = inferred {
+                return Some(group(root, Kind::Project));
+            }
+        }
         if mode == Arrangement::Directory {
             return hint
                 .or_else(|| specific(parent, home).then_some(parent))
@@ -185,9 +267,9 @@ impl<'a> Index<'a> {
                 break;
             }
             if self
-                .tasks
+                .directories
                 .get(&(sid, p))
-                .is_some_and(|&(n, direct)| n >= 2 && direct)
+                .is_some_and(|dir| dir.files >= 2 && dir.direct)
             {
                 task = Some(p);
             }
@@ -220,6 +302,8 @@ fn node(path: &Path, kind: Kind, parent: Option<String>, title: String, salt: &s
         git: None,
         changes: vec![],
         children_cursor: None,
+        commit_hash: None,
+        overview: None,
     }
 }
 
@@ -234,10 +318,34 @@ pub(super) fn build(
     now: DateTime<Utc>,
     home: Option<&Path>,
     containers: &HashMap<String, ContainerHit>,
+    repositories: &[GitRepoDeliverable],
     disk_info: &mut impl FnMut(&str) -> (DeliverableDiskState, Option<u64>, Option<String>),
     check: &dyn Fn() -> Result<()>,
 ) -> Result<DeliverablesSnapshot> {
     let index = Index::new(events, days, now, home, containers);
+    let repos: HashMap<_, _> = repositories
+        .iter()
+        .filter(|r| {
+            mode == Arrangement::Outcome
+                && (!r.commits.is_empty() || !r.uncommitted_files.is_empty())
+        })
+        .map(|r| (Path::new(&r.root_path), r))
+        .collect();
+    let mut commit_order = HashMap::new();
+    let mut committed = HashMap::<_, Vec<_>>::new();
+    let mut dirty = BTreeSet::new();
+    for (root, repo) in &repos {
+        for (index, commit) in repo.commits.iter().enumerate() {
+            commit_order.insert(&commit.hash, index);
+            for relative in &commit.files {
+                committed
+                    .entry(root.join(relative))
+                    .or_default()
+                    .push(commit);
+            }
+        }
+        dirty.extend(repo.uncommitted_files.iter().map(|f| f.path.as_str()));
+    }
     let mut history = BTreeMap::<&str, Vec<_>>::new();
     for ev in filtered {
         history.entry(&ev.path).or_default().push(*ev);
@@ -277,12 +385,27 @@ pub(super) fn build(
         let mut unique = BTreeSet::new();
         changes.retain(|e| unique.insert((session(e), e.agent_id.as_str(), e.call_id.as_str())));
         all_calls.extend(unique.iter().copied());
-        let mut parent = None;
+        let mut destinations = vec![(None, None)];
         let mut add = |part: Node| {
             let bucket = nodes.entry(part.id.clone()).or_insert(part);
             bucket.file_count += 1;
-            if bucket.occurred_at < agg.occurred_at {
+            let overview = bucket
+                .overview
+                .get_or_insert_with(DeliverableOverview::default);
+            *overview.category_counts.entry(agg.category).or_default() += 1;
+            if bucket.kind != Kind::Commit
+                && (bucket.file_count == 1 || bucket.occurred_at < agg.occurred_at)
+            {
                 bucket.occurred_at.clone_from(&agg.occurred_at);
+                overview.latest_path = path
+                    .strip_prefix(&bucket.path)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .into_owned();
+                overview.operation.clone_from(&agg.operation);
+                if bucket.parent_id.is_none() {
+                    overview.session_title = Some(agg.session_title.clone());
+                }
             }
             let set = calls.entry(bucket.id.clone()).or_default();
             set.extend(unique.iter().copied());
@@ -293,24 +416,73 @@ pub(super) fn build(
         if mode != Arrangement::File
             && let Some((p, kind, title, salt)) = &boundary
         {
-            parent = Some(add(node(p, *kind, None, title.clone(), salt)));
+            let repo_id = Some(add(node(p, *kind, None, title.clone(), salt)));
+            if repos.contains_key(p.as_path()) {
+                destinations.clear();
+                let matching = committed.get(path);
+                for commit in matching.into_iter().flatten() {
+                    let mut group = node(
+                        p,
+                        Kind::Commit,
+                        repo_id.clone(),
+                        commit.subject.clone(),
+                        &commit.hash,
+                    );
+                    group.occurred_at = Some(commit.occurred_at.clone());
+                    group.commit_hash = Some(commit.hash.clone());
+                    destinations.push((Some(add(group)), Some(commit.hash.clone())));
+                }
+                let pending = dirty.contains(key.as_str());
+                let newer = matching.is_some_and(|commits| {
+                    parse_rfc3339_utc(agg.occurred_at.as_deref()).is_some_and(|write| {
+                        commits.iter().all(|c| {
+                            parse_rfc3339_utc(Some(&c.occurred_at))
+                                .is_some_and(|at| at.timestamp() < write.timestamp())
+                        })
+                    })
+                });
+                if pending || matching.is_none() || newer {
+                    let (kind, title) = if pending {
+                        (Kind::WorkingTree, "未提交变更")
+                    } else {
+                        (Kind::OtherWrites, "未关联到提交的写入")
+                    };
+                    destinations.push((Some(add(node(p, kind, repo_id, title.into(), ""))), None));
+                }
+            } else {
+                destinations[0].0 = repo_id;
+            }
             if let Ok(relative) = path.strip_prefix(p)
                 && let Some(tail) = relative.parent()
             {
-                let mut here = p.clone();
-                for (depth, segment) in tail.components().enumerate() {
-                    if depth == MAX_ANCESTOR_DEPTH {
-                        let rest = tail
-                            .components()
-                            .skip(depth)
-                            .collect::<PathBuf>()
-                            .to_string_lossy()
-                            .into_owned();
-                        parent = Some(add(node(&p.join(tail), Kind::Folder, parent, rest, "")));
-                        break;
+                for (parent, _) in &mut destinations {
+                    let mut here = p.clone();
+                    for (depth, segment) in tail.components().enumerate() {
+                        if depth == MAX_ANCESTOR_DEPTH {
+                            let rest = tail
+                                .components()
+                                .skip(depth)
+                                .collect::<PathBuf>()
+                                .to_string_lossy()
+                                .into_owned();
+                            *parent = Some(add(node(
+                                &p.join(tail),
+                                Kind::Folder,
+                                parent.take(),
+                                rest,
+                                "",
+                            )));
+                            break;
+                        }
+                        here.push(segment);
+                        *parent = Some(add(node(
+                            &here,
+                            Kind::Folder,
+                            parent.take(),
+                            name(&here),
+                            "",
+                        )));
                     }
-                    here.push(segment);
-                    parent = Some(add(node(&here, Kind::Folder, parent, name(&here), "")));
                 }
             }
         }
@@ -331,14 +503,8 @@ pub(super) fn build(
             size,
             modified,
         );
-        let mut leaf = node(path, Kind::File, parent, file.file_name.clone(), "");
-        leaf.file_count = 1;
-        leaf.write_count = changes.len() as u64;
-        leaf.occurred_at.clone_from(&agg.occurred_at);
-        file.write_count = leaf.write_count;
-        file.id.clone_from(&leaf.id);
-        leaf.file = Some(file);
-        leaf.changes = changes
+        file.write_count = changes.len() as u64;
+        let changes: Vec<_> = changes
             .into_iter()
             .take(30)
             .map(|e| DeliverableChange {
@@ -350,11 +516,40 @@ pub(super) fn build(
                 occurred_at: e.occurred_at.clone(),
             })
             .collect();
-        nodes.insert(leaf.id.clone(), leaf);
+        for (parent, hash) in destinations {
+            let mut leaf = node(path, Kind::File, parent, file.file_name.clone(), "");
+            leaf.commit_hash = hash;
+            leaf.file_count = 1;
+            leaf.write_count = file.write_count;
+            leaf.occurred_at.clone_from(&agg.occurred_at);
+            file.id.clone_from(&leaf.id);
+            leaf.file = Some(file.clone());
+            leaf.changes = changes.clone();
+            nodes.insert(leaf.id.clone(), leaf);
+        }
     }
     let mut rows: Vec<_> = nodes.into_values().collect();
-    for row in rows.iter().filter(|r| r.parent_id.is_none()) {
+    // A single conversation can produce independent folders. Keep them
+    // separate, but disambiguate their names across the entire result set.
+    let mut task_titles = HashMap::new();
+    for row in rows.iter().filter(|r| r.kind == Kind::Task) {
+        *task_titles.entry(row.name.clone()).or_insert(0) += 1;
+    }
+    for row in rows.iter_mut().filter(|r| r.parent_id.is_none()) {
+        if row.kind == Kind::Task && task_titles[&row.name] > 1 {
+            let path = Path::new(&row.path);
+            row.name = match path.parent().filter(|parent| specific(parent, home)) {
+                Some(parent) => format!("{}/{}", name(parent), name(path)),
+                None => name(path),
+            };
+        }
         stats.total_deliverables += 1;
+        if let Some(repo) = repos.get(Path::new(&row.path))
+            && let Some(latest) = repo.commits.iter().map(|c| &c.occurred_at).max()
+            && row.occurred_at.as_ref() < Some(latest)
+        {
+            row.occurred_at = Some(latest.clone());
+        }
         match row.kind {
             Kind::Repository => stats.git_repo_count += 1,
             Kind::Workspace | Kind::Project => stats.workspace_count += 1,
@@ -366,16 +561,28 @@ pub(super) fn build(
         a.parent_id
             .cmp(&b.parent_id)
             .then_with(|| {
-                if a.parent_id.is_none() {
+                if a.kind == Kind::Commit && b.kind == Kind::Commit {
+                    let order = |n: &Node| n.commit_hash.as_ref().and_then(|h| commit_order.get(h));
+                    b.occurred_at
+                        .cmp(&a.occurred_at)
+                        .then_with(|| order(a).cmp(&order(b)))
+                } else if a.parent_id.is_none() {
                     b.occurred_at.cmp(&a.occurred_at)
                 } else {
-                    (a.kind == Kind::File).cmp(&(b.kind == Kind::File))
+                    let order = |kind| match kind {
+                        Kind::Commit => 0,
+                        Kind::WorkingTree => 1,
+                        Kind::File => 3,
+                        _ => 2,
+                    };
+                    order(a.kind).cmp(&order(b.kind))
                 }
             })
             .then(a.name.cmp(&b.name))
             .then(a.id.cmp(&b.id))
     });
     Ok(DeliverablesSnapshot {
+        git_detail: None,
         nodes: Some(rows),
         stats,
         as_of: now.to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -406,7 +613,9 @@ pub(super) fn attach_git(snapshot: &mut DeliverablesSnapshot, repos: Vec<GitRepo
         if n.kind == Kind::Repository {
             n.git = by_root.remove(&n.path);
         }
-        if let Some(f) = &mut n.file {
+        if n.commit_hash.is_none()
+            && let Some(f) = &mut n.file
+        {
             f.git_status = statuses.remove(&f.path).flatten();
         }
     }

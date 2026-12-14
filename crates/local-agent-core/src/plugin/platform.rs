@@ -747,11 +747,47 @@ pub struct DeliverableChange {
 #[serde(rename_all = "kebab-case")]
 pub enum DeliverableNodeKind {
     Repository,
+    Commit,
+    WorkingTree,
+    OtherWrites,
     Workspace,
     Project,
     Task,
     Folder,
     File,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableReview {
+    pub number: u64,
+    pub title: String,
+    pub description: String,
+    pub state: String,
+    pub url: String,
+    pub source_branch: String,
+    pub target_branch: String,
+    pub commits: Vec<String>,
+}
+
+/// Only present in the response to an explicit host detail request.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableGitDetail {
+    pub reviews: Vec<DeliverableReview>,
+    pub diff: Option<String>,
+    pub notice: Option<String>,
+}
+
+/// Computed from all matching files before pagination, including collapsed branches.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableOverview {
+    pub category_counts: BTreeMap<DeliverableFileCategory, u64>,
+    pub latest_path: String,
+    pub operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
 }
 
 /// Flat parent references keep the wire depth bounded even for deep projects.
@@ -769,6 +805,10 @@ pub struct DeliverableNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children_cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overview: Option<DeliverableOverview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<DeliverableFileItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<DeliverableChange>,
@@ -779,6 +819,8 @@ pub struct DeliverableNode {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliverablesSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_detail: Option<DeliverableGitDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<DeliverableNode>>,
     #[serde(default)]

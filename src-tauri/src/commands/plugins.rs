@@ -537,10 +537,51 @@ pub(crate) async fn list_platform_contributions(
 
 #[tauri::command]
 pub(crate) async fn query_platform_slot(
+    app: tauri::AppHandle,
     backend: tauri::State<'_, Backend>,
     request: local_agent_core::plugin::platform::PlatformSlotQuery,
 ) -> Result<serde_json::Value, String> {
-    backend
+    // Keep a one-time review approval bound to the backend that opened the dialog.
+    let origin = backend.context()?;
+    if let Some(detail) = request.filter.get("gitDetail")
+        && detail["kind"] == "reviews"
+    {
+        let remote = detail["remote"]
+            .as_str()
+            .filter(|s| {
+                s.len() <= 320
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            })
+            .ok_or("无效的远程仓库")?;
+        let count = detail["hashes"].as_array().ok_or("缺少待核对的提交")?.len();
+        let cli = match remote.split_once('/') {
+            Some(("github.com", _)) => "gh",
+            Some(("gitlab.com", _)) => "glab",
+            _ => return Err("无效的远程仓库".into()),
+        };
+        let message = format!(
+            "将向 {remote} 所在平台查询 {count} 个提交对应的合并请求。仅发送仓库名和提交哈希，不上传本地文件或差异。已安装 {cli} 时使用其登录身份，否则以匿名身份查询。仅本次有效。"
+        );
+        let window = app.get_webview_window("main").ok_or("应用窗口不可用")?;
+        let approved = tokio::task::spawn_blocking(move || {
+            app.dialog()
+                .message(message)
+                .title("查询关联的 PR / MR")
+                .parent(&window)
+                .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+                    "查询一次".into(),
+                    "取消".into(),
+                ))
+                .blocking_show()
+        })
+        .await
+        .map_err(|_| "未能确认仓库查询")?;
+        if !approved {
+            return Err(crate::backend::local_error("cancelled", "已取消查询"));
+        }
+    }
+    origin
         .request(
             reqwest::Method::POST,
             "/api/plugins/platform/slot",

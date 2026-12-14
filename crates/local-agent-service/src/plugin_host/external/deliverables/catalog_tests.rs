@@ -45,6 +45,126 @@ fn read(
 use serde_json::json;
 
 #[test]
+fn out_of_tree_review_has_one_root_and_keeps_the_real_subdirectories() {
+    let root = "/tmp/zeron-components-6.ztl04z";
+    let mut events: Vec<_> = [
+        "repeat/tests/a.ts",
+        "repeat/tests/b.ts",
+        "base-main/tests/a.ts",
+        "base-main/tests/b.ts",
+        "tests/a.ts",
+        "tests/b.ts",
+        "packages/ui/tooltip.tsx",
+        "packages/ui/dropdown.tsx",
+        "scripts/test-consumer-installs.mjs",
+        "docs/content/zh-CN/components/tooltip.md",
+        "docs/content/zh-CN/components/dropdown.md",
+        "docs/content/en/components/tooltip.md",
+        "docs/content/en/components/dropdown.md",
+        "docs/pages/components/tooltip/page.tsx",
+        "docs/pages/components/dropdown/page.tsx",
+        "docs/plans/remediation-plan.md",
+    ]
+    .iter()
+    .map(|p| {
+        event(
+            &format!("{root}/{p}"),
+            "/Users/demo/another-project",
+            "review",
+        )
+    })
+    .collect();
+    events.last_mut().unwrap().occurred_at = Some("2026-12-12T14:35:00Z".into());
+    for mode in ["outcome", "directory"] {
+        let result = read(&events, json!({"arrangement":mode}), None);
+        assert_eq!(result.stats.total_deliverables, 1);
+        let nodes = result.nodes.unwrap();
+        assert_eq!(nodes[0].path, root);
+        assert_eq!(nodes[0].file_count, 16);
+        let overview = nodes[0].overview.as_ref().unwrap();
+        assert_eq!(
+            overview.category_counts[&DeliverableFileCategory::Document],
+            5
+        );
+        assert_eq!(overview.category_counts[&DeliverableFileCategory::Code], 11);
+        assert_eq!(overview.latest_path, "docs/plans/remediation-plan.md");
+        assert_eq!(overview.operation, "write");
+        assert_eq!(overview.session_title.as_deref(), Some("工作 review"));
+        assert!(nodes.iter().all(|n| n.kind != Kind::Task));
+        let children: BTreeSet<_> = nodes
+            .iter()
+            .filter(|n| n.parent_id.as_ref() == Some(&nodes[0].id))
+            .map(|n| n.name.as_str())
+            .collect();
+        assert_eq!(
+            children,
+            BTreeSet::from([
+                "base-main",
+                "docs",
+                "packages",
+                "repeat",
+                "scripts",
+                "tests"
+            ])
+        );
+    }
+    let docs = read(
+        &events,
+        json!({"arrangement":"outcome","category":"document"}),
+        None,
+    );
+    assert_eq!(docs.nodes.unwrap()[0].path, root);
+    let pages = read(
+        &events,
+        json!({"arrangement":"outcome","query":"page.tsx"}),
+        None,
+    );
+    assert_eq!(pages.stats.total_deliverables, 1);
+    assert_eq!(pages.stats.total_files_touched, 2);
+    let matched = pages.nodes.unwrap();
+    let summary = matched[0].overview.as_ref().unwrap();
+    assert_eq!(summary.category_counts.values().sum::<u64>(), 2);
+    assert!(summary.latest_path.ends_with("/page.tsx"));
+    let flat = read(&events, json!({"arrangement":"file"}), None);
+    assert_eq!(flat.stats.total_deliverables, 16);
+}
+
+#[test]
+fn inferred_roots_respect_session_source_and_distinct_output_boundaries() {
+    let mut events = vec![];
+    for path in [
+        "/tmp/one/src/main.rs",
+        "/tmp/one/tests/main.rs",
+        "/tmp/two/src/main.rs",
+        "/tmp/two/tests/main.rs",
+        "/tmp/three/src/lib.rs",
+        "/tmp/three/docs/manual.md",
+        "/Users/demo/Downloads/src/extra.py",
+        "/Users/demo/Downloads/tests/extra.py",
+        "/tmp/one-more/report.pdf",
+    ] {
+        events.push(event(path, "/Users/demo", "s"));
+    }
+    events[5].source_id = Some("other".into());
+    let result = read(&events, json!({"arrangement":"outcome"}), None);
+    assert_eq!(result.stats.total_deliverables, 7);
+    let nodes = result.nodes.unwrap();
+    let projects: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.kind == Kind::Project)
+        .map(|n| n.path.as_str())
+        .collect();
+    assert_eq!(projects, ["/tmp/one", "/tmp/two"]);
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|n| n.kind == Kind::File && n.parent_id.is_none())
+            .count(),
+        5
+    );
+}
+
+#[test]
 fn unverified_projects_keep_directories_and_distinct_calls() {
     let project = "/Users/demo/code/atlas";
     let mut events: Vec<_> = [
@@ -98,6 +218,31 @@ fn unverified_projects_keep_directories_and_distinct_calls() {
     let many = read(&events, json!({"arrangement":"outcome"}), None);
     assert_eq!(many.write_count, 5);
     assert_eq!(many.nodes.unwrap()[0].write_count, 5);
+}
+
+#[test]
+fn separate_office_outputs_do_not_repeat_the_conversation_title() {
+    let events: Vec<_> = ["客户甲", "客户乙"]
+        .iter()
+        .flat_map(|customer| {
+            ["报价单.xlsx", "产品介绍.pptx"].map(|file| {
+                event(
+                    &format!("/Users/demo/Desktop/{customer}/资料/{file}"),
+                    "/Users/demo/Desktop",
+                    "s",
+                )
+            })
+        })
+        .collect();
+    let snap = read(&events, json!({"arrangement":"outcome"}), None);
+    assert_eq!(snap.stats.total_deliverables, 2);
+    let rows = snap.nodes.unwrap();
+    let names: BTreeSet<_> = rows
+        .iter()
+        .filter(|n| n.kind == Kind::Task)
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(names, BTreeSet::from(["客户甲/资料", "客户乙/资料"]));
 }
 
 #[test]
@@ -201,6 +346,10 @@ fn continuation_is_local_to_the_parent_and_bound_to_the_projection() {
     assert_eq!(page(&mut first, "scope", None).unwrap(), None);
     let nodes = first.nodes.unwrap();
     assert_eq!(nodes[0].file_count, 501);
+    assert_eq!(
+        nodes[0].overview.as_ref().unwrap().category_counts[&DeliverableFileCategory::Code],
+        501
+    );
     let dir = nodes.iter().find(|n| n.name == "src").unwrap();
     let cursor = dir.children_cursor.as_deref();
     assert!(cursor.is_some());

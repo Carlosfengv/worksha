@@ -255,6 +255,34 @@
       ],
       "type": "object"
     },
+    "DeliverableGitDetail": {
+      "additionalProperties": false,
+      "description": "Only present in the response to an explicit host detail request.",
+      "properties": {
+        "diff": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reviews": {
+          "items": {
+            "$ref": "#/$defs/DeliverableReview"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reviews"
+      ],
+      "type": "object"
+    },
     "DeliverableNode": {
       "additionalProperties": false,
       "description": "Flat parent references keep the wire depth bounded even for deep projects.",
@@ -266,6 +294,12 @@
           "type": "array"
         },
         "childrenCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commitHash": {
           "type": [
             "string",
             "null"
@@ -311,6 +345,16 @@
             "null"
           ]
         },
+        "overview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverableOverview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "parentId": {
           "type": [
             "string",
@@ -339,6 +383,9 @@
     "DeliverableNodeKind": {
       "enum": [
         "repository",
+        "commit",
+        "working-tree",
+        "other-writes",
         "workspace",
         "project",
         "task",
@@ -346,6 +393,126 @@
         "file"
       ],
       "type": "string"
+    },
+    "DeliverableOverview": {
+      "additionalProperties": false,
+      "description": "Computed from all matching files before pagination, including collapsed branches.",
+      "properties": {
+        "categoryCounts": {
+          "additionalProperties": false,
+          "properties": {
+            "archive": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "audio-video": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "code": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "data": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "document": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "other": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "presentation": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "latestPath": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "sessionTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "categoryCounts",
+        "latestPath",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "DeliverableReview": {
+      "additionalProperties": false,
+      "properties": {
+        "commits": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sourceBranch": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "targetBranch": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "description",
+        "state",
+        "url",
+        "sourceBranch",
+        "targetBranch",
+        "commits"
+      ],
+      "type": "object"
     },
     "DeliverableScenario": {
       "enum": [
@@ -383,6 +550,16 @@
             "$ref": "#/$defs/DeliverableFileItem"
           },
           "type": "array"
+        },
+        "gitDetail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverableGitDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "gitRepos": {
           "default": [],

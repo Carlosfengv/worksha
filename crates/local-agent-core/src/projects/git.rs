@@ -113,7 +113,8 @@ pub fn deliverable_metadata(
             "--no-renames",
             "-31",
             "--numstat",
-            "--format=%x1e%H%x00%aI%x00%s%x00",
+            "-z",
+            "--format=%H%x00%cI%x00%s",
         ]);
     } else {
         args.extend([
@@ -129,6 +130,94 @@ pub fn deliverable_metadata(
     args.push("--");
     args.extend_from_slice(files);
     run_git(Path::new("."), &args, Some(directory))
+}
+
+/// Read the local origin only. Raw remote URLs may contain credentials and
+/// must never be serialized or used as request targets.
+pub fn deliverable_origin(directory: &std::fs::File) -> Option<String> {
+    let bytes = run_git(
+        Path::new("."),
+        &[
+            "--git-dir=.git",
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "remote.origin.url",
+        ],
+        Some(directory),
+    )
+    .ok()?;
+    let raw = std::str::from_utf8(&bytes).ok()?.trim();
+    let (host, project) = if let Some(scp) = raw.strip_prefix("git@") {
+        scp.split_once(':')?
+    } else {
+        let url = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("ssh://git@"))?;
+        url.split_once('/')?
+    };
+    let project = project.trim_end_matches('/');
+    let project = project.strip_suffix(".git").unwrap_or(project);
+    let parts = project.split('/').count();
+    if !(matches!(host, "github.com" if parts == 2) || matches!(host,"gitlab.com" if parts >= 2))
+        || project.len() > 300
+        || project.split('/').any(|p| {
+            p.is_empty()
+                || matches!(p, "." | "..")
+                || !p
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+    {
+        return None;
+    }
+    Some(format!("{host}/{project}"))
+}
+
+/// Both the literal path and the object ID are selected from an authorized
+/// snapshot. Never execute a configured external diff or text conversion.
+pub fn deliverable_patch(
+    directory: &std::fs::File,
+    file: &str,
+    commit: Option<&str>,
+) -> Result<String, String> {
+    let relative = Path::new(file);
+    if file.is_empty()
+        || sensitive_path(relative)
+        || relative
+            .components()
+            .any(|p| !matches!(p, std::path::Component::Normal(_)))
+    {
+        return Err("此路径不支持查看差异".into());
+    }
+    let mut args = vec!["--literal-pathspecs", "--git-dir=.git", "--work-tree=."];
+    if let Some(hash) = commit {
+        if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("提交标识无效".into());
+        }
+        args.extend(["show", "--format=", "--patch", hash]);
+    } else {
+        args.extend(["diff", "HEAD"]);
+    }
+    args.extend([
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--",
+        file,
+    ]);
+    let bytes = run_git(Path::new("."), &args, Some(directory))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "无法展示非 UTF-8 文件的差异")?;
+    if text.is_empty() || text.lines().any(|line| line.starts_with("Binary files ")) {
+        return Err("没有可展示的文本差异，文件可能为二进制或无净变化".into());
+    }
+    if text.len() > 96000 {
+        return Err("差异过大，请在本地 Git 客户端查看".into());
+    }
+    Ok(text.to_owned())
 }
 
 fn remote_safe(value: &str) -> String {
@@ -323,22 +412,7 @@ pub fn diff(project: &ProjectIdentity, file_id: &str) -> GitDiff {
     };
     result.path = file.path.clone();
     let relative = Path::new(&file.path);
-    let sensitive = relative.components().any(|part| {
-        let s = part.as_os_str().to_string_lossy().to_lowercase();
-        s == ".git"
-            || s.starts_with(".env")
-            || s.ends_with(".pem")
-            || s.ends_with(".key")
-            || [
-                "auth.json",
-                "credentials.json",
-                "credentials",
-                "id_rsa",
-                "id_ed25519",
-            ]
-            .contains(&s.as_str())
-    });
-    if sensitive
+    if sensitive_path(relative)
         || relative.is_absolute()
         || canonical(&Path::new(&project.path).join(relative))
             .is_none_or(|p| !p.starts_with(&project.path))
@@ -384,4 +458,22 @@ pub fn diff(project: &ProjectIdentity, file_id: &str) -> GitDiff {
         Err(e) => result.reason = Some(e),
     }
     result
+}
+
+fn sensitive_path(relative: &Path) -> bool {
+    relative.components().any(|part| {
+        let s = part.as_os_str().to_string_lossy().to_lowercase();
+        s == ".git"
+            || s.starts_with(".env")
+            || s.ends_with(".pem")
+            || s.ends_with(".key")
+            || [
+                "auth.json",
+                "credentials.json",
+                "credentials",
+                "id_rsa",
+                "id_ed25519",
+            ]
+            .contains(&s.as_str())
+    })
 }
