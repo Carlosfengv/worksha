@@ -1,4 +1,6 @@
 {
+  "manage_task_memory": ["input"],
+  "export_task_memory": ["input"],
   "get_native_telemetry": ["agentId"],
   "enable_native_telemetry": ["agentId", "expectedRevision"],
   "revoke_native_telemetry": ["agentId", "expectedRevision"],

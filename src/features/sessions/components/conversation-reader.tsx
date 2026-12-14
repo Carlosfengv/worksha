@@ -298,6 +298,7 @@ function SessionFilesCard({ session }: { session: NativeSession }) {
 }
 
 export function ConversationReader({
+  memoryAvailable,
   id,
   summary,
   requestsActive = false,
@@ -311,6 +312,7 @@ export function ConversationReader({
   initialView,
   embedded = false,
 }: {
+  memoryAvailable?: boolean;
   id: string;
   summary?: NativeSession | null;
   requestsActive?: boolean;
@@ -820,6 +822,15 @@ export function ConversationReader({
             </div>
           )}
           <PageActions>
+            {memoryAvailable &&
+              session?.projectId &&
+              !session.projectHidden && (
+                <Button variant="tertiary" size="sm" asChild>
+                  <a href={`#/task-memory?from=${encodeURIComponent(id)}`}>
+                    整理记忆
+                  </a>
+                </Button>
+              )}
             <Button
               variant="tertiary"
               size="sm"

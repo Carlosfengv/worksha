@@ -10,6 +10,7 @@ import { systemFeatureCatalog } from "@/features/plugins/system-features";
 import { createProjectsPlugin } from "@/features/projects/plugin";
 import { createProvidersPlugin } from "@/features/providers/plugin";
 import { createSessionsPlugin } from "@/features/sessions/plugin";
+import { createMemoryPlugin } from "@/features/task-memory/plugin";
 import { retryableLazy as lazy } from "./render-boundary";
 import { createUiRegistry, type UiPlugin } from "./plugin-registry";
 
@@ -81,6 +82,13 @@ export const builtinPlugins: readonly UiPlugin[] = [
   createModelServicesPlugin(ModelServicesPage, GatewayPanel),
   createMcpPlugin(McpPage),
   createSessionsPlugin(SessionsPage),
+  createMemoryPlugin(
+    lazy(() =>
+      import("@/features/task-memory/page").then(({ MemoryPage }) => ({
+        default: MemoryPage,
+      })),
+    ),
+  ),
   createRequestsPlugin(RequestsPage),
   projectsPlugin,
   createIamPlugin(AccountsPage),

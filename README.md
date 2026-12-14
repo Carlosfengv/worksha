@@ -26,6 +26,10 @@ Local Agent 使用 Tauri 2 和 Rust，界面与本地服务随 macOS 应用包�
 
 项目是默认关闭的内置插件，可在插件中心启用，项目页面和监听随它启停。任务工作台待接入，已有数据保留。现有任务实现见[架构说明](docs/architecture.md#agent-任务工作台)。
 
+[任务记忆](docs/plugin-functions.md#任务记忆)也默认关闭。在插件中心启用后，从会话的「整理记忆」或「任务记忆 → 整理会话」选择同一项目的多段对话，勾选需要保留的目标、约束、决定和待办，核对后保存。可复制摘要给下一个 Agent，或单独导出一项任务的短期只读 MCP 连接。手动整理在本机完成，无需模型账号或启用项目插件。
+
+在「任务记忆 → 配置自动化」中可按项目选择参与的 Agent 和固定模型服务或已接入本机的动态路由服务。模型从近期对话中提取仍生效的决定，生成中英文检索词和场景短句。macOS 构建可在本机用 E5 检索，再用独立的 BGE 模型比较问题与候选记忆。模型不可用时逐级回退。构建前运行 `pnpm prepare:memory-model` 准备约 709 MB 的可选模型资源，详见[任务记忆](docs/plugin-functions.md#任务记忆)。另行打开跨 Agent 注入后，经过 Worksha 本机网关、能唯一识别项目且与任务相关的提问会带上其他会话的用户摘录。两项功能都可能向选定的供应商发送内容并产生费用，服务重启后要重新授权。
+
 Hermes Agent 与其他内置原生会话来源一样默认开启只读观测。可在「本机 Agents → Hermes Agent → 连接与观测」关闭，已有选择在升级和重启后保留。应用只读 `~/.hermes/state.db` 和 `~/.hermes/profiles/*/state.db`，自动刷新会话与用量。[Hermes 会话存储](https://hermesagent.com/docs/developer-guide/session-storage)
 
 支持 Chat Completions 的本机客户端可在「Agents → 添加本机连接」获取授权模型目录和连接文件。文件含回环 Base URL 与 Key，通过系统保存面板交付，权限为 `0600`。绑定详情支持轮换 Key、撤销绑定、配置预算和核查冻结用量。总览提供熔断原因、会话链接与可用的放行操作。详见[模型服务](docs/model-services.md#本机-chat-completions-连接和预算)与[轮次保护](docs/dynamic-routing.md#轮次保护与放行)。

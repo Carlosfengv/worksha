@@ -204,6 +204,8 @@ pub fn run() {
             commands::requests::set_request_capture,
             commands::requests::export_request_csv,
             commands::observation::save_observation_binding,
+            commands::task_memory::manage_task_memory,
+            commands::task_memory::export_task_memory,
             commands::projects::query_projects,
             commands::workbench::get_workbench_routes,
             commands::workbench::get_workbench_shared_routes,

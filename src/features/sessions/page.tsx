@@ -75,6 +75,7 @@ import { SessionRequests } from "./components/session-requests";
 import { UnifiedWorkspace } from "@/features/domain/session-workspace";
 
 interface SessionProps {
+  memoryAvailable?: boolean;
   initialUnified?: boolean;
   initialDomainSource?: string;
   nativeOnly?: boolean;
@@ -145,6 +146,7 @@ function SessionWorkspace({
   returnTo,
   initialView,
   projectsAvailable,
+  memoryAvailable,
   resumeKey,
 }: SessionProps & { resumeKey?: string }) {
   const { agentFamily, agentProducts, familyNames, isSharedSource } =
@@ -831,6 +833,7 @@ function SessionWorkspace({
               />
             ) : activeSplitId && splitCanRead ? (
               <ConversationReader
+                memoryAvailable={memoryAvailable}
                 key={activeSplitId}
                 embedded
                 id={activeSplitId}
@@ -874,6 +877,7 @@ function SessionWorkspace({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {effectiveId && canReadConversation ? (
         <ConversationReader
+          memoryAvailable={memoryAvailable}
           key={effectiveId}
           id={effectiveId}
           summary={selectedSession}

@@ -23,7 +23,9 @@ export const businessDisableEffects: Record<string, string> = {
   "builtin.agents":
     "Agent 连接管理及经过本机 Agent 入口的模型调用不可用；外部 Agent 自身继续运行。",
   "builtin.sessions":
-    "会话读取与后台扫描停止，原生来源读取授权撤销；依赖它的 MCP 和总览同时停用。",
+    "会话读取与后台扫描停止，原生来源读取授权撤销。依赖它的 MCP、总览、任务记忆和项目同时停用。",
+  "builtin.task-memory":
+    "任务整理与只读交接停止，已导出的连接失效。保存的记忆保留在本机。",
   "builtin.requests":
     "请求筛选、详情与导出不可用，总览同时停用；停用查看功能不会删除网关审计历史。",
   "builtin.overview":

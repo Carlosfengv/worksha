@@ -2,7 +2,7 @@ import type { AppRoute } from "./plugin-registry";
 import type { Page } from "./types";
 
 export const homeSections = [
-  ["观测", ["overview", "sessions", "requests", "projects"]],
+  ["观测", ["overview", "sessions", "task-memory", "requests", "projects"]],
   ["供给与连接", ["agents", "providers", "model-services", "mcp"]],
 ] as const;
 

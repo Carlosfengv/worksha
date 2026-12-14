@@ -36,6 +36,7 @@ export type Page =
   | "overview"
   | "agents"
   | "projects"
+  | "task-memory"
   | "tasks"
   | "providers"
   | "model-services"

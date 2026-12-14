@@ -20,6 +20,7 @@ pub(crate) mod providers;
 pub(crate) mod requests;
 pub(crate) mod sessions;
 pub(crate) mod settings;
+pub(crate) mod task_memory;
 
 pub(crate) mod routing_policy;
 

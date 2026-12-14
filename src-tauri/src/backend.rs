@@ -251,7 +251,8 @@ impl Backend {
         if path.starts_with("/api/plugins") || path.starts_with("/api/plugin-extensions") {
             request = request.timeout(plugin_request_timeout(path, body.as_ref()));
         }
-        if path.starts_with("/api/provider-")
+        if path.starts_with("/api/task-memory")
+            || path.starts_with("/api/provider-")
             || path.ends_with("/verify")
             || path.starts_with("/api/account")
         {
