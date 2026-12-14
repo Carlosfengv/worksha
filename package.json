@@ -16,6 +16,7 @@
     "cache:run": "python3 scripts/build_cache.py --run",
     "test:cleanup-test-apps": "python3 -B -m unittest discover -s tests/cleanup -p 'test_*.py'",
     "typecheck": "tsc --noEmit && tsc --project tsconfig.tests.json --noEmit",
+    "prepare:memory-model": "python3 scripts/prepare-memory-model.py",
     "prepare:service": "node scripts/prepare-service.mjs",
     "check:ui": "node scripts/check-ui.mjs",
     "test:backend": "python3 scripts/build_cache.py --run cargo test --locked -p local-agent-core -p local-agent-service",

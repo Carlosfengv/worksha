@@ -1,0 +1,1 @@
+Optional multilingual-e5-small and bge-reranker-base assets. Run pnpm prepare:memory-model before packaging to include the verified models and tokenizers. See docs/plugin-functions.md for offline layouts and model selection.

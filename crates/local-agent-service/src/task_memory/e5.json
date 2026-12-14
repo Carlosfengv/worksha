@@ -1,0 +1,11 @@
+{
+  "model": "DayRecall/multilingual-e5-small-coreml/resolve/c67869831a83c9a7ee77eab20ec7a0755cfea9f6",
+  "tokenizer": "intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3",
+  "files": {
+    "LICENSE": "4616038f78a09be7566c67fc0fee727ca82d2e861c3ff2aaccb83bd17a647151",
+    "tokenizer.json": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+    "e5-small.mlpackage/Manifest.json": "dceb56a3c411ca5e51b1e3eaa247caca80a6fb482bf92a2cb1300f01eeb78d52",
+    "e5-small.mlpackage/Data/com.apple.CoreML/model.mlmodel": "c96f3a26610cb436918c4b14496625c0478c5ebe4fcefc3713f2c579976f6180",
+    "e5-small.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "112022a0da32adc3d6675cf5bbeee5ad413717ab5c35e397ffcb9a7feadb8195"
+  }
+}

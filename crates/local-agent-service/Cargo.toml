@@ -42,6 +42,9 @@ libc = "0.2"
 wit-component = { version = "=0.236.1", optional = true }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 parking_lot = "=0.12.5"
 tempfile = "3"

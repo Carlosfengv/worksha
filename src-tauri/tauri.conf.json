@@ -31,6 +31,7 @@
     "targets": "all",
     "externalBin": ["binaries/local-agent-service"],
     "resources": {
+      "resources/task-memory": "task-memory",
       "resources/dsh-desktop.laplug": "dsh/dsh-desktop.laplug",
       "../sdk/plugins/examples/dsh-desktop/bridge": "dsh/bridge",
       "../sdk/plugins/examples/dsh-desktop/connection-bridge": "dsh/connection-bridge",
