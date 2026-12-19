@@ -50,6 +50,20 @@ pub(super) fn compatible(query: &str, evidence: &str) -> bool {
         return false;
     }
 
+    // An admin-only rule cannot be inferred from a similar general policy.
+    // Match the actor in the user's evidence, never just a generated alias.
+    let admins = [
+        "administrator",
+        "administrators",
+        "admin",
+        "admins",
+        "管理员",
+        "管理人员",
+    ];
+    if contains(&q, &admins) && !contains(&body, &admins) {
+        return false;
+    }
+
     let asks_count = contains(
         &q,
         &[
@@ -111,10 +125,44 @@ pub(super) fn compatible(query: &str, evidence: &str) -> bool {
     !(bytes && !count && asks_count || count && !bytes && asks_size)
 }
 
-fn facets(title: &str) -> Option<(&str, &str)> {
+pub(super) fn facets(title: &str) -> Option<(&str, &str)> {
     let (subject, action) = title.split_once(['·', '：', ':', '/'])?;
     let (subject, action) = (subject.trim(), action.trim());
     (subject.chars().count() >= 2 && action.chars().count() >= 2).then_some((subject, action))
+}
+
+// An exact business name often dominates semantic scores. With no support
+// for the chosen operation, a literal hit on a sibling is a veto, not a
+// license to disclose that sibling. Apply this on the lexical fallback too.
+pub(super) fn other_operation(query: &str, docs: &[Document<'_>], selected: &Document<'_>) -> bool {
+    let Some((subject, action)) = facets(selected.title) else {
+        return false;
+    };
+    if !super::multilingual::chinese(query) || !query.contains(subject) || query.contains(action) {
+        return false;
+    }
+    let mut words = retrieval::query_terms(&query.replace(subject, " "));
+    words.retain(|w| {
+        !retrieval::generic(w)
+            && !matches!(
+                w.as_str(),
+                "多久" | "多长" | "时间" | "多少" | "代号" | "编号" | "规则"
+            )
+    });
+    let supports = |doc: &Document<'_>, op: &str| {
+        let evidence = super::multilingual::without_identifier(doc.evidence);
+        words.iter().any(|word| {
+            op.contains(word)
+                || evidence.contains(word)
+                || doc.concepts.iter().any(|s| s.contains(word))
+        })
+    };
+    !words.is_empty()
+        && !supports(selected, action)
+        && docs.iter().any(|d| {
+            facets(d.title)
+                .is_some_and(|(domain, op)| domain == subject && op != action && supports(d, op))
+        })
 }
 
 // On borderline matches, ask the same pinned cross-encoder which part
@@ -127,8 +175,53 @@ pub(super) fn supported(
     disagreed: bool,
     score: impl FnOnce(&str, &[String]) -> Option<Vec<f32>>,
 ) -> bool {
-    if relevance >= 5.0 {
+    let Some(probe) = probe(query, docs, best, relevance, disagreed) else {
         return true;
+    };
+    let Some(logits) = score(&probe.query, &probe.passages) else {
+        return false;
+    };
+    if logits.len() != probe.passages.len() || !logits.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    match probe.check {
+        Check::Domain => logits[0] >= -5. && relevance - logits[1] >= 0.5,
+        Check::Operation => logits.iter().any(|&value| value >= 0.),
+        Check::Title => logits[0] >= -6.,
+    }
+}
+
+enum Check {
+    Domain,
+    Operation,
+    Title,
+}
+pub(super) struct Probe {
+    pub query: String,
+    pub passages: Vec<String>,
+    check: Check,
+}
+impl Probe {
+    fn new(query: &str, passages: Vec<String>, check: Check) -> Self {
+        Self {
+            query: query.into(),
+            passages,
+            check,
+        }
+    }
+}
+
+// The scope test only changes at the two logit thresholds. Plan its
+// inputs separately so free rows of a fixed-size inference can be reused.
+pub(super) fn probe(
+    query: &str,
+    docs: &[Document<'_>],
+    best: usize,
+    relevance: f32,
+    disagreed: bool,
+) -> Option<Probe> {
+    if relevance >= 5.0 {
+        return None;
     }
     let doc = &docs[best];
     if let Some((subject, action)) = facets(doc.title) {
@@ -151,7 +244,12 @@ pub(super) fn supported(
 
         // A shared product name (or a long shared premise) can swamp a
         // different question. Check the remaining operation on its own.
-        if relevance >= 3.0 {
+        // In a large multilingual catalogue even a high score may come
+        // entirely from a common operation. Do not bypass the domain check.
+        let cross_language = docs.len() >= 32
+            && !super::multilingual::chinese(query)
+            && super::multilingual::chinese(&subject);
+        if relevance >= 3.0 && !cross_language {
             let residual = lower.replace(&subject, "");
             let residual = residual.trim_matches(['的', '，', ',', ' ']);
             let clause = residual
@@ -169,12 +267,14 @@ pub(super) fn supported(
                         || !action_terms.is_disjoint(&retrieval::query_terms(tail))
                 })
                 .or_else(|| named.then_some(residual));
-            if let Some(focus) = focus {
-                return score(focus, &[without_subject(body)]).is_some_and(
-                    |v| matches!(v.as_slice(), [intent] if intent.is_finite() && *intent >= 0.),
-                );
+            if let Some(focus) = focus.filter(|s| !s.is_empty()) {
+                return Some(Probe::new(
+                    focus,
+                    vec![without_subject(body)],
+                    Check::Operation,
+                ));
             }
-            return true;
+            return None;
         }
         let repeated = docs.iter().any(|d| {
             facets(d.title).is_some_and(|(other, intent)| {
@@ -183,24 +283,25 @@ pub(super) fn supported(
         });
         if repeated && !named {
             // For a repeated operation, the actual domain must help.
-            // Keep the identifier and all other evidence fixed so the
-            // difference reflects scope, not removal of extra tokens.
-            return score(query, &[subject.clone(), without_subject(detail)]).is_some_and(|v| {
-                matches!(v.as_slice(), [domain, generic] if domain.is_finite() && generic.is_finite()
-                    && *domain >= -5. && relevance - generic >= 0.5)
-            });
+            // Both sides exclude the same opaque suffix.
+            return Some(Probe::new(
+                query,
+                vec![subject.clone(), without_subject(body)],
+                Check::Domain,
+            ));
         }
-        if disagreed && !named && !repeated && !body.is_empty() {
+        if relevance < 3. && disagreed && !named && !repeated && !body.is_empty() {
             // When overturning the dense leader, require the action or
             // the excerpt to stand up without the combined title.
-            return score(query, &[action.to_owned(), body.to_owned()]).is_some_and(|v| {
-                matches!(v.as_slice(), [intent, excerpt] if intent.is_finite() && excerpt.is_finite()
-                    && intent.max(*excerpt) >= 0.)
-            });
+            return Some(Probe::new(
+                query,
+                vec![action.to_owned(), body.to_owned()],
+                Check::Operation,
+            ));
         }
     }
     if relevance >= 3.0 {
-        return true;
+        return None;
     }
     // A question may share the outcome in the body (e.g. a refund) but
     // none of the event that triggers it. Check the title independently
@@ -212,11 +313,9 @@ pub(super) fn supported(
             .nth(1)
             .is_some()
     {
-        return score(query, &[doc.title.to_owned()]).is_some_and(
-            |v| matches!(v.as_slice(), [title] if title.is_finite() && *title >= -6.),
-        );
+        return Some(Probe::new(query, vec![doc.title.to_owned()], Check::Title));
     }
-    true
+    None
 }
 
 #[cfg(test)]
@@ -234,6 +333,16 @@ mod tests {
         ));
         assert!(compatible("最大多大", "12 megabytes"));
         assert!(compatible("How many files", "See project documentation"));
+    }
+
+    #[test]
+    fn explicit_actor_is_not_a_generic_permission() {
+        assert!(!compatible(
+            "Can admins approve this?",
+            "审批交由业务部门处理"
+        ));
+        assert!(compatible("Can admins approve this?", "只有管理员可以审批"));
+        assert!(compatible("Can I administer this?", "审批交由业务部门处理"));
     }
 
     #[test]

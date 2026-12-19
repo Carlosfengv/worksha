@@ -1,4 +1,4 @@
-//! Project-level consent is a live capability. Only preferences and run receipts persist.
+//! Automatic access is a live capability. Local recovery markers cannot reactivate it.
 use super::*;
 use local_agent_core::{
     Provider,
@@ -6,25 +6,30 @@ use local_agent_core::{
     sessions::task_memory::Candidate,
 };
 use rusqlite::{OptionalExtension, params};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 use tokio::sync::Notify;
 
 mod generation;
 mod routing;
+mod scheduler;
 pub(crate) use routing::Organization;
 const INTERVAL: u64 = 120;
 const AGENTS: [&str; 4] = ["claude", "opencode", "codex", "hermes"];
 
 #[derive(Default)]
 pub(crate) struct Automation {
+    pub(super) recovery: commands::recovery::Queue,
     pub(super) library: hybrid::Index,
     grants: Mutex<HashMap<String, Grant>>,
+    refresh: Notify,
     wake: Notify,
-    queued: Mutex<HashSet<String>>,
+    queued: Mutex<HashMap<String, scheduler::Check>>,
+    pub(super) check_admission: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 #[derive(Clone)]
 pub(super) struct Grant {
     pub vectors: std::sync::Arc<hybrid::Index>,
+    pub resident: std::sync::Arc<resident::Cache>,
     pub id: String,
     pub scope: String,
     pub owner: Option<[u8; 32]>,
@@ -44,13 +49,8 @@ fn service_epoch(state: &AppState) -> Option<u64> {
         .map(|lease| lease.epoch)
 }
 impl Automation {
-    fn enqueue(&self, project: &str) -> Result<()> {
-        self.queued
-            .lock()
-            .map_err(|_| unavailable())?
-            .insert(project.to_owned());
-        self.wake.notify_one();
-        Ok(())
+    pub(super) fn refresh(&self) {
+        self.refresh.notify_one();
     }
     pub(super) fn grant(&self, project: &str) -> Option<Grant> {
         self.grants.lock().ok()?.get(project).cloned()
@@ -75,15 +75,64 @@ pub(super) struct Config {
     pub agents: Vec<String>,
     pub organizer: String,
     pub recipients: Vec<String>,
+    // Existing explicit grants used the historical, unreviewed mode.
+    #[serde(default)]
+    pub confirmed_only: bool,
+    // Only a fresh, explicit grant may auto-apply newly observed decisions.
+    #[serde(default)]
+    pub auto_decisions: bool,
+    // Changing a decision from a chat requires a new, explicit project grant.
+    #[serde(default)]
+    pub chat_commands: bool,
+    #[serde(default)]
+    pub future_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_history: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_tasks: bool,
+    // Never infer permission to send stored title fragments from an old grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expand_titles: bool,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Receipt {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrelated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<super::confidence::Reason>,
+    // Older receipts predate continuation filtering and included follow-ups.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_progress: bool,
+    #[serde(default, skip_serializing_if = "activity::Feedback::neutral")]
+    pub feedback: activity::Feedback,
+    pub session: String,
+    pub identity: String,
+    pub task: String,
+    pub revision: u32,
+    pub at: String,
+    pub version: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Rule {
+    #[serde(default)]
+    pub receipts: Vec<Receipt>,
+    #[serde(default)]
+    pub last_command: Option<commands::Receipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_commands: Vec<commands::Receipt>,
+    #[serde(default)]
+    pub since: Option<i64>,
+    #[serde(default)]
+    last_success: Option<String>,
+    #[serde(default)]
+    last_scope: Option<Coverage>,
     pub id: String,
     pub config: Config,
     status: String,
     #[serde(default)]
-    change: u64,
+    pub(super) change: u64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     digest: Option<String>,
     last_run: Option<String>,
@@ -91,7 +140,40 @@ pub(super) struct Rule {
     pub last_injection: Option<String>,
 }
 
-fn load(state: &AppState, project: &str) -> Result<Option<Rule>> {
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Coverage {
+    sessions: usize,
+    available: usize,
+    excerpts: usize,
+    partial: bool,
+    rejected: usize,
+}
+
+impl Rule {
+    pub(super) fn may_resume(&self, task: &Task) -> bool {
+        self.config.resume_tasks
+            && task.automatic
+            && task.review.is_none()
+            && task.progress_only()
+            && !task.task_only()
+            && !task.conditional()
+            && task.entries.iter().filter(|e| e.author == "用户").all(|e| {
+                e.kind == Kind::FollowUp
+                    && intent::progress(&e.text)
+                    && !intent::plan_instruction(&e.text)
+                    && self
+                        .since
+                        .zip(
+                            e.at.as_deref()
+                                .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok()),
+                        )
+                        .is_some_and(|(since, time)| time.timestamp_millis() > since)
+            })
+    }
+}
+
+pub(super) fn load(state: &AppState, project: &str) -> Result<Option<Rule>> {
     let raw: Option<String> = store::open(state)?
         .query_row(
             "SELECT document FROM task_memory_rules WHERE project=?",
@@ -145,11 +227,16 @@ pub(super) fn services(state: &AppState) -> Result<Vec<ModelService>> {
     if !crate::plugin_host::features::active(state, "builtin.model-services") {
         return Ok(vec![]);
     }
+    let configs = state
+        .providers
+        .lock()
+        .map_err(|_| unavailable())?
+        .inspect_configs();
     let store = state.store.lock().map_err(|_| unavailable())?;
     let mut available = store.model_services().map_err(|_| unavailable())?;
     available.retain(supported);
     if available.iter().any(|s| s.routing_policy.enabled) {
-        let attached = routing::attached(&store)?;
+        let attached = routing::attached(state, &store, &configs)?;
         available.retain(|s| !s.routing_policy.enabled || attached.contains_key(&s.id));
     }
     Ok(available)
@@ -179,6 +266,14 @@ fn valid(config: &Config, services: &[ModelService]) -> bool {
 }
 
 pub(super) fn current(ctx: &Context<'_>, project: &str, grant: &Grant) -> Result<Rule> {
+    current_with_services(ctx, project, grant).map(|(rule, _)| rule)
+}
+
+pub(super) fn current_with_services(
+    ctx: &Context<'_>,
+    project: &str,
+    grant: &Grant,
+) -> Result<(Rule, Vec<ModelService>)> {
     if ctx.scope != grant.scope
         || service_epoch(ctx.state) != Some(grant.service_epoch)
         || ctx
@@ -193,19 +288,27 @@ pub(super) fn current(ctx: &Context<'_>, project: &str, grant: &Grant) -> Result
     let rule = load(ctx.state, project)?
         .filter(|r| r.id == grant.id && r.config.project_id == project)
         .ok_or_else(changed)?;
-    if !valid(&rule.config, &services(ctx.state)?) {
+    let available = services(ctx.state)?;
+    if !valid(&rule.config, &available) {
         return Err(changed());
     }
-    Ok(rule)
+    Ok((rule, available))
+}
+
+impl Rule {
+    pub(super) fn edited(&mut self) {
+        self.change += 1;
+        if self.status == "正在整理" {
+            self.status = "任务已修改，已取消旧结果".into();
+        }
+    }
 }
 
 pub(super) fn manual_change(state: &AppState, project: &str) -> Result<()> {
     if let Some(mut rule) = load(state, project)? {
-        rule.change += 1;
-        if rule.status == "正在整理" {
-            rule.status = "任务已修改，已取消旧结果".into()
-        }
+        rule.edited();
         write(state, &rule)?;
+        state.readonly.memory_automation.refresh();
     }
     Ok(())
 }
@@ -229,11 +332,59 @@ pub(super) fn check(
         .filter(|g| g.id == expected && g.owner == owner)
         .ok_or_else(changed)?;
     current(ctx, project, &grant)?;
-    runtime.enqueue(project)?;
+    runtime.enqueue(project, &grant.id)?;
     json_value(json!({"queued":true}))
 }
-pub(super) fn options(ctx: &Context<'_>, owner: Option<[u8; 32]>) -> Result<Value> {
+fn connections(state: &AppState) -> Result<HashMap<String, Vec<String>>> {
+    let configs = state
+        .providers
+        .lock()
+        .map_err(|_| unavailable())?
+        .inspect_configs();
+    let store = state.store.lock().map_err(|_| unavailable())?;
+    let mut connections: HashMap<String, Vec<String>> = HashMap::new();
+    for item in store
+        .model_service_attachments()
+        .map_err(|_| unavailable())?
+    {
+        if let Some(binding) = store
+            .dynamic_binding(&item.binding_id)
+            .map_err(|_| unavailable())?
+            && AGENTS.contains(&binding.agent_id.as_str())
+            && configs.iter().any(|c| {
+                c.agent_id == binding.agent_id
+                    && c.path == binding.scope
+                    && c.error.is_none()
+                    && c.endpoint.as_ref()
+                        == Some(&crate::gateway::dynamic::configured_endpoint(
+                            state, &binding,
+                        ))
+            })
+        {
+            connections
+                .entry(item.installed.version_id)
+                .or_default()
+                .push(binding.agent_id);
+        }
+    }
+    Ok(connections)
+}
+
+pub(super) fn options(
+    ctx: &Context<'_>,
+    owner: Option<[u8; 32]>,
+    session_id: Option<&str>,
+) -> Result<Value> {
     let available = services(ctx.state)?;
+    let agents = allowed_agents(ctx.state)?;
+    let connections = if available.is_empty() {
+        HashMap::new()
+    } else {
+        connections(ctx.state)?
+    };
+    let session = session_id
+        .map(|id| activity::session(ctx, owner, id))
+        .transpose()?;
     let choices: Vec<_> = available
         .iter()
         .filter_map(|service| {
@@ -255,13 +406,31 @@ pub(super) fn options(ctx: &Context<'_>, owner: Option<[u8; 32]>) -> Result<Valu
                 "固定模型"
             };
             let label = format!("{} · {mode} · {}", service.name, models.join(" / "));
-            Some(json!({"id": service.version_id, "label": label}))
+            let connected = agents
+                .iter()
+                .filter(|a| {
+                    connections
+                        .get(&service.version_id)
+                        .is_some_and(|v| v.contains(a))
+                })
+                .collect::<Vec<_>>();
+            Some(json!({"id": service.version_id, "label": label, "agents":connected}))
         })
         .collect();
     let mut projects = std::collections::BTreeMap::new();
+    let mut observed = HashMap::<_, HashSet<_>>::new();
+    let mut updated = HashMap::new();
     for source in ctx.sources.values() {
         if AGENTS.contains(&source.agent.as_str()) {
             projects.insert(&source.project_id, &source.project);
+            observed
+                .entry(&source.project_id)
+                .or_default()
+                .insert(&source.agent);
+            let last = updated
+                .entry(&source.project_id)
+                .or_insert(&source.updated_at);
+            *last = (*last).max(&source.updated_at);
         }
     }
     let db = store::open(ctx.state)?;
@@ -289,15 +458,34 @@ pub(super) fn options(ctx: &Context<'_>, owner: Option<[u8; 32]>) -> Result<Valu
                         && g.owner == owner
                         && service_epoch(ctx.state) == Some(g.service_epoch)
                 });
-        rules.push(json!({"id":r.id,"projectId":r.config.project_id,"active":active,"config":visible.then_some(&r.config),
-            "status":if active{&r.status}else{"授权已暂停，请重新确认"},"lastRun":r.last_run,"injections":r.injections,"lastInjection":r.last_injection}));
+        let last_command = r
+            .last_command
+            .as_ref()
+            .filter(|c| active && c.visible(ctx, &r.config));
+        rules.push(json!({"lastCommand":last_command.map(|c| c.summary(ctx)), "id":r.id,"projectId":r.config.project_id,"active":active,"config":visible.then_some(&r.config),
+            "status":if active{&r.status}else{"授权已暂停，请重新确认"},"since":r.since,"lastRun":r.last_run,
+            "lastSuccess":r.last_success,"coverage":r.last_scope,
+            "injections":r.injections,"lastInjection":r.last_injection}));
     }
-    let agents = allowed_agents(ctx.state)?;
+    let mut projects = projects.into_iter().collect::<Vec<_>>();
+    projects.sort_by(|(a, _), (b, _)| updated[b].cmp(updated[a]));
     let projects: Vec<_> = projects
         .into_iter()
-        .map(|(id, name)| json!({"id":id,"name":name,"agents":agents}))
+        .map(|(id, name)| {
+            let seen = agents
+                .iter()
+                .filter(|a| observed[id].contains(a))
+                .collect::<Vec<_>>();
+            json!({"id":id,"name":name,"agents":agents,"observed":seen})
+        })
         .collect();
-    Ok(json!({"services":choices,"projects":projects,"rules":rules}))
+    drop(stmt);
+    drop(db);
+    let pending = ctx.publish(|| commands::pending::sources(ctx))?;
+    Ok(
+        json!({"services":choices,"projects":projects,"rules":rules,"pendingSources":pending,
+        "session":session}),
+    )
 }
 pub(super) fn configure(
     ctx: &Context<'_>,
@@ -315,6 +503,28 @@ pub(super) fn configure(
     config.recipients.sort();
     config.recipients.dedup();
     let allowed = allowed_agents(ctx.state)?;
+    if config.expand_titles && (config.future_only || config.recipients.is_empty()) {
+        return Err(error(
+            "生成历史标题别称需要授权历史整理和跨会话使用。".into(),
+        ));
+    }
+    if config.chat_commands && (!config.auto_decisions || config.recipients.is_empty()) {
+        return Err(error(
+            "对话管理需要开启明确决定自动记忆和跨会话使用。".into(),
+        ));
+    }
+    if config.review_history && (config.future_only || !config.auto_decisions)
+        || config.resume_tasks && (config.recipients.is_empty() || !config.confirmed_only)
+    {
+        return Err(error("历史整理和任务交接的授权范围不匹配。".into()));
+    }
+    if config.auto_decisions
+        && (!(config.future_only || config.review_history) || !config.confirmed_only)
+    {
+        return Err(error(
+            "自动采纳只适用于新内容，不能同时允许未经核对的建议。".into(),
+        ));
+    }
     if config.agents.is_empty()
         || config.agents.iter().any(|a| !allowed.contains(a))
         || !ctx
@@ -329,6 +539,13 @@ pub(super) fn configure(
     let runtime = &ctx.state.readonly.memory_automation;
     let mut grants = runtime.grants.lock().map_err(|_| unavailable())?;
     let rule = Rule {
+        last_command: None,
+        prior_commands: vec![],
+        last_success: previous.as_ref().and_then(|p| p.last_success.clone()),
+        receipts: previous.map(|p| p.receipts).unwrap_or_default(),
+        last_scope: None,
+        since: (config.future_only || config.review_history || config.resume_tasks)
+            .then(|| chrono::Utc::now().timestamp_millis()),
         id: Uuid::new_v4().to_string(),
         config,
         status: "等待本机检查".into(),
@@ -338,19 +555,27 @@ pub(super) fn configure(
         injections: 0,
         last_injection: None,
     };
-    write(ctx.state, &rule)?;
+    {
+        let db = store::open(ctx.state)?;
+        let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
+        commands::pending::retain(&tx, &rule.config, true)?;
+        write(ctx.state, &rule)?;
+        tx.commit().map_err(|_| unavailable())?;
+    }
     grants.insert(
         rule.config.project_id.clone(),
         Grant {
             vectors: Default::default(),
-            id: rule.id,
+            resident: Default::default(),
+            id: rule.id.clone(),
             owner,
             scope: ctx.scope.clone(),
             config: rule.config.clone(),
             service_epoch: service_epoch(ctx.state).ok_or_else(changed)?,
         },
     );
-    runtime.enqueue(&rule.config.project_id)?;
+    runtime.refresh();
+    runtime.enqueue(&rule.config.project_id, &rule.id)?;
     json_value(json!({"enabled":true}))
 }
 pub(super) fn pause(ctx: &Context<'_>, project: &str, expected: &str) -> ApiResult {
@@ -366,34 +591,47 @@ pub(super) fn pause(ctx: &Context<'_>, project: &str, expected: &str) -> ApiResu
         .remove(project);
     rule.id = Uuid::new_v4().to_string();
     rule.status = "已暂停".into();
+    let db = store::open(ctx.state)?;
+    let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
+    commands::pending::retain(&tx, &rule.config, false)?;
     write(ctx.state, &rule)?;
+    tx.commit().map_err(|_| unavailable())?;
     json_value(json!({"paused":true}))
 }
 
 pub(crate) async fn run(state: AppState, lifecycle: crate::runtime::Runtime) {
+    tokio::select! {
+        _=lifecycle.stopped()=>{},
+        _=state.readonly.memory_automation.recovery.run(&state)=>{},
+        _=refresh_indexes(&state)=>{},
+        _=scheduler::run(&state)=>{},
+    }
+}
+
+// Coalesce edits independently of the organizer. Updating an index never
+// waits for an upstream generation or makes an additional model request.
+async fn refresh_indexes(state: &AppState) {
     let runtime = &state.readonly.memory_automation;
-    let mut timer = tokio::time::interval(std::time::Duration::from_secs(INTERVAL));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        let due = tokio::select! {
-            _=lifecycle.stopped()=>return,
-            _=runtime.wake.notified()=>runtime.queued.lock().ok().map(|mut ids|std::mem::take(&mut *ids)),
-            _=timer.tick()=>None
-        };
+        runtime.refresh.notified().await;
         let Ok(grants) = runtime.grants.lock().map(|g| g.clone()) else {
             return;
         };
         for (project, grant) in grants {
-            if due.as_ref().is_some_and(|ids| !ids.contains(&project)) {
+            if grant.config.recipients.is_empty() {
                 continue;
             }
             let Some(_permit) = state.readonly.intake.acquire_for(Some(PLUGIN)) else {
                 continue;
             };
-            tokio::select! {
-                _=lifecycle.stopped()=>return,
-                _=generation::organize(&state,project,grant)=>{}
-            }
+            let Ok(_reader) = crate::iam::memory_reader(state, grant.owner).await else {
+                continue;
+            };
+            let service = state.clone();
+            let _ = blocking::run_with(state.query_capacity.clone(), move || {
+                resident::warm(&service, &project, &grant)
+            })
+            .await;
         }
     }
 }

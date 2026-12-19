@@ -4,41 +4,38 @@ pub(super) const BATCH: usize = 20;
 
 #[cfg(target_os = "macos")]
 mod native {
+    use super::super::models::Native;
     use super::BATCH;
-    use std::sync::{Mutex, OnceLock};
     use tokenizers::Tokenizer;
 
-    static MODEL: OnceLock<Option<Tokenizer>> = OnceLock::new();
-    static PREDICT: Mutex<()> = Mutex::new(());
+    pub(in crate::task_memory) static MODEL: Native = Native::new(worksha_bge_close);
     const WIDTH: usize = 128;
 
     unsafe extern "C" {
+        fn worksha_bge_close();
         fn worksha_bge_open(path: *const std::ffi::c_char) -> bool;
         fn worksha_bge_rank(tokens: *const i32, mask: *const i32, out: *mut f32) -> bool;
     }
 
-    pub(super) fn load() {
-        MODEL.get_or_init(|| {
-            let (tokenizer, path) =
-                super::super::assets::load("bge", include_str!("bge.json"), "model.mlpackage")?;
-            // SAFETY: the CString is alive until this synchronous call returns.
-            if !unsafe { worksha_bge_open(path.as_ptr()) } {
-                return None;
+    pub(super) fn load(tokenizer: Tokenizer, path: std::ffi::CString) -> bool {
+        MODEL.load(tokenizer, |t| {
+            // SAFETY: the path is owned until open returns. The guard also
+            // serializes warm-up with inference and release.
+            unsafe {
+                worksha_bge_open(path.as_ptr()) && predict(t, &[("example", "example")]).is_some()
             }
-            predict(&tokenizer, "example", &["example".to_owned()])?;
-            Some(tokenizer)
-        });
+        })
     }
 
-    fn predict(tokenizer: &Tokenizer, query: &str, docs: &[String]) -> Option<Vec<f32>> {
+    fn predict(tokenizer: &Tokenizer, docs: &[(&str, &str)]) -> Option<Vec<f32>> {
         if docs.is_empty() || docs.len() > BATCH {
             return None;
         }
         let mut tokens = [1i32; BATCH * WIDTH];
         let mut mask = [0i32; BATCH * WIDTH];
         let mut logits = [0f32; BATCH];
-        for (i, passage) in docs.iter().enumerate() {
-            let pair = tokenizer.encode((query, passage.as_str()), true).ok()?;
+        for (i, &pair) in docs.iter().enumerate() {
+            let pair = tokenizer.encode(pair, true).ok()?;
             let ids = pair.get_ids();
             // The XLM-R tokenizer inserts <s> q </s></s> d </s>. Require
             // document tokens even when the query almost fills the row.
@@ -53,7 +50,7 @@ mod native {
             tokens[i * WIDTH + len - 1] = 2;
         }
         // SAFETY: the native bridge reads BATCH x WIDTH ints and writes
-        // exactly BATCH floats. Calls after initialization hold PREDICT.
+        // exactly BATCH floats. The model guard is held throughout.
         if !unsafe { worksha_bge_rank(tokens.as_ptr(), mask.as_ptr(), logits.as_mut_ptr()) } {
             return None;
         }
@@ -64,31 +61,31 @@ mod native {
             .then(|| scores.to_vec())
     }
 
-    pub(super) fn score(query: &str, docs: &[String]) -> Option<Vec<f32>> {
-        let tokenizer = MODEL.get()?.as_ref()?;
-        let _lock = PREDICT.try_lock().ok()?;
-        predict(tokenizer, query, docs)
+    pub(super) fn pairs(docs: &[(&str, &str)]) -> Option<Vec<f32>> {
+        MODEL.predict(true, |tokenizer| predict(tokenizer, docs))
     }
 }
 
-pub(super) fn warm() {
-    #[cfg(target_os = "macos")]
-    {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            tokio::task::spawn_blocking(native::load);
-        });
-    }
+#[cfg(target_os = "macos")]
+pub(super) use native::MODEL;
+
+#[cfg(target_os = "macos")]
+pub(super) fn load(tokenizer: tokenizers::Tokenizer, path: std::ffi::CString) -> bool {
+    native::load(tokenizer, path)
 }
 
 pub(super) fn score(query: &str, docs: &[String]) -> Option<Vec<f32>> {
+    pairs(&docs.iter().map(|s| (query, s.as_str())).collect::<Vec<_>>())
+}
+
+pub(super) fn pairs(docs: &[(&str, &str)]) -> Option<Vec<f32>> {
     #[cfg(target_os = "macos")]
     {
-        native::score(query, docs)
+        native::pairs(docs)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (query, docs);
+        let _ = docs;
         None
     }
 }

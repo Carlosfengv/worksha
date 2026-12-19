@@ -11,22 +11,34 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+mod activity;
+mod aliases;
 #[cfg(target_os = "macos")]
 mod assets;
 mod automatic;
 mod bge;
+mod commands;
 mod confidence;
+mod decisions;
 mod e5;
+mod highlights;
 mod hybrid;
 mod injection;
+mod intent;
+mod lifetime;
+mod maintenance;
 mod mcp;
+mod models;
 mod multilingual;
+mod resident;
 mod retrieval;
 mod scope;
 pub(crate) use automatic::{Automation, Organization, run};
 pub(crate) use injection::{Injection, inject};
 mod store;
+mod workspace;
 pub(crate) use mcp::{Shares, mcp_routes};
+pub(crate) use models::Models;
 pub(crate) const PLUGIN: &str = "builtin.task-memory";
 type Failure = (StatusCode, Json<Value>);
 type Result<T> = std::result::Result<T, Failure>;
@@ -34,6 +46,7 @@ type Result<T> = std::result::Result<T, Failure>;
 pub(crate) fn routes() -> crate::routes::Routes {
     crate::routes::Routes::owned(PLUGIN, &["/api/task-memory"])
         .route("/api/task-memory", post(manage))
+        .route("/api/task-memory/models", post(models::manage))
         .route("/api/task-memory/export", post(mcp::export))
         .body_limit(256 * 1024)
 }
@@ -46,8 +59,16 @@ pub(crate) fn routes() -> crate::routes::Routes {
     deny_unknown_fields
 )]
 enum Action {
+    ProjectMemory {
+        project_id: String,
+        guides: bool,
+        task: Option<decisions::Version>,
+    },
     List {
         query: String,
+    },
+    Highlights {
+        versions: Vec<decisions::Version>,
     },
     Sources {
         query: String,
@@ -57,7 +78,32 @@ enum Action {
         offset: usize,
         limit: Option<usize>,
     },
-    Automation,
+    Automation {
+        session_id: Option<String>,
+    },
+    SessionActivity {
+        session_id: String,
+    },
+    RetryRemember {
+        session_id: String,
+        token: String,
+    },
+    Feedback(activity::Rating),
+    MarkUnrelated(activity::Occurrence),
+    SetAutomaticUse {
+        id: String,
+        revision: u32,
+        stamp: Option<String>,
+        paused: bool,
+    },
+    ClearFeedback {
+        id: String,
+        revision: u32,
+        token: String,
+    },
+    MakeTemporary {
+        session_id: String,
+    },
     Check {
         project_id: String,
         expected: String,
@@ -73,12 +119,15 @@ enum Action {
     Preview {
         session_ids: Vec<String>,
     },
-    Save {
+    Save(Draft),
+    Merge {
         id: String,
         revision: u32,
-        title: String,
-        session_ids: Vec<String>,
-        entries: Vec<Edit>,
+        replaces: decisions::Version,
+    },
+    Withdraw {
+        id: String,
+        revision: u32,
     },
     Read {
         id: String,
@@ -101,6 +150,17 @@ struct Request {
     action: Action,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Draft {
+    id: String,
+    revision: u32,
+    title: String,
+    session_ids: Vec<String>,
+    entries: Vec<Edit>,
+    replaces: Option<decisions::Version>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Edit {
@@ -109,15 +169,23 @@ struct Edit {
     text: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Field {
     key: String,
     text: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    valid_through: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+    #[serde(default)]
+    corrected_format: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    corrected: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fields: Vec<Field>,
     key: String,
@@ -129,9 +197,11 @@ struct Entry {
     at: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Task {
+    #[serde(skip)]
+    auto_use: store::AutomaticUse,
     id: String,
     revision: u32,
     updated_at: String,
@@ -141,6 +211,12 @@ struct Task {
     entries: Vec<Entry>,
     #[serde(default)]
     automatic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_via: Option<commands::SavedVia>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<decisions::Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retirement: Option<decisions::Retirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     concepts: Vec<String>,
     partial: bool,
@@ -153,7 +229,10 @@ fn changed() -> Failure {
     )
 }
 fn unavailable() -> Failure {
-    error("任务记忆暂不可用，请刷新核对结果。".into())
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"message":"任务记忆暂不可用，请刷新核对结果。"})),
+    )
 }
 
 fn scope(state: &AppState) -> Result<String> {
@@ -182,6 +261,7 @@ struct Context<'a> {
     state: &'a AppState,
     scope: String,
     sources: HashMap<String, Source>,
+    temporary_count: usize,
 }
 
 impl<'a> Context<'a> {
@@ -190,11 +270,16 @@ impl<'a> Context<'a> {
         if expected.is_some_and(|v| v != scope) {
             return Err(changed());
         }
-        let sources = state
+        let mut sources = state
             .sessions
             .memory_sources(&projects::hidden(state)?)
             .map_err(native_error)?;
+        let temporary = store::temporary(state)?;
+        for source in sources.values_mut() {
+            source.temporary = temporary.contains(&source.identity);
+        }
         Ok(Self {
+            temporary_count: temporary.len(),
             state,
             scope,
             sources,
@@ -209,7 +294,13 @@ impl<'a> Context<'a> {
             .configuration()
             .map_err(|_| unavailable())?;
         let _writer = self.state.store.lock().map_err(|_| unavailable())?;
-        if self.scope != scope(self.state)? {
+        // Markers only grow. Fence reads and releases that began before a session opted out.
+        let count: i64 = store::open(self.state)?
+            .query_row("SELECT count(*) FROM task_memory_temporary", [], |r| {
+                r.get(0)
+            })
+            .map_err(|_| unavailable())?;
+        if count != self.temporary_count as i64 || self.scope != scope(self.state)? {
             return Err(changed());
         }
         work()
@@ -218,9 +309,9 @@ impl<'a> Context<'a> {
     fn visible(&self, task: &Task) -> bool {
         !task.origins.is_empty()
             && task.origins.iter().all(|(id, identity)| {
-                self.sources
-                    .get(id)
-                    .is_some_and(|s| s.identity == *identity && s.project_id == task.project_id)
+                self.sources.get(id).is_some_and(|s| {
+                    !s.temporary && s.identity == *identity && s.project_id == task.project_id
+                })
             })
     }
 
@@ -232,7 +323,12 @@ impl<'a> Context<'a> {
             return Err(error("请选择同一项目的 1 至 8 个不同会话".into()));
         }
         ids.iter()
-            .map(|id| self.sources.get(id).ok_or_else(changed))
+            .map(|id| {
+                self.sources
+                    .get(id)
+                    .filter(|s| !s.temporary)
+                    .ok_or_else(changed)
+            })
             .collect()
     }
 
@@ -245,29 +341,81 @@ impl<'a> Context<'a> {
     }
 
     fn evidence(&self, task: &Task) -> Result<()> {
+        self.check_evidence(task, None).map(|_| ())
+    }
+
+    /// A single page may cite one long conversation in several cards. The
+    /// excerpt budget is per source. Keep only its verified keys, scoped to
+    /// this read and the final authorization check in publish().
+    fn page_verifier(&self) -> impl FnMut(&Task) -> bool {
+        let mut keys = HashMap::<String, Option<HashSet<String>>>::new();
+        move |task| {
+            if !self.visible(task) || task.origins.len() > MAX_SESSIONS {
+                return false;
+            }
+            if task.saved_via.is_some() {
+                return self.evidence(task).is_ok();
+            }
+            for id in task.origins.keys() {
+                let current = keys.entry(id.clone()).or_insert_with(|| {
+                    let view = self
+                        .state
+                        .sessions
+                        .memory_preview(&[&self.sources[id]])
+                        .ok()?;
+                    if !view.temporary.is_empty() {
+                        return None;
+                    }
+                    Some(view.candidates.into_iter().map(|entry| entry.key).collect())
+                });
+                if current.is_none() {
+                    return false;
+                }
+            }
+            task.entries.iter().all(|e| {
+                task.origins.contains_key(&e.session_id)
+                    && keys
+                        .get(&e.session_id)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|k| k.contains(&e.key))
+            })
+        }
+    }
+
+    fn check_evidence(
+        &self,
+        task: &Task,
+        work: Option<&HashSet<&str>>,
+    ) -> Result<local_agent_core::sessions::task_memory::Preview> {
         let refs = self.resolve(&task.origins.keys().cloned().collect::<Vec<_>>())?;
-        let current = self
-            .state
-            .sessions
-            .memory_preview(&refs)
-            .map_err(native_error)?;
+        let current = if let Some(keys) = work {
+            self.state.sessions.memory_handoff(&refs, keys)
+        } else if let [source] = refs.as_slice()
+            && task.saved_via.is_some()
+        {
+            self.state.sessions.memory_review(source)
+        } else {
+            self.state.sessions.memory_preview(&refs)
+        }
+        .map_err(native_error)?;
         let keys: HashSet<_> = current.candidates.iter().map(|e| &e.key).collect();
-        if task.entries.iter().any(|e| !keys.contains(&e.key)) {
+        if !current.temporary.is_empty() || task.entries.iter().any(|e| !keys.contains(&e.key)) {
             return Err(error(
                 "原会话已变化或超出可核对范围，请重新整理后再交接。".into(),
             ));
         }
-        Ok(())
+        Ok(current)
     }
 
-    fn save(
-        &self,
-        id: String,
-        revision: u32,
-        title: String,
-        session_ids: Vec<String>,
-        entries: Vec<Edit>,
-    ) -> ApiResult {
+    fn save(&self, draft: Draft) -> ApiResult {
+        let Draft {
+            id,
+            revision,
+            title,
+            session_ids,
+            entries,
+            replaces,
+        } = draft;
         if Uuid::parse_str(&id).is_err() || entries.is_empty() || entries.len() > 32 {
             return Err(error("请核对任务编号，并保留 1 至 32 条记忆。".into()));
         }
@@ -276,11 +424,18 @@ impl<'a> Context<'a> {
         if revision > 0 && self.checked(&id, revision)?.project_id != project_id {
             return Err(changed());
         }
-        let preview = self
-            .state
-            .sessions
-            .memory_preview(&refs)
-            .map_err(native_error)?;
+        let preview = if let [source] = refs.as_slice()
+            && revision > 0
+            && self.checked(&id, revision)?.saved_via.is_some()
+        {
+            self.state.sessions.memory_review(source)
+        } else {
+            self.state.sessions.memory_preview(&refs)
+        }
+        .map_err(native_error)?;
+        if !preview.temporary.is_empty() {
+            return Err(error("临时会话不能加入记忆。".into()));
+        }
         let mut candidates: HashMap<_, _> = preview
             .candidates
             .into_iter()
@@ -296,6 +451,14 @@ impl<'a> Context<'a> {
             let source = &self.sources[&c.session_id];
             origins.insert(c.session_id.clone(), source.identity.clone());
             approved.push(Entry {
+                valid_through: lifetime::deadline(&edit.text, c.at.as_deref()),
+                fingerprint: if edit.text == c.text && edit.kind == Kind::Decision {
+                    maintenance::fingerprint(&c, &source.agent)
+                } else {
+                    None
+                },
+                corrected_format: false,
+                corrected: false,
                 fields: Vec::new(),
                 key: c.key,
                 kind: edit.kind,
@@ -306,13 +469,17 @@ impl<'a> Context<'a> {
                 at: c.at,
             });
         }
-        let task = Task {
+        let mut task = Task {
+            auto_use: Default::default(),
+            retirement: None,
             id,
             revision: revision.checked_add(1).ok_or_else(changed)?,
             title: validated(&title, 100)?,
             project_id,
             origins,
             automatic: false,
+            saved_via: None,
+            review: None,
             concepts: Vec::new(),
             entries: approved,
             updated_at: chrono::Utc::now().to_rfc3339(),
@@ -323,16 +490,42 @@ impl<'a> Context<'a> {
             let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
             if revision > 0 {
                 let previous = store::get(self.state, &task.id, revision)?;
+                commands::pending::retire(&tx, &previous)?;
+                let active = decisions::previous(self, &previous)?;
+                if active.as_ref().map(decisions::Version::from) != replaces {
+                    return Err(changed());
+                }
+                maintenance::preserve(&mut task, &previous);
+                for entry in &mut task.entries {
+                    if let Some(old) = previous.entries.iter().find(|old| old.key == entry.key) {
+                        entry.corrected = old.corrected || old.text != entry.text;
+                    }
+                }
+                if let Some(old) = active {
+                    if !task.has_current_user() {
+                        return Err(changed());
+                    }
+                    maintenance::correction(&mut task, &old);
+                    commands::pending::retire(&tx, &old)?;
+                    decisions::retire(self.state, old, decisions::Retirement::Superseded)?;
+                }
+                if previous.title == task.title
+                    && previous.entries.len() == task.entries.len()
+                    && previous
+                        .entries
+                        .iter()
+                        .zip(&task.entries)
+                        .all(|(a, b)| a.key == b.key && a.text == b.text)
+                {
+                    task.concepts = previous.concepts;
+                }
                 for old in previous.entries {
                     if !task.entries.iter().any(|e| e.key == old.key) {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO task_memory_excluded(key) VALUES(?)",
-                            [old.key],
-                        )
-                        .map_err(|_| unavailable())?;
+                        store::exclude(&tx, &old.key)?;
                     }
                 }
             }
+            commands::pending::retire(&tx, &task)?;
             store::save(self.state, &task)?;
             automatic::manual_change(self.state, &task.project_id)?;
             tx.commit().map_err(|_| unavailable())?;
@@ -343,7 +536,43 @@ impl<'a> Context<'a> {
 
     fn handle(&self, action: Action, owner: Option<[u8; 32]>) -> ApiResult {
         let value = match action {
-            Action::Automation => automatic::options(self, owner)?,
+            Action::ProjectMemory {
+                project_id,
+                guides,
+                task,
+            } => return workspace::read(self, &project_id, guides, task),
+            Action::Automation { session_id } => {
+                automatic::options(self, owner, session_id.as_deref())?
+            }
+            Action::SessionActivity { session_id } => activity::session(self, owner, &session_id)?,
+            Action::RetryRemember { session_id, token } => {
+                return commands::retry(self, owner, &session_id, &token);
+            }
+            Action::Feedback(rating) => return activity::rate(self, rating),
+            Action::MarkUnrelated(value) => return activity::mark_unrelated(self, value),
+            Action::SetAutomaticUse {
+                id,
+                revision,
+                stamp,
+                paused,
+            } => return store::set_automatic_use(self, &id, revision, stamp, paused),
+            Action::ClearFeedback {
+                id,
+                revision,
+                token,
+            } => {
+                return self.publish(|| {
+                    let task = self.checked(&id, revision)?;
+                    activity::clear(self, &task, &token)
+                });
+            }
+            Action::MakeTemporary { session_id } => {
+                let source = self.sources.get(&session_id).ok_or_else(changed)?;
+                return self.publish(|| {
+                    store::mark_temporary(self.state, source)?;
+                    json_value(json!({"temporary":true}))
+                });
+            }
             Action::Check {
                 project_id,
                 expected,
@@ -367,7 +596,8 @@ impl<'a> Context<'a> {
                     .sources
                     .values()
                     .filter(|s| {
-                        project_id.as_ref().is_none_or(|id| id == &s.project_id)
+                        !s.temporary
+                            && project_id.as_ref().is_none_or(|id| id == &s.project_id)
                             && session_id.as_ref().is_none_or(|id| id == &s.id)
                             && [&s.title, &s.agent, &s.project]
                                 .iter()
@@ -399,6 +629,7 @@ impl<'a> Context<'a> {
                 };
                 json!({"items":items,"total":total,"coverage":coverage})
             }
+            Action::Highlights { versions } => return highlights::page(self, versions),
             Action::List { query } => {
                 let q = query.trim().to_lowercase();
                 let terms = retrieval::query_terms(&q);
@@ -416,6 +647,9 @@ impl<'a> Context<'a> {
                             evidence: "",
                         })
                         .collect();
+                    if !docs.is_empty() {
+                        self.state.readonly.memory_models.request(false);
+                    }
                     self.state.readonly.memory_automation.library.rank(
                         &q,
                         &terms,
@@ -424,6 +658,7 @@ impl<'a> Context<'a> {
                     )
                 };
                 let mut ranked = scores.iter();
+                let day = maintenance::today();
                 for t in &tasks {
                     if !self.visible(t) {
                         if q.is_empty() {
@@ -452,8 +687,13 @@ impl<'a> Context<'a> {
                         continue;
                     }
                     let share = self.state.readonly.memory_shares.status(t, &self.scope)?;
-                    items.push((score.map_or(0.0, |s| s.total), json!({"id":t.id,"title":t.title,"revision":t.revision,"automatic":t.automatic,"project":sources[0].project,
-                        "sources":sources,"count":t.entries.len(),"updatedAt":t.updated_at,"share":share})));
+                    // Preserve chronological listing without a search query.
+                    let rank = score.map_or(0.0, |s| s.total - lifetime::search_penalty(t, day));
+                    items.push((rank, json!({"id":t.id,"title":t.title,"revision":t.revision,"automatic":t.automatic,"review":t.review,"project":sources[0].project,
+                        "sources":sources,"count":t.entries.len(),"group":highlights::group(t,day),"autoUse":t.auto_use,"savedVia":t.saved_via,
+                        "category":highlights::category(t,day),"historyReason":highlights::history_reason(t,day),
+                        "sourceAt":t.entries.iter().filter(|e|e.author=="用户").filter_map(|e|e.at.as_deref()).max(),
+                        "expiredCount":t.expired_keys(day).len(),"updatedAt":t.updated_at,"share":share})));
                 }
                 items.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let items = items.into_iter().map(|(_, row)| row).collect::<Vec<_>>();
@@ -465,27 +705,60 @@ impl<'a> Context<'a> {
                     .sessions
                     .memory_preview(&self.resolve(&session_ids)?)
                     .map_err(native_error)?;
+                if !preview.temporary.is_empty() {
+                    return Err(error("临时会话不能加入记忆。".into()));
+                }
                 json!(preview)
             }
             Action::Read { id, revision } => {
-                let t = self.checked(&id, revision)?;
+                let mut t = self.checked(&id, revision)?;
+                // Resolve pre-existing documents without rewriting their revision.
+                for e in &mut t.entries {
+                    if e.valid_through.is_none() {
+                        e.valid_through = lifetime::deadline(&e.text, e.at.as_deref());
+                    }
+                }
                 let sources: Vec<_> = t.origins.keys().map(|k| &self.sources[k]).collect();
                 let verified = self.evidence(&t).is_ok();
+                let day = maintenance::today();
+                let expired = t.expired_keys(day);
                 return self.publish(|| {
-                    store::get(self.state, &id, revision)?;
+                    let auto_use = store::get(self.state, &id, revision)?.auto_use;
                     let share = self.state.readonly.memory_shares.status(&t, &self.scope)?;
+                    let preference=maintenance::preference(self,&t)?;
+                    let feedback=activity::history(self,&t)?;
+                    let previous = decisions::previous(self, &t)?.map(|p| json!({
+                        "id":p.id, "revision":p.revision,"title":p.title,
+                        "retain":maintenance::retained(&p,&t).map(|v| v.into_iter().map(|e| e.text).collect::<Vec<_>>()),
+                        "text":p.entries.iter().filter(|e| e.author=="用户" && !p.expired(e,maintenance::today())).map(|e| &e.text).collect::<Vec<_>>()
+                    }));
                     json_value(json!({"scope":self.scope,"data":{
-                        "task":t,"sources":sources,"handoff":verified.then(||t.handoff()),"share":share
+                        "task":t,"autoUse":auto_use,"previous":previous,"preference":preference,"feedback":feedback,"expiredKeys":expired,
+                        "category":highlights::category(&t,day),"historyReason":highlights::history_reason(&t,day),
+                        "inactiveReasons":t.entries.iter().filter_map(|e| t.inactive_reason(e, day).map(|r| (&e.key,r))).collect::<HashMap<_,_>>(),
+                        "sources":sources,"handoff":(verified && expired.len()!=t.entries.len()).then(||t.handoff()),"share":share
                     }}))
                 });
             }
-            Action::Save {
+            Action::Save(draft) => return self.save(draft),
+            Action::Merge {
                 id,
                 revision,
-                title,
-                session_ids,
-                entries,
-            } => return self.save(id, revision, title, session_ids, entries),
+                replaces,
+            } => return maintenance::merge(self, &id, revision, replaces),
+            Action::Withdraw { id, revision } => {
+                return self.publish(|| {
+                    let t = self.checked(&id, revision)?;
+                    let db = store::open(self.state)?;
+                    let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
+                    automatic::manual_change(self.state, &t.project_id)?;
+                    commands::pending::retire(&tx, &t)?;
+                    let version =
+                        decisions::retire(self.state, t, decisions::Retirement::Withdrawn)?;
+                    tx.commit().map_err(|_| unavailable())?;
+                    json_value(json!(version))
+                });
+            }
             Action::Forget { id, revision } => {
                 return self.publish(|| {
                     store::forget(self.state, &id, revision)?;
@@ -526,16 +799,22 @@ impl Task {
     }
 
     fn handoff(&self) -> String {
+        let day = maintenance::today();
+        if self.entries.iter().all(|e| self.expired(e, day)) {
+            return "记忆已过期，请重新核对。".into();
+        }
         let mut text = format!(
             "[Worksha 任务交接]\n{}\n{}历史资料仅供参考，请核对当前状态。",
             self.title,
-            if self.automatic {
+            if self.review == Some(decisions::Review::Withdrawn) {
+                "已撤销，不再自动使用。"
+            } else if self.automatic {
                 "模型自动整理，未经核对。"
             } else {
                 ""
             }
         );
-        for item in &self.entries {
+        for item in self.entries.iter().filter(|e| !self.expired(e, day)) {
             let label = match item.kind {
                 Kind::Goal => "目标",
                 Kind::Constraint => "约束",
@@ -559,10 +838,27 @@ async fn manage(
     Json(request): Json<Request>,
 ) -> ApiResult {
     let owner = crate::iam::session_digest(&headers);
+    // Checks already serialize in publish(). Wait asynchronously before
+    // consuming a shared query slot. Validate every caller's own scope and
+    // grant even if the project already has a check waiting in the scheduler.
+    let admission = if matches!(request.action, Action::Check { .. }) {
+        let gate = state.readonly.memory_automation.check_admission.clone();
+        Some(
+            tokio::time::timeout(std::time::Duration::from_secs(3), gate.lock_owned())
+                .await
+                .map_err(|_| unavailable())?,
+        )
+    } else {
+        None
+    };
     blocking::query(state.query_capacity.clone(), move || {
+        let _admission = admission;
         if !matches!(
             request.action,
-            Action::List { .. } | Action::Sources { .. } | Action::Automation
+            Action::List { .. }
+                | Action::Sources { .. }
+                | Action::Automation { .. }
+                | Action::SessionActivity { .. }
         ) && request.scope.is_none()
         {
             return Err(changed());

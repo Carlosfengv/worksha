@@ -1,1 +1,4 @@
-Optional multilingual-e5-small and bge-reranker-base assets. Run pnpm prepare:memory-model before packaging to include the verified models and tokenizers. See docs/plugin-functions.md for offline layouts and model selection.
+This directory holds the BGE license and optional local test fixtures.
+Only the license is bundled. Enabling Task Memory downloads verified E5
+and BGE resources into task-memory-models/ under the service data directory.
+pnpm prepare:memory-model prepares development fixtures only.

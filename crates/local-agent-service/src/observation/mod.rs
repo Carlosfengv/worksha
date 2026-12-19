@@ -89,6 +89,10 @@ pub struct Observation {
 impl Observation {
     const LOCAL_CAPACITY: usize = 64;
 
+    pub(crate) fn local_requests_active(&self) -> bool {
+        self.capacity.available_permits() < Self::LOCAL_CAPACITY
+    }
+
     /// Metadata for the compiled host gateway read facade; no native source grant.
     pub(crate) fn domain_activity_capability(&self) -> local_agent_core::domain::CapabilityEntry {
         use local_agent_core::domain as d;

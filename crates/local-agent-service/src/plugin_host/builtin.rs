@@ -437,6 +437,9 @@ fn apply_inner(
         }
     };
     transition.commit(catalog.effective_profile != Profile::Recovery && catalog.problem.is_none());
+    if changed.contains(crate::task_memory::PLUGIN) {
+        state.readonly.memory_models.activation_changed();
+    }
     Ok(CompositionReply { receipt, catalog })
 }
 

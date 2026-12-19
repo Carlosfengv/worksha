@@ -109,6 +109,9 @@ pub(super) async fn export(
         let ctx = Context::open(&state, Some(&input.scope))?;
         let task = ctx.checked(&input.id, input.revision)?;
         ctx.evidence(&task)?;
+        if task.expired_keys(maintenance::today()).len() == task.entries.len() {
+            return Err(changed());
+        }
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let config = client_config(&input.client, &state.host, &token)?;
         ctx.publish(|| {
@@ -259,10 +262,23 @@ fn rpc(r: &Value, task: &Task) -> Value {
                         return fail(-32602, "Invalid query");
                     };
                     let query = q.trim().to_lowercase();
-                    if task.matches(&query, &retrieval::query_terms(&query)) {
+                    let day = maintenance::today();
+                    let current = task
+                        .entries
+                        .iter()
+                        .filter(|e| !task.expired(e, day))
+                        .collect::<Vec<_>>();
+                    if !current.is_empty()
+                        && (task.title.to_lowercase().contains(&query)
+                            || current
+                                .iter()
+                                .any(|e| e.text.to_lowercase().contains(&query))
+                            || (current.len() == task.entries.len()
+                                && task.matches(&query, &retrieval::query_terms(&query))))
+                    {
                         let mut hits = vec![task.title.clone()];
                         hits.extend(
-                            task.entries
+                            current
                                 .iter()
                                 .filter(|e| e.text.to_lowercase().contains(&query))
                                 .take(3)

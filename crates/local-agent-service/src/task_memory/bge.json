@@ -1,5 +1,6 @@
 {
   "model": "tcashel/bge-reranker-base-coreml/resolve/125c4d2210b790ee7ad74e4bcfdde3986788f066",
+  "bytes": 573565768,
   "files": {
     "tokenizer.json": "85e62d2d9c5fb57ba5cc374e1d0c0016945909d79bd60ad381d08dea3ca80d0e",
     "model.mlpackage/Manifest.json": "c736c3db52bd762fae28f05609dea826459b3a72311535d44ee926a78834393d",

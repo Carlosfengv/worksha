@@ -251,11 +251,14 @@ pub(super) fn generic(word: &str) -> bool {
     )
 }
 
+#[cfg(test)]
 fn score(query: &HashSet<String>, text: &str) -> usize {
-    let matches = terms(text);
+    weight(query, &terms(text))
+}
+fn weight(query: &HashSet<String>, matches: &HashSet<String>) -> usize {
     let mut weight = 0;
     let mut specific = false;
-    for word in query.intersection(&matches) {
+    for word in query.intersection(matches) {
         let subject = !generic(word);
         specific |= subject;
         weight += if subject && word.is_ascii() && word.len() >= 4 {
@@ -274,69 +277,107 @@ pub(super) fn relevance(
     concepts: &[String],
     evidence: &str,
 ) -> usize {
-    let literal = score(query, evidence);
-    let topic = score(query, title);
-    // A bilingual alias sometimes joins the English project name directly
-    // to a Chinese topic. Remove it only when the title confirms the prefix.
-    let project = title
-        .split_ascii_whitespace()
-        .next()
-        .filter(|p| p.len() >= 3 && p.bytes().all(|ch| ch.is_ascii_alphabetic()))
-        .map(str::to_ascii_lowercase);
-    let mut qualifiers: HashMap<String, Vec<HashSet<String>>> = HashMap::new();
-    let concept = concepts
-        .iter()
-        .map(|phrase| {
-            let topic = project
-                .as_deref()
-                .and_then(|prefix| phrase.strip_prefix(prefix))
-                .map(str::trim_start)
-                .filter(|rest| rest.starts_with(|c: char| ('一'..='鿿').contains(&c)))
-                .unwrap_or(phrase);
-            let words = terms(topic);
-            let mut hits = words.intersection(query);
-            let Some(subject) = hits.find(|s| !generic(s)) else {
-                return 0;
-            };
-            let overlap = words.intersection(query).count();
-            if overlap == words.len() && overlap > 1 {
-                return 4 + overlap;
-            }
-            // Both a two-character Chinese topic and a single English noun
-            // can be meaningful. Only drop generic modifiers from compounds.
-            if overlap == 1 {
-                let distinctive = !subject.is_ascii() || subject.len() >= 5;
-                if !distinctive {
-                    return 0;
-                }
-                let modifiers: HashSet<_> = words
-                    .difference(query)
-                    .filter(|word| !generic(word))
-                    .cloned()
-                    .collect();
-                if modifiers.is_empty() {
-                    return if words.len() == 1 { 5 } else { 3 };
-                }
-                // A model may attach a name to every translation. Only
-                // corroborate the SAME topic across independent phrases.
-                // A reordered or pluralized duplicate adds no evidence.
-                let prior = qualifiers.entry(subject.clone()).or_default();
-                let corroborated = prior.iter().any(|other| other.is_disjoint(&modifiers));
-                prior.push(modifiers);
-                return if corroborated { 2 } else { 0 };
-            }
-            if overlap * 2 >= words.len() {
-                2 + overlap
-            } else {
-                0
-            }
-        })
-        .max()
-        .unwrap_or(0);
-    if topic < 2 && concept == 0 && literal < 2 {
-        return 0;
+    Words::new(title, concepts, evidence).relevance(query)
+}
+
+// Tokenization is independent of the query. Cache it for the authorized
+// excerpt only, never for earlier revisions or the incoming question.
+pub(super) struct Words {
+    pub subject: HashSet<String>,
+    title: HashSet<String>,
+    aliases: Vec<HashSet<String>>,
+    evidence: HashSet<String>,
+}
+impl Words {
+    pub fn new(title: &str, concepts: &[String], evidence: &str) -> Self {
+        // A bilingual alias sometimes joins the English project name directly
+        // to a Chinese topic. Remove it only when the title confirms the prefix.
+        let project = title
+            .split_ascii_whitespace()
+            .next()
+            .filter(|p| p.len() >= 3 && p.bytes().all(|ch| ch.is_ascii_alphabetic()))
+            .map(str::to_ascii_lowercase);
+        let aliases = concepts
+            .iter()
+            .map(|phrase| {
+                let topic = project
+                    .as_deref()
+                    .and_then(|prefix| phrase.strip_prefix(prefix))
+                    .map(str::trim_start)
+                    .filter(|rest| rest.starts_with(|c: char| ('一'..='鿿').contains(&c)))
+                    .unwrap_or(phrase);
+                terms(topic)
+            })
+            .collect();
+        let mut subject = terms(title);
+        for phrase in concepts {
+            subject.extend(terms(phrase));
+        }
+        Self {
+            subject,
+            title: terms(title),
+            aliases,
+            evidence: terms(evidence),
+        }
     }
-    literal + topic * 2 + concept
+
+    pub fn literal(&self, query: &HashSet<String>) -> usize {
+        let n = weight(query, &self.evidence);
+        if n < 2 { 0 } else { n }
+    }
+
+    pub fn relevance(&self, query: &HashSet<String>) -> usize {
+        let literal = weight(query, &self.evidence);
+        let topic = weight(query, &self.title);
+        let mut qualifiers: HashMap<String, Vec<HashSet<String>>> = HashMap::new();
+        let concept = self
+            .aliases
+            .iter()
+            .map(|words| {
+                let mut hits = words.intersection(query);
+                let Some(subject) = hits.find(|s| !generic(s)) else {
+                    return 0;
+                };
+                let overlap = words.intersection(query).count();
+                if overlap == words.len() && overlap > 1 {
+                    return 4 + overlap;
+                }
+                // Both a two-character Chinese topic and a single English noun
+                // can be meaningful. Only drop generic modifiers from compounds.
+                if overlap == 1 {
+                    let distinctive = !subject.is_ascii() || subject.len() >= 5;
+                    if !distinctive {
+                        return 0;
+                    }
+                    let modifiers: HashSet<_> = words
+                        .difference(query)
+                        .filter(|word| !generic(word))
+                        .cloned()
+                        .collect();
+                    if modifiers.is_empty() {
+                        return if words.len() == 1 { 5 } else { 3 };
+                    }
+                    // A model may attach a name to every translation. Only
+                    // corroborate the SAME topic across independent phrases.
+                    // A reordered or pluralized duplicate adds no evidence.
+                    let prior = qualifiers.entry(subject.clone()).or_default();
+                    let corroborated = prior.iter().any(|other| other.is_disjoint(&modifiers));
+                    prior.push(modifiers);
+                    return if corroborated { 2 } else { 0 };
+                }
+                if overlap * 2 >= words.len() {
+                    2 + overlap
+                } else {
+                    0
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        if topic < 2 && concept == 0 && literal < 2 {
+            return 0;
+        }
+        literal + topic * 2 + concept
+    }
 }
 
 #[cfg(test)]

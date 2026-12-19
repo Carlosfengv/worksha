@@ -278,6 +278,13 @@ async fn forward_ingress(
         Err(response) => return response,
     };
     let pinned_attempt = gate.pinned_attempt;
+    if let Some(memory) = ingress
+        .parts
+        .extensions
+        .get::<crate::task_memory::Organization>()
+    {
+        memory.mark_started();
+    }
     let reply = match upstream_call::send_upstream(
         &state,
         &binding,

@@ -49,6 +49,18 @@ const version = plist("CFBundleShortVersionString");
 if (buildVersion && version !== buildVersion) {
   throw new Error("打包应用版本与本次分配的版本不一致");
 }
+const resources = path.join(app, "Contents/Resources");
+if (
+  fs
+    .readdirSync(resources, { recursive: true })
+    .some((file) =>
+      /(^|\/)(?:task-memory\/(?:e5|bge)|[^/]+\.mlpackage|weight\.bin|tokenizer\.json)(?:\/|$)/i.test(
+        file,
+      ),
+    )
+) {
+  throw new Error("应用中包含模型文件，请重新构建不含模型的 Worksha.app");
+}
 if (
   plist("CFBundleIdentifier") !== identifier ||
   plist("CFBundleName") !== "Worksha" ||

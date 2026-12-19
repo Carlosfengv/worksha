@@ -14,9 +14,6 @@ pub mod policy;
 pub use nested::{ChildServiceRef, NestedHop};
 use policy::RoutingPolicy;
 
-pub const CONNECTION_AGENTS: [&str; 5] =
-    ["claude", "opencode", "claude-desktop", "codex", "hermes"];
-
 pub fn client_model_id(agent: &str, alias: &str) -> String {
     if agent == "claude-desktop" {
         crate::providers::claude_desktop_model_id("model-service", alias)

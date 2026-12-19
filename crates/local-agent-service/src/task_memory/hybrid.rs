@@ -1,6 +1,6 @@
 //! Local sentence vectors supplement lexical retrieval. A document is made
 //! only from the task metadata and the excerpts eligible for this request.
-use super::retrieval;
+use super::{multilingual, retrieval};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -22,6 +22,7 @@ pub(super) struct Index {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Score {
+    pub intersection: bool,
     pub lexical: usize,
     pub semantic: Option<f32>,
     pub total: f32,
@@ -122,6 +123,9 @@ pub(super) fn topic(text: &str) -> String {
                     "answer ",
                     "just ",
                     "按记录",
+                    "仅按",
+                    "仅依据",
+                    "仅根据",
                     "只说",
                     "仅回",
                     "只回",
@@ -136,6 +140,86 @@ pub(super) fn topic(text: &str) -> String {
         })
         .unwrap_or(head);
     s.chars().take(240).collect()
+}
+
+// Standardize conversational framing only for model input. Word boundaries
+// and original case matter for product names. Never rewrite the wire,
+// lexical evidence, negation or the conditions used by disclosure checks.
+pub(super) fn spoken(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if multilingual::chinese(text) || !text.contains(' ') {
+        return Cow::Borrowed(text);
+    }
+    let ascii = text.replace('’', "'");
+    let mut body = ascii.as_str();
+    for opener in [
+        "could you tell me ",
+        "can you remind me ",
+        "do you happen to know ",
+        "i was wondering ",
+        "quick question, ",
+        "hey, ",
+    ] {
+        if let Some(rest) = body.get(opener.len()..)
+            && body[..opener.len()].eq_ignore_ascii_case(opener)
+            && rest.split_whitespace().count() >= 3
+        {
+            body = rest;
+        }
+    }
+    let mut out = String::with_capacity(body.len());
+    let words = body.split_whitespace().collect::<Vec<_>>();
+    let mut i = 0;
+    while i < words.len() {
+        let token = words[i];
+        if i > 0 {
+            out.push(' ');
+        }
+        let pair = words
+            .get(i + 1)
+            .map(|&next| (token.to_ascii_lowercase(), next.to_ascii_lowercase()));
+        let phrase = pair
+            .as_ref()
+            .and_then(|(a, b)| match (a.as_str(), b.as_str()) {
+                ("call", "off") | ("called", "off") => Some("cancel"),
+                ("try", "again") => Some("retry"),
+                ("runs", "out") => Some("expires"),
+                ("look", "up") => Some("retrieve"),
+                _ => None,
+            });
+        if let Some(replacement) = phrase {
+            out.push_str(replacement);
+            i += 2;
+            continue;
+        }
+        let word = token.to_ascii_lowercase();
+        out.push_str(match word.as_str() {
+            "i'm" => "I am",
+            "i've" => "I have",
+            "we're" => "we are",
+            "we've" => "we have",
+            "what's" => "what is",
+            "when's" => "when is",
+            "how's" => "how is",
+            "can't" => "cannot",
+            "won't" => "will not",
+            "isn't" => "is not",
+            "doesn't" => "does not",
+            "didn't" => "did not",
+            "don't" => "do not",
+            "gonna" => "going to",
+            "wanna" => "want to",
+            "till" => "until",
+            "asap" => "as soon as possible",
+            _ => token,
+        });
+        i += 1;
+    }
+    if out == text {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(out)
+    }
 }
 
 impl Document<'_> {
@@ -188,19 +272,31 @@ fn cached<'a>(vectors: &'a mut Cache, lang: Language, passage: &str) -> Option<&
 // A shared project name should not decide between two of its tasks.
 // Compute document frequency on the *eligible* set only. In particular, a
 // label repeated across translations within one task counts just once.
-fn lexical_scores(terms: &HashSet<String>, docs: &[Document<'_>]) -> Vec<usize> {
+pub(super) struct Features {
+    pub words: retrieval::Words,
+    pub key: multilingual::Key,
+}
+impl Features {
+    pub fn new(doc: &Document<'_>) -> Self {
+        Self {
+            words: retrieval::Words::new(doc.title, doc.concepts, doc.evidence),
+            key: multilingual::key(doc),
+        }
+    }
+}
+
+fn lexical_scores(
+    terms: &HashSet<String>,
+    docs: &[Document<'_>],
+    features: &[&Features],
+) -> Vec<usize> {
     let mut seen = HashSet::new();
     let mut shared = HashSet::new();
     let mut hits = Vec::new();
-    for doc in docs {
-        let words = retrieval::terms(
-            &std::iter::once(doc.title)
-                .chain(doc.concepts.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+    for f in features {
+        let words = &f.words.subject;
         let mut overlap = Vec::new();
-        for word in terms.intersection(&words) {
+        for word in terms.intersection(words) {
             if retrieval::generic(word) {
                 continue;
             }
@@ -211,15 +307,15 @@ fn lexical_scores(terms: &HashSet<String>, docs: &[Document<'_>]) -> Vec<usize> 
         }
         hits.push(overlap);
     }
+    let distinct = terms.difference(&shared).cloned().collect();
     docs.iter()
+        .zip(features)
         .zip(hits)
-        .map(|(doc, words)| {
-            let score = retrieval::relevance(terms, doc.title, doc.concepts, doc.evidence);
+        .map(|((doc, f), words)| {
             let unique = words.iter().filter(|w| !shared.contains(*w)).count();
             if !words.is_empty() && unique == 0 {
                 // Keep an independent match in the user's actual decision.
-                let distinct = terms.difference(&shared).cloned().collect();
-                return retrieval::relevance(&distinct, "", &[], doc.evidence);
+                return f.words.literal(&distinct);
             }
             // A single word buried in a longer alias ("refund" in two
             // unrelated policies) needs semantic support. An exact name
@@ -250,7 +346,7 @@ fn lexical_scores(terms: &HashSet<String>, docs: &[Document<'_>]) -> Vec<usize> 
                 return 1;
             }
             // Two independent hints can occur in different paraphrases.
-            score.max(unique.min(3))
+            f.words.relevance(terms).max(unique.min(3))
         })
         .collect()
 }
@@ -303,6 +399,24 @@ impl Index {
         docs: &[Document<'_>],
         budget: Duration,
     ) -> Vec<Score> {
+        let features = docs.iter().map(Features::new).collect::<Vec<_>>();
+        self.rank_with(
+            raw,
+            terms,
+            docs,
+            &features.iter().collect::<Vec<_>>(),
+            budget,
+        )
+    }
+
+    pub fn rank_with(
+        &self,
+        raw: &str,
+        terms: &HashSet<String>,
+        docs: &[Document<'_>],
+        features: &[&Features],
+        budget: Duration,
+    ) -> Vec<Score> {
         let until = Instant::now() + budget.min(Duration::from_millis(110));
         let text = topic(raw);
         let mut focus = if raw.chars().count() <= 240 {
@@ -337,11 +451,13 @@ impl Index {
                     | "still"
             )
         });
-        let lexical = lexical_scores(&focus, docs);
+        let lexical = lexical_scores(&focus, docs, features);
         if !focus.is_empty()
             && text.chars().count() >= 3
             && Instant::now() < until
-            && let Some(scores) = self.multilingual.rank(&text, docs, &lexical, until)
+            && let Some(scores) =
+                self.multilingual
+                    .rank(&spoken(&text), docs, features, &lexical, until)
         {
             return scores;
         }
@@ -358,6 +474,7 @@ impl Index {
             .map(|(i, n)| {
                 let semantic = semantic.as_ref().map(|s| s[i]);
                 Score {
+                    intersection: false,
                     lexical: n,
                     reranked: false,
                     eligible: true,
@@ -411,12 +528,27 @@ mod tests {
 
     fn score(lexical: usize, confidence: f32) -> Score {
         Score {
+            intersection: false,
             lexical,
             semantic: Some(confidence),
             reranked: false,
             eligible: true,
             total: lexical as f32 + 5. * confidence,
         }
+    }
+
+    #[test]
+    fn spoken_query_keeps_negation_product_names_and_word_boundaries() {
+        assert_eq!(
+            spoken("Can you remind me when AcmePro won’t try again"),
+            "when AcmePro will not retry"
+        );
+        assert_eq!(spoken("Recall office backups"), "Recall office backups");
+        assert_eq!(spoken("问一下 Worksha 的设置"), "问一下 Worksha 的设置");
+        assert_eq!(
+            spoken("What’s the rule for callers"),
+            "what is the rule for callers"
+        );
     }
 
     #[test]
@@ -491,7 +623,8 @@ mod tests {
             evidence: "",
         };
         let terms = retrieval::query_terms("insurance claim deadline");
-        assert_eq!(lexical_scores(&terms, &[doc]), vec![1]);
+        let features = Features::new(&doc);
+        assert_eq!(lexical_scores(&terms, &[doc], &[&features]), vec![1]);
         assert_eq!(winner(&[score(1, 0.1)]), None);
         assert_eq!(winner(&[score(1, 0.7), score(0, 0.3)]), Some(0));
     }
@@ -544,6 +677,10 @@ mod tests {
                 .all(|s| !s.contains("goods"))
         );
         assert_eq!(topic("Is it broken? Write unknown."), "Is it broken");
+        assert_eq!(
+            topic("报表何时生成？仅按项目记录给出代号。"),
+            "报表何时生成"
+        );
         assert_eq!(
             topic("Can I send it back? How long do I have? Give only the number."),
             "Can I send it back? How long do I have"

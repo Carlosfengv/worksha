@@ -1,8 +1,16 @@
 #import <CoreML/CoreML.h>
 
 // The pinned model has a fixed 20 x 1 x 1 x 128 batch. Publish it through
-// Rust's OnceLock and serialize predictions independently of the E5 index.
+// the Rust model guard, which also serializes release and prediction.
 static MLModel *ranker;
+
+// Called only under the same Rust lock as open and predict. ARC releases
+// the strong reference on the blocking worker.
+void worksha_bge_close(void) {
+    @autoreleasepool {
+        ranker = nil;
+    }
+}
 
 bool worksha_bge_open(const char *path) {
     @autoreleasepool {
@@ -10,7 +18,8 @@ bool worksha_bge_open(const char *path) {
             if (@available(macOS 15.0, *)) {
                 NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path
                     isDirectory:YES relativeToURL:nil];
-                NSURL *compiled = [MLModel compileModelAtURL:url error:NULL];
+                NSURL *compiled = [url.pathExtension isEqualToString:@"mlmodelc"]
+                    ? url : [MLModel compileModelAtURL:url error:NULL];
                 if (!compiled) return false;
                 MLModelConfiguration *config = [MLModelConfiguration new];
                 config.computeUnits = MLComputeUnitsCPUAndGPU;

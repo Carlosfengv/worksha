@@ -2,16 +2,24 @@
 //! lexical/native ranker while Core ML is initializing or the library changes.
 use super::{
     e5,
-    hybrid::{Document, Score},
+    hybrid::{Document, Features, Score},
+    store::MAX_TASKS,
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
     time::Instant,
 };
 
-type Key = [u8; 32];
+pub(super) type Key = [u8; 32];
+
+mod disk;
+mod facets;
+
+pub(super) fn key(doc: &Document<'_>) -> Key {
+    Passage::new(doc).key()
+}
 
 struct Passage {
     title: String,
@@ -108,84 +116,141 @@ pub(super) struct Index {
 
 #[derive(Default)]
 struct State {
+    disk: Option<Arc<disk::Cache>>,
+    restoring: bool,
     ready: HashMap<Key, Arc<Record>>,
-    pending: HashMap<Key, Passage>,
+    pending: HashMap<Key, Arc<Passage>>,
     running: bool,
-    disabled: bool,
+}
+
+impl State {
+    fn retain(&mut self, live: &HashSet<Key>) {
+        self.ready.retain(|k, _| live.contains(k));
+        // The worker leaves its entry in pending while it encodes. Removing
+        // it here also cancels publication of a now-obsolete in-flight result.
+        self.pending.retain(|k, _| live.contains(k));
+    }
+    fn finish(&mut self, key: Key, record: Record) {
+        if self.pending.remove(&key).is_some() {
+            self.ready.insert(key, Arc::new(record));
+        }
+    }
 }
 
 impl Index {
-    // Only hashes and vectors survive processing. Coalesce work across
-    // requests and never hold a project or DB lock during inference.
-    fn records(self: &Arc<Self>, docs: &[Document<'_>]) -> Option<Vec<Arc<Record>>> {
-        if docs.is_empty() || docs.len() > 500 {
-            return None;
+    // Only a complete, freshly authorized snapshot may evict missing keys.
+    // One query can suppress its own excerpts or see a subset of the library.
+    pub fn sync(
+        self: &Arc<Self>,
+        writer: &local_agent_core::StoreWriter,
+        snapshot: &super::resident::Snapshot,
+        docs: &[Document<'_>],
+        features: &[&Features],
+        models: &super::Models,
+    ) {
+        let cache = Arc::new(disk::Cache::new(writer, snapshot));
+        let (previous, ready) = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.retain(&features.iter().map(|f| f.key).collect());
+            state.restoring = true;
+            (state.disk.replace(cache.clone()), state.ready.clone())
+        };
+        // SQLite and checksum work run only on the prewarm worker. A
+        // concurrent query falls back rather than starting a duplicate build.
+        let restored = cache.restore(previous.as_deref(), &ready);
+        if let Ok(mut state) = self.state.lock() {
+            for (key, record) in restored {
+                state.pending.remove(&key);
+                state.ready.insert(key, record);
+            }
+            state.restoring = false;
+            // A restored index can stay on standby. Only missing vectors
+            // need the encoder before the next actual search.
+            if features.iter().any(|f| !state.ready.contains_key(&f.key)) {
+                models.request(false);
+            }
+            self.enqueue(&mut state, docs, features);
         }
-        let mut state = self.state.try_lock().ok()?;
-        if state.disabled {
-            return None;
+    }
+
+    fn enqueue(self: &Arc<Self>, state: &mut State, docs: &[Document<'_>], features: &[&Features]) {
+        if !e5::ready() {
+            return;
         }
-        let mut result = Vec::with_capacity(docs.len());
-        for doc in docs {
-            let passage = Passage::new(doc);
-            let key = passage.key();
-            if let Some(record) = state.ready.get(&key) {
-                result.push(record.clone());
-            } else if state.pending.len() < 500 {
-                state.pending.entry(key).or_insert(passage);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        // The second bank allows transient session-specific views. On
+        // overflow keep matches for this view instead of clearing the index.
+        if state.pending.len() + state.ready.len() >= 2 * MAX_TASKS {
+            state.retain(&features.iter().map(|f| f.key).collect());
+        }
+        for (doc, f) in docs.iter().zip(features) {
+            if state.pending.len() + state.ready.len() >= 2 * MAX_TASKS {
+                break;
+            }
+            if !state.ready.contains_key(&f.key) {
+                state
+                    .pending
+                    .entry(f.key)
+                    .or_insert_with(|| Arc::new(Passage::new(doc)));
             }
         }
         if !state.running && !state.pending.is_empty() {
-            let runtime = tokio::runtime::Handle::try_current().ok()?;
             state.running = true;
             let weak = Arc::downgrade(self);
             runtime.spawn_blocking(move || Self::build(weak));
         }
-        (result.len() == docs.len()).then_some(result)
     }
 
-    pub fn prepare(self: &Arc<Self>, docs: &[Document<'_>]) {
-        let _ = self.records(docs);
+    fn records(
+        self: &Arc<Self>,
+        docs: &[Document<'_>],
+        features: &[&Features],
+    ) -> Option<Vec<Arc<Record>>> {
+        if docs.is_empty() || docs.len() > MAX_TASKS || docs.len() != features.len() {
+            return None;
+        }
+        let mut state = self.state.try_lock().ok()?;
+        let records = features
+            .iter()
+            .map(|f| state.ready.get(&f.key).cloned())
+            .collect::<Option<Vec<_>>>();
+        if records.is_none() && !state.restoring {
+            self.enqueue(&mut state, docs, features);
+        }
+        records
     }
 
     fn build(weak: Weak<Self>) {
-        if !e5::start() {
-            if let Some(index) = weak.upgrade()
-                && let Ok(mut state) = index.state.lock()
-            {
-                state.disabled = true;
-                state.pending.clear();
-                state.running = false;
-            }
-            return;
-        }
-        super::bge::warm();
         while let Some(index) = weak.upgrade() {
             let Ok(mut state) = index.state.lock() else {
                 return;
             };
-            let Some(&key) = state.pending.keys().next() else {
+            let Some((&key, passage)) = state.pending.iter().next() else {
                 state.running = false;
                 return;
             };
-            let Some(passage) = state.pending.remove(&key) else {
-                return;
-            };
+            let passage = passage.clone();
             drop(state);
             let record = passage.encode();
             let Ok(mut state) = index.state.lock() else {
                 return;
             };
-            state.pending.remove(&key);
             let Some(record) = record else {
                 state.pending.clear();
                 state.running = false;
                 return;
             };
-            if state.ready.len() >= 1024 {
-                state.ready.clear();
+            state.finish(key, record);
+            if let (Some(cache), Some(record)) =
+                (state.disk.clone(), state.ready.get(&key).cloned())
+            {
+                drop(state);
+                cache.publish(&key, &record);
             }
-            state.ready.insert(key, Arc::new(record));
         }
     }
 
@@ -193,10 +258,11 @@ impl Index {
         self: &Arc<Self>,
         query: &str,
         docs: &[Document<'_>],
+        features: &[&Features],
         lexical: &[usize],
         until: Instant,
     ) -> Option<Vec<Score>> {
-        let records = self.records(docs)?;
+        let records = self.records(docs, features)?;
         if Instant::now() >= until {
             return None;
         }
@@ -210,6 +276,45 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
+// A colloquial query can match the action on one card and the business
+// subject on another. Compare support from *other* titles on each axis,
+// so the same strong passage cannot supply both votes by itself.
+fn corroboration(docs: &[Document<'_>], dense: &[f32]) -> Vec<f32> {
+    let mut subjects = HashMap::new();
+    let mut actions = HashMap::new();
+    let mut names = Vec::with_capacity(docs.len());
+    for (doc, &value) in docs.iter().zip(dense) {
+        let facets = super::scope::facets(doc.title);
+        if let Some((subject, action)) = facets {
+            for group in [
+                subjects.entry(subject).or_insert([f32::NEG_INFINITY; 3]),
+                actions.entry(action).or_insert([f32::NEG_INFINITY; 3]),
+            ] {
+                if value > group[2] {
+                    group[2] = value;
+                    group.sort_unstable_by(|a, b| b.total_cmp(a));
+                }
+            }
+        }
+        names.push(facets);
+    }
+    let peer = |group: [f32; 3], own: f32| {
+        // Require at least two peers on either side of an intersection.
+        if !group[2].is_finite() {
+            return None;
+        }
+        Some((group[0] + group[1] + group[2] - own.max(group[2])) * 0.5)
+    };
+    let support = |i: usize| {
+        let (s, a) = names[i]?;
+        Some((peer(subjects[s], dense[i])? + peer(actions[a], dense[i])?) * 0.5)
+    };
+    let mean = dense.iter().sum::<f32>() / dense.len().max(1) as f32;
+    (0..docs.len())
+        .map(|i| support(i).map_or(0., |score| ((score - mean) * 0.25).clamp(0., 0.01)))
+        .collect()
+}
+
 // Retrieve by passage and by keyword independently. The second pass uses
 // the task name as a separate view of the domain. Do not let a repeated
 // keyword or a long quote dominate both stages.
@@ -221,9 +326,47 @@ fn rerank(
     docs: &[Document<'_>],
 ) -> Vec<Score> {
     let dense: Vec<_> = records.iter().map(|r| cosine(vector, &r.text)).collect();
+    let english = !chinese(query);
+    let votes = if english && docs.len() >= 32 {
+        corroboration(docs, &dense)
+    } else {
+        vec![0.; docs.len()]
+    };
+    let mut intersection = None;
     let mut order: Vec<_> = (0..records.len()).collect();
     order.sort_unstable_by(|&a, &b| dense[b].total_cmp(&dense[a]));
     let mut pool = order.iter().take(16).copied().collect::<Vec<_>>();
+    if english && docs.len() >= 32 {
+        // Rescue candidates hidden by a repeated phrase in the excerpt.
+        // Only inject after the independent cross-encoder and scope tests.
+        let business: Vec<_> = records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| 0.55 * dense[i] + 0.45 * cosine(vector, &r.title))
+            .collect();
+        let intent: Vec<_> = records
+            .iter()
+            .zip(&dense)
+            .map(|(r, &d)| {
+                r.focus[0]
+                    .as_ref()
+                    .or(r.focus[1].as_ref())
+                    .map_or(d, |f| 0.5 * d + 0.5 * cosine(vector, f))
+            })
+            .collect();
+        intersection = facets::intersection(docs, &business, &intent);
+        pool.extend(intersection);
+        let combined = business
+            .iter()
+            .zip(&votes)
+            .map(|(b, v)| b + v)
+            .collect::<Vec<_>>();
+        let mut by_title = order.clone();
+        // Equal combined scores keep dense order. An arbitrary tie must
+        // not displace a passage or introduce an extra contender.
+        by_title.sort_by(|&a, &b| combined[b].total_cmp(&combined[a]));
+        pool.extend_from_slice(&by_title[..6]);
+    }
     order.sort_by_key(|&i| std::cmp::Reverse(lexical[i]));
     pool.extend(order.into_iter().take(8).filter(|&i| lexical[i] > 0));
     pool.sort_unstable();
@@ -232,6 +375,7 @@ fn rerank(
         .iter()
         .enumerate()
         .map(|(i, &d)| Score {
+            intersection: intersection == Some(i),
             lexical: lexical[i],
             semantic: Some(d),
             total: 0.,
@@ -251,7 +395,7 @@ fn rerank(
             None => 0.38 * title + 0.62 * dense[i],
         };
         let exact = lexical[i].min(5) as f32;
-        scores[i].total = semantic + 0.0015 * exact;
+        scores[i].total = semantic + 0.0015 * exact + votes[i];
         scores[i].semantic = Some(semantic);
     }
     let Some(&best) = pool
@@ -374,6 +518,54 @@ mod tests {
     }
 
     #[test]
+    fn an_isolated_winner_cannot_vote_for_both_facets() {
+        let docs = [
+            doc("出勤·排班", ""),
+            doc("出勤·记录", ""),
+            doc("出勤·请假", ""),
+            doc("商店·排班", ""),
+            doc("销售·排班", ""),
+            doc("天气", ""),
+        ];
+        let only_one = corroboration(&docs, &[0.91, 0.75, 0.75, 0.75, 0.75, 0.75]);
+        assert_eq!(only_one[0], 0.);
+        let supported = corroboration(&docs, &[0.81, 0.91, 0.89, 0.88, 0.92, 0.77]);
+        assert!(supported[0] > 0.);
+        assert_eq!(supported[5], 0.);
+    }
+
+    #[test]
+    fn a_thousand_records_survive_one_edit_and_one_in_flight_deletion() {
+        let mut state = State::default();
+        let keys: Vec<Key> = (0..MAX_TASKS)
+            .map(|i| Sha256::digest(i.to_le_bytes()).into())
+            .collect();
+        let passage = Arc::new(Passage::new(&doc("读者卡", "30 天")));
+        for &k in &keys {
+            state.pending.insert(k, passage.clone());
+            state.finish(k, Arc::into_inner(record(0.6, 0.7)).unwrap());
+        }
+        assert_eq!(state.ready.len(), MAX_TASKS);
+        let unchanged = state.ready[&keys[1]].clone();
+        let edited = key(&doc("读者卡", "35 天"));
+        let removed = key(&doc("读者卡", "36 天"));
+        state.pending.insert(removed, passage);
+        let mut live: HashSet<_> = keys[1..].iter().copied().collect();
+        live.insert(edited);
+        state.retain(&live);
+        state.finish(removed, Arc::into_inner(record(0.4, 0.5)).unwrap());
+        assert!(!state.ready.contains_key(&removed));
+        assert!(!state.ready.contains_key(&keys[0]));
+        assert_eq!(
+            live.iter()
+                .filter(|k| !state.ready.contains_key(*k))
+                .count(),
+            1
+        );
+        assert!(Arc::ptr_eq(&unchanged, &state.ready[&keys[1]]));
+    }
+
+    #[test]
     fn intent_excludes_opaque_ids_and_separates_alias_languages() {
         let p = Passage::new(&doc("仓库", "仓库，收货登记，编号XY123"));
         assert_eq!(p.text, "仓库，收货登记");
@@ -417,8 +609,15 @@ mod tests {
             .unwrap()
             .ready
             .insert(old, record(0.9, 0.9));
-        assert_eq!(index.records(&[stored]).unwrap().len(), 1);
-        assert!(index.records(&[doc("设备维护", "每两个月维护")]).is_none());
+        let original = Features::new(&stored);
+        assert_eq!(index.records(&[stored], &[&original]).unwrap().len(), 1);
+        let edited = doc("设备维护", "每两个月维护");
+        let next = Features::new(&edited);
+        assert!(index.records(&[edited], &[&next]).is_none());
+        if !e5::ready() {
+            let state = index.state.lock().unwrap();
+            assert!(state.pending.is_empty() && !state.running);
+        }
         let aliases = ["device service".to_string()];
         let named = Document {
             title: "设备维护",

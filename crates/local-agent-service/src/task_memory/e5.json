@@ -1,6 +1,7 @@
 {
   "model": "DayRecall/multilingual-e5-small-coreml/resolve/c67869831a83c9a7ee77eab20ec7a0755cfea9f6",
   "tokenizer": "intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3",
+  "bytes": 135625945,
   "files": {
     "LICENSE": "4616038f78a09be7566c67fc0fee727ca82d2e861c3ff2aaccb83bd17a647151",
     "tokenizer.json": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",

@@ -3,7 +3,7 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
-    pub tasks: Vec<Group>,
+    pub tasks: Vec<Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +28,158 @@ pub(super) struct Choice {
 struct Fact {
     field: String,
     quote: String,
+}
+
+// Treat user progress as its own record even when an organizer puts it next
+// to a decision. Model classifications can narrow reuse, never widen it.
+pub(super) fn partition(group: Group, rows: &[Candidate]) -> Result<Vec<Group>> {
+    if group.items.is_empty() || group.items.len() > 8 {
+        return Err(changed());
+    }
+    let mut regular = Vec::new();
+    let mut conditional = Vec::new();
+    let mut progress = Vec::new();
+    let mut reports = Vec::new();
+    for mut item in coalesce(group.items)? {
+        let row = rows
+            .get(item.n.checked_sub(1).ok_or_else(changed)?)
+            .ok_or_else(changed)?;
+        if !row.permits(item.kind) {
+            return Err(changed());
+        }
+        if row.author != "用户" {
+            reports.push(item);
+        } else if row.kind == Kind::FollowUp
+            || item.kind == Kind::FollowUp
+            || intent::plan_instruction(&row.text)
+            || intent::progress(&row.text)
+        {
+            item.kind = Kind::FollowUp;
+            progress.push(item);
+        } else if intent::conditional(&row.text) {
+            conditional.push(item);
+        } else {
+            regular.push(item);
+        }
+    }
+    if progress.is_empty() && regular.is_empty() && !conditional.is_empty() {
+        conditional.extend(reports);
+    } else if progress.is_empty() {
+        regular.extend(reports);
+    } else {
+        progress.extend(reports);
+    }
+    Ok([regular, conditional, progress]
+        .into_iter()
+        .filter(|items| !items.is_empty())
+        .map(|items| Group {
+            title: group.title.clone(),
+            concepts: group.concepts.clone(),
+            scenarios: group.scenarios.clone(),
+            items,
+        })
+        .collect())
+}
+
+// A duplicate citation invalidates both groups, even if one fails to parse.
+pub(super) fn verified_groups(plan: Plan, rows: &[Candidate]) -> Result<(Vec<Group>, usize)> {
+    let mut owners = HashSet::new();
+    let mut ambiguous = HashSet::new();
+    for raw in &plan.tasks {
+        let ids = raw["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["n"].as_u64())
+            .collect::<HashSet<_>>();
+        for n in ids {
+            if !owners.insert(n) {
+                ambiguous.insert(n);
+            }
+        }
+    }
+    let verify = |raw| -> Result<Vec<Group>> {
+        let group: Group = serde_json::from_value(raw).map_err(|_| changed())?;
+        validated(&group.title, 80)?;
+        if group
+            .items
+            .iter()
+            .any(|i| ambiguous.contains(&(i.n as u64)))
+        {
+            return Err(changed());
+        }
+        let mut parts = partition(group, rows)?;
+        if parts.is_empty() {
+            return Err(changed());
+        }
+        for part in &mut parts {
+            let mut fields = HashSet::new();
+            let mut user = false;
+            for item in &mut part.items {
+                let row = &rows[item.n - 1];
+                // For a named, explicit follow-up the native clause is the
+                // complete source. Never use model-translated fields as facts.
+                if row.author == "用户"
+                    && row.kind == Kind::FollowUp
+                    && item.kind == Kind::FollowUp
+                    && intent::named_task(&row.text) == Some(part.title.as_str())
+                    && intent::progress(&row.text)
+                    && !intent::conditional(&row.text)
+                    && !intent::plan_instruction(&row.text)
+                    && !intent::temporary(&row.text)
+                {
+                    item.facts = vec![Fact {
+                        field: "待办".into(),
+                        quote: row.text.clone(),
+                    }];
+                }
+                if excerpt(row, item, &mut fields)?.is_some() && row.author == "用户" {
+                    user = true;
+                }
+            }
+            if !user {
+                return Err(changed());
+            }
+        }
+        Ok(parts)
+    };
+    let mut rejected = 0;
+    let mut groups = Vec::new();
+    for raw in plan.tasks {
+        match verify(raw) {
+            Ok(parts) => groups.extend(parts),
+            Err(_) => rejected += 1,
+        }
+    }
+    if rejected > 0 && groups.is_empty() {
+        return Err(changed());
+    }
+    Ok((groups, rejected))
+}
+
+// Some organizers split one user turn by intent. Keep a single evidence key
+// and validate every quote via excerpt(). A mixed turn is never a decision.
+pub(super) fn coalesce(items: Vec<Choice>) -> Result<Vec<Choice>> {
+    let mut choices = std::collections::BTreeMap::<usize, Choice>::new();
+    for mut item in items {
+        if let Some(existing) = choices.get_mut(&item.n) {
+            if matches!(existing.kind, Kind::Report | Kind::Failure)
+                || matches!(item.kind, Kind::Report | Kind::Failure)
+                || existing.facts.is_empty()
+                || item.facts.is_empty()
+                || existing.facts.len() + item.facts.len() > 8
+            {
+                return Err(changed());
+            }
+            if existing.kind != item.kind {
+                existing.kind = Kind::Goal;
+            }
+            existing.facts.append(&mut item.facts);
+        } else {
+            choices.insert(item.n, item);
+        }
+    }
+    Ok(choices.into_values().collect())
 }
 
 // Suppress unambiguous noise before spending tokens. The planner judges the
@@ -91,18 +243,28 @@ pub(super) fn worth_considering(text: &str) -> bool {
 
 // A request to read back an agreement and its answer are not a new agreement.
 // Keep this per native session, even if turns from several agents interleave.
-pub(super) fn filter_turns(mut rows: Vec<Candidate>) -> Vec<Candidate> {
+pub(super) fn filter_turns(rows: Vec<Candidate>) -> Vec<Candidate> {
     let mut skip = HashSet::new();
-    rows.retain(|row| {
-        if row.author == "用户" {
-            skip.remove(&row.session_id);
-            if recall_only(&row.text) {
-                skip.insert(row.session_id.clone());
+    let mut out = Vec::new();
+    for row in rows {
+        if row.author != "用户" {
+            if !skip.contains(&row.session_id) && worth_considering(&row.text) {
+                out.push(row);
             }
+            continue;
         }
-        !skip.contains(&row.session_id) && worth_considering(&row.text)
-    });
-    rows
+        skip.insert(row.session_id.clone());
+        if intent::standalone(&row.text) || recall_only(&row.text) || !worth_considering(&row.text)
+        {
+            continue;
+        }
+        let (spans, keep_reply) = intent::segments(&row);
+        if keep_reply && !spans.is_empty() {
+            skip.remove(&row.session_id);
+        }
+        out.extend(spans.into_iter().filter(|s| worth_considering(&s.text)));
+    }
+    out
 }
 
 fn recall_only(text: &str) -> bool {
@@ -245,6 +407,10 @@ pub(super) fn excerpt(
         }
         return Ok(Some((c.text.clone(), vec![])));
     }
+    let preserve_clause = choice.kind == Kind::FollowUp
+        || intent::conditional(&c.text)
+        || intent::preference(&c.text)
+        || intent::obsolete(&c.text);
     if !(1..=8).contains(&choice.facts.len()) {
         return Err(changed());
     }
@@ -260,7 +426,9 @@ pub(super) fn excerpt(
         if !local.insert(key.clone()) {
             return Err(changed());
         }
-        if !resolved.insert(key.clone()) {
+        // A shared field name alone cannot establish that a different
+        // customer's exception or another pending action was superseded.
+        if !preserve_clause && !resolved.insert(key.clone()) {
             continue;
         }
         let value = current_value(&quote);
@@ -271,7 +439,26 @@ pub(super) fn excerpt(
                 .split_once(value)
                 .is_some_and(|(prefix, _)| prefix.contains(&field))
         {
-            format!("{field} {value}")
+            // A value-only citation such as "CIT-17" should yield the same
+            // verbatim evidence as "批次代号为 CIT-17". Never splice in an
+            // intervening condition, negation, or superseded value.
+            let literal = c
+                .text
+                .split_once(value)
+                .and_then(|(prefix, _)| prefix.rsplit_once(&field))
+                .map(|(_, gap)| gap)
+                .filter(|gap| {
+                    choice.kind == Kind::Decision
+                        && gap.len() <= 12
+                        && matches!(
+                            gap.trim(),
+                            "" | "为" | "是" | "为：" | "：" | ":" | "=" | "is"
+                        )
+                });
+            match literal {
+                Some(gap) => format!("{field}{gap}{value}"),
+                None => format!("{field} {value}"),
+            }
         } else {
             value.to_owned()
         };
@@ -281,6 +468,15 @@ pub(super) fn excerpt(
     }
     if parts.is_empty() {
         return Ok(None);
+    }
+    // A value-only quote must not shed a customer condition or the unfinished
+    // status of a next step. Keep the entire verified clause and prevent a
+    // later field merge from dropping the qualifier.
+    if preserve_clause {
+        if c.text.contains("[已隐藏") {
+            return Err(changed());
+        }
+        return Ok(Some((validated(&c.text, 480)?, Vec::new())));
     }
     Ok(Some((validated(&join_fields(&parts), 480)?, parts)))
 }
@@ -307,10 +503,11 @@ pub(super) fn successor(
     if let Some(first) = links.next() {
         return links.all(|i| i == first).then_some(first);
     }
-    let mut by_title = tasks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.title == old.title);
+    let mut by_title = tasks.iter().enumerate().filter(|(_, t)| {
+        t.title == old.title
+            && t.progress_only() == old.progress_only()
+            && t.conditional() == old.conditional()
+    });
     let (index, _) = by_title.next()?;
     by_title.next().is_none().then_some(index)
 }
@@ -351,6 +548,183 @@ pub(super) fn carry(task: &mut Task, old: &Task, batch: &HashSet<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn named_progress_is_grounded_in_the_original_even_if_model_translates() {
+        let row = Candidate {
+            key: "s".into(),
+            session_id: "s".into(),
+            event_id: "m".into(),
+            author: "用户",
+            kind: Kind::FollowUp,
+            text: "任务「组件目录」下一步补目录校验，输出 JSON。".into(),
+            at: None,
+            truncated: false,
+        };
+        let plan = |title: &str| Plan {
+            tasks: vec![
+                json!({"title":title,"items":[{"n":1,"kind":"followUp","facts":[{"field":"交付","quote":"delivery JSON object"}]}]}),
+            ],
+        };
+        let rows = std::slice::from_ref(&row);
+        assert!(verified_groups(plan("不同任务"), rows).is_err());
+        let (kept, errors) = verified_groups(plan("组件目录"), rows).unwrap();
+        assert_eq!(errors, 0);
+        assert_eq!(
+            excerpt(&row, &kept[0].items[0], &mut HashSet::new())
+                .unwrap()
+                .unwrap()
+                .0,
+            row.text
+        );
+    }
+    #[test]
+    fn independent_groups_survive_invalid_quotes_and_ambiguous_citations() {
+        let rows: Vec<Candidate> = ["格式 PDF", "格式 CSV", "时区 UTC"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| Candidate {
+                key: i.to_string(),
+                session_id: "s".into(),
+                event_id: i.to_string(),
+                author: "用户",
+                kind: Kind::Decision,
+                text: text.into(),
+                at: None,
+                truncated: false,
+            })
+            .collect();
+        let group = |n: usize, quote: &str| json!({"title":"账单格式","items":[{"n":n,"kind":"decision","facts":[{"field":"格式","quote":quote}]}]});
+        let plan = Plan {
+            tasks: vec![
+                group(1, "PDF"),
+                group(1, "PDF"),
+                group(2, "XLSX"),
+                group(3, "UTC"),
+            ],
+        };
+        let (kept, rejected) = verified_groups(plan, &rows).unwrap();
+        assert_eq!(rejected, 3);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].items[0].n, 3);
+        assert!(
+            verified_groups(
+                Plan {
+                    tasks: vec![group(1, "XML")]
+                },
+                &rows
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn splitting_progress_without_omissions_keeps_the_reply() {
+        let row = Candidate {
+            key: "a".into(),
+            session_id: "s".into(),
+            event_id: "msg".into(),
+            at: None,
+            author: "用户",
+            kind: Kind::Decision,
+            text: "格式改为 JSON，下一步检查跨日数据".into(),
+            truncated: false,
+        };
+        let reply = Candidate {
+            author: "助手",
+            kind: Kind::Report,
+            text: "已记录进展".into(),
+            ..row.clone()
+        };
+        let rows = filter_turns(vec![row, reply]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].kind, Kind::Report);
+    }
+    #[test]
+    fn temporary_reply_is_suppressed_and_progress_cannot_become_a_decision() {
+        let user = Candidate {
+            key: "one".into(),
+            session_id: "s".into(),
+            event_id: "e".into(),
+            at: None,
+            author: "用户",
+            kind: Kind::Decision,
+            text: "这次临时采用 JSON".into(),
+            truncated: false,
+        };
+        let reply = Candidate {
+            author: "助手",
+            kind: Kind::Report,
+            text: "已切换 JSON".into(),
+            ..user.clone()
+        };
+        let mut next = Candidate {
+            key: "two".into(),
+            text: "下一步补时区测试".into(),
+            ..user.clone()
+        };
+        let other = Candidate {
+            session_id: "other".into(),
+            key: "three".into(),
+            text: "账单导出默认 CSV".into(),
+            ..user.clone()
+        };
+        let rows = filter_turns(vec![user, other, reply, next.clone()]);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| !r.text.contains("JSON")));
+        let model: Group = serde_json::from_value(json!({"title":"账单导出","items":[
+            {"n":1,"kind":"decision","facts":[{"field":"格式","quote":"CSV"}]},
+            {"n":2,"kind":"decision","facts":[{"field":"检查","quote":"时区测试"}]}
+        ]}))
+        .unwrap();
+        let groups = partition(model, &rows).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[1].items[0].kind, Kind::FollowUp);
+        next.kind = Kind::FollowUp;
+        let (text, fields) = excerpt(&next, &groups[1].items[0], &mut HashSet::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(text, next.text);
+        assert!(fields.is_empty());
+    }
+    #[test]
+    fn preserve_customer_condition_even_when_the_model_only_returns_a_value() {
+        let text = "仅对客户 A 的账单导出采用 XLSX";
+        let facts = json!([{"field":"格式","quote":"XLSX"}]);
+        assert_eq!(
+            apply(text, facts, &mut HashSet::from(["格式".to_owned()]))
+                .unwrap()
+                .as_deref(),
+            Some(text)
+        );
+    }
+    #[test]
+    fn split_intents_share_one_verified_source_and_cannot_be_auto_applied() {
+        let mut input = json!([
+            {"n":2,"kind":"decision","facts":[{"field":"目标","quote":"减少盘点差异"}]},
+            {"n":2,"kind":"followUp","facts":[{"field":"下一步","quote":"评估复核机制"}]}
+        ]);
+        let entries = coalesce(serde_json::from_value(input.clone()).unwrap()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, Kind::Goal);
+        let mut row = Candidate {
+            key: "1".into(),
+            session_id: "s".into(),
+            event_id: "e".into(),
+            at: None,
+            author: "用户",
+            kind: Kind::Goal,
+            text: "目标是减少盘点差异，下一步评估复核机制".into(),
+            truncated: false,
+        };
+        let result = excerpt(&row, &entries[0], &mut HashSet::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.0, "目标 减少盘点差异，下一步 评估复核机制");
+        row.text = "只给出减少盘点差异".into();
+        assert!(excerpt(&row, &entries[0], &mut HashSet::new()).is_err());
+        input[1]["kind"] = json!("report");
+        assert!(coalesce(serde_json::from_value(input).unwrap()).is_err());
+    }
+
     fn apply(text: &str, facts: Value, resolved: &mut HashSet<String>) -> Result<Option<String>> {
         let choice =
             serde_json::from_value(json!({"n":1,"kind":"decision","facts":facts})).unwrap();
@@ -365,6 +739,26 @@ mod tests {
             truncated: false,
         };
         excerpt(&row, &choice, resolved).map(|e| e.map(|(text, _)| text))
+    }
+
+    #[test]
+    fn value_only_decisions_keep_literal_connectors_for_verification() {
+        let facts = json!([{"field":"批次代号","quote":"CIT-17"}]);
+        for gap in ["为 ", "是", "：", " = ", " "] {
+            let literal = format!("批次代号{gap}CIT-17");
+            let text = format!("我决定，账单导出统一采用 JSONL 格式，{literal}。");
+            assert_eq!(
+                apply(&text, facts.clone(), &mut HashSet::new())
+                    .unwrap()
+                    .unwrap(),
+                literal
+            );
+        }
+        let not_a_decision = "批次代号不是 CIT-17";
+        let display = apply(not_a_decision, facts, &mut HashSet::new())
+            .unwrap()
+            .unwrap();
+        assert!(!not_a_decision.contains(&display));
     }
 
     #[test]

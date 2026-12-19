@@ -1,4 +1,4 @@
-"""Stage the optional, pinned E5 and BGE assets for the macOS sidecar."""
+"""Verify or stage optional E5/BGE test fixtures. These are never bundled."""
 import argparse
 import hashlib
 import json

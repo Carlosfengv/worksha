@@ -333,6 +333,11 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
         runtime.clone(),
     ));
     tokio::spawn(task_memory::run(state.clone(), runtime.clone()));
+    tokio::spawn(task_memory::Models::run(
+        state.clone(),
+        runtime.clone(),
+        directory.join("task-memory-models"),
+    ));
     state.observation.telemetry.start_retention(runtime.clone());
     tokio::spawn(observation::model_latency::run(
         state.clone(),

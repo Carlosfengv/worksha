@@ -22,6 +22,7 @@ pub(crate) struct RuntimeConfiguration {
 pub(crate) struct ReadonlyRuntime {
     pub(crate) memory_shares: crate::task_memory::Shares,
     pub(crate) memory_automation: crate::task_memory::Automation,
+    pub(crate) memory_models: crate::task_memory::Models,
     pub(crate) retain_request_views: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) projects: Arc<ProjectReaders>,
     pub(crate) accounts: Arc<crate::billing::sources::AccountSources>,
@@ -56,6 +57,7 @@ impl ReadonlyRuntime {
             Self {
                 memory_shares: Default::default(),
                 memory_automation: Default::default(),
+                memory_models: Default::default(),
                 retain_request_views: Arc::new(std::sync::atomic::AtomicBool::new(
                     enabled.contains("builtin.requests"),
                 )),
@@ -229,5 +231,6 @@ impl ReadonlyRuntime {
         self.retain_request_views
             .store(false, std::sync::atomic::Ordering::Release);
         self.host.stop_all();
+        self.memory_models.activation_changed();
     }
 }

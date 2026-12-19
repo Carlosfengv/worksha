@@ -8,8 +8,12 @@ pub(crate) async fn manage_task_memory(
     backend: tauri::State<'_, Backend>,
     input: Value,
 ) -> Result<Value, String> {
+    let endpoint = match input["action"]["action"].as_str() {
+        Some("modelStatus" | "retryModels") => "/api/task-memory/models",
+        _ => "/api/task-memory",
+    };
     backend
-        .request(reqwest::Method::POST, "/api/task-memory", Some(input))
+        .request(reqwest::Method::POST, endpoint, Some(input))
         .await
 }
 

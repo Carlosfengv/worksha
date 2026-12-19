@@ -677,6 +677,9 @@ pub(super) async fn dispatch(
                 session: session.clone(),
                 digest: turn.digest.clone(),
             };
+            if let Some(memory) = parts.extensions.get::<crate::task_memory::Organization>() {
+                memory.mark_started();
+            }
             facts.intent = intent::classify(
                 &state,
                 &runtime,
