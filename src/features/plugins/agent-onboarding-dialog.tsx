@@ -100,10 +100,8 @@ export function BundledOnboardingDialog({
     { kind },
     open,
   );
-  const [installBridge, setInstallBridge] = useState(kind === "antigravity");
-  const [authorizeDefault, setAuthorizeDefault] = useState(
-    kind === "antigravity",
-  );
+  const [installBridge, setInstallBridge] = useState(false);
+  const [authorizeDefault, setAuthorizeDefault] = useState(false);
   const [enableUnified, setEnableUnified] = useState(true);
   const [persistWatch, setPersistWatch] = useState(true);
   const [persistMetadata, setPersistMetadata] = useState(false);
@@ -117,17 +115,13 @@ export function BundledOnboardingDialog({
       setResult(null);
       return;
     }
+    setInstallBridge(false);
+    setAuthorizeDefault(false);
+    setPersistMetadata(false);
     if (!preview) return;
-    if (kind === "antigravity") {
-      setInstallBridge(preview.canInstallBridge);
-      setAuthorizeDefault(preview.canAuthorizeDefaultSource);
-    } else {
-      setInstallBridge(false);
-      setAuthorizeDefault(preview.canAuthorizeDefaultSource);
-    }
     setEnableUnified(preview.canAuthorizeDefaultSource);
     setPersistWatch(preview.canPersistWatch);
-  }, [open, preview, kind]);
+  }, [open, preview]);
 
   const submit = async () => {
     if (busy) return;
@@ -174,9 +168,9 @@ export function BundledOnboardingDialog({
     >
       <DialogContent size="lg">
         <DialogHeader>
-          <DialogTitle>配置并接入「{displayName}」</DialogTitle>
+          <DialogTitle>配置「{displayName}」桥接快照</DialogTitle>
           <DialogDescription>
-            以下路径由本机后台按官方约定预检并预填，请核对路径与勾选范围后确认。所有授权均可随时单独撤销。
+            授权快照会替换该来源的原生历史授权。请核对路径与勾选范围后确认，可随时撤权。
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
@@ -328,7 +322,13 @@ export function BundledOnboardingDialog({
           >
             取消
           </Button>
-          <Button loading={busy} onClick={() => void submit()}>
+          <Button
+            loading={busy}
+            disabled={
+              loading || !preview || (!installBridge && !authorizeDefault)
+            }
+            onClick={() => void submit()}
+          >
             确认并完成接入
           </Button>
         </DialogFooter>

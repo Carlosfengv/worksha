@@ -132,7 +132,15 @@ pub(crate) fn management(state: AppState) -> Router {
             "/api/observation/bindings",
             axum::routing::put(observation::save_binding),
         )
+        .route(
+            "/api/agents/installations",
+            get(crate::providers::versions::list).post(crate::providers::versions::choose),
+        )
         .merge(crate::workbench::routes())
+        .route(
+            "/api/agents/versions",
+            axum::routing::post(crate::providers::versions::manage),
+        )
         .merge(crate::agent_connections::routes())
         .merge(crate::agent_connections::gateway_routes())
         .merge(crate::model_services::routes())

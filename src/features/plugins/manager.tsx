@@ -67,7 +67,13 @@ import { systemAgentPlugins, type SystemFeature } from "./system-features";
 import { PackageFacts, PluginFacts } from "./plugin-facts";
 import type { StateAction } from "./types";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
-import { ANTIGRAVITY_PLUGIN_ID, sourceCatalogEntries } from "./bundled-sources";
+import {
+  ANTIGRAVITY_PLUGIN_ID,
+  sourceCatalogEntries,
+  nativeHistoryKind,
+  historyScope,
+} from "./bundled-sources";
+import { domainApi } from "@/features/domain/api";
 import { pluginViewHref } from "./navigation";
 
 type ConfirmationInput = CenterUserState & { action?: StateAction };
@@ -169,6 +175,11 @@ export function PluginManager({
     bundledOnboardingKind ? { kind: bundledOnboardingKind } : null,
     !!bundledOnboardingKind,
   );
+  const nativeKind =
+    bundledOnboardingKind &&
+    confirmation &&
+    nativeHistoryKind(confirmation.pluginId, confirmation.digest);
+  const [optNative, setOptNative] = useState(false);
   const [optInstallBridge, setOptInstallBridge] = useState(false);
   const [optAuthorizeDefault, setOptAuthorizeDefault] = useState(false);
   const [optEnableUnified, setOptEnableUnified] = useState(true);
@@ -178,6 +189,7 @@ export function PluginManager({
     useState<OnboardingApplyResult | null>(null);
   useEffect(() => {
     if (!bundledOnboardingKind) {
+      setOptNative(false);
       setOptInstallBridge(false);
       setOptAuthorizeDefault(false);
       setOptEnableUnified(true);
@@ -192,10 +204,8 @@ export function PluginManager({
       setOptAuthorizeDefault(false);
       return;
     }
-    setOptInstallBridge(
-      bundledOnboardingKind === "antigravity" && preview.canInstallBridge,
-    );
-    setOptAuthorizeDefault(preview.canAuthorizeDefaultSource);
+    setOptInstallBridge(false);
+    setOptAuthorizeDefault(false);
     setOptEnableUnified(preview.canAuthorizeDefaultSource);
     setOptPersistWatch(preview.canPersistWatch);
   }, [bundledOnboardingKind, onboardingPreview.preview]);
@@ -232,7 +242,9 @@ export function PluginManager({
       if (confirmation.kind === "plugin")
         await pluginsApi.change({ ...pkg, action });
       else if (confirmation.kind === "source") {
-        if (
+        if (nativeKind && optNative) {
+          await domainApi.connectNativeHistory(pkg);
+        } else if (
           bundledOnboardingKind &&
           (optInstallBridge || optAuthorizeDefault)
         ) {
@@ -724,22 +736,41 @@ export function PluginManager({
             </DialogTitle>
             <DialogDescription>
               {bundledOnboardingKind
-                ? "确认后将启用随附插件；下方已预填本机默认路径，勾选后可同步完成桥接安装、快照授权与统一展示，所有授权均可随时单独撤销。"
+                ? "确认后将启用随附来源。可选原生历史或桥接快照，也可以稍后在 Agent 详情中授权。"
                 : "启用时检查兼容性并初始化。停用或卸载后，此插件的入口和数据会从业务页面隐藏，原文件和账户保留。停用、卸载或撤权会撤销相关资源授权。撤销发布者信任也会影响该发布者的其他插件。"}
             </DialogDescription>
           </DialogHeader>
           {bundledOnboardingKind && (
             <div className="max-h-[55vh] space-y-3 overflow-y-auto pr-1">
-              <OnboardingPathList
-                preview={onboardingPreview.preview}
-                loading={onboardingPreview.loading}
-                error={onboardingPreview.error}
-                onRecheck={() => void onboardingPreview.reload()}
-              />
-              {onboardingPreview.preview && (
+              {nativeKind && (
+                <label className="flex items-start gap-2 rounded-lg border border-border p-3 text-label">
+                  <Checkbox
+                    checked={optNative}
+                    disabled={busy}
+                    onCheckedChange={(v) => {
+                      setOptNative(v === true);
+                      setOptInstallBridge(false);
+                      setOptAuthorizeDefault(false);
+                    }}
+                  />
+                  <span>
+                    授权直接读取{historyScope(nativeKind)}
+                    ，在本机统一展示并在重启后继续同步。无需桥接，替换原有快照授权，可随时撤权。
+                  </span>
+                </label>
+              )}
+              {!optNative && (
+                <OnboardingPathList
+                  preview={onboardingPreview.preview}
+                  loading={onboardingPreview.loading}
+                  error={onboardingPreview.error}
+                  onRecheck={() => void onboardingPreview.reload()}
+                />
+              )}
+              {!optNative && onboardingPreview.preview && (
                 <div className="space-y-2 rounded-lg border border-border p-3">
                   <p className="text-label font-medium text-fg-default">
-                    同步完成以下接入步骤（可取消勾选以仅启用插件）
+                    可选桥接与快照授权
                   </p>
                   {bundledOnboardingKind === "antigravity" && (
                     <label className="flex items-start gap-2 text-label">

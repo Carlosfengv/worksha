@@ -26,6 +26,7 @@ pub(super) fn save_watch(
         publisher_ticket: super::saved_watch::publisher_ticket(tx, package, true)?
             .ok_or(fail("publisher_untrusted"))?,
         grok: grant.grok,
+        native: grant.native,
         connection: grant.connection.clone().filter(|_| grant.grok),
     };
     tx.execute(

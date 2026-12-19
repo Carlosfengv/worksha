@@ -5,12 +5,14 @@ pub(crate) mod draft_catalog;
 pub(crate) mod draft_grant;
 pub(crate) mod draft_recovery;
 mod installation;
+pub(crate) use installation::inventory;
 pub(crate) mod operations;
 pub(crate) mod presets;
 mod process;
 mod runtime;
 pub(crate) mod source_operation;
 pub(crate) mod upstream_accounts;
+pub(crate) mod versions;
 
 use self::runtime::runtimes;
 pub(crate) use self::runtime::{binary, check_idle, require_supported};

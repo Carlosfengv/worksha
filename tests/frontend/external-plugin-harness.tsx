@@ -19,7 +19,28 @@ setupPluginCenterPeers();
 // Business API stubs only: this harness never provides a browser-to-native bridge.
 const mode = new URLSearchParams(location.search).get("mode") ?? "manager";
 const managerMode = mode === "manager" || mode.startsWith("picker-");
-const manifest = parseContract<Manifest>("manifest", rawManifest);
+const manifest = parseContract<Manifest>(
+  "manifest",
+  mode.startsWith("picker-skills")
+    ? {
+        manifestVersion: 1,
+        id: "dev.local.skills.observation",
+        publisher: "dev.local.skills",
+        displayName: "Skill 观测",
+        version: "1.0.0",
+        hostApi: "^1.0.0",
+        runtime: { kind: "declarative" },
+        capabilities: ["ui.platform@1", "skills.observation@1"],
+        requires: ["host.skill-observation@1"],
+        permissions: [
+          { kind: "domain.query", query: "skills.observation@1" },
+          ...(mode === "picker-skills-writes"
+            ? [{ kind: "deliverables.read" }]
+            : []),
+        ],
+      }
+    : rawManifest,
+);
 let current: PluginStatus = {
   manifest,
   digest: "d".repeat(64),

@@ -3,8 +3,56 @@ import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 import type {
   AgentUsage,
   AgentUsageQuery,
+  InstallationInventory,
+  VersionPreview,
+  VersionProgress,
   MemorySnapshot,
 } from "@/features/agents/types";
+
+type MaintenanceRequest =
+  | { action: "check"; agentId: string }
+  | {
+      action: "preview";
+      agentId: string;
+      expectedId: string | null;
+      version: string | null;
+      rollback: boolean;
+    }
+  | { action: "apply" | "status" | "cancel"; agentId: string; id: string };
+function manage<T>(input: MaintenanceRequest) {
+  return command<T>("manage_agent_version", { input });
+}
+
+export const agentVersionsApi = {
+  reveal: (agentId: string, id: string) =>
+    command<void>("reveal_managed_agent", { agentId, id }),
+  check: (agentId: string) =>
+    manage<{ updated: boolean }>({ action: "check", agentId }),
+  preview: (
+    agentId: string,
+    expectedId: string | null,
+    version: string | null,
+  ) =>
+    manage<VersionPreview>({
+      action: "preview",
+      agentId,
+      expectedId,
+      version,
+      rollback: version === null,
+    }),
+  apply: (agentId: string, id: string) =>
+    manage<VersionProgress>({ action: "apply", agentId, id }),
+  status: (agentId: string, id: string) =>
+    manage<VersionProgress>({ action: "status", agentId, id }),
+  cancel: (agentId: string, id: string) =>
+    manage<VersionProgress>({ action: "cancel", agentId, id }),
+  list: () => command<InstallationInventory>("list_agent_installations"),
+  select: (input: {
+    agentId: string;
+    expectedId: string | null;
+    installationId: string | null;
+  }) => command<{ updated: boolean }>("select_agent_installation", { input }),
+};
 
 export type TelemetryAgent = "codex" | "claude" | "opencode";
 

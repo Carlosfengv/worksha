@@ -1,6 +1,6 @@
 # 接入 Google Antigravity（只读观测）
 
-本插件包含 Antigravity 侧的原生只读桥接插件（`bridge/`）与 Worksha（Local Agent）侧的签名完整来源包（`package/`）。桥接 1.3.0 沿用签名来源包 1.0.0。请先更新 Worksha，再在「连接与观测」选择同步桥接。
+本插件包含 Antigravity 侧的原生只读桥接插件（`bridge/`）与 Worksha侧的签名完整来源包（`package/`）。桥接 1.3.0 沿用签名来源包 1.0.0。请先更新 Worksha，再在「连接与观测」选择同步桥接。
 
 ## 已支持的合规能力
 

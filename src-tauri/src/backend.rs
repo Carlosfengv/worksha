@@ -251,6 +251,9 @@ impl Backend {
         if path.starts_with("/api/plugins") || path.starts_with("/api/plugin-extensions") {
             request = request.timeout(plugin_request_timeout(path, body.as_ref()));
         }
+        if path == "/api/agents/versions" {
+            request = request.timeout(Duration::from_secs(45));
+        }
         if path.starts_with("/api/task-memory")
             || path.starts_with("/api/provider-")
             || path.ends_with("/verify")

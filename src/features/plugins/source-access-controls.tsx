@@ -7,7 +7,12 @@ import {
   ThirdPartySourceWizardDialog,
   useOnboardingPreview,
 } from "./agent-onboarding-dialog";
-import { isGrokSource, matchesBundledSource } from "./bundled-sources";
+import {
+  isGrokSource,
+  matchesBundledSource,
+  nativeHistoryKind,
+  historyScope,
+} from "./bundled-sources";
 import { OnboardingPathList } from "./onboarding-paths";
 
 export function SourceAccessControls({
@@ -17,7 +22,7 @@ export function SourceAccessControls({
   onConsentChanged,
   readLabel = "读取插件数据",
 }: {
-  status: Status;
+  status: Status & { installed?: boolean };
   busy: boolean;
   run: (operation: () => Promise<unknown>) => void;
   onConsentChanged: () => void;
@@ -27,6 +32,7 @@ export function SourceAccessControls({
   const target = { pluginId: manifest.id, digest };
   const grok = isGrokSource(status);
   const bundled = matchesBundledSource(status);
+  const native = nativeHistoryKind(manifest.id, digest);
   const [wizardOpen, setWizardOpen] = useState(false);
   const grokPreview = useOnboardingPreview({ kind: "grok" }, grok);
 
@@ -36,7 +42,7 @@ export function SourceAccessControls({
         <p className="text-label text-fg-muted">
           {status.grokConnected
             ? "已接入 Grok CLI，重启后会继续同步会话。可在 Agent 详情切换 Provider。"
-            : "允许 LocalAgent 读取 Grok CLI 的本机会话并统一展示，重启后继续同步。切换 Provider 时，确认预览后更新 Grok 的默认模型。可在插件详情撤销授权。"}
+            : "允许 Worksha 读取 Grok CLI 的本机会话并统一展示，重启后继续同步。切换 Provider 时，确认预览后更新 Grok 的默认模型。可在插件详情撤销授权。"}
         </p>
         {grokPreview.preview && (
           <OnboardingPathList
@@ -64,6 +70,38 @@ export function SourceAccessControls({
   }
   return (
     <>
+      {native && (
+        <div className="space-y-2">
+          <p className="text-label text-fg-muted">
+            {status.nativeHistory ? "已授权只读访问" : "允许随附来源只读访问"}
+            {historyScope(native)}
+            ，在本机统一展示并在重启后继续同步。可在插件中心撤权。
+            {!status.nativeHistory &&
+              status.sourceAuthorized &&
+              "切换将替换当前快照授权，原文件保留。"}
+          </p>
+          <Button
+            size="sm"
+            disabled={
+              busy || (status.installed !== false && !status.publisherTrusted)
+            }
+            onClick={() =>
+              run(async () => {
+                if (status.nativeHistory && status.unifiedAuthorized)
+                  await domainApi.refreshSource(target);
+                else await domainApi.connectNativeHistory(target);
+                onConsentChanged();
+              })
+            }
+          >
+            {status.nativeHistory && status.unifiedAuthorized
+              ? "同步原生历史"
+              : status.sourceAuthorized
+                ? "授权并切换到原生历史"
+                : "授权并同步原生历史"}
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {!bundled && status.runtimeActive && (
           <Button
@@ -79,15 +117,17 @@ export function SourceAccessControls({
           disabled={busy || !status.runtimeActive}
           onClick={() => run(() => domainApi.authorizeSource(target))}
         >
-          选择数据文件
+          {status.nativeHistory ? "切换到快照文件" : "选择数据文件"}
         </Button>
-        <Button
-          variant="tertiary"
-          disabled={busy || !status.sourceAuthorized}
-          onClick={() => run(() => domainApi.refreshSource(target))}
-        >
-          {readLabel}
-        </Button>
+        {!status.nativeHistory && (
+          <Button
+            variant="tertiary"
+            disabled={busy || !status.sourceAuthorized}
+            onClick={() => run(() => domainApi.refreshSource(target))}
+          >
+            {readLabel}
+          </Button>
+        )}
       </div>
       {status.runtimeActive && manifest.source && (
         <DomainConsentControls

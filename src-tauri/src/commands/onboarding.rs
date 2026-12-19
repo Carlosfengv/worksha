@@ -298,7 +298,7 @@ fn inspect_antigravity_bridge(home: &Path) -> (&'static str, Option<String>) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => (
             "missing",
             Some(format!(
-                "确认后将安装随附的只读桥接插件 {}",
+                "尚未安装，可勾选安装随附的只读桥接插件 {}",
                 bundled_bridge_version()
             )),
         ),
@@ -355,7 +355,7 @@ fn preview_for_home(
             let (snapshot_status, mut snapshot_detail) = check_regular_file_status(
                 &snapshot_path,
                 "已发现快照文件，可直接授权读取",
-                "尚未生成，确认后将初始化受保护空快照（0600）等待首次对话",
+                "尚未生成，勾选快照授权后才会创建受保护的空快照（0600）",
             );
             if snapshot_status == "present"
                 && let Ok(meta) = fs::symlink_metadata(&snapshot_path)
@@ -404,7 +404,7 @@ fn preview_for_home(
                 notes: vec![
                     "全局桥接覆盖所有工作区，默认导出最近 64 个会话的用户与助手正文，按需分页读取。快照上限为 8 MiB、4096 条事实。撤销 Worksha 读取授权后，仍需在 Antigravity 停用桥接才能停止导出。".to_owned(),
                     "桥接需本机 Node.js。不会修改 Antigravity 配置、凭据或工具审批规则。".to_owned(),
-                    "完成授权后，如尚未在 Antigravity 发起新对话，Worksha 会等待首次对话触发钩子后自动更新。".to_owned(),
+                    "使用桥接快照时，在 Antigravity 发起新对话后才会自动更新。".to_owned(),
                 ],
             })
         }
@@ -418,7 +418,7 @@ fn preview_for_home(
             let (snapshot_status, snapshot_detail) = check_regular_file_status(
                 &snapshot_path,
                 "已发现 DeepSeek Harness 桥接导出的快照，可直接一键授权",
-                "尚未检测到快照；请先在 DeepSeek Harness 中安装并启用只读桥接，或点击重新检测",
+                "尚未检测到快照。如需使用快照，请在 DeepSeek Harness 中启用只读桥接后重新检测",
             );
             Ok(OnboardingPreview {
                 agent_kind: "dsh".to_owned(),

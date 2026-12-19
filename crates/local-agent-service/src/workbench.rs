@@ -6,6 +6,7 @@ mod gateway;
 mod live;
 mod opencode;
 mod operations;
+pub(crate) mod versions;
 
 use crate::{AppState, api};
 use axum::{
@@ -503,7 +504,7 @@ async fn read_routes(
         }
     }
     api::json_value(json!({
-        "installed":crate::providers::binary(query.agent.binary()).is_some(),
+        "installed":crate::providers::inventory::resolve(&state.plugins.agent_versions_dir(),query.agent.binary()).map_err(conflict)?.is_some(),
         "routes":items,
         "error":routes.err(),
         "operationScope":Scope::current(bench, &state)?,
@@ -777,8 +778,10 @@ async fn send(State(state): State<AppState>, Json(input): Json<Send>) -> api::Ap
         return Err(conflict("项目目录已移动或被替换，请重新选择目录并创建任务"));
     }
     let agent = task.summary.agent;
-    let binary = crate::providers::binary(agent.binary())
-        .ok_or_else(|| conflict("未找到任务使用的 Agent CLI，请先安装"))?;
+    let binary =
+        crate::providers::inventory::resolve(&state.plugins.agent_versions_dir(), agent.binary())
+            .map_err(conflict)?
+            .ok_or_else(|| conflict("未找到任务使用的 Agent CLI，请先安装"))?;
     let config = agent
         .configuration(&bench.source_home, &task.summary.route)
         .map_err(route_error)?;

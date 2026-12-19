@@ -1,5 +1,36 @@
 import { test, expect } from "@playwright/test";
 
+for (const writes of [false, true]) {
+  test(`Skill 插件安装单独确认调用摘要${writes ? "及文件关联" : "，无文件权限时不申请路径"}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `/tests/frontend/external-plugin.html?mode=picker-skills${writes ? "-writes" : ""}`,
+    );
+    const upload = page.getByRole("button", { name: "上传插件" });
+    await upload.click();
+    const dialog = page.getByRole("dialog");
+    const enable = dialog.getByRole("button", { name: "安装并启用" });
+    const skills = dialog.getByRole("checkbox", { name: /Skill 调用摘要/ });
+    const files = dialog.getByRole("checkbox", {
+      name: /同回合的文件写入记录/,
+    });
+    await dialog.getByRole("checkbox", { name: /发布者公钥/ }).check();
+    await expect(enable).toBeDisabled();
+    await skills.check();
+    if (writes) {
+      await expect(enable).toBeDisabled();
+      await files.check();
+    } else await expect(files).toHaveCount(0);
+    await expect(enable).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await upload.click();
+    await expect(skills).not.toBeChecked();
+    if (writes) await expect(files).not.toBeChecked();
+    await expect(enable).toBeDisabled();
+  });
+}
+
 test("取消原生插件包选择不会安装、启用或留下确认弹层", async ({ page }) => {
   await page.goto("/tests/frontend/external-plugin.html?mode=picker-cancel");
   const choose = page.getByRole("button", { name: "上传插件" });

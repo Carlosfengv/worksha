@@ -1,3 +1,4 @@
+mod agent_adapters;
 mod agent_connections;
 mod api;
 mod associated_costs;
@@ -115,6 +116,7 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(options) = daemon::command(std::env::args().skip(1).collect()).await? else {
         return Ok(());
     };
+    agent_adapters::validate_directory()?;
     let directory = options.directory;
     let runtime_guard = local_agent_core::runtime::ServiceGuard::acquire(&directory)
         .map_err(|error| error.message)?;
@@ -354,7 +356,10 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Err(error) = plugin_host::intake::ACTIVE_JOB
                         .scope(
                             Arc::new(permit),
-                            restore_state.plugins.restore_saved_sources(intake.clone()),
+                            restore_state.plugins.restore_saved_sources(
+                                intake.clone(),
+                                restore_state.sessions.home(),
+                            ),
                         )
                         .await
                     {

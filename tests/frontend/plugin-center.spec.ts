@@ -251,6 +251,40 @@ test("DeepSeek Harness 和原生 Agent 共用列表和详情，模型连接入�
   ).toBeEnabled();
   expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
 });
+test("Antigravity 未启用时可从列表和插件深链进入，原生读取和桥接均需主动选择", async ({
+  page,
+}) => {
+  const entry = "/tests/frontend/plugin-center.html?mode=agent-parity";
+  await page.goto(entry);
+  for (const client of ["App", "CLI"]) {
+    const link = page.getByRole("link", { name: "详情 Antigravity " + client });
+    await expect(link).toHaveCount(1);
+    await expect(page.getByRole("row").filter({ has: link })).toContainText(
+      "待接入",
+    );
+  }
+  await expect(page.getByText("Antigravity IDE")).toHaveCount(0);
+  await page.goto(
+    entry + "#/agents/net.worksha.antigravity.source%3Aapp?tab=connection",
+  );
+  await expect(
+    page.getByRole("button", { name: "授权并同步原生历史" }),
+  ).toBeEnabled();
+  await page.getByText("可选桥接与实时状态").click();
+  await page.getByRole("button", { name: /配置.*桥接/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("checkbox", { name: /只读桥接插件/ }),
+  ).not.toBeChecked();
+  await expect(
+    dialog.getByRole("checkbox", { name: /默认只读快照/ }),
+  ).not.toBeChecked();
+  await expect(
+    dialog.getByRole("button", { name: "确认并完成接入" }),
+  ).toBeDisabled();
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
+});
+
 test("DeepSeek Harness 已启用的会话来源仍可在自身详情授权", async ({
   page,
 }) => {
@@ -441,9 +475,32 @@ test("Antigravity 作为系统自带只读来源出现在系统模块且默认�
   await expect(detail).toContainText("发布者：net.worksha.antigravity");
 });
 
-test("Antigravity 开启弹层预填桥接与快照路径，确认后一步完成接入", async ({
+test("Antigravity 原生接入单独授权，不自动安装桥接或授权快照", async ({
   page,
 }) => {
+  await page.goto(
+    "/tests/frontend/plugin-center.html?mode=bundled-antigravity",
+  );
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
+  await page
+    .getByRole("row")
+    .filter({ hasText: "Antigravity" })
+    .getByRole("switch")
+    .click();
+  const dialog = page.getByRole("dialog");
+  const native = dialog.getByRole("checkbox", { name: /授权直接读取/ });
+  await expect(native).not.toBeChecked();
+  await native.click();
+  await expect(
+    dialog.getByRole("checkbox", { name: /只读桥接插件/ }),
+  ).toHaveCount(0);
+  await dialog.getByRole("button", { name: "确认操作", exact: true }).click();
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([
+    "native-history:net.worksha.antigravity.source",
+  ]);
+});
+
+test("Antigravity 明确选择桥接与快照后仍可完成接入", async ({ page }) => {
   await page.goto(
     "/tests/frontend/plugin-center.html?mode=bundled-antigravity",
   );
@@ -458,6 +515,12 @@ test("Antigravity 开启弹层预填桥接与快照路径，确认后一步完�
   await expect(dialog).toContainText(
     "/fixture/.local/share/local-agent/antigravity/facts.jsonl",
   );
+  const bridge = dialog.getByRole("checkbox", { name: /只读桥接插件/ });
+  const snapshot = dialog.getByRole("checkbox", { name: /默认只读快照/ });
+  await expect(bridge).not.toBeChecked();
+  await expect(snapshot).not.toBeChecked();
+  await bridge.click();
+  await snapshot.click();
   await dialog.getByRole("button", { name: "确认操作", exact: true }).click();
   expect(await page.evaluate(() => window.centerCalls)).toEqual([
     "onboarding:apply:net.worksha.antigravity.source:1:1:1:1",
@@ -521,6 +584,26 @@ test("按功能场景筛选业务插件与上传扩展，同一数据插件可�
     page.getByText("任务普通插件待接入", { exact: true }),
   ).toBeVisible();
   await expect(table).not.toContainText("完整只读历史");
+});
+
+test("启用项目记忆前说明模型来源和下载量，取消不启用", async ({ page }) => {
+  await page.goto("/tests/frontend/plugin-center.html?mode=memory");
+  const toggle = page.getByRole("switch", {
+    name: "启用 项目记忆",
+    exact: true,
+  });
+  await toggle.click();
+  const dialog = page.getByRole("dialog");
+  for (const text of [
+    "Hugging Face",
+    "E5 约 136 MB",
+    "macOS 15",
+    "574 MB 的 BGE",
+  ])
+    await expect(dialog).toContainText(text);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  expect(await page.evaluate(() => window.centerCalls)).toEqual([]);
 });
 
 test("系统插件停用前展示连带功能和真实服务，取消不变更", async ({ page }) => {
@@ -645,10 +728,10 @@ test("开发插件弹窗展示随附文档与打包路径并支持复制 Prompt"
     () => (window as unknown as { __copiedPrompt: string }).__copiedPrompt,
   );
   expect(copied).toContain(
-    "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/docs/agent-playbook.md",
+    "/Applications/Worksha.app/Contents/Resources/plugin-sdk/docs/agent-playbook.md",
   );
   expect(copied).toContain(
-    "/Applications/Local Agent.app/Contents/MacOS/local-agent-service",
+    "/Applications/Worksha.app/Contents/MacOS/local-agent-service",
   );
   expect(await page.evaluate(() => window.centerCalls)).toEqual([
     "authoring:kit",

@@ -40,7 +40,9 @@ export function setupPluginCenterPeers() {
   });
 }
 
-export function builtinBusinessPlugins(): CompositionCatalog["host"]["plugins"] {
+export function builtinBusinessPlugins(
+  optional = { id: "builtin.projects", name: "项目" },
+): CompositionCatalog["host"]["plugins"] {
   return [
     ["builtin.providers", "Providers", []],
     ["builtin.agents", "Agents", ["builtin.providers"]],
@@ -49,15 +51,15 @@ export function builtinBusinessPlugins(): CompositionCatalog["host"]["plugins"] 
     ["builtin.requests", "请求", []],
     ["builtin.overview", "总览", ["builtin.sessions", "builtin.requests"]],
     ["builtin.mcp", "MCP", ["builtin.sessions"]],
-    ["builtin.projects", "项目", ["builtin.sessions"]],
+    [optional.id, optional.name, ["builtin.sessions"]],
   ].map(([id, displayName, deps]) => ({
     id: id as string,
     displayName: displayName as string,
     version: "1.0.0",
     executionKind: "builtin",
-    desiredEnabled: id !== "builtin.projects",
-    runtimeActive: id !== "builtin.projects",
-    ...(id === "builtin.projects" ? { optIn: true } : {}),
+    desiredEnabled: id !== optional.id,
+    runtimeActive: id !== optional.id,
+    ...(id === optional.id ? { optIn: true } : {}),
     activationEpoch: "1",
     capabilities: [
       {

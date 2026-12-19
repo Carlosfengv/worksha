@@ -313,7 +313,7 @@ export function FullPluginManager({
               </p>
               <p className="text-label">
                 {isGrokSource(review)
-                  ? "安装并授权后，LocalAgent 会读取 Grok CLI 的本机会话正文、统一展示并在重启后继续同步。选择 Provider 并确认预览后，LocalAgent 会更新 Grok 的默认模型。可随时撤销授权。"
+                  ? "安装并授权后，Worksha 会读取 Grok CLI 的本机会话正文、统一展示并在重启后继续同步。选择 Provider 并确认预览后，Worksha 会更新 Grok 的默认模型。可随时撤销授权。"
                   : "授权后读取所选 JSONL，包括会话正文。项目、会话、响应、活动和 MCP 事实按声明能力接受核查。"}
               </p>
               {isGrokSource(review) && grokInstallPreview.preview && (

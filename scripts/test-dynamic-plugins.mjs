@@ -84,6 +84,19 @@ async function waitFor(read, matches) {
 try {
   await start();
   const initial = await api("/api/snapshot");
+  // The bundled connection adapter exists independently of history installation
+  // and authorization. Enabling a source enriches that row, never duplicates it.
+  const dsh = (snapshot) => {
+    const matches = snapshot.agents.filter((agent) => agent.id === productId);
+    assert.equal(matches.length, 1);
+    const [agent] = matches;
+    assert.equal(agent.connectionAdapter, "agent.connection@1");
+    assert.equal(agent.sourceId, sourceId);
+    assert.equal(agent.readonly, true);
+    return agent;
+  };
+  assert.equal(dsh(initial).found, false);
+  assert.equal(dsh(initial).connected, false);
   const reportFile = pack("source-report", "source-report", (folder) => {
     const file = path.join(folder, "manifest.json");
     const manifest = JSON.parse(fs.readFileSync(file));
@@ -117,7 +130,10 @@ try {
   const source = { pluginId: "net.worksha.dsh-desktop", digest: review.digest };
   const assertSourceVisible = async (visible) => {
     const snapshot = await api("/api/snapshot");
-    assert.equal(snapshot.agents.some((agent) => agent.id === productId), visible);
+    const agent = dsh(snapshot);
+    assert.equal(agent.found, visible);
+    assert.equal(agent.connected, false);
+    assert.equal(Boolean(agent.sourceState?.enabled), visible);
     const { catalog } = await api("/api/domain/directory");
     assert.equal(catalog.products.some((product) => product.id === productId), visible);
     assert.equal(catalog.sources.some((item) => item.id === sourceId), visible);
@@ -144,8 +160,12 @@ try {
   assert.equal(unbound.needsRefresh, true);
   pass("声明的其他页面不能读取仅绑定到报表页面的来源汇总");
   pass("消费者授权与来源授权独立；报表真实调用另一插件的会话能力并得到精确计数");
-  const snapshot = await api("/api/snapshot"); assert.equal(snapshot.agents.length, initial.agents.length + 1); assert(snapshot.agents.some((p) => p.id === productId && p.readonly && p.sourceId === sourceId && p.capabilities.includes("domain.activity-source@1")));
-  assert.deepEqual(snapshot.agents.filter((p) => !p.readonly), initial.agents);
+  const snapshot = await api("/api/snapshot");
+  assert.equal(snapshot.agents.length, initial.agents.length);
+  assert.equal(dsh(snapshot).connected, true);
+  assert(dsh(snapshot).capabilities.includes("domain.activity-source@1"));
+  const others = (s) => s.agents.filter((p) => p.id !== productId);
+  assert.deepEqual(others(snapshot), others(initial));
   writeDshObservation();
   await api("/api/plugin-sources/refresh", source, 200, 20);
   const observation = await api("/api/domain/sessions", query);
@@ -228,7 +248,7 @@ try {
   assert.equal((await api("/api/domain/sessions", query)).items.length, 0);
   await api("/api/plugin-sources/state", { package: source, action: "disable" });
   await api("/api/plugins/state", { ...consumer, action: "disable" }); await api("/api/plugins/view", { pluginId: consumer.pluginId, viewId: "sessions", cursor: null }, 400);
-  pass("停用后从 Agent 和业务来源目录隐藏，插件中心仍可启用，重新启用不恢复旧授权");
+  pass("停用后保留内置接入，隐藏业务来源，重新启用不恢复旧授权");
   const malicious = path.join(root, "invalid"); fs.cpSync("sdk/plugins/examples/source-report/package", malicious, { recursive: true });
   const bad = JSON.parse(fs.readFileSync(path.join(malicious, "contributions.json"))); bad.navigation[0].viewId = "../../settings"; fs.writeFileSync(path.join(malicious, "contributions.json"), JSON.stringify(bad)); assert.throws(() => sdk("pack", malicious, malicious + ".laplug", key));
   bad.navigation[0].viewId = "sessions"; bad.dataQueries[0].capability = "domain.session-source@2"; fs.writeFileSync(path.join(malicious, "contributions.json"), JSON.stringify(bad)); assert.throws(() => sdk("pack", malicious, malicious + ".laplug", key));

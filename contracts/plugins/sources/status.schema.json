@@ -667,6 +667,9 @@
     "manifest": {
       "$ref": "#/$defs/Manifest"
     },
+    "nativeHistory": {
+      "type": "boolean"
+    },
     "persistMetadata": {
       "type": "boolean"
     },

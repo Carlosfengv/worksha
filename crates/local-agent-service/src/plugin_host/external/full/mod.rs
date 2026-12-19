@@ -12,6 +12,7 @@ mod view;
 pub(crate) use view::SourceView;
 mod lifecycle;
 mod manage;
+mod native;
 pub(super) mod package;
 mod recovery;
 mod runtime;

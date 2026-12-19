@@ -102,7 +102,11 @@ test("native Agent rows navigate to their own details alongside bundled sources"
   await expect(
     page.getByRole("link", { name: "详情 Claude Code CLI", exact: true }),
   ).toBeInViewport();
-  await expect(page.getByRole("link", { name: /^详情 / })).toHaveCount(8);
+  await expect(page.getByRole("link", { name: /^详情 / })).toHaveCount(10);
+  for (const client of ["Antigravity App", "Antigravity CLI"])
+    await expect(
+      page.getByRole("link", { name: `详情 ${client}`, exact: true }),
+    ).toBeVisible();
   await expect(
     page.getByRole("link", { name: "详情 DeepSeek Harness 桌面端" }),
   ).toBeVisible();

@@ -230,6 +230,7 @@ impl Manager {
                 source_label: None,
                 grok_supported,
                 grok_connected: false,
+                native_history: false,
                 unified_authorized: false,
                 persist_metadata: false,
                 freshness: d::Freshness::Unread,
@@ -247,7 +248,7 @@ impl Manager {
         q: &f::PackageQuery,
         path: &Path,
     ) -> Result<f::Status> {
-        self.grant_history(q, path, false)
+        self.grant_history(q, path, false, None)
     }
 
     pub(super) fn grant_history(
@@ -255,14 +256,20 @@ impl Manager {
         q: &f::PackageQuery,
         path: &Path,
         grok: bool,
+        native: Option<crate::agent_adapters::History>,
     ) -> Result<f::Status> {
         use std::os::unix::fs::MetadataExt;
-        if grok && !crate::grok::supported(&q.plugin_id, &q.digest) {
+        let directory = grok || native.is_some();
+        if (grok && !crate::grok::supported(&q.plugin_id, &q.digest))
+            || native.is_some_and(|kind| {
+                grok || super::native::kind(q) != Some(kind) || !path.ends_with(kind.root())
+            })
+        {
             return Err(fail("unsupported"));
         }
         let _gate = self.gate(&q.plugin_id)?.try_lock_owned().checked("busy")?;
         let (p, package_path) = self.full_verified(q)?;
-        if grok && !super::package::can_persist_watch(&p.manifest) {
+        if directory && !super::package::can_persist_watch(&p.manifest) {
             return Err(fail("unsupported"));
         }
         let before = self
@@ -289,12 +296,12 @@ impl Manager {
             source: None,
         };
         self.full_check(&check)?;
-        if !grok && path.extension().is_none_or(|e| e != "jsonl") {
+        if !directory && path.extension().is_none_or(|e| e != "jsonl") {
             return Err(fail("unsupported"));
         }
         let metadata = std::fs::symlink_metadata(path).checked("permission_denied")?;
-        if (grok && !metadata.is_dir())
-            || (!grok
+        if (directory && !metadata.is_dir())
+            || (!directory
                 && (!metadata.is_file()
                     || metadata.nlink() != 1
                     || metadata.len() > common::MAX_SOURCE))
@@ -313,13 +320,14 @@ impl Manager {
         };
         let grant = Grant {
             grok,
+            native,
             lease: lease.clone(),
             path,
             device: metadata.dev(),
             inode: metadata.ino(),
             created: metadata.created().ok(),
-            unified: grok,
-            persist_watch: grok,
+            unified: directory,
+            persist_watch: directory,
             connection: grok.then(|| uuid::Uuid::new_v4().to_string()),
         };
         runtime::stamp(&grant)?;
@@ -332,7 +340,7 @@ impl Manager {
             &q.plugin_id,
             &selected,
             None,
-            grok.then_some((&check.package, &grant)),
+            directory.then_some((&check.package, &grant)),
         )?;
         host.active.insert(q.plugin_id.clone(), lease);
         host.grants.insert(q.plugin_id.clone(), grant);

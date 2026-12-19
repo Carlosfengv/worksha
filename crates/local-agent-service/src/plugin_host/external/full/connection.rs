@@ -181,7 +181,8 @@ impl Manager {
             .filter(|grant| grant.lease == lease)
             .ok_or(fail("grant_revoked"))?;
         super::runtime::stamp(grant)?;
-        if grant.grok && !grant.unified {
+        // A history directory can never stand in for a bridge socket directory.
+        if grant.native.is_some() || (grant.grok && !grant.unified) {
             return Err(fail("permission_denied"));
         }
         let directory = if grant.grok {

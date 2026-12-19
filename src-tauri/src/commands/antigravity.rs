@@ -14,7 +14,7 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 const ID: &str = "net.worksha.antigravity.source";
 const INVALID: &str = "无法识别 Antigravity CLI 额度格式，请更新 CLI 后重试。";
-const MISSING: &str = "未找到官方 CLI，请确认 ~/.local/bin/agy 已安装。";
+const MISSING: &str = "未找到可用的官方 CLI，请在版本管理中安装或检查 ~/.local/bin/agy。";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +42,7 @@ async fn authorized(origin: &ConnectionContext) -> Result<(u64, u64), String> {
                 && s.enabled
                 && s.runtime_active
                 && s.source_authorized
+                && !s.native_history
                 && s.publisher_trusted
                 && bundled[ID]["digest"] == s.digest
                 && bundled[ID]["signingKey"] == s.signing_key
@@ -59,12 +60,26 @@ pub(crate) async fn read_antigravity_cli(
     let grant = authorized(&origin).await?;
     let home = resolve_home()?;
     let result = match kind {
-        CliRead::Quota | CliRead::History => timeout(
-            Duration::from_secs(15),
-            signed_query(&home, matches!(kind, CliRead::History)),
-        )
-        .await
-        .map_err(|_| "CLI 查询超时，请稍后重试。")??,
+        CliRead::Quota | CliRead::History => {
+            let selection = origin
+                .request(
+                    reqwest::Method::POST,
+                    "/api/agents/versions",
+                    Some(json!({"action":"managedPath","agentId":"antigravity"})),
+                )
+                .await?;
+            let path = match selection.get("path") {
+                Some(Value::String(p)) => std::path::PathBuf::from(p),
+                Some(Value::Null) => home.join(".local/bin/agy"),
+                _ => return Err(MISSING.into()),
+            };
+            timeout(
+                Duration::from_secs(15),
+                signed_query(&home, &path, matches!(kind, CliRead::History)),
+            )
+            .await
+            .map_err(|_| "CLI 查询超时，请稍后重试。")??
+        }
         CliRead::Status => tokio::task::spawn_blocking(move || read_status(&home))
             .await
             .map_err(|_| "未能读取 CLI 状态")??,
@@ -141,6 +156,7 @@ async fn run_cli(exe: &Path, home: &Path, args: &[&str]) -> Result<Vec<u8>, Stri
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -177,8 +193,7 @@ fn supported_version(version: &str) -> bool {
     })
 }
 
-async fn signed_query(home: &Path, history: bool) -> Result<Value, String> {
-    let path = home.join(".local/bin/agy");
+async fn signed_query(home: &Path, path: &Path, history: bool) -> Result<Value, String> {
     let exe = path.canonicalize().map_err(|_| MISSING)?;
     let before = fs::metadata(&exe).map_err(|_| MISSING)?;
     if !before.is_file() || before.mode() & 0o022 != 0 {

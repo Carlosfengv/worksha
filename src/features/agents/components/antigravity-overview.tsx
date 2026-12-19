@@ -270,8 +270,9 @@ function Inspect({ client, history }: { client: Client; history: boolean }) {
 export function AntigravityOverview({
   unified,
   fresh,
+  nativeHistory,
   ...client
-}: Client & { unified: boolean; fresh: boolean }) {
+}: Client & { unified: boolean; fresh: boolean; nativeHistory: boolean }) {
   const cli = client.productId === ANTIGRAVITY_PLUGIN_ID + ":cli";
   return (
     <>
@@ -286,12 +287,14 @@ export function AntigravityOverview({
           在连接与观测中授权统一展示后，可查看本端统计和模型趋势。
         </p>
       )}
-      {cli && <AntigravityCli />}
-      <Inspect
-        key={[unified, fresh].join(":")}
-        client={client}
-        history={cli && unified && fresh}
-      />
+      {cli && !nativeHistory && <AntigravityCli />}
+      {!nativeHistory && (
+        <Inspect
+          key={[unified, fresh].join(":")}
+          client={client}
+          history={cli && unified && fresh}
+        />
+      )}
     </>
   );
 }

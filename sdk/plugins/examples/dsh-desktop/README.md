@@ -1,6 +1,6 @@
 # 接入 DeepSeek Harness 桌面端
 
-本例包含 DeepSeek Harness 侧的只读桥接包和 Local Agent 侧的签名来源包。DeepSeek Harness 侧锁定桌面端 `0.2.2-rc.1`，由 DeepSeek Harness 自己加载。它使用官方 Session Controller 的 `list` 和 `events`，不读取内部文件或凭据，不创建、恢复、驱动 Agent 或调用模型。
+本例包含 DeepSeek Harness 侧的只读桥接包和 Worksha 侧的签名来源包。DeepSeek Harness 侧锁定桌面端 `0.2.2-rc.1`，由 DeepSeek Harness 自己加载。它使用官方 Session Controller 的 `list` 和 `events`，不读取内部文件或凭据，不创建、恢复、驱动 Agent 或调用模型。
 
 1. 在「插件中心 → 系统模块」启用「DeepSeek Harness 桌面端」。也可在本机 Agents 的 DeepSeek Harness 详情中启用会话来源。模型连接可直接从 Agents 列表切换，首次使用需启用模型连接桥接。
 2. 在 DeepSeek Harness 详情的「连接与观测」选择「打开 DeepSeek Harness 桥接文件夹」，按随附的 [DeepSeek Harness 桥接包说明](bridge/README.md) 在 DeepSeek Harness 安装并启用 `bridge`。DeepSeek Harness 开始发布 `~/.local/share/local-agent/dsh-desktop/facts.jsonl`。需要重启时，正常退出并重新打开 DeepSeek Harness，保留原会话。

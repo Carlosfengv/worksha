@@ -6,7 +6,7 @@ import { useIcon } from "@/lib/icon-context";
 import { AgentList } from "@/features/agents/components/agent-list";
 import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
-import { bundledDshAgent, isListedAgent } from "./bundled-source";
+import { isListedAgent, withBundledAgents } from "./bundled-source";
 import { AgentDetail } from "./components/agent-detail";
 import { SourceAgentDetail } from "./components/source-agent-detail";
 import { LocalConnectionsPanel } from "./components/local-connections";
@@ -39,16 +39,7 @@ export function AgentsPage({
         <ConnectionEmpty title="尚未连接本机数据" icon="brain" />
       </div>
     );
-  const agents = [
-    ...data.agents.map((agent) =>
-      agent.id === bundledDshAgent.id && !agent.connectionAdapter
-        ? { ...agent, connectionAdapter: bundledDshAgent.connectionAdapter }
-        : agent,
-    ),
-    ...(!data.agents.some(({ id }) => id === bundledDshAgent.id)
-      ? [bundledDshAgent]
-      : []),
-  ];
+  const agents = withBundledAgents(data.agents);
   const selected =
     agents.find((agent) => agent.id === selectedId) ??
     agents.find((agent) => agent.configId === selectedId) ??
@@ -106,11 +97,14 @@ export function AgentsPage({
           <Button
             variant={connectionsOpen ? "secondary" : "tertiary"}
             size="sm"
-            leadingIcon={connectionsOpen ? undefined : Plus}
+            leadingIcon={connectionsOpen ? Close : Plus}
+            title={connectionsOpen ? "收起本机连接与预算" : "添加本机通用连接"}
             aria-expanded={connectionsOpen}
             onClick={() => setConnectionsOpen((open) => !open)}
           >
-            {connectionsOpen ? "收起本机连接与预算" : "添加本机通用连接"}
+            <span className="max-lg:sr-only">
+              {connectionsOpen ? "收起本机连接与预算" : "添加本机通用连接"}
+            </span>
           </Button>
         }
         beforeColumns={

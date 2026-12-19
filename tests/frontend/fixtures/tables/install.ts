@@ -18,6 +18,7 @@ import { installPluginNavigation } from "./plugin-navigation";
 import { installPlatformFixture } from "./plugin-platform";
 import { installLocalConnectionFixture } from "./local-connections";
 import { installLoopGuards } from "./loop-guards";
+import { installAgentInventory } from "./agent-inventory";
 import { appApi } from "@/app/api";
 import { bundledDshAgent } from "@/features/agents/bundled-source";
 import {
@@ -52,6 +53,7 @@ export function installTableFixtures() {
   });
   const context = createTableFixtureContext();
   installTableShell(context);
+  installAgentInventory(context.params);
   if (context.mode === "workspace") installWorkspaceFixture();
   if (context.mode === "agents")
     agentConnectionApi.status = async () => ({

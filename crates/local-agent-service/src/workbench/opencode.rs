@@ -79,10 +79,8 @@ impl Server {
             .arg(binary)
             .current_dir(&task.summary.directory)
             .env_clear()
-            .env(
-                "PATH",
-                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            )
+            .env("PATH", super::versions::search_path(binary))
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .env("OPENCODE_CONFIG_CONTENT", config.to_string())
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")

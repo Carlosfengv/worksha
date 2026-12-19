@@ -171,7 +171,7 @@ impl Manager {
         }
         let source_authorized = runtime_active && current_stamp.is_some();
         let max_age = p.manifest.source.as_ref().and_then(|s| s.max_age_seconds);
-        let expired = !grant.as_ref().is_some_and(|g| g.grok)
+        let expired = !grant.as_ref().is_some_and(|g| g.directory())
             && max_age.is_some_and(|seconds| {
                 current_stamp
                     .as_ref()
@@ -206,6 +206,7 @@ impl Manager {
             grant_revision: s.revision.into(),
             source_authorized,
             grok_supported,
+            native_history: source_authorized && grant.as_ref().is_some_and(|g| g.native.is_some()),
             grok_connected: source_authorized
                 && grant.as_ref().is_some_and(|g| {
                     g.grok && g.unified && g.persist_watch && g.connection.is_some()

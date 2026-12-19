@@ -70,6 +70,19 @@ test("按端汇总与本页趋势分开，按需分页核对 CLI 历史，规则
   await page.getByRole("button", { name: "关闭预览" }).click();
   await expect(page.locator("pre")).toHaveCount(0);
 });
+test("原生历史只展示已授权的会话统计，不提供桥接或 CLI 读取入口", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/antigravity.html?native");
+  await expect(page.getByText("35,000", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "核对 CLI 历史目录" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "选择规则文件预览" }),
+  ).toHaveCount(0);
+});
+
 test("App 与 IDE 不显示 CLI 控件，未授权和过期状态不展示统计", async ({
   page,
 }) => {

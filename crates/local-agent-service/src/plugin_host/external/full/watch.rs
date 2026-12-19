@@ -75,25 +75,29 @@ impl Manager {
                     break;
                 };
                 if live
-                    && !grant.grok
+                    && !grant.directory()
                     && stamp.as_ref().is_some_and(|stamp| {
                         runtime::stamp(&grant).is_ok_and(|current| &current == stamp)
                     })
                 {
                     continue;
                 }
-                let current = if grant.grok {
+                let current = if grant.directory() {
                     let check_grant = grant.clone();
                     super::super::run_sync(move || {
                         runtime::stamp(&check_grant)?;
-                        crate::grok::history::fingerprint(&check_grant.path)
+                        runtime::fingerprint(&check_grant)
                     })
                     .await
                     .ok()
                 } else {
                     None
                 };
-                if grant.grok && stamp.is_some() && current.is_some() && current == projected_fp {
+                if grant.directory()
+                    && stamp.is_some()
+                    && current.is_some()
+                    && current == projected_fp
+                {
                     if let Ok(mut host) = manager.full.lock()
                         && let Some(projection) = host.projections.get_mut(&query.plugin_id)
                         && projection.lease == lease

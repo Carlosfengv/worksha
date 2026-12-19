@@ -66,8 +66,8 @@ impl FileStamp {
 pub(super) fn stamp(grant: &Grant) -> Result<FileStamp> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::symlink_metadata(&grant.path).checked("permission_denied")?;
-    if (grant.grok && !m.is_dir())
-        || (!grant.grok && (!m.is_file() || m.nlink() != 1))
+    if (grant.directory() && !m.is_dir())
+        || (!grant.directory() && (!m.is_file() || m.nlink() != 1))
         || m.file_type().is_symlink()
         || m.dev() != grant.device
         || m.ino() != grant.inode
@@ -97,15 +97,25 @@ pub(super) struct SourceData {
     pub source_fingerprint: Option<String>,
     pub grant: Grant,
 }
+pub(super) fn fingerprint(grant: &Grant) -> Result<String> {
+    match grant.native {
+        Some(kind) => super::native::fingerprint(&grant.path, kind),
+        None if grant.grok => crate::grok::history::fingerprint(&grant.path),
+        None => Err(fail("unsupported")),
+    }
+}
 pub(super) fn load_source(grant: &Grant) -> Result<SourceData> {
     let before = stamp(grant)?;
-    let (bytes, source_fingerprint) = if grant.grok {
+    let (bytes, source_fingerprint) = if grant.directory() {
         if !grant.unified {
             return Err(fail("permission_denied"));
         }
-        let fp = crate::grok::history::fingerprint(&grant.path)?;
-        let bytes = crate::grok::history::snapshot(&grant.path)?;
-        if crate::grok::history::fingerprint(&grant.path)? != fp {
+        let fp = fingerprint(grant)?;
+        let bytes = match grant.native {
+            Some(kind) => super::native::snapshot(&grant.path, kind, &fp)?,
+            None => crate::grok::history::snapshot(&grant.path)?,
+        };
+        if fingerprint(grant)? != fp {
             return Err(fail("stale_snapshot"));
         }
         (bytes, Some(fp))

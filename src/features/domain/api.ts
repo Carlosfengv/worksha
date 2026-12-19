@@ -84,6 +84,14 @@ export const domainApi = {
       await command<unknown>("query_unified_facts", { query }),
     );
   },
+  async connectNativeHistory(query: SourceConsentQuery) {
+    invalidateCapabilityAccess();
+    try {
+      return await command<unknown>("connect_native_agent_history", { query });
+    } finally {
+      invalidateCapabilityAccess();
+    }
+  },
   async connectGrok(query: SourceConsentQuery) {
     invalidateCapabilityAccess();
     try {

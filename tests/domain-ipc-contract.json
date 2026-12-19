@@ -11,6 +11,7 @@
   "change_full_plugin_state": ["input"],
   "authorize_domain_source": ["query"],
   "connect_grok_cli": ["query"],
+  "connect_native_agent_history": ["query"],
   "refresh_domain_source": ["query"],
   "get_unified_conversation": ["query"],
   "prepare_domain_source_consent": ["query"],

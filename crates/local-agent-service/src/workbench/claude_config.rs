@@ -42,7 +42,7 @@ pub(super) fn scope(home: &Path, host: &str) -> Scope {
     })
 }
 
-const AUTH_REQUIRED: &str = "Claude Code 需要用户级配置中的 API 凭据或 Local Agent 凭据助手";
+const AUTH_REQUIRED: &str = "Claude Code 需要用户级配置中的 API 凭据或 Worksha 凭据助手";
 
 fn source(home: &Path) -> Result<Value, &'static str> {
     let path = config::path(home, "claude").map_err(|_| "无法定位 Claude Code 用户配置")?;

@@ -173,6 +173,8 @@ pub struct Status {
     pub grok_supported: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grok_connected: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_history: bool,
     pub source_label: Option<String>,
     pub unified_authorized: bool,
     pub persist_metadata: bool,

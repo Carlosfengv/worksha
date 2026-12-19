@@ -1,4 +1,8 @@
 {
+  "list_agent_installations": [],
+  "select_agent_installation": ["input"],
+  "manage_agent_version": ["input"],
+  "reveal_managed_agent": ["agentId", "id"],
   "manage_task_memory": ["input"],
   "export_task_memory": ["input"],
   "get_native_telemetry": ["agentId"],

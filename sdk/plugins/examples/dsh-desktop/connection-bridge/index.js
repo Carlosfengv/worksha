@@ -369,7 +369,7 @@ export function apply(ctx, config) {
     });
     server.maxConnections = 4;
     server.on("error", () =>
-      ctx.logger.warn("Local Agent model bridge could not start"),
+      ctx.logger.warn("Worksha model bridge could not start"),
     );
     void (async () => {
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -394,12 +394,12 @@ export function apply(ctx, config) {
         })().catch(() => server.close());
       });
     })().catch(() =>
-      ctx.logger.warn("Local Agent model bridge directory is unavailable"),
+      ctx.logger.warn("Worksha model bridge directory is unavailable"),
     );
     return () => {
       closed = true;
       for (const socket of sockets) socket.destroy();
       server.close();
     };
-  }, "Local Agent model connection");
+  }, "Worksha model connection");
 }

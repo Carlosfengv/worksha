@@ -250,6 +250,23 @@ pub(crate) async fn refresh_domain_source(
         .await
 }
 #[tauri::command]
+pub(crate) async fn connect_native_agent_history(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Backend>,
+    query: full::PackageQuery,
+) -> Result<serde_json::Value, String> {
+    let origin = backend.context()?;
+    prepare_bundled_source(&app, &origin, &query).await?;
+    origin
+        .request(
+            reqwest::Method::POST,
+            "/api/plugin-sources/connect-native",
+            Some(serde_json::to_value(query).map_err(|_| "来源参数无效")?),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn connect_grok_cli(
     backend: tauri::State<'_, Backend>,
     query: SourceConsentQuery,

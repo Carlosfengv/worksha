@@ -85,13 +85,16 @@ pub(super) async fn opencode_export(
                 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
         .ok_or_else(|| super::conflict("任务还没有可导出的 OpenCode 会话"))?;
-    let binary = crate::providers::binary("opencode")
-        .ok_or_else(|| super::conflict("未找到 OpenCode CLI"))?;
-    let mut command = Command::new(binary);
+    let binary =
+        crate::providers::inventory::resolve(&state.plugins.agent_versions_dir(), "opencode")
+            .map_err(super::conflict)?
+            .ok_or_else(|| super::conflict("未找到 OpenCode CLI"))?;
+    let mut command = Command::new(&binary);
     command
         .args(["export", &session, "--sanitize", "--pure"])
         .env_clear()
-        .env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+        .env("PATH", super::versions::search_path(&binary))
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
         .env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1")
         .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")

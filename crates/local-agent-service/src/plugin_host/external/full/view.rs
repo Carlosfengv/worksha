@@ -73,6 +73,14 @@ impl SourceView {
     }
 
     pub fn live_report_window(&self) -> Option<u32> {
+        if self
+            .projection
+            .as_ref()
+            .and_then(|p| p.captured_source.as_ref())
+            .is_some_and(|source| source.grant.native.is_some())
+        {
+            return None;
+        }
         self.manifest.source.as_ref()?.max_age_seconds
     }
     pub(crate) fn write_tool(&self, record_id: &str) -> Option<&str> {

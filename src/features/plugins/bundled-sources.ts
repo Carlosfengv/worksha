@@ -23,6 +23,20 @@ const bundled = [
   },
 ] satisfies Pick<Status, "manifest" | "digest" | "signingKey">[];
 
+export function nativeHistoryKind(pluginId: string, digest: string) {
+  const exact = bundled.some(
+    (source) => source.digest === digest && source.manifest.id === pluginId,
+  );
+  if (!exact) return null;
+  return pluginId === ANTIGRAVITY_PLUGIN_ID ? "antigravity" : "dsh";
+}
+
+export function historyScope(kind: "dsh" | "antigravity") {
+  return kind === "dsh"
+    ? "~/.dsh/sessions 下的会话日志"
+    : "~/.gemini/antigravity 和 antigravity-cli 的 brain 目录内的对话日志";
+}
+
 export function matchesBundledSource(
   status: Pick<Status, "manifest" | "signingKey">,
 ) {

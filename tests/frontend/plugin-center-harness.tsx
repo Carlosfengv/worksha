@@ -13,6 +13,7 @@ import { agentProducts, type AgentDiscovery } from "@/shared/types/agent";
 import { systemFeatureCatalog } from "@/features/plugins/system-features";
 import { PluginManager } from "@/features/plugins/manager";
 import { createProjectsPlugin } from "@/features/projects/plugin";
+import { createMemoryPlugin } from "@/features/task-memory/plugin";
 import { providersApi } from "@/features/providers/api";
 import type { ProviderOperation } from "@/features/providers/operation-receipt";
 import {
@@ -67,7 +68,10 @@ const hermesSource: SessionSource = {
   versions: [],
   capabilities: [],
 };
-const projectsPlugin = createProjectsPlugin(() => null);
+const optionalPlugin =
+  mode === "memory"
+    ? createMemoryPlugin(() => null)
+    : createProjectsPlugin(() => null);
 const storeId = emptyBuiltinCatalog.storeId;
 const calls: string[] = [];
 declare global {
@@ -134,7 +138,10 @@ const builtinCatalog: CompositionCatalog = {
   host: {
     ...emptyBuiltinCatalog.host,
     plugins: [
-      ...builtinBusinessPlugins(),
+      ...builtinBusinessPlugins({
+        id: optionalPlugin.id,
+        name: optionalPlugin.pages[0].label,
+      }),
       {
         id: "io.localagent.builtin.source.hermes",
         displayName: "Hermes Agent",
@@ -304,15 +311,15 @@ pluginAuthoringApi.kit = async () => {
     appVersion: "0.1.2612101326",
     hostApiVersion: "1.0.0",
     witAbi: "local-agent:plugin@1.0.0",
-    docsDir: "/Applications/Local Agent.app/Contents/Resources/plugin-sdk",
+    docsDir: "/Applications/Worksha.app/Contents/Resources/plugin-sdk",
     playbookPath:
-      "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/docs/agent-playbook.md",
+      "/Applications/Worksha.app/Contents/Resources/plugin-sdk/docs/agent-playbook.md",
     contractsDir:
-      "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/contracts/plugins",
+      "/Applications/Worksha.app/Contents/Resources/plugin-sdk/contracts/plugins",
     templatesDir:
-      "/Applications/Local Agent.app/Contents/Resources/plugin-sdk/templates",
+      "/Applications/Worksha.app/Contents/Resources/plugin-sdk/templates",
     serviceBinaryPath:
-      "/Applications/Local Agent.app/Contents/MacOS/local-agent-service",
+      "/Applications/Worksha.app/Contents/MacOS/local-agent-service",
   };
 };
 fullPluginsApi.list = async () => {
@@ -336,7 +343,10 @@ fullPluginsApi.list = async () => {
   };
 };
 agentOnboardingApi.inspect = async (input) => {
-  if (input.kind === "antigravity" && mode === "bundled-antigravity") {
+  if (
+    input.kind === "antigravity" &&
+    (mode === "bundled-antigravity" || agentParity)
+  ) {
     return {
       agentKind: "antigravity",
       detectedSurfaces: [
@@ -354,7 +364,7 @@ agentOnboardingApi.inspect = async (input) => {
           path: "/fixture/.gemini/config/plugins/worksha-readonly-bridge",
           kind: "bridge-install",
           status: "missing",
-          detail: "确认后将自动安装随附的只读桥接插件",
+          detail: "尚未安装，可勾选安装随附的只读桥接插件",
         },
         {
           id: "antigravity-snapshot",
@@ -362,7 +372,7 @@ agentOnboardingApi.inspect = async (input) => {
           path: "/fixture/.local/share/local-agent/antigravity/facts.jsonl",
           kind: "export-file",
           status: "missing",
-          detail: "尚未生成，确认后将初始化受保护空快照（0600）等待首次对话",
+          detail: "尚未生成，勾选快照授权后才会创建受保护的空快照（0600）",
         },
       ],
       canInstallBridge: true,
@@ -414,6 +424,9 @@ agentOnboardingApi.inspect = async (input) => {
     canPersistWatch: false,
     notes: [],
   };
+};
+domainApi.connectNativeHistory = async ({ pluginId }) => {
+  calls.push("native-history:" + pluginId);
 };
 agentOnboardingApi.apply = async (input) => {
   calls.push(
@@ -628,8 +641,8 @@ createRoot(document.getElementById("root")!).render(
           providers={[]}
           systemFeatures={systemFeatureCatalog(
             [
-              ...projectsPlugin.pages.map((page) => ({
-                id: projectsPlugin.id,
+              ...optionalPlugin.pages.map((page) => ({
+                id: optionalPlugin.id,
                 page: page.id,
                 name: page.label,
                 details: page.systemFeature,

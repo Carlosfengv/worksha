@@ -1,7 +1,7 @@
 ---
 name: worksha-observability
 description: >-
-  Explains how the read-only Worksha (Local Agent) observability bridge plugin
+  Explains how the read-only Worksha observability bridge plugin
   works in Antigravity, where its snapshots are written, and how to inspect or
   disable it safely.
 ---
@@ -9,7 +9,7 @@ description: >-
 # Worksha Read-Only Observability Bridge
 
 This plugin publishes a read-only, bounded snapshot of Antigravity lifecycle
-events and transcripts for **Worksha (Local Agent)** to observe.
+events and transcripts for **Worksha** to observe.
 
 Version 1.3.0 groups model invocations under the latest explicit user input.
 Worksha reads up to 40 events per page and continues oversized messages

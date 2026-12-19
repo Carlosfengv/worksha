@@ -124,5 +124,5 @@ export function apply(ctx, config) {
       clearTimeout(scheduled);
       clearInterval(timer);
     };
-  }, "Local Agent read-only export");
+  }, "Worksha read-only export");
 }

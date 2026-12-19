@@ -1,5 +1,5 @@
 // Google Antigravity official hooks.json & transcript.jsonl read-only normalizer.
-// Produces Worksha (Local Agent) domain fact records without persisting credentials,
+// Produces Worksha domain fact records without persisting credentials,
 // raw tool arguments, or tool output payloads.
 import { createHash } from "node:crypto";
 

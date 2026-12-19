@@ -2,6 +2,61 @@ use crate::backend::{Backend, query_path};
 use local_agent_core::sessions::{CallQuery, SessionQuery};
 
 #[tauri::command]
+pub(crate) async fn list_agent_installations(
+    backend: tauri::State<'_, Backend>,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(reqwest::Method::GET, "/api/agents/installations", None)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn select_agent_installation(
+    backend: tauri::State<'_, Backend>,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(
+            reqwest::Method::POST,
+            "/api/agents/installations",
+            Some(input),
+        )
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn manage_agent_version(
+    backend: tauri::State<'_, Backend>,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(reqwest::Method::POST, "/api/agents/versions", Some(input))
+        .await
+}
+
+/// The WebView can address a verified copy by ID, never by path.
+#[tauri::command]
+pub(crate) async fn reveal_managed_agent(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Backend>,
+    agent_id: String,
+    id: String,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let reply = backend
+        .request(
+            reqwest::Method::POST,
+            "/api/agents/versions",
+            Some(serde_json::json!({"action":"managedPath","agentId":agent_id,"id":id})),
+        )
+        .await?;
+    let path = reply["path"].as_str().ok_or("未找到已验证的受管安装")?;
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|_| "未能在访达中显示安装位置".into())
+}
+
+#[tauri::command]
 pub(crate) async fn query_agent_memory(
     backend: tauri::State<'_, Backend>,
     agent_id: String,

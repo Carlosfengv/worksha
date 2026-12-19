@@ -132,6 +132,7 @@ createRoot(document.getElementById("root")!).render(
     <main className="space-y-4 p-4">
       <AntigravityOverview
         fresh
+        nativeHistory={params.has("native")}
         sourceId={sourceId}
         productId={productId}
         unified={!params.has("limited")}

@@ -38,27 +38,9 @@ import { PluginAgentConnection } from "./plugin-agent-connection";
 import { agentDetailHref } from "./agent-detail-layout";
 import { EntityMark } from "@/shared/ui/entity-mark";
 
-const testedAgentBaselines: Record<string, string> = {
-  claude: "2.1.34",
-  opencode: "2.0.8",
-  codex: "0.166.0",
-};
-
-function compareSemver(installed: string, baseline: string): number | null {
-  const parse = (v: string) => {
-    const match = v.match(/(\d+)\.(\d+)\.(\d+)/);
-    return match
-      ? [Number(match[1]), Number(match[2]), Number(match[3])]
-      : null;
-  };
-  const a = parse(installed);
-  const b = parse(baseline);
-  if (!a || !b) return null;
-  for (let i = 0; i < 3; i += 1) {
-    if (a[i] !== b[i]) return a[i] - b[i];
-  }
-  return 0;
-}
+import { AgentVersions } from "./agent-versions";
+import { AgentInstallationStatus } from "./agent-installation";
+import { useAgentUpdates } from "../use-agent-updates";
 
 type AgentRow = {
   agent: AgentDiscovery;
@@ -81,7 +63,7 @@ const columns: ColumnDef<AgentRow>[] = [
   {
     id: "agent",
     header: "Agent",
-    size: 384,
+    size: 278,
     cell: function AgentCell({ row: { original: item } }) {
       const { agent, data, status } = item;
       const source = data.sessionSources.find(
@@ -96,17 +78,9 @@ const columns: ColumnDef<AgentRow>[] = [
       const activation = status
         ? activationLabel(status, agent.configId)
         : null;
-      const version =
-        agent.id === "opencode-desktop"
-          ? undefined
-          : status?.runtimes.find((r) => r.agentId === agent.configId)?.version;
-      const baseline = testedAgentBaselines[agent.family];
-      const versionBehind =
-        version && baseline
-          ? (compareSemver(version, baseline) ?? 0) < 0
-          : false;
+
       return (
-        <InfoItem className="min-w-48 items-start px-0 py-1 whitespace-normal">
+        <InfoItem className="min-w-40 items-start px-0 py-1 whitespace-normal">
           <InfoItemLeading className="mt-0.5 size-8 rounded-lg border border-border-subtle bg-surface-raised">
             <EntityMark kind="agent" name={agent.name} size={20} />
           </InfoItemLeading>
@@ -124,21 +98,6 @@ const columns: ColumnDef<AgentRow>[] = [
                   {agent.name}
                 </a>
               </InfoItemTitle>
-              {version && (
-                <span className="font-mono text-label text-fg-subtle">
-                  {version}
-                </span>
-              )}
-              {versionBehind && baseline && (
-                <Badge
-                  size="sm"
-                  variant="solid"
-                  status="warning"
-                  title={`已验证兼容基线 v${baseline}`}
-                >
-                  基线 v{baseline}
-                </Badge>
-              )}
             </div>
             <InfoItemDescription
               title={
@@ -186,8 +145,14 @@ const columns: ColumnDef<AgentRow>[] = [
     },
   },
   {
+    id: "installation",
+    header: "安装与版本",
+    size: 166,
+    cell: ({ row }) => <AgentInstallationStatus agent={row.original.agent} />,
+  },
+  {
     id: "provider",
-    size: 264,
+    size: 238,
     header: () => <span className="block text-right">当前模型分发通路</span>,
     cell: ({ row: { original: item } }) =>
       item.agent.sourceId &&
@@ -342,6 +307,7 @@ export function AgentList({
 }) {
   const Refresh = useIcon("rotate-ccw");
   const status = useSharedRead(providerStatusResource);
+  const updates = useAgentUpdates(agents);
   const services = useSharedRead(modelServicesResource);
   const sources = useSharedRead(
     fullPluginDirectoryResource,
@@ -364,6 +330,7 @@ export function AgentList({
       await Promise.all([
         refresh?.(),
         status.reload(),
+        updates.inventory.invalidate(),
         services.reload(),
         sources.reload(),
       ]);
@@ -403,25 +370,49 @@ export function AgentList({
       <PageHeader className="items-center px-0">
         <div className="flex items-center gap-2">
           <h2 className="text-title font-medium">本机 Agents</h2>
-          <span className="hidden text-label text-fg-subtle lg:inline">
-            客户端版本提示、模型服务或官方订阅直连，以及各客户端专属用量、项目与会话
-          </span>
         </div>
-        <PageActions>
+        <PageActions className="gap-1 lg:gap-2">
           {headerExtraActions}
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={updates.checking}
+            disabled={
+              updates.checking ||
+              !updates.inventory.data ||
+              !!updates.inventory.error
+            }
+            onClick={() => void updates.check()}
+          >
+            检查更新
+          </Button>
+          <AgentVersions />
           <Button
             variant="tertiary"
             size="sm"
             leadingIcon={Refresh}
+            title="重新读取配置"
             loading={refreshing}
             disabled={refreshing}
             onClick={() => void refreshList()}
           >
-            重新读取配置
+            <span className="max-lg:sr-only">重新读取配置</span>
           </Button>
         </PageActions>
       </PageHeader>
       {beforeColumns}
+      {updates.inventory.error ? (
+        <Alert status="warning" role="alert">
+          <AlertTitle>未能读取本机安装</AlertTitle>
+          <AlertDescription>
+            {updates.inventory.error}。请重新读取配置。
+          </AlertDescription>
+        </Alert>
+      ) : updates.failed.length > 0 ? (
+        <p className="text-label text-fg-muted" role="status">
+          {updates.failed.join("、")} 未能检查更新，请稍后重试。
+        </p>
+      ) : null}
       {(refreshError || status.error) && (
         <Alert status="warning" role="alert">
           <AlertTitle>

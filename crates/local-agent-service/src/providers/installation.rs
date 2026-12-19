@@ -1,4 +1,4 @@
-use super::process::{cli_version, output};
+use super::process::cli_version;
 use local_agent_core::providers::{ConfigError, config};
 use semver::Version;
 use std::{
@@ -12,13 +12,12 @@ use std::{
 
 const MAC_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
 const SYSTEM_BASE_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
-const CODEX_BINARIES: &[&str] = &[
-    "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-    "Contents/Resources/codex-cli/bin/codex",
-    "Contents/Resources/codex",
-];
+use crate::agent_adapters::CODEX_BINARIES;
+pub(crate) mod inventory;
 
 struct Locations {
+    home: Option<PathBuf>,
+    inherited: Vec<PathBuf>,
     path: Vec<PathBuf>,
     applications: Vec<PathBuf>,
 }
@@ -107,7 +106,14 @@ impl Locations {
             push_unique(&mut path, PathBuf::from(dir));
         }
         applications.push(system_apps.to_owned());
-        Self { path, applications }
+        Self {
+            home: home.map(Path::to_path_buf),
+            inherited: std::env::split_paths(inherited)
+                .filter(|dir| dir.is_absolute())
+                .collect(),
+            path,
+            applications,
+        }
     }
 
     fn cli_candidates(&self, agent: &str) -> Vec<PathBuf> {
@@ -276,16 +282,13 @@ fn parse(text: &str) -> Option<Version> {
 }
 
 fn bundle_version(app: &Path) -> Option<Version> {
-    output(
-        Path::new("/usr/libexec/PlistBuddy"),
-        &[
-            "-c",
-            "Print CFBundleShortVersionString",
-            app.join("Contents/Info.plist").to_str()?,
-        ],
+    let bytes = inventory::metadata_bytes(&app.join("Contents/Info.plist"))?;
+    let info = plist::Value::from_reader(std::io::Cursor::new(bytes)).ok()?;
+    parse(
+        info.as_dictionary()?
+            .get("CFBundleShortVersionString")?
+            .as_string()?,
     )
-    .as_deref()
-    .and_then(parse)
 }
 
 pub(super) struct Compatibility {
@@ -298,49 +301,46 @@ pub(super) fn compatibility(agent: &str) -> Compatibility {
 }
 
 fn detect(agent: &str, locations: &Locations) -> Compatibility {
-    let installations: Vec<_> = match agent {
-        "claude" => locations
-            .probe_first_cli(agent)
-            .map(|(_, version)| ("Claude Code CLI", version))
-            .into_iter()
-            .collect(),
-        "claude-desktop" => locations
-            .app("Claude")
-            .next()
-            .map(|app| ("Claude 桌面端", bundle_version(&app)))
-            .into_iter()
-            .collect(),
-        "opencode" => locations
-            .probe_first_cli(agent)
-            .map(|(_, version)| ("OpenCode CLI", version))
-            .into_iter()
-            .chain(
-                locations
-                    .app("OpenCode")
-                    .next()
-                    .map(|app| ("OpenCode 桌面端", bundle_version(&app))),
-            )
-            .collect(),
-        "codex" => {
-            let cli = locations.probe_first_cli(agent);
-            let cli_path = cli.as_ref().map(|(path, _)| path.as_path());
-            let bundled = locations.bundled_codex().filter(|path| {
-                cli_path != Some(path)
-                    && cli_path.and_then(|cli| fs::canonicalize(cli).ok()).as_ref() != Some(path)
-            });
-            cli.map(|(_, version)| ("Codex CLI", version))
-                .into_iter()
-                .chain(bundled.map(|path| ("Codex 桌面端", locations.probe_cli(&path))))
-                .collect()
-        }
-        "hermes" => locations
-            .probe_first_cli(agent)
-            .map(|(_, version)| ("Hermes Agent", version))
-            .into_iter()
-            .collect(),
-        _ => Vec::new(),
+    let Some(adapter) = crate::agent_adapters::ADAPTERS
+        .iter()
+        .find(|a| a.id == agent && a.config)
+    else {
+        return assess(agent, Vec::new());
     };
+    let cli = adapter.cli.and_then(|cli| locations.probe_first_cli(cli));
+    let mut installations = Vec::new();
+    if let Some((_, version)) = &cli {
+        installations.push((adapter.name, version.clone()))
+    }
+    if agent == "codex" {
+        if let Some(path) = locations.bundled_codex()
+            && !cli.as_ref().is_some_and(|(cli, _)| {
+                cli == &path || cli.canonicalize().ok().as_ref() == Some(&path)
+            })
+        {
+            installations.push(("Codex 桌面端", locations.probe_cli(&path)));
+        }
+    } else if let Some(app) = adapter
+        .applications
+        .iter()
+        .find_map(|name| locations.app(name).next())
+    {
+        installations.push((adapter.name, bundle_version(&app)));
+    }
     assess(agent, installations)
+}
+
+pub(super) fn desktop_version(adapter: &crate::agent_adapters::Adapter) -> Option<String> {
+    if adapter.applications.is_empty() {
+        return None;
+    }
+    let locations = Locations::current();
+    adapter
+        .applications
+        .iter()
+        .flat_map(|name| locations.app(name))
+        .find_map(|app| bundle_version(&app))
+        .map(|v| v.to_string())
 }
 
 fn assess(agent: &str, installations: Vec<(&str, Option<Version>)>) -> Compatibility {
@@ -349,14 +349,11 @@ fn assess(agent: &str, installations: Vec<(&str, Option<Version>)>) -> Compatibi
         .find_map(|(_, version)| version.as_ref())
         .map(ToString::to_string);
     let result = (|| {
-        let name = match agent {
-            "claude" => "Claude Code CLI",
-            "claude-desktop" => "Claude 桌面端",
-            "codex" => "Codex",
-            "opencode" => "OpenCode",
-            "hermes" => "Hermes Agent",
-            _ => return Err(ConfigError::new("unsupported", "不支持此 Agent")),
-        };
+        let name = crate::agent_adapters::ADAPTERS
+            .iter()
+            .find(|a| a.id == agent && a.config)
+            .ok_or_else(|| ConfigError::new("unsupported", "不支持此 Agent"))?
+            .name;
         config::builtin().resolve(agent)?;
         let Some((detected_name, _)) = installations.first() else {
             return Err(ConfigError::new(

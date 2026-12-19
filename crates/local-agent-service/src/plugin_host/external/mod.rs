@@ -198,6 +198,8 @@ pub(crate) fn message(code: &str) -> &'static str {
         "unavailable" => "插件扩展数据暂不可用；请保留原文件并检查权限或备份。现有功能仍可使用。",
         "unsupported" => "此能力尚未对外开放。",
         "grok_not_found" => "未找到本机 Grok CLI 数据目录（~/.grok），请先运行一次 Grok CLI。",
+        "history_not_found" => "未找到可读的原生会话目录，请先在 Agent 中创建会话。",
+        "history_invalid" => "暂时无法识别原生历史格式，或文件尚未写完。请稍后重试。",
         "not_found" => "插件或视图不可用。",
         _ => "插件操作未完成，请核对包格式和当前状态。",
     }
@@ -264,6 +266,9 @@ pub(crate) struct Manager {
 }
 pub(crate) use full::ConnectionAccess;
 impl Manager {
+    pub(crate) fn agent_versions_dir(&self) -> PathBuf {
+        self.root.with_file_name("agent-versions")
+    }
     pub(crate) fn gateway_lock_dir(&self) -> PathBuf {
         self.root.with_file_name("gateway")
     }

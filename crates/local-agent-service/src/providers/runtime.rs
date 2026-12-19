@@ -12,6 +12,9 @@ use std::path::{Path as FilePath, PathBuf};
 pub(super) struct Runtime {
     pub(super) agent_id: String,
     pub(super) version: Option<String>,
+    pub(super) desktop_version: Option<String>,
+    pub(super) baseline: Option<&'static str>,
+    pub(super) below_baseline: Option<bool>,
     pub(super) supported: bool,
     pub(super) processes: Option<usize>,
     pub(super) reason: String,
@@ -20,8 +23,6 @@ pub(super) struct Runtime {
 pub(crate) fn binary(agent: &str) -> Option<PathBuf> {
     installation::binary(agent)
 }
-
-const AGENTS: [&str; 5] = ["claude", "codex", "opencode", "claude-desktop", "hermes"];
 
 fn fixture_version(agent: &str) -> Option<&'static str> {
     #[cfg(debug_assertions)]
@@ -58,11 +59,21 @@ pub(super) fn runtimes() -> Vec<Runtime> {
     } else {
         process_snapshot(true, true)
     };
-    AGENTS
-        .into_iter()
-        .map(|agent| {
+    crate::agent_adapters::ADAPTERS
+        .iter()
+        .filter(|a| a.config)
+        .map(|adapter| {
+            let agent = adapter.id;
             let Compatibility { version, result } = compatibility(agent);
+            let baseline = installation::inventory::baseline(agent, version.as_deref());
             Runtime {
+                desktop_version: if fixture || adapter.cli.is_none() {
+                    None
+                } else {
+                    installation::desktop_version(adapter)
+                },
+                baseline: baseline.map(|v| v.0),
+                below_baseline: baseline.map(|v| v.1),
                 agent_id: agent.into(),
                 version,
                 supported: result.is_ok(),
@@ -80,8 +91,13 @@ pub(super) fn runtimes() -> Vec<Runtime> {
         .collect()
 }
 
+pub(crate) fn supported_version(agent: &str) -> Result<Option<String>, ConfigError> {
+    crate::agent_adapters::native(agent)?;
+    let Compatibility { version, result } = compatibility(agent);
+    result.map(|()| version)
+}
 pub(crate) fn require_supported(agent: &str) -> Result<(), ConfigError> {
-    compatibility(agent).result
+    supported_version(agent).map(|_| ())
 }
 
 #[derive(Default)]
@@ -195,6 +211,28 @@ fn process_snapshot(
         }
     }
     Some(snapshot)
+}
+
+/// Match only absolute executable names, never command arguments. A match
+/// identifies a launch path, not the in-memory version of the process.
+pub(super) fn executable_paths() -> Option<Vec<PathBuf>> {
+    if fixture_version("claude").is_some() {
+        return None;
+    }
+    let snapshot = process_snapshot(false, false)?;
+    Some(
+        snapshot
+            .processes
+            .lines()
+            .filter_map(process_row)
+            .filter(|(pid, _, status, name)| {
+                !status.starts_with('Z')
+                    && !snapshot.probes.contains(pid)
+                    && FilePath::new(name).is_absolute()
+            })
+            .map(|(_, _, _, name)| PathBuf::from(name))
+            .collect(),
+    )
 }
 
 impl ProcessSnapshot {

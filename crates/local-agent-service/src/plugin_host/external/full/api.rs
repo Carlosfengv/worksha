@@ -15,6 +15,7 @@ pub(in crate::plugin_host::external) fn routes() -> Router<AppState> {
         .route("/api/plugin-sources/state", post(change))
         .route("/api/plugin-sources/source", post(source))
         .route("/api/plugin-sources/connect-grok", post(connect_grok))
+        .route("/api/plugin-sources/connect-native", post(connect_native))
         .route("/api/plugin-sources/refresh", post(refresh))
 }
 async fn list(State(state): State<AppState>) -> ApiResult {
@@ -88,13 +89,35 @@ async fn connect_grok(
     State(state): State<AppState>,
     Json(input): Json<f::PackageQuery>,
 ) -> ApiResult {
+    if !crate::grok::supported(&input.plugin_id, &input.digest) {
+        return response(Err(super::super::fail("unsupported")));
+    }
+    connect_directory(state, input, None).await
+}
+
+async fn connect_native(
+    State(state): State<AppState>,
+    Json(input): Json<f::PackageQuery>,
+) -> ApiResult {
+    let Some(kind) = super::native::kind(&input) else {
+        return response(Err(super::super::fail("unsupported")));
+    };
+    connect_directory(state, input, Some(kind)).await
+}
+
+async fn connect_directory(
+    state: AppState,
+    input: f::PackageQuery,
+    native: Option<crate::agent_adapters::History>,
+) -> ApiResult {
     response(
         async {
-            if !crate::grok::supported(&input.plugin_id, &input.digest) {
-                return Err(super::super::fail("unsupported"));
-            }
             let home = state.sessions.home().to_owned();
-            let root = run_sync(move || crate::grok::root(&home)).await?;
+            let root = run_sync(move || match native {
+                Some(kind) => super::native::root(&home, kind),
+                None => crate::grok::root(&home),
+            })
+            .await?;
             let manager = state.plugins.clone();
             let status_manager = manager.clone();
             let package = input.clone();
@@ -112,10 +135,11 @@ async fn connect_grok(
                 let existing = {
                     let host = manager.full.lock().checked("unavailable")?;
                     host.grants.get(&query.plugin_id).is_some_and(|g| {
-                        g.grok
+                        g.native == native
+                            && g.grok == native.is_none()
                             && g.unified
                             && g.persist_watch
-                            && g.connection.is_some()
+                            && (native.is_some() || g.connection.is_some())
                             && g.path == root
                             && g.lease.digest == query.digest
                             && host.active.get(&query.plugin_id) == Some(&g.lease)
@@ -123,7 +147,7 @@ async fn connect_grok(
                     })
                 };
                 if !existing {
-                    manager.grant_history(&query, &root, true)?;
+                    manager.grant_history(&query, &root, native.is_none(), native)?;
                 }
                 Ok(())
             })

@@ -48,6 +48,29 @@ fn output_with_budget(binary: &Path, args: &[&str], budget: Duration) -> Option<
     run(command, budget, false)
 }
 
+pub(super) fn signed_package(path: &Path, requirement: &str) -> bool {
+    let mut command = Command::new("/usr/bin/codesign");
+    command
+        .env_clear()
+        .args(["--verify", "--strict", "--deep", requirement])
+        .arg(path);
+    run(command, Duration::from_secs(90), false).is_some()
+}
+
+pub(super) fn isolated_version(binary: &Path, home: &Path) -> Option<String> {
+    let mut command = Command::new(binary);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .arg("--version");
+    run(command, Duration::from_secs(10), true)
+}
+
 fn run(mut command: Command, budget: Duration, version_probe: bool) -> Option<String> {
     let deadline = Instant::now() + budget;
     let mut probes = if version_probe {

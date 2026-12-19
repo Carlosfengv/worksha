@@ -26,6 +26,7 @@ import type { ProviderModelSelection } from "@/features/providers/navigation";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import type { AgentDiscovery } from "@/shared/types/agent";
 import { bundledDshAgent } from "../bundled-source";
+import { AgentVersions } from "./agent-versions";
 import { connectionView } from "../connection-display";
 import { sourceStatus } from "../source-status";
 import {
@@ -183,6 +184,7 @@ export function SourceAgentDetail({
           <AntigravityOverview
             sourceId={antigravitySourceId}
             productId={agent.id}
+            nativeHistory={!!current.nativeHistory}
             unified={current.unifiedAuthorized}
             fresh={current.freshness === "current"}
             key={[
@@ -276,63 +278,13 @@ export function SourceAgentDetail({
               )}
             <section className="space-y-3" aria-label="会话来源">
               <h3 className="text-title font-medium">会话来源</h3>
-              {bundledDsh && (
-                <>
-                  <p className="text-label text-fg-muted">
-                    要在首页查看直连任务，请在 DeepSeek Harness
-                    的桌面配置中安装并启用只读桥接（bridge
-                    文件夹）。可直接通过接入向导核对默认快照路径并一键授权，也可手动选择其他
-                    facts.jsonl。
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {current && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => setOnboardingOpen(true)}
-                      >
-                        一键配置与接入
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="tertiary"
-                      disabled={busy}
-                      onClick={() => void run(fullPluginsApi.openDshBridges)}
-                    >
-                      打开 DeepSeek Harness 桥接文件夹
-                    </Button>
-                  </div>
-                </>
-              )}
-              {bundledAntigravity && (
-                <>
-                  <p className="text-label text-fg-muted">
-                    点击「一键配置与接入」可在确认路径后自动安装只读桥接插件、初始化默认快照并加入统一展示；也可打开文件夹手动安装。此接入严格只读，不修改
-                    Antigravity 模型配置或凭据。
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {current && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => setOnboardingOpen(true)}
-                      >
-                        一键配置与接入
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="tertiary"
-                      disabled={busy}
-                      onClick={() =>
-                        void run(fullPluginsApi.openAntigravityBridge)
-                      }
-                    >
-                      打开 Antigravity 桥接插件文件夹
-                    </Button>
-                  </div>
-                </>
+              {(bundledDsh || bundledAntigravity) && (
+                <div className="flex items-center gap-2">
+                  <AgentVersions agentId={bundledDsh ? "dsh" : "antigravity"} />
+                  <span className="text-label text-fg-muted">
+                    本机历史可直接读取，无需安装桥接。
+                  </span>
+                </div>
               )}
               {(error || catalog.error) && (
                 <p role="alert" className="text-label text-fg-muted">
@@ -390,6 +342,42 @@ export function SourceAgentDetail({
                     readLabel="读取会话数据"
                   />
                 </>
+              )}
+              {(bundledDsh || bundledAntigravity) && (
+                <details className="space-y-2 text-label text-fg-muted">
+                  <summary className="cursor-pointer">
+                    可选桥接与实时状态
+                  </summary>
+                  <p>
+                    如需实时任务状态，可配置桥接并改用快照。切换将替换当前历史来源。模型控制需要单独授权。
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {current && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => setOnboardingOpen(true)}
+                      >
+                        配置桥接快照
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="tertiary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(
+                          bundledDsh
+                            ? fullPluginsApi.openDshBridges
+                            : fullPluginsApi.openAntigravityBridge,
+                        )
+                      }
+                    >
+                      打开桥接文件夹
+                    </Button>
+                  </div>
+                </details>
               )}
               <Button asChild variant="tertiary" size="sm">
                 <a href="#/plugins?scene=agents">管理来源插件</a>

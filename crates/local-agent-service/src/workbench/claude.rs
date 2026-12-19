@@ -145,7 +145,7 @@ pub(super) async fn run(
     let mut command = Command::new(supervisor);
     command
         .arg("--workbench-claude")
-        .arg(binary)
+        .arg(&binary)
         .args([
             "--restricted",
             "--settings",
@@ -171,10 +171,7 @@ pub(super) async fn run(
         ])
         .current_dir(&task.summary.directory)
         .env_clear()
-        .env(
-            "PATH",
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        )
+        .env("PATH", super::versions::search_path(&binary))
         .env("CLAUDE_CONFIG_DIR", home)
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")

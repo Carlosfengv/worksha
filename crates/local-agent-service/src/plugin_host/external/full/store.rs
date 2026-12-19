@@ -77,6 +77,8 @@ pub(super) struct SavedWatch {
     pub publisher_ticket: String,
     #[serde(default)]
     pub grok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::agent_adapters::History>,
     #[serde(default)]
     pub connection: Option<String>,
 }
@@ -92,6 +94,7 @@ pub(super) struct Lease {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Grant {
     pub grok: bool,
+    pub native: Option<crate::agent_adapters::History>,
     pub lease: Lease,
     pub path: PathBuf,
     pub device: u64,
@@ -100,6 +103,11 @@ pub(super) struct Grant {
     pub unified: bool,
     pub persist_watch: bool,
     pub connection: Option<String>,
+}
+impl Grant {
+    pub(super) fn directory(&self) -> bool {
+        self.grok || self.native.is_some()
+    }
 }
 #[derive(Clone)]
 pub(super) struct ConsentReview {
