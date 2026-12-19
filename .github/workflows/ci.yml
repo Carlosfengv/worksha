@@ -99,6 +99,11 @@ jobs:
       - run: pnpm test:read-admission 2>&1 | tee .work/ci/read-admission.log
       - run: pnpm test:service 2>&1 | tee .work/ci/service.log
       - run: pnpm test:observation
+      - name: Native history, storage and task memory with isolated fixtures
+        run: |
+          pnpm test:native-history 2>&1 | tee .work/ci/native-history.log
+          pnpm test:native-storage 2>&1 | tee .work/ci/native-storage.log
+          pnpm test:task-memory 2>&1 | tee .work/ci/task-memory.log
       - run: pnpm test:domain-sources 2>&1 | tee .work/ci/domain-sources.log
       - run: pnpm test:projects
       - run: node scripts/test-providers.mjs
@@ -129,9 +134,15 @@ jobs:
           pnpm test:lan-operations 2>&1 | tee .work/ci/lan-operations.log
           node scripts/test-dynamic-routing.mjs 2>&1 | tee .work/ci/dynamic-routing.log
           node scripts/test-routing-policy.mjs 2>&1 | tee .work/ci/routing-policy.log
+          pnpm test:context-routing 2>&1 | tee .work/ci/context-routing.log
       - name: Plugin isolation and recovery smoke
         run: |
           pnpm prepare:plugins 2>&1 | tee .work/ci/plugin-prepare.log
+          pnpm test:agent-adapters 2>&1 | tee .work/ci/agent-adapters.log
+          pnpm test:connections 2>&1 | tee .work/ci/agent-status.log
+          node scripts/test-agent-connections.mjs 2>&1 | tee .work/ci/agent-connections.log
+          node scripts/test-agent-connections.mjs --bundled 2>&1 | tee .work/ci/agent-connections-bundled.log
+          node scripts/test-dsh-normalize.mjs 2>&1 | tee .work/ci/dsh-normalize.log
           pnpm test:plugins 2>&1 | tee .work/ci/plugins.log
           pnpm test:plugin-database 2>&1 | tee .work/ci/plugin-database.log
           pnpm test:plugin-platform 2>&1 | tee .work/ci/plugin-platform.log
