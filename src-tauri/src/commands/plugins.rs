@@ -60,7 +60,7 @@ pub(crate) async fn inspect_plugin_upload(
             .file()
             .set_parent(&window)
             .set_title("上传插件：检查兼容性、来源与权限")
-            .add_filter("Local Agent 插件", &["laplug"])
+            .add_filter("Worksha 插件", &["laplug"])
             .blocking_pick_file()
     })
     .await
@@ -199,7 +199,7 @@ pub(crate) async fn inspect_plugin_package(
             .file()
             .set_parent(&window)
             .set_title("选择本地插件包以检查来源与权限")
-            .add_filter("Local Agent 插件", &["laplug"])
+            .add_filter("Worksha 插件", &["laplug"])
             .blocking_pick_file()
     })
     .await

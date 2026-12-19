@@ -302,7 +302,15 @@ export function WorkspaceTitlebar({
             </Breadcrumb>
           ) : (
             <div className="flex shrink-0 items-center gap-1.5 text-label">
-              <span className="font-medium text-fg-muted">Local Agent</span>
+              <span className="flex items-center gap-1 font-semibold text-fg-default">
+                <img
+                  src="/worksha.svg"
+                  alt=""
+                  className="size-6"
+                  draggable={false}
+                />
+                Worksha
+              </span>
               <span className="text-border">/</span>
               <span className="text-fg-subtle">
                 {currentSectionLabel ?? "总览"}

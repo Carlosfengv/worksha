@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Worksha</title>
+  <defs>
+    <path id="tile" d="M388 100H636C736 100 786 100 835 127C861 141 883 163 897 189C924 238 924 288 924 388V636C924 736 924 786 897 835C883 861 861 883 835 897C786 924 736 924 636 924H388C288 924 238 924 189 897C163 883 141 861 127 835C100 786 100 736 100 636V388C100 288 100 238 127 189C141 163 163 141 189 127C238 100 288 100 388 100Z"/>
+    <linearGradient id="graphite" x2=".12" y2="1">
+      <stop stop-color="#38383d"/>
+      <stop offset=".45" stop-color="#17171b"/>
+      <stop offset="1" stop-color="#060608"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".25" x2=".68" y2="1">
+      <stop stop-color="#8c8c93"/>
+      <stop offset=".29" stop-color="#46464a"/>
+      <stop offset=".74" stop-color="#1b1b1e"/>
+      <stop offset="1" stop-color="#505053"/>
+    </linearGradient>
+    <linearGradient id="back" x1=".15" x2=".69" y2=".83">
+      <stop stop-color="#fafafa"/>
+      <stop offset=".23" stop-color="#d2d2d7"/>
+      <stop offset=".57" stop-color="#929199"/>
+      <stop offset=".85" stop-color="#373640"/>
+      <stop offset="1" stop-color="#15131e"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".64" x2=".36" y2="1">
+      <stop stop-color="#1c1b21"/>
+      <stop offset=".28" stop-color="#626168"/>
+      <stop offset=".56" stop-color="#c8c7ce"/>
+      <stop offset=".83" stop-color="#f3f2fa"/>
+      <stop offset="1" stop-color="#b2b0c6"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".24" y1="0" x2=".66" y2=".9">
+      <stop stop-color="#fff"/>
+      <stop offset=".35" stop-color="#e3e2eb"/>
+      <stop offset=".63" stop-color="#b4b0c6"/>
+      <stop offset=".97" stop-color="#4c475f"/>
+    </linearGradient>
+    <linearGradient id="face" x1=".22" y1=".07" x2=".79" y2="1">
+      <stop stop-color="#3a3945"/>
+      <stop offset=".25" stop-color="#6b6b72"/>
+      <stop offset=".54" stop-color="#2b2a33"/>
+      <stop offset=".81" stop-color="#1b1923"/>
+      <stop offset="1" stop-color="#807698"/>
+    </linearGradient>
+    <radialGradient id="reflection" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="127"
+                    gradientTransform="translate(362 538) rotate(-17) scale(1 1.26)">
+      <stop offset=".36" stop-color="#f6f4ff"/>
+      <stop offset=".68" stop-color="#e1def4" stop-opacity=".94"/>
+      <stop offset=".91" stop-color="#b9b4d3" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#908aa7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1=".25" x2=".74" y2="1">
+      <stop stop-color="#fff" stop-opacity=".95"/>
+      <stop offset=".34" stop-color="#ebe9ff" stop-opacity=".35"/>
+      <stop offset=".8" stop-color="#f5edff" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".79"/>
+    </linearGradient>
+    <linearGradient id="polish" x1="0" y1=".45" x2=".73" y2=".8">
+      <stop stop-color="#efe8ff"/>
+      <stop offset=".38" stop-color="#d0caff" stop-opacity=".41"/>
+      <stop offset=".65" stop-color="#84808f" stop-opacity=".36"/>
+      <stop offset=".84" stop-color="#fff" stop-opacity=".91"/>
+      <stop offset="1" stop-color="#ffe4bc" stop-opacity=".5"/>
+    </linearGradient>
+    <filter id="shadow" x="-.3" y="-.3" width="1.6" height="1.6">
+      <feGaussianBlur stdDeviation="15"/>
+    </filter>
+    <path id="down" d="M208 382a65 65 0 0 1 120-50l122 310a65 65 0 0 1-120 50Z"/>
+    <path id="up" d="M330 642a65 65 0 0 0 120 50l122-310a65 65 0 0 0-120-50Z"/>
+  </defs>
+  <use xlink:href="#tile" y="15" opacity=".3" filter="url(#shadow)"/>
+  <use xlink:href="#tile" fill="url(#graphite)" stroke="url(#rim)" stroke-width="7"/>
+  <g transform="translate(0 16)" filter="url(#shadow)" opacity=".8">
+    <use xlink:href="#down"/>
+    <use xlink:href="#up"/>
+    <use xlink:href="#down" x="244"/>
+    <use xlink:href="#up" x="244"/>
+  </g>
+  <g stroke="url(#edge)" stroke-width="4">
+    <use xlink:href="#down" fill="url(#back)"/>
+    <use xlink:href="#up" fill="url(#fold)"/>
+    <use xlink:href="#down" x="244" fill="url(#glass)"/>
+    <use xlink:href="#up" x="244" fill="url(#face)" stroke-width="8"/>
+    <use xlink:href="#up" x="244" fill="url(#polish)" filter="url(#shadow)" opacity=".3"/>
+    <use xlink:href="#up" x="244" fill="url(#reflection)" stroke="url(#polish)" stroke-width="5"/>
+  </g>
+</svg>

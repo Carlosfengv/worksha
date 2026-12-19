@@ -15,8 +15,7 @@ const { values } = parseArgs({
 const profile = values.debug ? "debug" : "release";
 const identifier = "app.localagent.desktop";
 const previousIdentifier = "app.localagent.test.dd10794";
-const name = "Local Agent.app";
-const previousName = "Local Agent Test dd10794.app";
+const name = "Worksha.app";
 const run = (command, args) =>
   execFileSync(command, args, { cwd: root, stdio: "inherit" });
 const read = (command, args) =>
@@ -52,9 +51,10 @@ if (buildVersion && version !== buildVersion) {
 }
 if (
   plist("CFBundleIdentifier") !== identifier ||
+  plist("CFBundleName") !== "Worksha" ||
   !/^\d+\.\d+\.\d+$/.test(version)
 ) {
-  throw new Error("请选择正式 Local Agent App，安装包不使用独立的测试应用 ID");
+  throw new Error("请选择正式 Worksha App，安装包不使用独立的测试应用 ID");
 }
 for (const binary of ["local-agent-desktop", "local-agent-service"]) {
   if (
@@ -110,10 +110,10 @@ try {
     `#!/bin/sh
 set -eu
 if /bin/ps -axww -o stat=,comm= | /usr/bin/awk '
-  $1 !~ /^Z/ && /\\/(Local Agent|Local Agent Test dd10794)\\.app\\/Contents\\/MacOS\\/local-agent-(desktop|service)$/ { found = 1 }
+  $1 !~ /^Z/ && /\\/(Worksha|Local Agent|Local Agent Test dd10794)\\.app\\/Contents\\/MacOS\\/local-agent-(desktop|service)$/ { found = 1 }
   END { exit !found }
 '; then
-  echo '请正常退出 Local Agent 及其后台服务后继续安装。' >&2
+  echo '请正常退出 Worksha、旧版 Local Agent 及其后台服务后继续安装。' >&2
   exit 1
 fi
 `,
@@ -127,19 +127,19 @@ volume=\${3:?Missing target volume}
 case "$volume" in /*) ;; *) exit 1 ;; esac
 applications="\${volume%/}/Applications"
 current="$applications/${name}"
-legacy="$applications/${previousName}"
 bundle_is() {
   [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$1/Contents" ] &&
     [ -f "$1/Contents/Info.plist" ] && [ ! -L "$1/Contents/Info.plist" ] &&
     [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null)" = "$2" ]
 }
-if [ ! -L "$applications" ] && bundle_is "$current" '${identifier}' &&
-  [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$current/Contents/Info.plist" 2>/dev/null)" = '${version}' ] &&
-  [ -f "$current/Contents/Resources/local-agent-managed-upgrade" ] &&
-  bundle_is "$legacy" '${previousIdentifier}'; then
+archive_previous() {
+  legacy="$applications/$1"
+  bundle_is "$legacy" "$2" || return 0
+  [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$legacy/Contents/Info.plist" 2>/dev/null)" = 'local-agent-desktop' ] || return 0
+  [ -x "$legacy/Contents/MacOS/local-agent-service" ] || return 0
   umask 077
   rollback=$(/usr/bin/mktemp -d "$applications/.local-agent-rollback.XXXXXXXX")
-  archive="$rollback/${previousName}.zip"
+  archive="$rollback/$1.zip"
   original=$(/usr/bin/stat -f '%d:%i' "$legacy")
   if ! /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$legacy" "$archive" ||
     ! /usr/bin/unzip -tq "$archive" >/dev/null; then
@@ -149,25 +149,31 @@ if [ ! -L "$applications" ] && bundle_is "$current" '${identifier}' &&
     exit 1
   fi
   /bin/chmod 600 "$archive"
-  if ! bundle_is "$legacy" '${previousIdentifier}' ||
+  if ! bundle_is "$legacy" "$2" ||
     [ "$(/usr/bin/stat -f '%d:%i' "$legacy")" != "$original" ]; then
     echo '旧应用已变化，未清理。' >&2
     exit 1
   fi
   retired="$rollback/retired"
   /bin/mv -- "$legacy" "$retired"
-  if ! bundle_is "$retired" '${previousIdentifier}' ||
+  if ! bundle_is "$retired" "$2" ||
     [ "$(/usr/bin/stat -f '%d:%i' "$retired")" != "$original" ]; then
     echo "应用身份已变化，恢复文件保存在 $rollback。" >&2
     exit 1
   fi
   /bin/rm -rf -- "$retired"
   echo "旧应用恢复归档 $archive"
+}
+if [ ! -L "$applications" ] && bundle_is "$current" '${identifier}' &&
+  [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$current/Contents/Info.plist" 2>/dev/null)" = '${version}' ] &&
+  [ -f "$current/Contents/Resources/local-agent-managed-upgrade" ]; then
+  archive_previous 'Local Agent.app' '${identifier}'
+  archive_previous 'Local Agent Test dd10794.app' '${previousIdentifier}'
 fi
 `,
     { mode: 0o755 },
   );
-  const component = path.join(working, "LocalAgentComponent.pkg");
+  const component = path.join(working, "WorkshaComponent.pkg");
   run("/usr/bin/pkgbuild", [
     "--root",
     payload,
@@ -188,25 +194,25 @@ fi
   fs.mkdirSync(resources);
   fs.writeFileSync(
     path.join(resources, "Welcome.txt"),
-    "安装将覆盖「应用程序」中的 Local Agent。安装成功后，已识别的旧测试版会移出应用程序目录并保留恢复归档。首次打开时，Local Agent 会接续已管理的 OpenCode 网关连接。已有会话保留原供应商和模型标识。\n",
+    "安装或更新「应用程序」中的 Worksha。安装成功后，旧版 Local Agent 和旧测试版会在身份核验和备份后移出应用程序目录。首次打开时，Worksha 会接续已管理的 OpenCode 网关连接。已有会话保留原供应商和模型标识。\n",
   );
   const distribution = path.join(working, "Distribution.xml");
   fs.writeFileSync(
     distribution,
     `<?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-  <title>Local Agent</title>
+  <title>Worksha</title>
   <welcome file="Welcome.txt" mime-type="text/plain"/>
   <options customize="never" hostArchitectures="arm64"/>
   <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
-  <choices-outline><line choice="local-agent"/></choices-outline>
-  <choice id="local-agent" visible="false"><pkg-ref id="${identifier}"/></choice>
-  <pkg-ref id="${identifier}" version="${version}">LocalAgentComponent.pkg</pkg-ref>
+  <choices-outline><line choice="worksha"/></choices-outline>
+  <choice id="worksha" visible="false"><pkg-ref id="${identifier}"/></choice>
+  <pkg-ref id="${identifier}" version="${version}">WorkshaComponent.pkg</pkg-ref>
   <pkg-ref id="${identifier}"><must-close><app id="${identifier}"/><app id="${previousIdentifier}"/></must-close></pkg-ref>
 </installer-gui-script>
 `,
   );
-  const filename = `LocalAgent-${version}-arm64.pkg`;
+  const filename = `Worksha-${version}-arm64.pkg`;
   const product = path.join(working, filename);
   run("/usr/bin/productbuild", [
     "--distribution",

@@ -15,7 +15,7 @@ pub fn run() {
     let upgrade_error = (identifier == runtime::DESKTOP_ID && runtime::packaged_desktop_upgrade())
         .then(runtime::prepare_desktop_upgrade)
         .and_then(Result::err)
-        .map(|error| format!("升级未能核对原数据目录。{error}。修复后请重新打开 Local Agent。"));
+        .map(|error| format!("升级未能核对原数据目录。{error}。修复后请重新打开 Worksha。"));
     let (data, _owner, startup_error) = match runtime::desktop_data_dir(identifier) {
         Ok(data) => match instance::acquire(&data, identifier) {
             Ok(Some(owner)) => (Some(data), Some(owner), upgrade_error),
@@ -238,7 +238,7 @@ pub fn run() {
             app.exit(0);
         }
     });
-    let app = builder.build(context).expect("无法启动 Local Agent");
+    let app = builder.build(context).expect("无法启动 Worksha");
     let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     app.run(move |app, event| match event {

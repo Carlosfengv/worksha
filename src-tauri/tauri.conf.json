@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Local Agent",
+  "productName": "Worksha",
   "version": "0.1.2612132334",
   "identifier": "app.localagent.desktop",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Local Agent",
+        "title": "Worksha",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "backgroundThrottling": "disabled",

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 // option would also grant it to the desktop executable, which does not run guests.
 if(process.platform!=="darwin")throw Error("此签名入口仅适用于 macOS");
 const args=process.argv.slice(2);
-const index=args.indexOf("--app");if(index<0||!args[index+1])throw Error("需要 --app /absolute/Local Agent.app");
+const index=args.indexOf("--app");if(index<0||!args[index+1])throw Error("需要 --app /absolute/Worksha.app");
 const app=path.resolve(args[index+1]);
 const identityIndex=args.indexOf("--identity");
 const identity=identityIndex<0?"-":args[identityIndex+1];

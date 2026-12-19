@@ -2,6 +2,23 @@ import { expect, test } from "@playwright/test";
 
 const start = "/tests/frontend/tables.html?mode=workspace#/requests?range=all";
 
+test("Worksha logo and title fit alongside the drag region at minimum width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 720, height: 560 });
+  await page.goto(start);
+  const header = page.getByLabel("窗口工具栏");
+  await expect(header.getByText("Worksha", { exact: true })).toBeVisible();
+  const logo = header.locator('img[src="/worksha.svg"]');
+  await expect(logo).toBeVisible();
+  await expect
+    .poll(() => logo.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+  expect(
+    (await header.getByLabel("窗口拖拽区").boundingBox())!.width,
+  ).toBeGreaterThanOrEqual(64);
+});
+
 test("a session row previews in the reader and its title opens the session detail directly", async ({
   page,
 }) => {

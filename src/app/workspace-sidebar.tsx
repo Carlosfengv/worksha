@@ -148,7 +148,7 @@ export function WorkspaceSidebar({
       {appVersion && (
         <p
           className="shrink-0 truncate px-2.5 pt-1 font-mono text-label text-fg-subtle select-text"
-          title={`Local Agent v${appVersion}`}
+          title={`Worksha v${appVersion}`}
         >
           v{appVersion}
         </p>

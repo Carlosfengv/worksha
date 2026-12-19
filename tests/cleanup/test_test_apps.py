@@ -22,7 +22,7 @@ class CleanupTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
-    def app(self, name="Local Agent Review", scope=".work", identifier="app.localagent.review"):
+    def app(self, name="Worksha Review", scope=".work", identifier="app.localagent.review"):
         app = self.root / scope / (name + ".app")
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
@@ -52,7 +52,7 @@ class CleanupTests(unittest.TestCase):
         self.assertFalse(cleanup.owned_path(self.root, self.root / ".work/Linked.app"))
 
     def test_live_bundle_is_kept_but_old_copy_with_same_identifier_is_removable(self):
-        live = self.app("Local Agent", scope="target/debug/bundle/macos", identifier="app.localagent.desktop")
+        live = self.app("Worksha", scope="target/debug/bundle/macos", identifier="app.localagent.desktop")
         old = self.app("Local Agent", scope="output/archive", identifier="app.localagent.desktop")
         plan = self.plan(running=[live])
         self.assertEqual([a["path"] for a in plan["remove"]], [str(old)])

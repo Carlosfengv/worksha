@@ -436,13 +436,13 @@ impl Observation {
         let quote = |v: &str| format!("'{}'", v.replace('\'', "'\\''"));
         let body = if b.agent_id == "claude" {
             format!(
-                "#!/bin/sh\n# Local Agent managed launcher; existing Agent configuration is not edited.\nif [ -z \"$ANTHROPIC_API_KEY\" ]; then printf '%s\\n' '请先在当前终端设置 ANTHROPIC_API_KEY；订阅登录继续使用原生 claude。' >&2; exit 1; fi\nexport ANTHROPIC_BASE_URL={}\nexec claude \"$@\"\n",
+                "#!/bin/sh\n# Worksha managed launcher; existing Agent configuration is not edited.\nif [ -z \"$ANTHROPIC_API_KEY\" ]; then printf '%s\\n' '请先在当前终端设置 ANTHROPIC_API_KEY；订阅登录继续使用原生 claude。' >&2; exit 1; fi\nexport ANTHROPIC_BASE_URL={}\nexec claude \"$@\"\n",
                 quote(&base)
             )
         } else {
             let fields = [
                 "model_provider=\"local_agent_observed\"".to_string(),
-                "model_providers.local_agent_observed.name=\"Local Agent\"".into(),
+                "model_providers.local_agent_observed.name=\"Worksha\"".into(),
                 format!("model_providers.local_agent_observed.base_url=\"{base}/v1\""),
                 "model_providers.local_agent_observed.wire_api=\"responses\"".into(),
                 "model_providers.local_agent_observed.env_key=\"OPENAI_API_KEY\"".into(),
@@ -450,7 +450,7 @@ impl Observation {
                 "model_providers.local_agent_observed.supports_websockets=false".into(),
             ];
             format!(
-                "#!/bin/sh\n# Local Agent managed launcher; existing Agent configuration is not edited.\nif [ -z \"$OPENAI_API_KEY\" ]; then printf '%s\\n' '请先在当前终端设置 OPENAI_API_KEY；订阅登录继续使用原生 codex。' >&2; exit 1; fi\nexec codex {} \"$@\"\n",
+                "#!/bin/sh\n# Worksha managed launcher; existing Agent configuration is not edited.\nif [ -z \"$OPENAI_API_KEY\" ]; then printf '%s\\n' '请先在当前终端设置 OPENAI_API_KEY；订阅登录继续使用原生 codex。' >&2; exit 1; fi\nexec codex {} \"$@\"\n",
                 fields
                     .iter()
                     .map(|v| format!("-c {}", quote(v)))

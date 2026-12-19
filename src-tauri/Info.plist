@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Local Agent 需要连接您配置的局域网模型服务（例如 Ollama），以读取模型列表并验证连接。</string>
+  <string>Worksha 需要连接您配置的局域网模型服务（例如 Ollama），以读取模型列表并验证连接。</string>
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>
       <key>UTTypeIdentifier</key>
       <string>app.localagent.plugin-package</string>
       <key>UTTypeDescription</key>
-      <string>Local Agent 插件包</string>
+      <string>Worksha 插件包</string>
       <key>UTTypeConformsTo</key>
       <array>
         <string>com.pkware.zip-archive</string>

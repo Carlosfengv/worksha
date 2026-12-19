@@ -4,7 +4,7 @@ export { getVersion as desktopAppVersion } from "@tauri-apps/api/app";
 export { isTauri as isDesktopRuntime };
 
 function requireDesktop() {
-  if (!isTauri()) throw new Error("请在 Local Agent 桌面应用中连接本机数据。");
+  if (!isTauri()) throw new Error("请在 Worksha 桌面应用中连接本机数据。");
 }
 
 export class DesktopError extends Error {

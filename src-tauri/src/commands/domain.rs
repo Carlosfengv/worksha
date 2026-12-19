@@ -108,7 +108,7 @@ pub(crate) async fn inspect_full_plugin_package(
             .file()
             .set_parent(&window)
             .set_title("选择完整只读来源插件包")
-            .add_filter("Local Agent 插件", &["laplug"])
+            .add_filter("Worksha 插件", &["laplug"])
             .blocking_pick_file()
     })
     .await

@@ -326,7 +326,7 @@ impl Backend {
         if (path == "/api/plugins" || path.starts_with("/api/plugin-extensions"))
             && status == reqwest::StatusCode::NOT_FOUND
         {
-            return Err("当前后台尚未提供外部插件功能。请先退出旧版 Local Agent；如启用了独立常驻网关，先用原版本正常停止，再打开当前应用。现有功能仍可使用。".into());
+            return Err("当前后台尚未提供外部插件功能。请先退出旧版 Worksha；如启用了独立常驻网关，先用原版本正常停止，再打开当前应用。现有功能仍可使用。".into());
         }
         let request_export = path.starts_with("/api/request-exports")
             || path.starts_with("/api/domain/request-exports");

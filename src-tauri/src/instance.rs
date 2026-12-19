@@ -18,7 +18,7 @@ pub(crate) fn acquire(data: &Path, identifier: &str) -> Result<Option<File>, Str
                 std::thread::sleep(Duration::from_millis(100));
             }
             Err(error) if error.code == "busy" => {
-                return Err("已有 Local Agent 正在启动，请稍后重新打开".into());
+                return Err("已有 Worksha 正在启动，请稍后重新打开".into());
             }
             Err(error) => return Err(error.message),
         }
@@ -52,7 +52,7 @@ fn reopen_existing(identifier: &str) -> Result<bool, String> {
                 NSAppleEventSendOptions::NoReply | NSAppleEventSendOptions::NeverInteract,
                 1.0,
             )
-            .map_err(|_| "无法唤起已有 Local Agent 窗口，请从 Dock 打开或退出后重试".to_string())?;
+            .map_err(|_| "无法唤起已有 Worksha 窗口，请从 Dock 打开或退出后重试".to_string())?;
         application.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
         return Ok(true);
     }
