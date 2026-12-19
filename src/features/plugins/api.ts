@@ -554,13 +554,27 @@ import type {
   PlatformSlotView,
 } from "../../../contracts/plugins/platform/types";
 
+type JournalDeliveryRequest = {
+  pluginId: string;
+  digest: string;
+  slotOrViewId: string;
+  noteId: string;
+  epoch: string;
+  grantRevision: string;
+  id: string;
+};
+
 const managePlatform = (
   request:
     | PlatformManageRequest
+    | { openJournalDelivery: JournalDeliveryRequest }
     | { exportJournalReport: { dateKey: string; body: string } },
 ) => command<unknown>("manage_plugin_platform", { request });
 
 export const platformPluginsApi = {
+  async openJournalDelivery(request: JournalDeliveryRequest) {
+    await managePlatform({ openJournalDelivery: request });
+  },
   async exportJournalReport(dateKey: string, body: string) {
     const saved = await managePlatform({
       exportJournalReport: { dateKey, body },
@@ -622,6 +636,30 @@ export const platformPluginsApi = {
     }
   },
   async manage(request: PlatformManageRequest) {
+    if (request.operation.kind === "set-deliverable") {
+      // The host advances the snapshot revision to reject stale corrections.
+      // Reload only the owning view. A global reset unmounts the extension
+      // and discards the user's search and selected purpose.
+      const receipt = await managePlatform(request);
+      if (!object(receipt) || typeof receipt.grantRevision !== "string")
+        throw Error("归类保存结果未知，请刷新后核对。");
+      return receipt;
+    }
+    if (
+      request.operation.kind === "set-skill-feedback" ||
+      request.operation.kind === "set-skill-task-feedback" ||
+      request.operation.kind === "skill-quality"
+    ) {
+      // No grant or source changed. The owning explorer refreshes its page
+      // without resetting the workspace, filters and open evidence dialog.
+      const receipt = await managePlatform(request);
+      if (
+        !object(receipt) ||
+        receipt.grantRevision !== request.expectedGrantRevision
+      )
+        throw Error("操作未确认，请刷新后核对。");
+      return receipt;
+    }
     const changingAccess =
       request.operation.kind.startsWith("revoke-") ||
       request.operation.kind === "reset-journal-directory" ||

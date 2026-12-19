@@ -131,7 +131,11 @@ function JournalSettingsForm({
     !!journal.sendReview &&
     (!journal.sendAuthorized || changed);
   const perform = async (
-    operation: PlatformManagement | "choose-directory" | "choose-images",
+    operation:
+      | PlatformManagement
+      | "choose-directory"
+      | "choose-images"
+      | "append-images",
   ) => {
     if (busy) return;
     setBusy(true);
@@ -143,9 +147,10 @@ function JournalSettingsForm({
           (await platformPluginsApi.chooseDirectory({
             pluginId,
             digest,
-            ...(operation === "choose-images" && { saveSnapshots: true }),
+            ...(operation !== "choose-directory" && { saveSnapshots: true }),
+            ...(operation === "append-images" && { appendImages: true }),
             purpose:
-              operation === "choose-images"
+              operation !== "choose-directory"
                 ? "journal-images"
                 : "journal-output",
           })) === null
@@ -248,12 +253,12 @@ function JournalSettingsForm({
         >
           <h3 className="text-body font-medium">产物快照</h3>
           <p className="text-label text-fg-muted">
-            选择存放产物的目录。整理时优先保存会话中的截图和效果图，也能预览二进制
-            STL 和带缩略图的 3MF 模型。每个项目最多一张，每篇最多四张。
+            主目录支持截图、效果图、二进制 STL 和带缩略图的
+            3MF。项目里的图片可单独添加目录，只读取会话中交付的图片。每篇最多四张。
           </p>
           <p className="text-label text-fg-muted">
             预览只保存在本机，导出 HTML
-            时会一并嵌入。不会截取桌面或把图片发给模型。更换目录或撤权会清除已存的快照。
+            时会一并嵌入。不会截取桌面或把图片发给模型。添加目录会保留旧快照，更换主目录或撤权会移除所有目录和快照。
           </p>
           {journal.imageDirectory && (
             <p className="break-all text-label text-fg-muted">
@@ -265,14 +270,33 @@ function JournalSettingsForm({
               {journal.imageDirectory}
             </p>
           )}
+          {journal.additionalImageDirectories?.map((folder) => (
+            <p key={folder} className="break-all text-label text-fg-muted">
+              图片目录 {folder}
+            </p>
+          ))}
           <div className="flex flex-wrap gap-2">
+            {journal.snapshotEnabled && journal.imageAccess && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={
+                  busy ||
+                  journal.running ||
+                  (journal.additionalImageDirectories?.length ?? 0) >= 7
+                }
+                onClick={() => void perform("append-images")}
+              >
+                添加图片目录
+              </Button>
+            )}
             <Button
               size="sm"
               variant="secondary"
               disabled={busy || journal.running}
               onClick={() => void perform("choose-images")}
             >
-              {journal.imageDirectory ? "重新选择产物目录" : "选择产物目录"}
+              {journal.imageDirectory ? "更换主目录" : "选择产物目录"}
             </Button>
             {journal.imageDirectory && (
               <Button
@@ -286,7 +310,7 @@ function JournalSettingsForm({
                   })
                 }
               >
-                撤销读取并清除快照
+                撤销全部读取并清除快照
               </Button>
             )}
           </div>

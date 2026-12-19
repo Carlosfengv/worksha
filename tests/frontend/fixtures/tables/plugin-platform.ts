@@ -1,12 +1,21 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { DesktopError } from "@/shared/lib/desktop-command";
 import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 import { appApi } from "@/app/api";
 import { sessionsApi } from "@/features/sessions/api";
 import { platformPluginsApi, pluginsApi } from "@/features/plugins/api";
 import { invalidateBackendReads } from "@/shared/lib/backend-recovery";
 import type {
+  SkillFeedback,
+  SkillBenchmark,
+  SkillCase,
+  SkillPoint,
+  SkillRules,
+  SkillVersion,
   JournalCadence,
   JournalNoteSummary,
   PlatformContribution,
+  PlatformManageRequest,
   PlatformDefinition,
   PlatformRecord,
 } from "../../../../contracts/plugins/platform/types";
@@ -17,10 +26,14 @@ import { sampleOutputs } from "./deliverables";
 declare global {
   interface Window {
     platformReads: Record<string, number>;
+    staleSkillReads?: number;
     revokeFixtureSource: () => void;
     platformPatchCard: (patch: Record<string, unknown>) => void;
     finishJournalRead?: () => void;
     savedReport?: { dateKey: string; body: string };
+    openedDeliveries?: string[];
+    regenerationIds?: string[];
+    journalDocumentReads?: number;
   }
 }
 
@@ -32,24 +45,68 @@ export function installPlatformFixture() {
   let enabled = true;
   const epoch = "1";
   let grantRevision = "1.1";
+  let promoted = false;
+  let superseded = false;
+  if (new URLSearchParams(location.search).has("classified")) {
+    // Exercise the real management adapter. A global read invalidation
+    // unmounts the extension and loses the active search.
+    (globalThis as { isTauri?: boolean }).isTauri = true;
+    mockIPC(async (command, args) => {
+      if (command !== "manage_plugin_platform")
+        throw Error("Unexpected fixture command " + command);
+      const { operation, expectedGrantRevision } = (
+        args as { request: PlatformManageRequest }
+      ).request;
+      if (
+        operation.kind !== "set-deliverable" ||
+        operation.targetId !== "report" ||
+        operation.expectedEpoch !== epoch ||
+        expectedGrantRevision !== grantRevision
+      )
+        throw Error("未核准的归类请求");
+      const { choice } = operation;
+      if (choice.kind === "superseded" && choice.currentId !== "current")
+        throw Error("版本目标不匹配");
+      promoted = choice.kind === "deliver";
+      superseded = choice.kind === "superseded";
+      grantRevision = promoted || superseded ? "1.2" : "1.3";
+      return { grantRevision };
+    });
+  }
   let cadence: JournalCadence = "manual";
   const retryJournal = new URLSearchParams(location.search).has("retryJournal");
   const reportJournal = new URLSearchParams(location.search).has(
     "reportJournal",
   );
   if (reportJournal) {
+    platformPluginsApi.openJournalDelivery = async (request) => {
+      (window.openedDeliveries ??= []).push(request.id);
+      if (request.id === "c".repeat(64)) throw Error("文件已移动。");
+    };
     platformPluginsApi.exportJournalReport = async (dateKey, body) => {
       window.savedReport = { dateKey, body };
       return true;
     };
   }
   let imageDirectory: string | undefined;
+  let additionalImageDirectories: string[] = [];
   if (new URLSearchParams(location.search).has("sessionPictures")) {
-    platformPluginsApi.chooseDirectory = async ({ purpose, saveSnapshots }) => {
+    platformPluginsApi.chooseDirectory = async ({
+      purpose,
+      saveSnapshots,
+      appendImages,
+    }) => {
       if (purpose !== "journal-images" || !saveSnapshots)
         throw Error("应授权保存本地快照");
-      imageDirectory = "/approved/pictures";
-      grantRevision = "1.2";
+      if (appendImages) {
+        if (!imageDirectory) throw Error("需要先选择主目录");
+        additionalImageDirectories = ["/approved/brand"];
+        grantRevision = "1.3";
+      } else {
+        imageDirectory = "/approved/pictures";
+        additionalImageDirectories = [];
+        grantRevision = "1.2";
+      }
       return {};
     };
     platformPluginsApi.manage = async ({ operation }) => {
@@ -59,11 +116,23 @@ export function installPlatformFixture() {
       )
         throw Error("应单独撤销配图");
       imageDirectory = undefined;
-      grantRevision = "1.3";
+      additionalImageDirectories = [];
+      grantRevision = "1.4";
       return {};
     };
   }
-  let sendAuthorized = false;
+  const regenerate = new URLSearchParams(location.search).has(
+    "regenerateJournal",
+  );
+  let sendAuthorized = regenerate;
+  if (regenerate) {
+    platformPluginsApi.manage = async ({ operation }) => {
+      if (operation.kind !== "regenerate-journal")
+        throw Error("应按原笔记时段整理");
+      (window.regenerationIds ??= []).push(operation.noteId);
+      return { selectedNote: { noteId: "1" } };
+    };
+  }
   let excerpts = retryJournal;
   let diagnostics = false;
   let runs = 0;
@@ -170,11 +239,169 @@ export function installPlatformFixture() {
       { id: "overview-slot", point: "overview.section", viewId: "overview" },
     ],
   };
+  const extended = new URLSearchParams(location.search).has("insights");
+  const reviews = new Map<string, SkillFeedback>();
+  const params = new URLSearchParams(location.search);
+  const quality = params.has("quality");
+  const taskOutcomes = params.has("taskOutcomes");
+  let taskVote: { satisfied: boolean; version: string } | null = null;
+  const paged = params.has("skillPages");
+  const clearing = paged && params.has("clear");
+  if (clearing) reviews.set("skill", { rating: "direct", version: "original" });
+  let failSave = params.has("failSave");
+  let revision = 0;
+  let example: SkillCase | null = null;
+  const previous: SkillVersion = { origin: "recorded", label: "v1" };
+  let rules: SkillRules = { output: "any", acceptance: "adopted" };
+  let reports: SkillBenchmark[] = [];
+  const point = (candidate: boolean): SkillPoint => ({
+    targetId: candidate ? "skill" : "previous",
+    fingerprint: "fp" + revision,
+    group: candidate && params.has("unpaired") ? "different" : "same",
+    candidate,
+    comparable: true,
+    issues: candidate ? [] : ["feedback"],
+    verdict: candidate ? "pass" : "fail",
+    tokens: candidate ? "300" : "350",
+  });
+  const evaluation = (targetId: string) => ({
+    targetId,
+    feedback: reviews.get(targetId) ?? null,
+  });
   let sourceGranted = true;
   window.revokeFixtureSource = () => {
     sourceGranted = false;
     invalidateCapabilityAccess();
   };
+  if (new URLSearchParams(location.search).has("skills")) {
+    definition.skills = {
+      defaultDays: 30,
+      includeWrites: true,
+      insights: extended,
+      taskOutcomes,
+      quality,
+    };
+    if (extended)
+      platformPluginsApi.manage = async ({
+        operation,
+        expectedGrantRevision,
+      }) => {
+        if (
+          !sourceGranted ||
+          expectedGrantRevision !== grantRevision ||
+          !extended
+        )
+          throw Error("denied");
+        if (failSave) {
+          failSave = false;
+          throw new DesktopError({ code: "resource_limit", message: "quota" });
+        }
+        if (operation.kind === "set-skill-task-feedback" && taskOutcomes) {
+          const change = operation.change;
+          if (
+            !change.filter.calls ||
+            !change.filter.tasks ||
+            change.expectedEpoch !== epoch ||
+            change.targetId !== "task" ||
+            change.expectedVersion !== (taskVote?.version ?? null)
+          )
+            throw Error("scope");
+          taskVote =
+            change.satisfied == null
+              ? null
+              : { satisfied: change.satisfied, version: crypto.randomUUID() };
+          return { grantRevision };
+        }
+        if (operation.kind === "skill-quality" && quality) {
+          const {
+            action,
+            revision: expected,
+            expectedEpoch,
+            filter,
+          } = operation.change;
+          if (
+            expected !== String(revision) ||
+            expectedEpoch !== epoch ||
+            !filter.calls
+          )
+            throw Error("stale");
+          if (action.kind === "set-case") {
+            if (
+              action.targetId !== "skill" ||
+              action.fingerprint !== "fp" + revision
+            )
+              throw Error("invalid sample");
+            example = action.sample ?? null;
+          } else if (
+            !filter.benchmark ||
+            filter.days !== 0 ||
+            filter.skillId !== "s1"
+          )
+            throw Error("scope");
+          else if (action.kind === "set-rules") {
+            rules = action.rules;
+            reports = reports.map((r) => ({ ...r, stale: true }));
+          } else if (action.kind === "run") {
+            if (
+              action.targets.previous !== "fp" + revision ||
+              action.targets.skill !== "fp" + revision ||
+              action.candidate?.label !== "v2"
+            )
+              throw Error("invalid selection");
+            reports = [
+              {
+                id: String(revision),
+                createdAt: "2026-12-14T12:01:00Z",
+                rules,
+                skillId: "s1",
+                baseline: previous,
+                candidate: action.candidate,
+                points: [point(false), point(true)],
+                stale: false,
+              },
+              ...reports,
+            ];
+          } else reports = reports.filter((r) => r.id !== action.id);
+          revision++;
+          return { grantRevision };
+        }
+        if (operation.kind !== "set-skill-feedback") throw Error("denied");
+        if (paged && params.has("revokeOnSave")) {
+          sourceGranted = false;
+          throw new DesktopError({ code: "grant_revoked", message: "revoked" });
+        }
+        const change = operation.change;
+        const { targetId, rating, reason, expectedEpoch } = change;
+        if (
+          !change.filter.calls ||
+          expectedEpoch !== epoch ||
+          change.viewId !== "usage" ||
+          (change.expectedVersion ?? null) !==
+            (reviews.get(targetId)?.version ?? null)
+        )
+          throw Error("stale");
+        if (rating)
+          reviews.set(targetId, {
+            rating,
+            reason,
+            version: crypto.randomUUID(),
+          });
+        else reviews.delete(targetId);
+        revision++;
+        return { grantRevision };
+      };
+    definition.views = {
+      usage: { title: "Skill 观测", kind: "skill-explorer" },
+    };
+    definition.slots = [
+      {
+        id: "skill-nav",
+        point: "nav.home-sidebar",
+        viewId: "usage",
+        group: "observation",
+      },
+    ];
+  }
   if (new URLSearchParams(location.search).has("consumers")) {
     definition.deliverables = { defaultDays: 30 };
     definition.journal = { defaultCadence: "manual" };
@@ -311,6 +538,305 @@ export function installPlatformFixture() {
     if (!view) throw Error("未声明的视图");
     window.platformReads[slotOrViewId] =
       (window.platformReads[slotOrViewId] ?? 0) + 1;
+    if (view.kind === "skill-explorer") {
+      const granted = sourceGranted;
+      const filter = request.filter ?? {};
+      const cursor = "next-" + revision;
+      const second = !!request.cursor;
+      if (
+        paged &&
+        second &&
+        (params.has("staleRead") || request.cursor !== cursor)
+      ) {
+        window.staleSkillReads = (window.staleSkillReads ?? 0) + 1;
+        throw new DesktopError({ code: "stale_snapshot", message: "expired" });
+      }
+      const match =
+        granted &&
+        (!params.has("emptyMonth") || filter.days === 0) &&
+        filter.agent !== "opencode" &&
+        (!filter.query ||
+          filter.query === "delayed" ||
+          filter.query === "docs") &&
+        (!filter.result || filter.result === "returned") &&
+        (!filter.verdict || filter.verdict === "pass") &&
+        (!filter.skillId || filter.skillId === "s1");
+      if (filter.query === "delayed")
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      const asOf = "2026-12-14T12:00:00Z";
+      const count = match ? 1 : 0;
+      const taskCount = params.has("noDelivery") ? 0 : count;
+      const lastPage =
+        paged && filter.calls && filter.verdict === "pass" && !filter.benchmark;
+      const hasMore =
+        lastPage && (clearing ? reviews.has("skill") : !reviews.has("skill"));
+      const counts = (ids: string[]) => ({
+        eligible: ids.length,
+        direct: ids.filter((id) => reviews.get(id)?.rating === "direct").length,
+        modified: 0,
+        rejected: 0,
+        unsure: ids.filter((id) => reviews.get(id)?.rating === "unsure").length,
+      });
+      const version: SkillVersion | null = example?.version
+        ? { origin: "manual", label: example.version }
+        : null;
+      const sample = {
+        agent: "claude",
+        sessionId: session.id,
+        model: "model",
+        scenario: "文档",
+        environment: "默认",
+        occurredAt: asOf,
+        eventId: "tool-invoke",
+      };
+      const totals = {
+        ...(quality ? { quality: { pass: count, fail: 0, unknown: 0 } } : {}),
+        ...(extended
+          ? {
+              insights: {
+                ...(taskOutcomes
+                  ? {
+                      tasks: {
+                        total: taskCount,
+                        shared: taskCount,
+                        satisfied: taskVote?.satisfied === true ? taskCount : 0,
+                        dissatisfied:
+                          taskVote?.satisfied === false ? taskCount : 0,
+                      },
+                    }
+                  : {}),
+                observed: 0,
+                responseTokens: "1200",
+                responseCount: 1,
+                coveredCalls: 1,
+                turnTokens: "9007199254740993",
+                coveredTurns: 1,
+                measuredResponses: 2,
+                turnResponses: 3,
+                replies: 1,
+                sharedFiles: 1,
+                contributions: counts(["skill"]),
+                outcomes: counts(["reply", "write"]),
+              },
+            }
+          : {}),
+        attempts: count,
+        returned: count,
+        errors: 0,
+        unknown: 0,
+        unnamed: 0,
+        unknownTurns: 0,
+        turns: count,
+        sessions: count,
+        files: count,
+        writes: count,
+        lastAt: asOf,
+      };
+      return {
+        authorization: granted ? "authorized" : "unauthorized",
+        freshness: "current",
+        coverage: "partial",
+        epoch,
+        grantRevision,
+        records: [],
+        blocks: [view],
+        nextCursor: hasMore && !second ? cursor : null,
+        skills: {
+          ...(quality ? { qualityRevision: String(revision) } : {}),
+          ...(quality && match && filter.benchmark
+            ? {
+                lab: {
+                  skillId: "s1",
+                  rules,
+                  runs: reports,
+                  cohorts: [
+                    {
+                      version: previous,
+                      selected: 1,
+                      counts: { pass: 0, fail: 1, unknown: 0 },
+                    },
+                    {
+                      version,
+                      selected: example ? 1 : 0,
+                      counts: { pass: 1, fail: 0, unknown: 0 },
+                    },
+                  ],
+                  samples: [
+                    {
+                      ...sample,
+                      version: previous,
+                      targetId: "previous",
+                      point: point(false),
+                      turnId: "old",
+                    },
+                    ...(version && example
+                      ? [
+                          {
+                            ...sample,
+                            ...example,
+                            version,
+                            targetId: "skill",
+                            turnId: "new",
+                            point: point(true),
+                          },
+                        ]
+                      : []),
+                  ],
+                },
+              }
+            : {}),
+          asOf,
+          offset: second ? 25 : 0,
+          total: filter.tasks
+            ? taskCount
+            : lastPage
+              ? hasMore
+                ? 26
+                : 25
+              : count,
+          totals,
+          undated: 0,
+          sources: [
+            {
+              agent: "claude",
+              status: granted ? "ready" : "disabled",
+              readable: granted,
+            },
+            { agent: "opencode", status: "disabled", readable: false },
+          ],
+          rows:
+            match && !filter.calls
+              ? [
+                  {
+                    id: "s1",
+                    name: "check-docs",
+                    agents: { claude: 1 },
+                    totals,
+                  },
+                ]
+              : [],
+          tasks:
+            taskOutcomes && taskCount && filter.tasks
+              ? [
+                  {
+                    sessionId: session.id,
+                    sessionTitle: "检查说明书",
+                    project: "fixture",
+                    agent: "claude",
+                    targetId: "task",
+                    feedback: taskVote,
+                    occurredAt: asOf,
+                    replyId: "reply-anchor",
+                    fileCount: 1,
+                    rewrittenFiles: 1,
+                    files: [
+                      {
+                        path: "/fixture/manual.md",
+                        writeId: "tool-write",
+                        changes: 2,
+                      },
+                    ],
+                    skillCount: 2,
+                    processes: [
+                      {
+                        name: "check-docs",
+                        eventId: "tool-invoke",
+                        returned: 1,
+                        errors: 1,
+                        observed: 0,
+                        unknown: 0,
+                        recovered: true,
+                        subsequentReply: true,
+                        subsequentFiles: 1,
+                      },
+                      {
+                        name: "write",
+                        eventId: "tool-write",
+                        returned: 1,
+                        errors: 0,
+                        observed: 0,
+                        unknown: 0,
+                        recovered: false,
+                        subsequentReply: true,
+                        subsequentFiles: 0,
+                      },
+                    ],
+                  },
+                ]
+              : [],
+          calls:
+            match && filter.calls && !filter.tasks
+              ? [
+                  {
+                    ...(extended
+                      ? {
+                          details: {
+                            signal: "tool" as const,
+                            profile: null,
+                            readId: null,
+                            responseTokens: "1200",
+                            turnTokens: "9007199254740993",
+                            turnResponses: 3,
+                            measuredResponses: 2,
+                            participants: ["check-docs", "write"],
+                            participantCount: 2,
+                            contribution: evaluation("skill"),
+                            reply: {
+                              id: "reply-anchor",
+                              at: asOf,
+                              shared: true,
+                              references: ["/fixture/manual.md"],
+                              evaluation: evaluation("reply"),
+                            },
+                          },
+                        }
+                      : {}),
+                    ...(quality
+                      ? {
+                          turnId: "new",
+                          assessment: {
+                            skillId: "s1",
+                            verdict: "pass" as const,
+                            sample: example,
+                            version,
+                            checks: [
+                              {
+                                kind: "feedback" as const,
+                                verdict: "pass" as const,
+                                evidence: "本次贡献 · 直接采纳",
+                              },
+                            ],
+                            fingerprint: "fp" + revision,
+                          },
+                        }
+                      : {}),
+                    id: "tool-invoke",
+                    name: "check-docs",
+                    agent: "claude",
+                    sessionId: session.id,
+                    sessionTitle: second ? "第二页样本" : "检查说明书",
+                    result: "returned",
+                    occurredAt: asOf,
+                    fileCount: 1,
+                    truncated: false,
+                    fileEvents: [
+                      {
+                        ...(extended
+                          ? { evaluation: evaluation("write") }
+                          : {}),
+                        writeId: "tool-write",
+                        tool: "Write",
+                        operation: "write",
+                        path: "/fixture/manual.md",
+                        shared: true,
+                      },
+                    ],
+                  },
+                ]
+              : [],
+        },
+      };
+    }
     if (view.kind === "deliverables-explorer") {
       const show = sourceGranted;
       if (show && new URLSearchParams(location.search).has("catalog")) {
@@ -324,7 +850,7 @@ export function installPlatformFixture() {
           grantRevision,
           records: [],
           blocks: [view],
-          deliverables: sampleOutputs(request),
+          deliverables: sampleOutputs(request, promoted, superseded),
         };
       }
       if (request.filter?.query === "delayed" && show)
@@ -432,6 +958,10 @@ export function installPlatformFixture() {
       // charts, render Markdown or follow URLs when it receives these documents.
       const viewMode = request.filter?.document;
       const params = new URLSearchParams(location.search);
+      if (viewMode && params.has("firstReadFails")) {
+        window.journalDocumentReads = (window.journalDocumentReads ?? 0) + 1;
+        if (window.journalDocumentReads === 1) throw Error("grant_revoked");
+      }
       if (viewMode && params.has("failedDocument"))
         throw Error("worker_crashed");
       const content =
@@ -458,6 +988,35 @@ export function installPlatformFixture() {
             css: ".fixture-layout {display:grid; position:fixed; background-image:url(https://invalid.example/bg)} :host{display:none} .passive {font-weight:700}",
           }
         : undefined;
+      const sessionDeliveries =
+        params.has("deliveries") && document && selected === notes[0]
+          ? [
+              {
+                project: "相册",
+                kind: "html",
+                timeLabel: "10:18",
+                id: "b".repeat(64),
+                label: "排序预览.html",
+              },
+              {
+                project: "相册",
+                kind: "file",
+                timeLabel: "10:19",
+                id: "c".repeat(64),
+                label: "对照表.xlsx",
+              },
+              {
+                project: "相册",
+                kind: "commit",
+                timeLabel: "10:25",
+                id: "d".repeat(64),
+                label: "https://github.com/team/album/commit/1b2c3d4",
+              },
+            ]
+          : undefined;
+      if (document && sessionDeliveries)
+        document.html +=
+          '<span data-session-delivery="0" onclick="alert(1)">伪造文件</span><span data-session-delivery="0"></span><span data-session-delivery="1"></span><span data-session-delivery="2"></span><span data-session-delivery="3">伪造链接</span><button>伪造按钮</button>';
       const sessionImages =
         imageDirectory && document && selected === notes[0]
           ? [
@@ -473,8 +1032,14 @@ export function installPlatformFixture() {
             ]
           : undefined;
       if (sessionImages && document) {
+        if (additionalImageDirectories.length)
+          sessionImages.push({
+            ...sessionImages[0],
+            kind: "design",
+            timeLabel: "22:54",
+          });
         document.html +=
-          '<figure data-session-image="0"><img src="file:///fake"><figcaption onclick="alert(1)">相册 · 产物截图 · 22:52</figcaption></figure><figure data-session-image="0"></figure><figure data-session-image="1"></figure>';
+          '<figure data-session-image="0"><img src="file:///fake"><figcaption onclick="alert(1)">相册 · 产物截图 · 22:52</figcaption></figure><figure data-session-image="0"></figure><figure data-session-image="1"><figcaption>相册 · 设计图 · 22:54</figcaption></figure>';
       }
       if (selected.timeLabel === "02:00" && !window.finishJournalRead) {
         await new Promise<void>((resolve) => {
@@ -491,14 +1056,16 @@ export function installPlatformFixture() {
         blocks: [view],
         journal: {
           imageDirectory,
+          additionalImageDirectories,
           snapshotEnabled: !!imageDirectory,
           imageAccess: imageDirectory ? "visible" : undefined,
+          sessionAccess: params.has("deliveries") ? "fixture-grant" : undefined,
           cadence,
           targetKind: "provider",
           targetId: "fixture",
           storageMode: "app-default",
           storagePath: "/owned/default",
-          needsDirectory: !retryJournal,
+          needsDirectory: !retryJournal && !regenerate,
           running: false,
           noteCount: notes.length,
           sendAuthorized,
@@ -525,6 +1092,7 @@ export function installPlatformFixture() {
             noteId: selected.noteId,
             markdown,
             sessionImages,
+            sessionDeliveries,
             document,
             insights:
               reportJournal && selected === notes[0]

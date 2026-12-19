@@ -19,6 +19,7 @@ import type {
   GitCommitDeliverable,
 } from "../../../../contracts/plugins/platform/types";
 import { PatchButton, type ReadGit } from "./deliverables-git";
+import { ClassificationDetails, PurposeLabel } from "./deliverables-purpose";
 
 const icons: Partial<Record<DeliverableFileCategory, IconName>> = {
   data: "file-spreadsheet",
@@ -34,6 +35,8 @@ export const operations: Record<string, string> = {
   write: "写入",
   delete: "删除",
   rename: "重命名",
+  shared: "回复中提供",
+  exported: "导出",
   change: "变更",
 };
 export const statusLabels: Record<string, string> = {
@@ -45,6 +48,11 @@ export const statusLabels: Record<string, string> = {
   AM: "新增后又修改",
   UU: "存在冲突",
 };
+
+export function shortenedPath(path: string) {
+  const components = path.split("/").filter(Boolean);
+  return components.length > 5 ? "…/" + components.slice(-4).join("/") : path;
+}
 
 export function CopyValue({
   path,
@@ -97,13 +105,14 @@ export function FileHistory({ node }: { node: DeliverableNode }) {
           ? `本机存在${file.sizeBytes != null ? ` · ${file.sizeBytes.toLocaleString()} 字节` : ""}`
           : file.diskState === "missing"
             ? "本机已找不到该文件"
-            : "本机状态未核验"}
+            : "本机未核验"}
         {file.gitStatus
           ? ` · 工作区${statusLabels[file.gitStatus] ?? file.gitStatus}（归属未确认）`
           : ""}
         {!node.commitHash && file.added != null && ` · +${file.added} 行`}
         {!node.commitHash && file.removed != null && ` · -${file.removed} 行`}
       </p>
+      <ClassificationDetails file={file} />
       {node.commitHash && <p>同路径写入记录 · 无法据此确认提交归属</p>}
       {node.writeCount > changes.length && (
         <p>仅列出最近 {changes.length} 次写入</p>
@@ -204,8 +213,10 @@ function FileName({ row }: { row: FileRow }) {
           <FileIcon node={node} />
           <span className="truncate">{node.name}</span>
         </button>
+        {file && <PurposeLabel file={file} />}
         {file?.gitStatus && (
           <Badge size="sm" status="warning">
+            {row.latest && "有未提交变更 · "}
             {statusLabels[file.gitStatus] ?? file.gitStatus}
           </Badge>
         )}
@@ -218,7 +229,7 @@ function FileName({ row }: { row: FileRow }) {
           className="truncate pl-6 text-label text-fg-muted"
           title={node.path}
         >
-          {file?.parentDir ?? node.path}
+          {shortenedPath(file?.parentDir ?? node.path)}
         </div>
       )}
       {file && open && <FileHistory node={node} />}

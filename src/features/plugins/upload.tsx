@@ -84,6 +84,7 @@ export function PluginUpload({
   const [approve, setApprove] = useState(false);
   const [approveGatewayLogs, setApproveGatewayLogs] = useState(false);
   const [approveDeliverables, setApproveDeliverables] = useState(false);
+  const [approveSkills, setApproveSkills] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useRef(false);
@@ -104,6 +105,7 @@ export function PluginUpload({
     setApprove(false);
     setApproveGatewayLogs(false);
     setApproveDeliverables(false);
+    setApproveSkills(false);
     try {
       const epoch = backendReadEpoch();
       const result = await pluginUploadsApi.inspect();
@@ -335,6 +337,29 @@ export function PluginUpload({
                   </span>
                 </label>
               )}
+              {review.review.manifest.capabilities.includes(
+                "skills.observation@1",
+              ) && (
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-warning-border/35 bg-alert-warning-surface px-3.5 py-2.5 text-body font-medium text-fg-warning">
+                  <Checkbox
+                    checked={approveSkills}
+                    onCheckedChange={(value) =>
+                      setApproveSkills(value === true)
+                    }
+                  />
+                  <span>
+                    我同意汇总已授权会话的 Skill 调用摘要
+                    {review.review.manifest.requires?.includes(
+                      "host.skill-insights@1",
+                    )
+                      ? "、观测依据、回复位置及 Token 用量，并在本机保存反馈。"
+                      : "。"}
+                    {review.review.manifest.requires?.includes(
+                      "host.skill-quality@1",
+                    ) && "同意本机评测并保存规则、版本标注、样本及基准结果。"}
+                  </span>
+                </label>
+              )}
               {review.review.manifest.permissions?.some(
                 (permission) => permission.kind === "deliverables.read",
               ) && (
@@ -346,8 +371,11 @@ export function PluginUpload({
                     }
                   />
                   <span>
-                    我同意汇总已授权来源的写入记录。核验文件与 Git
-                    需要另选项目目录。
+                    {review.review.manifest.capabilities.includes(
+                      "skills.observation@1",
+                    )
+                      ? "我同意关联同回合的文件写入记录及路径。"
+                      : "我同意汇总已授权来源的写入记录。核验文件与 Git 需要另选项目目录。"}
                   </span>
                 </label>
               )}
@@ -374,6 +402,10 @@ export function PluginUpload({
                   (permission) => permission.kind === "gateway.logs.read-all",
                 ) &&
                   !approveGatewayLogs) ||
+                (review.review.manifest.capabilities.includes(
+                  "skills.observation@1",
+                ) &&
+                  !approveSkills) ||
                 (!!review.review.manifest.permissions?.some(
                   (permission) => permission.kind === "deliverables.read",
                 ) &&

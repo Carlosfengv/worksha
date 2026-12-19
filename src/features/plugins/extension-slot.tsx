@@ -28,9 +28,11 @@ import type {
 } from "../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "./api";
 import { CollectionBlock } from "./blocks/collection-block";
+import { SkillExplorerBlock } from "./blocks/skill-explorer-block";
 import type { GitRequest } from "./blocks/deliverables-git";
 import {
   DeliverablesExplorerBlock,
+  deliveryFilters,
   type DeliverablesFilterState,
 } from "./blocks/deliverables-explorer-block";
 import { MarkdownTreeBlock } from "./blocks/markdown-tree-block";
@@ -54,17 +56,41 @@ const entityLabels: Record<EntityKind, string> = {
   request: "请求",
 };
 
-export function PlatformSlotContent({
-  plugin,
-  id,
-  context,
-  compact = false,
-}: {
+type SlotProps = {
   plugin: PlatformContribution;
   id: string;
   context?: PlatformContext;
   compact?: boolean;
-}) {
+};
+
+export function PlatformSlotContent(props: SlotProps) {
+  const { plugin, id } = props;
+  if (plugin.definition?.skills) {
+    if (!plugin.enabled || props.compact || props.context) return null;
+    return (
+      <SkillExplorerBlock
+        key={stableSerialize([
+          plugin.pluginId,
+          plugin.digest,
+          plugin.epoch,
+          plugin.grantRevision,
+          id,
+        ])}
+        plugin={plugin}
+        id={id}
+        definition={plugin.definition.skills}
+      />
+    );
+  }
+  return <StandardPlatformSlotContent {...props} />;
+}
+
+function StandardPlatformSlotContent({
+  plugin,
+  id,
+  context,
+  compact = false,
+}: SlotProps) {
   const [access, setAccess] = useState(0);
   const [deliverableExpansion, setDeliverableExpansion] = useState<
     Record<string, boolean>
@@ -130,12 +156,7 @@ export function PlatformSlotContent({
         cursor: pageCursor,
         filter: isDeliverablesView
           ? {
-              days: deliverablesFilter.days,
-              agent: deliverablesFilter.agent,
-              arrangement: deliverablesFilter.arrangement,
-              category: deliverablesFilter.category,
-              query: deliverablesFilter.query,
-              onlyExisting: deliverablesFilter.onlyExisting,
+              ...deliveryFilters(deliverablesFilter),
               ...(gitDetail ? { gitDetail } : {}),
             }
           : selectedNoteId
@@ -262,7 +283,7 @@ export function PlatformSlotContent({
   if (!resource.data || !view)
     return compact ? null : (
       <p role="status" className="text-body text-fg-muted">
-        正在读取扩展…
+        {isDeliverablesView ? "正在整理交付文件和项目变更…" : "正在读取扩展…"}
       </p>
     );
   const binding =

@@ -53,6 +53,24 @@ export function PermissionSummary({ manifest }: { manifest: Manifest }) {
   const readsDeliverables = manifest.permissions?.some(
     (permission) => permission.kind === "deliverables.read",
   );
+  if (manifest.capabilities.includes("skills.observation@1"))
+    return (
+      <Alert status="warning">
+        <AlertTitle>只读统计已授权会话中的 Skill 调用</AlertTitle>
+        <AlertDescription>
+          {manifest.requires?.includes("host.skill-insights@1")
+            ? "宿主汇总 Claude Code、OpenCode、Codex 与 Hermes 的 Skill 名称、观测依据、项目、会话标题、模型、时间、返回状态、回复位置和 Token 用量。评价及原因保存在插件本地数据中。"
+            : "宿主在本机展示 Claude Code 和 OpenCode 的 Skill 名称、项目、会话标题、模型、调用时间与返回状态。"}
+          {readsDeliverables &&
+            (manifest.requires?.includes("host.skill-insights@1")
+              ? "同时关联已确认写入及回复引用，包含文件路径、操作和提交链接。"
+              : "同时关联同回合的已确认写入，包含文件路径和操作。")}
+          {manifest.requires?.includes("host.skill-quality@1") &&
+            "按版本、回复长度、写入记录和反馈在本机评测。规则、样本标注和基准结果保存在插件数据中，不调用模型。"}
+          此视图不读取文件内容，也不传递工具参数与返回正文。
+        </AlertDescription>
+      </Alert>
+    );
   const otherPermissions =
     manifest.permissions?.filter(
       (permission) =>

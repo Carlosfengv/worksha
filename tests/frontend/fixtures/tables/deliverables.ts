@@ -6,6 +6,8 @@ import type {
 
 export function sampleOutputs(
   request: PlatformSlotQuery,
+  promoted = false,
+  superseded = false,
 ): DeliverablesSnapshot {
   const folder = (
     id: string,
@@ -56,6 +58,86 @@ export function sampleOutputs(
     };
   };
   const params = new URLSearchParams(location.search);
+  if (params.has("classified")) {
+    const scope = request.filter?.purpose;
+    const versions = params.has("versions");
+    const node = file(
+      versions ? "报价单-v1.xlsx" : "验收报告.xlsx",
+      null,
+      "document",
+      2,
+    );
+    const purpose = superseded
+      ? "history"
+      : promoted || versions
+        ? "delivery"
+        : "process";
+    if (node.file)
+      node.file.classification = {
+        targetId: "report",
+        purpose,
+        reason: versions
+          ? superseded
+            ? "已确认后续版本 · 报价单-v2.xlsx"
+            : "已成功导出"
+          : promoted
+            ? "已手动标记为交付"
+            : "测试运行产生的报告或追踪文件",
+        updatedSinceShare: false,
+        previousPaths: [],
+        choice: superseded
+          ? { kind: "superseded", currentId: "current" }
+          : promoted
+            ? { kind: "deliver" }
+            : null,
+      };
+    const visible =
+      scope === "all" ||
+      scope === purpose ||
+      (purpose === "delivery" && scope === "main");
+    const nodes = visible ? [node] : [];
+    if (
+      versions &&
+      (scope === "main" || scope === "all" || scope === "delivery")
+    ) {
+      const current = file("报价单-v2.xlsx", null, "document");
+      if (current.file)
+        current.file.classification = {
+          targetId: "current",
+          purpose: "delivery",
+          reason: "已成功导出",
+          updatedSinceShare: false,
+          previousPaths: [],
+        };
+      nodes.push(current);
+    }
+    return {
+      asOf: new Date().toISOString(),
+      coverage: "complete",
+      appliedDays: 30,
+      writeCount: nodes.reduce((n, r) => n + r.writeCount, 0),
+      stats: {
+        inventory: versions
+          ? {
+              pathCount: 2,
+              writeCount: 3,
+              purposes: superseded
+                ? { history: 1, delivery: 1 }
+                : { delivery: 2 },
+            }
+          : { pathCount: 1, writeCount: 2, purposes: { [purpose]: 1 } },
+        existingFiles: 0,
+        missingFiles: 0,
+        totalFilesTouched: nodes.length,
+        totalDeliverables: nodes.length,
+        gitRepoCount: 0,
+        workspaceCount: 0,
+        fileCount: nodes.length,
+        gitCommitCount: 0,
+      },
+      nodes,
+    };
+  }
   if (params.has("git")) {
     const lab = params.has("lab");
     const remote = lab ? "gitlab.com/team/atlas" : "github.com/team/atlas";

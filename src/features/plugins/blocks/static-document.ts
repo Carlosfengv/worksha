@@ -1,4 +1,5 @@
 import type {
+  JournalDelivery,
   JournalImage,
   PluginDocument,
 } from "../../../../contracts/plugins/platform/types";
@@ -74,6 +75,7 @@ function safeStyles(css: string) {
 export function staticDocument(
   input: PluginDocument,
   images: JournalImage[] = [],
+  deliveries: JournalDelivery[] = [],
 ) {
   if (!input.html || input.html.length > 524288) throw Error("插件文档无效。");
   const template = document.createElement("template");
@@ -85,6 +87,7 @@ export function staticDocument(
   let count = 0;
   let illustration = false;
   const placed = new Set<number>();
+  const placedDeliveries = new Set<number>();
   function append(source: Node, parent: Node, depth: number) {
     if (++count > 12000 || depth > 64) throw Error("插件文档过于复杂。");
     if (source.nodeType === Node.TEXT_NODE) {
@@ -112,6 +115,37 @@ export function staticDocument(
     const start = source.getAttribute("start");
     if (source.localName === "ol" && start && /^\d{1,9}$/.test(start))
       node.setAttribute("start", start);
+    // Only the host can create an action. Ignore all plugin-supplied content
+    // and attributes inside the slot, including forged labels and destinations.
+    if (
+      source.localName === "span" &&
+      source.hasAttribute("data-session-delivery")
+    ) {
+      const key = source.getAttribute("data-session-delivery") ?? "";
+      const index = Number(key);
+      const output = deliveries[index];
+      if (
+        !/^(?:[0-9]|1[0-5])$/.test(key) ||
+        placedDeliveries.has(index) ||
+        !output ||
+        !/^[a-f0-9]{64}$/.test(output.id) ||
+        !["html", "file", "commit"].includes(output.kind) ||
+        !output.label ||
+        (output.kind !== "commit" && /[/\\]/.test(output.label))
+      )
+        return;
+      placedDeliveries.add(index);
+      const slot = document.createElement("span");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = output.label;
+      button.title =
+        output.kind === "commit" ? "在浏览器中查看提交" : "在访达中显示文件";
+      button.setAttribute("data-delivery-index", key);
+      slot.append(button);
+      parent.appendChild(slot);
+      return;
+    }
     // The plugin can position a host-verified preview but cannot supply a URL,
     // a filename, data bytes or any other attributes for the image.
     if (
@@ -157,13 +191,30 @@ export function staticDocument(
   }
   for (const child of template.content.childNodes) append(child, content, 0);
   if (content.childElementCount < 2) throw Error("插件未提供可展示的内容。");
-  return { content, illustration, sessionImageCount: placed.size };
+  return {
+    content,
+    illustration,
+    sessionImageCount: placed.size,
+    deliveryIds: deliveries.map((d) => d.id),
+    deliveryCount: placedDeliveries.size,
+  };
+}
+
+// Offline reports retain visible filenames and commit URLs as plain text,
+// never local paths, live controls or opaque action IDs.
+export function offlineDocument(root: ShadowRoot) {
+  const snapshot = document.createElement("div");
+  for (const node of root.childNodes) snapshot.append(node.cloneNode(true));
+  for (const button of snapshot.querySelectorAll("button[data-delivery-index]"))
+    button.replaceWith(button.textContent ?? "");
+  return snapshot.innerHTML;
 }
 
 export function mountDocument(
   target: HTMLElement,
   content: DocumentFragment,
   image?: string,
+  onDelivery?: (index: number) => void,
 ) {
   const root = target.shadowRoot ?? target.attachShadow({ mode: "open" });
   const copy = content.cloneNode(true) as DocumentFragment;
@@ -175,5 +226,15 @@ export function mountDocument(
     slot.removeAttribute("data-illustration");
     slot.append(img);
   } else slot?.remove();
+  if (onDelivery) {
+    for (const button of copy.querySelectorAll<HTMLButtonElement>(
+      "button[data-delivery-index]",
+    )) {
+      const index = Number(button.dataset.deliveryIndex);
+      button.addEventListener("click", (event) => {
+        if (event.isTrusted) onDelivery(index);
+      });
+    }
+  }
   root.replaceChildren(copy);
 }

@@ -1,9 +1,427 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./fixtures/tables/plugin-platform";
+import { comparePoints } from "../../src/features/plugins/blocks/skill-comparison";
+import type { SkillPoint } from "../../contracts/plugins/platform/types";
+
+test("Skill 同轮多项只评价最终任务，跳过、改评、撤销与撤权", async ({
+  page,
+}) => {
+  await page.goto(skillPage("taskOutcomes"));
+  await expect(page.getByText("贡献已评")).toHaveCount(0);
+  await expect(page.getByLabel("规则检查", { exact: true })).toHaveCount(0);
+  await page
+    .getByRole("button", { name: /查看 Claude Code 的 check-docs/ })
+    .click();
+  await expect(page.getByRole("tab", { name: "任务成果" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const row = page.getByRole("row").filter({ hasText: "检查说明书" });
+  await expect(row.getByText("manual.md")).toBeVisible();
+  await row.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "检查说明书" });
+  await expect(dialog.getByText(/无法拆分/)).toBeVisible();
+  await expect(dialog.getByText(/报错后再次调用已返回/)).toBeVisible();
+  await expect(
+    dialog.getByText(/返回后有最终回复和 1 个文件改动/),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("返回后有最终回复", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("link", { name: "查看最终回复" }),
+  ).toHaveAttribute("href", /reply-anchor/);
+  await dialog.getByText(/其中 1 个改动多次/).click();
+  await expect(dialog.getByRole("link", { name: "定位写入" })).toHaveAttribute(
+    "href",
+    /tool-write/,
+  );
+  await dialog.getByRole("button", { name: "跳过" }).click();
+  const vote = (name: string) => row.getByRole("button", { name, exact: true });
+  await expect(vote("撤销")).toHaveCount(0);
+  await vote("满意").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(vote("满意")).toHaveAttribute("aria-pressed", "true");
+  await vote("不满意").click();
+  await expect(vote("不满意")).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("tab", { name: "使用概览" }).click();
+  await expect(page.getByText("满意 0 · 不满意 1")).toBeVisible();
+  await page.getByRole("tab", { name: "任务成果" }).click();
+  await vote("撤销").click();
+  await expect(vote("不满意")).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("tab", { name: "执行明细" }).click();
+  await row.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /添加回复反馈|添加文件反馈/ }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("tab", { name: "任务成果" }).click();
+  await row.press("Enter");
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/当前来源没有可用索引/)).toBeVisible();
+  await expect(page.getByText("检查说明书")).toHaveCount(0);
+});
+test("Skill 暂无成果时不索取反馈，保留过程入口", async ({ page }) => {
+  await page.goto(skillPage("taskOutcomes&noDelivery"));
+  await page.getByRole("tab", { name: "任务成果" }).click();
+  await expect(page.getByText(/暂时无需评价/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "满意", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "查看执行明细" }).click();
+  await expect(
+    page.getByRole("row").filter({ hasText: "检查说明书" }),
+  ).toBeVisible();
+});
+test("Skill 成果评价失败时允许重试，不预先标为已评", async ({ page }) => {
+  await page.goto(skillPage("taskOutcomes&failSave"));
+  await page.getByRole("tab", { name: "任务成果" }).click();
+  const vote = page.getByRole("button", { name: "满意", exact: true });
+  await vote.click();
+  await expect(page.getByText(/未确认保存/)).toBeVisible();
+  await expect(vote).toHaveAttribute("aria-pressed", "false");
+  await vote.click();
+  await expect(vote).toHaveAttribute("aria-pressed", "true");
+});
 
 const fixture = "/tests/frontend/tables.html?mode=workspace&platform";
 const board = "#/extensions/org.example.platform-fixture/board";
 const archive = "#/extensions/org.example.platform-fixture/archive";
+
+test("Skill 基准只比较同条件已判定组，保留大整数差值与缺测", () => {
+  const point = (
+    group: string,
+    candidate: boolean,
+    verdict: SkillPoint["verdict"],
+    tokens?: string,
+  ): SkillPoint => ({
+    group,
+    candidate,
+    verdict,
+    tokens,
+    comparable: true,
+    targetId: "id",
+    fingerprint: "fp",
+    issues: [],
+  });
+  const points = [
+    point("one", false, "pass", "9007199254740993"),
+    point("one", true, "pass", "9007199254740994"),
+    point("one", true, "fail"),
+    point("two", false, "fail", "20"),
+    point("two", true, "pass"),
+    point("two", true, "unknown", "100000"),
+    point("three", true, "pass"),
+    point("three", false, "unknown"),
+    point("four", false, "fail"),
+    { ...point("four", true, "pass"), comparable: false },
+  ];
+  const result = comparePoints(points);
+  expect(result.matched).toHaveLength(5);
+  expect(result.pass).toEqual({ n: 2, value: 25 });
+  expect(result.tokens).toEqual({ n: 1, value: 1 });
+  const reversed = comparePoints(
+    points.map((p) => ({ ...p, candidate: !p.candidate })),
+  );
+  expect(reversed.pass).toEqual({ n: 2, value: -25 });
+  expect(reversed.tokens).toEqual({ n: 1, value: -1 });
+  expect(result.duration).toEqual({ n: 0, value: null });
+  expect([result.improved, result.regressed, result.variable]).toEqual([
+    1, 1, 1,
+  ]);
+});
+
+test("Skill 评测从调用加入样本、选择版本运行对照、保留过期报告并响应撤权", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture + "&skills&insights&quality" + board.replace("/board", "/usage"),
+  );
+  await page.getByRole("row").filter({ hasText: "check-docs" }).press("Enter");
+  await page.getByRole("button", { name: "评测与对照", exact: true }).click();
+  await page.getByRole("button", { name: "从调用明细选样" }).click();
+  await page.getByRole("row").filter({ hasText: "检查说明书" }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "check-docs" });
+  await dialog.getByText(/检查依据/).click();
+  await expect(dialog.getByText(/本次贡献 · 直接采纳/)).toBeVisible();
+  await dialog.getByRole("button", { name: "加入基准" }).click();
+  await dialog.getByLabel("测试任务").fill("文档");
+  await dialog.getByLabel("输入与环境").fill("默认");
+  await dialog.getByLabel("手动标注版本").fill("v2");
+  await dialog.getByRole("button", { name: "保存样本" }).click();
+  await expect(
+    dialog.getByRole("button", { name: "编辑基准样本" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "评测与对照", exact: true }).click();
+  await page.getByLabel("搜索基线版本", { exact: true }).click();
+  await page.getByRole("option", { name: /v1/ }).click();
+  await page.getByLabel("搜索候选版本", { exact: true }).click();
+  await page.getByRole("option", { name: /v2/ }).click();
+  const run = page.getByRole("button", { name: "生成对照报告" });
+  await page.getByRole("checkbox", { name: /选择 文档 v1/ }).click();
+  await expect(run).toBeDisabled();
+  await page.getByRole("checkbox", { name: /选择 文档 v2/ }).click();
+  await expect(page.getByText(/可比 1 组/)).toBeVisible();
+  await run.click();
+  await expect(page.getByText(/配对通过率变化 \+100 个百分点/)).toBeVisible();
+  await page
+    .getByRole("row")
+    .filter({ hasText: "v2" })
+    .getByRole("button", { name: "复查样本" })
+    .click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "编辑基准样本" }).click();
+  await expect(dialog.getByText(/移出后会隐藏 1 份/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("region", { name: "基准报告" })).toBeVisible();
+  await page.getByRole("button", { name: "编辑规则" }).click();
+  await page.getByLabel("回合 Token 上限").fill("1000");
+  await page.getByRole("button", { name: "保存并检查" }).click();
+  await expect(page.getByText(/已过期 · 规则/)).toBeVisible();
+  await page.getByRole("button", { name: "删除报告", exact: true }).click();
+  await page.getByRole("button", { name: "确认删除报告" }).click();
+  await expect(page.getByRole("region", { name: "基准报告" })).toHaveCount(0);
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(page.getByText(/当前来源没有可用索引/)).toBeVisible();
+  await expect(page.getByText(/手动/)).toHaveCount(0);
+});
+
+const skillPage = (params: string) =>
+  fixture +
+  "&skills&insights&quality&" +
+  params +
+  board.replace("/board", "/usage");
+
+test("Skill 空列表切换全部时间，按来源下钻再返回不丢失原查询", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(skillPage("emptyMonth"));
+  await page.getByLabel("搜索 Skill").fill("docs");
+  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await page.getByRole("button", { name: "查看全部时间" }).click();
+  await expect(page.getByText("评测通过率")).toHaveCount(0);
+  await page.getByRole("button", { name: /查看 Claude Code 的/ }).click();
+  await expect(page.getByLabel("Agent 来源")).toContainText("Claude Code");
+  await expect(
+    page.getByTitle("check-docs", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(page.getByRole("tab", { name: "调用明细" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const clear = await page
+    .getByRole("button", { name: "清除限定" })
+    .boundingBox();
+  const agent = await page.getByLabel("Agent 来源").boundingBox();
+  expect(
+    clear &&
+      agent &&
+      (clear.x + clear.width <= agent.x || clear.y + clear.height <= agent.y),
+  ).toBeTruthy();
+  await expect(page.getByText("Codex 观测", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "评测与对照", exact: true }).click();
+  await page.getByRole("button", { name: "返回使用矩阵" }).click();
+  await expect(page.getByLabel("Agent 来源")).toContainText("全部 Agent");
+  await expect(page.getByLabel("时间范围")).toContainText("全部时间");
+  await expect(page.getByLabel("搜索 Skill")).toHaveValue("docs");
+  await expect(page.getByText("check-docs", { exact: true })).toBeVisible();
+});
+
+for (const mode of [
+  "feedback",
+  "case",
+  "clear",
+  "staleRead",
+  "failSave",
+  "revoke",
+  "revokeOnSave",
+]) {
+  test("Skill 判定筛选第二页的保存与过期恢复 " + mode, async ({ page }) => {
+    await page.goto(skillPage("skillPages&" + mode));
+    await page.getByRole("button", { name: /查看 Claude Code 的/ }).click();
+    await page.getByLabel("规则检查", { exact: true }).click();
+    await page.getByRole("option", { name: "通过", exact: true }).click();
+    await page.getByRole("button", { name: "下一页" }).click();
+    if (mode === "staleRead") {
+      await expect(page.getByText(/记录已更新，已按原筛选/)).toBeVisible();
+      await expect(
+        page.getByRole("row").filter({ hasText: "检查说明书" }),
+      ).toBeVisible();
+      expect(await page.evaluate(() => window.staleSkillReads)).toBe(1);
+      return;
+    }
+    await page
+      .getByRole("row")
+      .filter({ hasText: "第二页样本" })
+      .press("Enter");
+    const dialog = page.getByRole("dialog", { name: "check-docs" });
+    if (mode === "case") {
+      await dialog.getByRole("button", { name: "加入基准" }).click();
+      await dialog.getByLabel("测试任务").fill("文档");
+      await dialog.getByLabel("输入与环境").fill("默认");
+      await dialog.getByLabel("手动标注版本").fill("v2");
+      await dialog.getByRole("button", { name: "保存样本" }).click();
+    } else if (mode === "clear") {
+      await dialog
+        .getByRole("button", { name: "修改本次 Skill 贡献反馈" })
+        .click();
+      await dialog.getByRole("button", { name: "清除评价" }).click();
+    } else {
+      await dialog
+        .getByRole("button", { name: "添加本次 Skill 贡献反馈" })
+        .click();
+      await dialog.getByLabel("采纳情况", { exact: true }).click();
+      await page.getByRole("option", { name: "未采纳" }).click();
+      await dialog.getByLabel("反馈原因").fill("测试草稿");
+      if (mode === "revoke") {
+        await page.evaluate(() => window.revokeFixtureSource());
+        await expect(dialog).toHaveCount(0);
+        await expect(page.getByText(/当前来源没有可用索引/)).toBeVisible();
+        return;
+      }
+      const save = dialog.getByRole("button", { name: "保存评价" });
+      await save.click();
+      if (mode === "revokeOnSave") {
+        await expect(dialog).toHaveCount(0);
+        await expect(page.getByText(/当前来源没有可用索引/)).toBeVisible();
+        await expect(page.getByText(/已保存，已按原筛选/)).toHaveCount(0);
+        return;
+      }
+      if (mode === "failSave") {
+        await expect(dialog.getByRole("alert")).toBeVisible();
+        await expect(dialog.getByLabel("反馈原因")).toHaveValue("测试草稿");
+        await save.click();
+      }
+    }
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(/已保存，已按原筛选/)).toBeVisible();
+    await expect(page.getByLabel("规则检查", { exact: true })).toContainText(
+      "通过",
+    );
+    await expect(page.getByLabel("Agent 来源")).toContainText("Claude Code");
+    await expect(
+      page.getByRole("row").filter({ hasText: "检查说明书" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "下一页" })).toHaveCount(
+      mode === "case" ? 1 : 0,
+    );
+    expect(await page.evaluate(() => window.staleSkillReads ?? 0)).toBe(0);
+  });
+}
+
+test("Skill 两个版本没有同条件样本时禁止生成对照", async ({ page }) => {
+  await page.goto(skillPage("unpaired"));
+  await page.getByRole("row").filter({ hasText: "check-docs" }).press("Enter");
+  await page.getByRole("row").filter({ hasText: "检查说明书" }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "check-docs" });
+  await dialog.getByRole("button", { name: "加入基准" }).click();
+  await dialog.getByLabel("测试任务").fill("不同的任务");
+  await dialog.getByLabel("输入与环境").fill("默认");
+  await dialog.getByLabel("手动标注版本").fill("v2");
+  await dialog.getByRole("button", { name: "保存样本" }).click();
+  await expect(dialog.getByText("编辑基准样本")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "评测与对照", exact: true }).click();
+  await page.getByLabel("搜索基线版本", { exact: true }).click();
+  await page.getByRole("option", { name: /v1/ }).click();
+  await page.getByLabel("搜索候选版本", { exact: true }).click();
+  await page.getByRole("option", { name: /v2/ }).click();
+  await page.getByRole("checkbox", { name: /选择 文档 v1/ }).click();
+  await page.getByRole("checkbox", { name: /选择 不同的任务 v2/ }).click();
+  await expect(page.getByText(/没有匹配组/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "生成对照报告" }),
+  ).toBeDisabled();
+});
+
+test("Skill 矩阵按来源下钻，展示写入证据并在撤权后关闭详情", async ({
+  page,
+}) => {
+  await page.goto(fixture + "&skills" + board.replace("/board", "/usage"));
+  await expect(page.getByText("OpenCode · 已关闭")).toBeVisible();
+  await page
+    .getByRole("button", { name: /查看 Claude Code 的 check-docs/ })
+    .click();
+  const row = page.getByRole("row").filter({ hasText: "检查说明书" });
+  await row.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "check-docs" });
+  await expect(dialog.getByText("/fixture/manual.md")).toBeVisible();
+  await expect(dialog.getByText("多次调用共享")).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "定位写入" })).toHaveAttribute(
+    "href",
+    /tool-write/,
+  );
+  await expect(dialog.getByRole("link", { name: "定位调用" })).toHaveAttribute(
+    "href",
+    /tool-invoke/,
+  );
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/当前来源没有可用索引/)).toBeVisible();
+  await expect(page.getByText("check-docs")).toHaveCount(0);
+});
+
+test("Skill 使用反馈独立保存，回复与文件可回溯，保留大整数 Token", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture + "&skills&insights" + board.replace("/board", "/usage"),
+  );
+  await page.getByText("执行、Token 与反馈明细").click();
+  await expect(
+    page
+      .getByLabel("Token 与使用反馈")
+      .getByText("9,007,199,254,740,993", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: /查看 Claude Code 的 check-docs/ })
+    .click();
+  await page.getByRole("row").filter({ hasText: "检查说明书" }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "check-docs" });
+  await expect(dialog.getByText("check-docs、write")).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "定位回复" })).toHaveAttribute(
+    "href",
+    /anchor=reply-anchor$/,
+  );
+  await dialog.getByRole("button", { name: "添加回复反馈" }).click();
+  await dialog.getByLabel("采纳情况", { exact: true }).click();
+  await page.getByRole("option", { name: "直接采纳" }).click();
+  await dialog.getByLabel("反馈原因").fill("确认可交付");
+  await dialog.getByRole("button", { name: "保存评价" }).click();
+  await expect(dialog.getByText("直接采纳 · 确认可交付")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "添加本次 Skill 贡献反馈" }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "添加文件反馈" }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "修改回复反馈" }).click();
+  await dialog.getByRole("button", { name: "清除评价" }).click();
+  await expect(
+    dialog.getByRole("button", { name: "添加回复反馈" }),
+  ).toBeVisible();
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(dialog).toHaveCount(0);
+});
+test("Skill 搜索的迟到结果不覆盖撤权后的空状态", async ({ page }) => {
+  await page.goto(fixture + "&skills" + board.replace("/board", "/usage"));
+  await expect(page.getByText("check-docs")).toBeVisible();
+  const input = page.getByLabel("搜索 Skill");
+  await input.fill("delayed");
+  await input.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.platformReads.usage))
+    .toBeGreaterThan(1);
+  await page.evaluate(() => window.revokeFixtureSource());
+  await expect(page.getByText(/当前来源没有可用索引/)).toBeVisible();
+  await page.waitForTimeout(700);
+  await expect(page.getByText("check-docs")).toHaveCount(0);
+  await expect(input).toHaveValue("");
+});
 
 test("保存草稿保留其他标签移动，同字段冲突保留草稿", async ({ page }) => {
   await page.goto(fixture + board);
@@ -268,6 +686,69 @@ test("按目录逐层浏览并用面包屑返回，按文件保留独立路径",
   await expect(button("研究资料")).toBeVisible();
   await page.getByRole("tab", { name: "按文件" }).click();
   await expect(button("/demo/README.md")).toBeVisible();
+});
+
+test("过程记录可查、可标记为交付并撤销，写入数保持不变", async ({ page }) => {
+  await page.goto(
+    fixture +
+      "&consumers&catalog&classified" +
+      board.replace("/board", "/outputs"),
+  );
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const report = button("/demo/验收报告.xlsx");
+  await expect(button("交付与项目 0")).toHaveAttribute("aria-pressed", "true");
+  await expect(report).toHaveCount(0);
+  await button("过程文件 1").click();
+  await report.press("Enter");
+  await expect(page.getByText("测试运行产生的报告或追踪文件")).toBeVisible();
+  await button("标记为交付").click();
+  await expect(button("过程文件 0")).toBeVisible();
+  await button("交付文件 1").click();
+  await expect(page.getByText(/2 次确认写入/)).toBeVisible();
+  if ((await report.getAttribute("aria-expanded")) !== "true")
+    await report.click();
+  await button("恢复自动归类").click();
+  await expect(button("过程文件 1")).toBeVisible();
+  await page.getByLabel("搜索交付物").fill("验收报告");
+  await page.getByLabel("搜索交付物").press("Enter");
+  await expect(button("全部文件 1")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText(/匹配 1 个过程文件/)).toBeVisible();
+  await expect(report).toBeVisible();
+  await page.getByRole("tab", { name: "按文件" }).click();
+  await report.click();
+  await button("标记为交付").click();
+  await expect(page.getByText(/匹配 1 份交付文件/)).toBeVisible();
+  await expect(page.getByLabel("搜索交付物")).toHaveValue("验收报告");
+  await expect(page.getByRole("tab", { name: "按文件" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+test("版本名只作提示，明确选择后续文件才转入历史且可撤销", async ({ page }) => {
+  await page.goto(
+    fixture +
+      "&consumers&catalog&classified&versions" +
+      board.replace("/board", "/outputs"),
+  );
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await expect(button("交付文件 2")).toBeVisible();
+  const old = button("/demo/报价单-v1.xlsx");
+  await old.click();
+  await expect(page.getByText(/文件名含版本标记/)).toBeVisible();
+  await expect(button("将本文件归入旧版")).toBeDisabled();
+  await button("选择后续版本").click();
+  await page.getByRole("option", { name: "报价单-v2.xlsx" }).click();
+  await button("将本文件归入旧版").click();
+  await expect(button("交付文件 1")).toBeVisible();
+  await expect(old).toHaveCount(0);
+  await button("历史记录 1").click();
+  if ((await old.getAttribute("aria-expanded")) !== "true") await old.click();
+  await expect(page.getByText(/已确认后续版本/)).toBeVisible();
+  await button("恢复自动归类").click();
+  await expect(button("交付文件 2")).toBeVisible();
 });
 
 test("Git 文件视图合并重复路径，工作区差异和对应提交可分别查看", async ({

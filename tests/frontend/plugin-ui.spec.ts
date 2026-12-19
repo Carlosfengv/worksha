@@ -14,6 +14,7 @@ test("registered pages retain all detail and return parameters", async ({
     "model-services",
     "mcp",
     "sessions",
+    "task-memory",
     "requests",
     "projects",
     "iam",
@@ -46,6 +47,7 @@ test("registered pages retain all detail and return parameters", async ({
     selectedId: "你/id",
     selectedTab: "memory",
   });
+  expect(props["task-memory"]).toMatchObject({ from: "claude-code-cli" });
   expect(props.providers).toMatchObject({ selectedId: "你/id" });
   expect(props.sessions).toMatchObject({
     selectedId: "你/id",

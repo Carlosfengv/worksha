@@ -4,6 +4,56 @@ import type {} from "./fixtures/tables/plugin-platform";
 const notes =
   "/tests/frontend/tables.html?mode=workspace&platform&consumers&reportJournal#/extensions/org.example.platform-fixture/notes";
 
+test("只重试排版读取，按原时段重整须由用户发起且只发一次", async ({ page }) => {
+  await page.goto(
+    notes.replace(
+      "&reportJournal",
+      "&reportJournal&regenerateJournal&firstReadFails",
+    ),
+  );
+  const note = page.getByRole("region", { name: "笔记正文" });
+  await expect(note).toBeVisible();
+  expect(await page.evaluate(() => window.journalDocumentReads)).toBe(2);
+  expect(await page.evaluate(() => window.regenerationIds)).toBeUndefined();
+  await page.getByRole("button", { name: "重新整理" }).click();
+  await expect(note).toContainText("旧手机导入的照片还没试");
+  expect(await page.evaluate(() => window.regenerationIds)).toEqual(["0"]);
+});
+
+test("交付项只用本机标签和操作，导出无操作标识，换篇不串用", async ({
+  page,
+}) => {
+  await page.goto(notes.replace("&reportJournal", "&reportJournal&deliveries"));
+  const note = page.getByRole("region", { name: "笔记正文" });
+  const url = "https://github.com/team/album/commit/1b2c3d4";
+  const html = note.getByRole("button", { name: "排序预览.html" });
+  await expect(html).toHaveCount(1);
+  await expect(note.getByText(/伪造/)).toHaveCount(0);
+  await html.click();
+  await note.getByRole("button", { name: "对照表.xlsx" }).click();
+  await expect(page.getByText("文件已移动。")).toBeVisible();
+  await note.getByRole("button", { name: url }).click();
+  expect(await page.evaluate(() => window.openedDeliveries)).toEqual([
+    "b".repeat(64),
+    "c".repeat(64),
+    "d".repeat(64),
+  ]);
+  await page.getByRole("button", { name: "图文报告" }).click();
+  const report = page.getByRole("region", { name: "活动洞察报告" });
+  await expect(report.getByRole("button", { name: url })).toBeVisible();
+  await page.getByRole("button", { name: "导出 HTML" }).click();
+  await expect(page.getByText("已保存离线 HTML 报告。")).toBeVisible();
+  const body = await page.evaluate(() => window.savedReport?.body);
+  expect(body).toContain("排序预览.html");
+  expect(body).toContain(url);
+  expect(body).not.toMatch(/<button|data-delivery|onclick|伪造|[bcd]{64}/);
+  await page.getByRole("button", { name: "返回笔记" }).click();
+  const tree = page.getByLabel("活动笔记时间树").getByRole("navigation");
+  await tree.getByRole("button", { name: /22:00/ }).click();
+  await expect(note).toContainText("按拍摄时间排序");
+  await expect(html).toHaveCount(0);
+});
+
 test("报告展示插件布局，预览与离线导出均隔离不受信任的内容", async ({
   page,
 }) => {
@@ -99,6 +149,9 @@ test("旧版插件仍可复制原文，排版失败保留重试入口", async ({
     const article = page.getByRole("article", { name: "活动笔记内容" });
     await expect(article.locator("pre")).toContainText("## 相册 · 照片排序");
     await expect(article.getByRole("button", { name: "复制" })).toBeEnabled();
+    await expect(
+      article.getByRole("button", { name: "重新整理" }),
+    ).toBeDisabled();
     await expect(article.locator("img,script,iframe")).toHaveCount(0);
     if (option === "legacyJournal") {
       await expect(
@@ -122,6 +175,8 @@ test("会话配图单独授权，笔记和离线报告共用，切换和撤权�
   const settings = page.getByRole("button", { name: "插件设置" });
   const dialog = page.getByRole("dialog", { name: "活动笔记设置" });
   await settings.click();
+  const append = dialog.getByRole("button", { name: "添加图片目录" });
+  await expect(append).toHaveCount(0);
   await dialog.getByRole("button", { name: "选择产物目录" }).click();
   await expect(dialog).toContainText("/approved/pictures");
   await expect(dialog).toContainText("已开启快照");
@@ -151,7 +206,18 @@ test("会话配图单独授权，笔记和离线报告共用，切换和撤权�
   await page.getByRole("button", { name: "返回笔记" }).click();
   await expect(article.locator("img")).toHaveCount(1);
   await settings.click();
-  await dialog.getByRole("button", { name: "撤销读取并清除快照" }).click();
+  await append.click();
+  await expect(dialog).toContainText("/approved/brand");
+  await expect(dialog).toContainText("/approved/pictures");
+  await page.keyboard.press("Escape");
+  await expect(article.locator("img")).toHaveCount(2);
+  await expect(
+    article.getByRole("img", { name: "相册 · 设计图 · 22:54" }),
+  ).toHaveJSProperty("naturalWidth", 300);
+  await settings.click();
+  await dialog.getByRole("button", { name: "撤销全部读取并清除快照" }).click();
+  await expect(dialog).not.toContainText("/approved/");
+  await expect(append).toHaveCount(0);
   await expect(
     dialog.getByRole("button", { name: "选择产物目录" }),
   ).toBeVisible();

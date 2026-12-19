@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { JournalSettings } from "../journal-settings";
@@ -149,6 +149,7 @@ export function MarkdownTreeBlock({
   const FileText = useIcon("file-text");
   const Report = useIcon("presentation");
   const Play = useIcon("play");
+  const Regenerate = useIcon("rotate-ccw");
   const Copy = useIcon("copy");
   const Check = useIcon("check");
   const Trash = useIcon("trash");
@@ -192,6 +193,10 @@ export function MarkdownTreeBlock({
     ) ??
     journal.notes?.[0];
   const activeNoteId = activeMeta?.noteId;
+  const currentNote = useRef(activeNoteId);
+  useLayoutEffect(() => {
+    currentNote.current = activeNoteId;
+  }, [activeNoteId]);
   const copied = activeNoteId !== undefined && copiedNoteId === activeNoteId;
   const activeMarkdown =
     journal.selectedNote?.noteId === activeNoteId
@@ -244,8 +249,16 @@ export function MarkdownTreeBlock({
     }
   };
 
-  const runDigestNow = async () => {
-    if (busy || running || journal.running || !journal.sendAuthorized) return;
+  const cannotRun =
+    busy ||
+    running ||
+    journal.running ||
+    !targetAvailable ||
+    !journal.sendAuthorized ||
+    journal.needsDirectory;
+  const runDigestNow = async (noteId?: string) => {
+    if (cannotRun) return;
+    const originalNoteId = activeNoteId;
     setRunning(true);
     setError(undefined);
     setRunFailure(undefined);
@@ -254,12 +267,17 @@ export function MarkdownTreeBlock({
         pluginId: plugin.pluginId,
         digest: plugin.digest,
         expectedGrantRevision: grantRevision,
-        operation: {
-          kind: "run-journal",
-          cadence: journal.cadence === "manual" ? "1h" : journal.cadence,
-        },
+        operation: noteId
+          ? { kind: "regenerate-journal", noteId }
+          : {
+              kind: "run-journal",
+              cadence: journal.cadence === "manual" ? "1h" : journal.cadence,
+            },
       })) as JournalStatus | null;
-      if (result?.selectedNote?.noteId) {
+      if (
+        result?.selectedNote?.noteId &&
+        currentNote.current === originalNoteId
+      ) {
         onSelectNote(result.selectedNote.noteId);
       }
       await onRefresh();
@@ -387,14 +405,7 @@ export function MarkdownTreeBlock({
                 size="sm"
                 leadingIcon={Play}
                 loading={running || journal.running}
-                disabled={
-                  busy ||
-                  running ||
-                  journal.running ||
-                  !targetAvailable ||
-                  !journal.sendAuthorized ||
-                  journal.needsDirectory
-                }
+                disabled={cannotRun}
                 onClick={() => void runDigestNow()}
               >
                 立即整理
@@ -571,7 +582,7 @@ export function MarkdownTreeBlock({
                       </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {plugin.definition?.wasm?.journalDocument && (
                       <Button
                         size="sm"
@@ -583,6 +594,16 @@ export function MarkdownTreeBlock({
                         图文报告
                       </Button>
                     )}
+                    <Button
+                      size="sm"
+                      variant="tertiary"
+                      leadingIcon={Regenerate}
+                      title="按当前授权把原时段的活动发给所选模型，另存一篇，保留原文和定时进度"
+                      disabled={cannotRun || activeMarkdown === undefined}
+                      onClick={() => void runDigestNow(activeMeta.noteId)}
+                    >
+                      重新整理
+                    </Button>
                     <Button
                       size="sm"
                       variant="tertiary"
@@ -613,12 +634,14 @@ export function MarkdownTreeBlock({
                     grantRevision,
                     activeMeta.noteId,
                     journal.imageAccess,
+                    journal.sessionAccess,
                     showReport,
                   ])}
                   plugin={plugin}
                   slotOrViewId={slotOrViewId}
                   grantRevision={grantRevision}
                   imageAccess={journal.imageAccess}
+                  sessionAccess={journal.sessionAccess}
                   note={activeMeta}
                   markdown={activeMarkdown}
                   onBack={showReport ? () => setShowReport(false) : undefined}

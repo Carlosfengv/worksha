@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { useIcon } from "@/lib/icon-context";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
@@ -7,7 +13,11 @@ import type {
   PlatformContribution,
 } from "../../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "../api";
-import { staticDocument, mountDocument } from "./static-document";
+import {
+  staticDocument,
+  mountDocument,
+  offlineDocument,
+} from "./static-document";
 
 // Re-encode a user-chosen raster locally. Never embed its original filename,
 // EXIF metadata, active SVG markup or a file/remote URL in the HTML document.
@@ -44,6 +54,7 @@ type DocumentProps = {
   slotOrViewId: string;
   grantRevision: string;
   imageAccess?: string | null;
+  sessionAccess?: string | null;
   note: JournalNoteSummary;
   markdown: string;
   onBack?: () => void;
@@ -54,6 +65,7 @@ export function JournalDocument({
   slotOrViewId,
   grantRevision,
   imageAccess,
+  sessionAccess,
   note,
   markdown,
   onBack,
@@ -75,6 +87,7 @@ export function JournalDocument({
       result.epoch !== epoch ||
       selected?.noteId !== noteId ||
       result.journal?.imageAccess !== imageAccess ||
+      result.journal?.sessionAccess !== sessionAccess ||
       selected.markdown !== markdown ||
       !selected.document
     ) {
@@ -83,6 +96,7 @@ export function JournalDocument({
     return staticDocument(
       selected.document,
       imageAccess ? selected.sessionImages : [],
+      sessionAccess ? selected.sessionDeliveries : [],
     );
   }, [
     pluginId,
@@ -90,6 +104,7 @@ export function JournalDocument({
     epoch,
     grantRevision,
     imageAccess,
+    sessionAccess,
     slotOrViewId,
     noteId,
     mode,
@@ -108,6 +123,7 @@ export function JournalDocument({
       epoch,
       grantRevision,
       imageAccess,
+      sessionAccess,
       slotOrViewId,
       noteId,
       mode,
@@ -117,6 +133,17 @@ export function JournalDocument({
     enabled,
     0,
   );
+  // A source refresh may invalidate a document read in flight. Retry the
+  // read once for this mounted note with the same permission checks.
+  const retried = useRef(false);
+  useEffect(() => {
+    if (!renderError || loading || retried.current) return;
+    const timer = window.setTimeout(() => {
+      retried.current = true;
+      void reload();
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [loading, renderError, reload]);
   const Back = useIcon("arrow-left");
   const Image = useIcon("image");
   const Save = useIcon("arrow-down");
@@ -128,9 +155,46 @@ export function JournalDocument({
   const [error, setError] = useState<string>();
 
   useLayoutEffect(() => {
-    if (data && report.current)
-      mountDocument(report.current, data.content, image);
-  }, [data, image]);
+    if (!data || !report.current) return;
+    const current = report.current;
+    let active = true;
+    let opening = false;
+    mountDocument(current, data.content, image, async (index) => {
+      const id = data.deliveryIds[index];
+      if (!id || !active || opening) return;
+      opening = true;
+      setError(undefined);
+      setMessage(undefined);
+      try {
+        await platformPluginsApi.openJournalDelivery({
+          pluginId,
+          digest,
+          slotOrViewId,
+          noteId,
+          epoch,
+          grantRevision,
+          id,
+        });
+      } catch (reason) {
+        if (active)
+          setError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        opening = false;
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    data,
+    image,
+    pluginId,
+    digest,
+    slotOrViewId,
+    noteId,
+    epoch,
+    grantRevision,
+  ]);
 
   const perform = async (file?: File) => {
     if (!report.current?.shadowRoot || busy) return;
@@ -142,7 +206,7 @@ export function JournalDocument({
       else if (
         await platformPluginsApi.exportJournalReport(
           note.dateKey,
-          report.current.shadowRoot.innerHTML,
+          offlineDocument(report.current.shadowRoot),
         )
       )
         setMessage("已保存离线 HTML 报告。");
@@ -221,6 +285,11 @@ export function JournalDocument({
           导出的 HTML 会包含下方 {data.sessionImageCount} 张会话配图。
         </p>
       )}
+      {onBack && !!data?.deliveryCount && (
+        <p className="text-label text-fg-muted">
+          导出会保留文件名和 Git 提交网址，文件本身和本机路径不会写入报告。
+        </p>
+      )}
       {image && (
         <p className="text-label text-fg-muted">
           配图只用于本次报告，切换笔记或退出报告后清除。请在离开前导出。
@@ -254,7 +323,7 @@ export function JournalDocument({
             className="flex items-center gap-2 text-label text-fg-muted"
           >
             {renderError
-              ? "插件排版未完成，已显示原文。"
+              ? "排版和交付物未能加载，暂时显示原文。"
               : "此版本仅显示原文。更新日报插件可查看排版和图文报告。"}
             {renderError && (
               <Button

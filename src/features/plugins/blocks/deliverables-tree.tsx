@@ -17,12 +17,14 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { DeliveryShortcut, PurposeLabel } from "./deliverables-purpose";
 import { Tabs, TabsList, TabItem } from "@/components/ui/tabs";
 import { useIcon } from "@/lib/icon-context";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import {
   FileBrowser,
   FileHistory,
+  shortenedPath,
   FileIcon,
   CopyValue,
   ActivityTime,
@@ -53,7 +55,7 @@ const kinds: Record<DeliverableNodeKind, string> = {
   "working-tree": "未提交变更",
   "other-writes": "其他写入",
   workspace: "代码工程",
-  project: "按路径归组",
+  project: "项目",
   task: "任务",
   folder: "目录",
   file: "文件",
@@ -158,6 +160,7 @@ function NameCell({ entry }: { entry: Entry }) {
                   {kinds[node.kind]}
                 </span>
               )}
+              {file && <PurposeLabel file={file} />}
               {file?.diskState === "missing" && (
                 <span className="text-label text-fg-warning">已缺失</span>
               )}
@@ -172,7 +175,7 @@ function NameCell({ entry }: { entry: Entry }) {
                 className="block truncate text-label text-fg-subtle"
                 title={node.path}
               >
-                {file?.parentDir ?? node.path}
+                {shortenedPath(file?.parentDir ?? node.path)}
               </span>
             )}
             {!depth &&
@@ -299,6 +302,16 @@ function ChangeSummary({ entry }: { entry: Entry }) {
     .join(" · ");
   return (
     <div className="max-w-[min(34rem,30cqw)] whitespace-normal text-label">
+      {overview.primaryFile && (
+        <div
+          className="truncate font-medium text-fg-brand"
+          title={overview.primaryFile}
+        >
+          {overview.primaryFile}
+          {(overview.purposes?.delivery ?? 0) > 1 &&
+            ` 等 ${overview.purposes?.delivery} 份交付文件`}
+        </div>
+      )}
       <div>{summary}</div>
       <div
         className={
@@ -462,8 +475,8 @@ function Records({
       showPagination={false}
       emptyMessage={
         partial
-          ? "当前可读范围内没有匹配的确认写入，部分数据未核验。"
-          : "当前筛选范围内没有匹配的确认写入。"
+          ? "部分来源或目录尚未核验，可刷新后重试。"
+          : "当前筛选范围内没有匹配的文件。"
       }
     />
   );
@@ -510,7 +523,11 @@ function Repository({
     result ? { [node.id]: result } : {},
   );
   const visible = historyChildren.get(node.id) ?? [];
-  const title = visible[0]?.name ?? git.commits?.[0]?.subject;
+  const title =
+    visible[0]?.name ??
+    git.commits?.[0]?.subject ??
+    node.overview?.primaryFile ??
+    node.overview?.latestPath;
   const showCommit = (hash: string) => {
     const parent = visible.find(
       (n) => n.commitHash === hash || reviews.get(n.id)?.commits.includes(hash),
@@ -575,7 +592,20 @@ function Repository({
           </span>
         )}
         <CopyValue path={node.path} compact />
+        {!!node.overview?.purposes?.delivery && (
+          <DeliveryShortcut
+            path={node.path}
+            name={node.overview.primaryFile}
+            count={node.overview.purposes.delivery}
+          />
+        )}
         <div className="ml-auto flex items-center gap-3">
+          {git.remote && !!git.commits?.length && (
+            <span className="text-label text-fg-muted">
+              {git.remote.startsWith("github.com/") ? "PR" : "MR"}
+              {!result ? " 未查询" : ` · 已关联 ${result.reviews.length} 个`}
+            </span>
+          )}
           {open ? (
             <ReviewLookup
               node={node}

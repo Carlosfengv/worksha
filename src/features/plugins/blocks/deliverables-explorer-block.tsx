@@ -22,10 +22,18 @@ import type {
   SourceWriteReport,
 } from "../../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "../api";
+import { refreshPlatformDirectory } from "../platform-directory";
 import { DeliverablesTree } from "./deliverables-tree";
+import {
+  ClassificationContext,
+  matchedPurpose,
+  PurposeFilters,
+  type Scope,
+} from "./deliverables-purpose";
 import type { GitRequest } from "./deliverables-git";
 
 export type DeliverablesFilterState = {
+  purpose?: Scope;
   days: number;
   agent: string;
   arrangement: "outcome" | "directory" | "file";
@@ -33,6 +41,15 @@ export type DeliverablesFilterState = {
   query: string;
   onlyExisting: boolean;
 };
+
+export function deliveryFilters(filter: DeliverablesFilterState) {
+  return {
+    ...filter,
+    purpose:
+      filter.purpose ??
+      (filter.arrangement === "outcome" && !filter.query ? "main" : "all"),
+  };
+}
 
 const categories: Record<DeliverablesFilterState["category"], string> = {
   all: "全部类型",
@@ -152,7 +169,20 @@ export function DeliverablesExplorerBlock({
   const [searchExpansion, setSearchExpansion] = useState<
     Record<string, boolean>
   >({});
-  const { stats, availableAgents = [], issues = [] } = deliverables;
+  const { stats, availableAgents = [] } = deliverables;
+  const issues = (deliverables.issues ?? []).filter(
+    (message) =>
+      deliverables.coverage !== "partial" ||
+      message !== "部分来源未就绪或索引不完整",
+  );
+  const { inventory } = stats;
+  const fields = deliveryFilters(filter);
+  const matched =
+    filter.query && inventory && matchedPurpose(inventory, fields.purpose);
+  const files = useMemo(
+    () => nodes.flatMap((node) => (node.file ? [node.file] : [])),
+    [nodes],
+  );
   const hasDirectory = plugin.directoryGrants.includes("deliverable-project");
   const partial = deliverables.coverage === "partial";
   const apply = (change: Partial<DeliverablesFilterState>) =>
@@ -218,7 +248,7 @@ export function DeliverablesExplorerBlock({
       ? "个文件"
       : filter.arrangement === "directory"
         ? "个顶层项目或文件"
-        : "项成果";
+        : "个分组";
   const grouped = filter.arrangement !== "file";
   return (
     <section aria-label={view.title} className="min-w-0 space-y-3">
@@ -232,7 +262,7 @@ export function DeliverablesExplorerBlock({
               value === "directory" ||
               value === "file"
             )
-              apply({ arrangement: value });
+              apply({ arrangement: value, purpose: undefined });
           }}
         >
           <TabsList aria-label="交付物排列方式">
@@ -245,7 +275,7 @@ export function DeliverablesExplorerBlock({
           className="flex min-w-56 flex-1 items-center gap-1.5"
           onSubmit={(event) => {
             event.preventDefault();
-            apply({ query: query.trim() });
+            apply({ query: query.trim(), purpose: undefined });
           }}
         >
           <Input
@@ -257,7 +287,7 @@ export function DeliverablesExplorerBlock({
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 setQuery("");
-                if (filter.query) apply({ query: "" });
+                if (filter.query) apply({ query: "", purpose: undefined });
               }
             }}
           />
@@ -265,7 +295,7 @@ export function DeliverablesExplorerBlock({
             <Button
               size="sm"
               variant="tertiary"
-              onClick={() => apply({ query: "" })}
+              onClick={() => apply({ query: "", purpose: undefined })}
               type="button"
             >
               清除
@@ -384,19 +414,52 @@ export function DeliverablesExplorerBlock({
           {hasDirectory ? "更换核验目录" : "选择核验目录"}
         </Button>
       </div>
+      {inventory && !(partial && !inventory.pathCount) && (
+        <PurposeFilters
+          scope={fields.purpose}
+          inventory={inventory}
+          select={(purpose) => apply({ purpose })}
+        />
+      )}
       <div
         className="flex flex-wrap items-center justify-between gap-1 text-label text-fg-muted"
         role="status"
       >
         <span>
-          {partial ? "已读取部分数据 · " : ""}
-          {filter.query ? "匹配 " : ""}
-          {stats.totalDeliverables} {units}
-          {grouped ? ` · ${stats.totalFilesTouched} 个文件` : ""} ·{" "}
-          {deliverables.writeCount ?? "未知"} 次确认写入
-          {filter.arrangement === "outcome" &&
-            stats.gitCommitCount > 0 &&
-            ` · ${stats.gitCommitCount} 条相关提交`}
+          {partial && !stats.totalFilesTouched && !inventory?.pathCount ? (
+            "来源或索引尚未完整，暂时无法确认结果"
+          ) : (
+            <>
+              {partial && (
+                <span
+                  className="text-fg-warning"
+                  title="部分来源尚未就绪或索引不完整，可稍后刷新"
+                >
+                  已读取部分数据 ·{" "}
+                </span>
+              )}
+              {matched ? (
+                <>
+                  {matched}
+                  {grouped && ` · ${stats.totalDeliverables} ${units}`}
+                </>
+              ) : (
+                <>
+                  {filter.query ? "匹配 " : ""}
+                  {stats.totalDeliverables} {units}
+                  {grouped ? ` · ${stats.totalFilesTouched} 个文件` : ""}
+                </>
+              )}{" "}
+              · {deliverables.writeCount ?? "未知"} 次确认写入
+              {filter.arrangement === "outcome" &&
+                stats.gitCommitCount > 0 &&
+                ` · ${stats.gitCommitCount} 条相关提交`}
+              {inventory &&
+                (inventory.pathCount !== stats.totalFilesTouched ||
+                  inventory.writeCount !== deliverables.writeCount) &&
+                `（全部用途共 ${inventory.pathCount} 个路径 · ${inventory.writeCount} 次写入）`}
+            </>
+          )}
         </span>
         <span>更新于 {formatDateTime(deliverables.asOf)}</span>
       </div>
@@ -411,29 +474,67 @@ export function DeliverablesExplorerBlock({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <DeliverablesTree
-        nodes={nodes}
-        outcome={filter.arrangement === "outcome"}
-        readGit={async (request) => {
-          const page = await loadPage(undefined, {
-            ...request,
-            revision: grantRevision,
-          });
-          if (
-            page.grantRevision !== grantRevision ||
-            !page.deliverables?.gitDetail
-          )
-            throw Error("授权已变化，请刷新");
-          return page.deliverables.gitDetail;
+      <ClassificationContext.Provider
+        value={{
+          files,
+          busy: !!busy,
+          showDeliveries: (path) =>
+            apply({
+              arrangement: "file",
+              query: path + "/",
+              purpose: "delivery",
+            }),
+          change: (targetId, choice) =>
+            void run("classify", async () => {
+              await platformPluginsApi.manage({
+                ...identity,
+                expectedGrantRevision: grantRevision,
+                operation: {
+                  kind: "set-deliverable",
+                  expectedEpoch: plugin.epoch,
+                  targetId,
+                  choice,
+                  filter: fields,
+                },
+              });
+              await Promise.all([onRefresh(), refreshPlatformDirectory()]);
+            }),
         }}
-        onMore={more}
-        busy={busy}
-        expansion={filter.query ? searchExpansion : expansion}
-        onExpansion={filter.query ? setSearchExpansion : onExpansion}
-        search={!!filter.query}
-        flat={!grouped}
-        partial={partial}
-      />
+      >
+        {inventory && !nodes.length && inventory.pathCount > 0 ? (
+          <p role="status" className="text-body text-fg-muted">
+            {fields.purpose === "main" && inventory.purposes.pending
+              ? "有文件待核验，可在「待核验」查看原因或手动标记为交付。"
+              : fields.purpose === "main" && inventory.purposes.process
+                ? "当前只找到过程文件或历史记录，切换用途即可查看。"
+                : "当前用途下没有文件，可切换到「全部文件」查看其他记录。"}
+          </p>
+        ) : (
+          <DeliverablesTree
+            nodes={nodes}
+            outcome={filter.arrangement === "outcome"}
+            readGit={async (request) => {
+              const page = await loadPage(undefined, {
+                ...request,
+                revision: grantRevision,
+              });
+              if (
+                page.grantRevision !== grantRevision ||
+                !page.deliverables?.gitDetail
+              )
+                throw Error("授权已变化，请刷新");
+              return page.deliverables.gitDetail;
+            }}
+            onMore={more}
+            busy={busy}
+            expansion={filter.query ? searchExpansion : expansion}
+            onExpansion={filter.query ? setSearchExpansion : onExpansion}
+            search={!!filter.query}
+            flat={!grouped}
+            partial={partial}
+          />
+        )}
+      </ClassificationContext.Provider>
       {reports.length > 0 && (
         <section aria-label="来源报告" className="space-y-2">
           <h3 className="text-body font-medium">
