@@ -32,6 +32,30 @@ export function seconds(ms: number | null | undefined) {
 export function speed(value: number | null | undefined) {
   return value == null ? "—" : value.toFixed(1);
 }
+
+const tokenUnits = [
+  { scale: 1_000_000_000_000, suffix: "万亿" },
+  { scale: 100_000_000, suffix: "亿" },
+  { scale: 10_000, suffix: "万" },
+];
+
+export function periodTokenFormatter(values: (number | null | undefined)[]) {
+  const unit = tokenUnits.find(({ scale }) =>
+    values.some((n) => n != null && Number.isFinite(n) && n >= scale),
+  );
+  return (value: number | null | undefined) => {
+    if (value == null || !Number.isFinite(value)) return "—";
+    if (!unit) return value.toLocaleString("zh-CN");
+    const scaled = value / unit.scale;
+    if (scaled > 0 && scaled < 0.0001) return `<0.0001${unit.suffix}`;
+    const amount = scaled.toLocaleString("zh-CN", {
+      useGrouping: false,
+      maximumFractionDigits: scaled < 1 ? 4 : 2,
+    });
+    return amount + unit.suffix;
+  };
+}
+
 export function relativeTime(
   value: string | null | undefined,
   now = Date.now(),

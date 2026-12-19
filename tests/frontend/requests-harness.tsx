@@ -306,6 +306,7 @@ observationApi.requestDetail = async (id) => {
     "route-decisions",
   );
   const unknownResult = routeDecisions === "unknown";
+  const localOffline = routeDecisions === "offline";
   return {
     request:
       row && routeDecisions
@@ -334,7 +335,9 @@ observationApi.requestDetail = async (id) => {
                 accountPosition: 2,
                 reason: unknownResult
                   ? "upstream-outcome-unconfirmed"
-                  : "access-model-denied",
+                  : localOffline
+                    ? "local-connection-refused"
+                    : "access-model-denied",
               },
               {
                 path: [
@@ -346,11 +349,13 @@ observationApi.requestDetail = async (id) => {
                 ],
                 reason: unknownResult
                   ? "outcome-unknown"
-                  : "cross-model-fallback-disabled",
+                  : localOffline
+                    ? "local-connection-timeout"
+                    : "cross-model-fallback-disabled",
               },
             ],
             truncated: false,
-            httpStatus: unknownResult ? 504 : 403,
+            httpStatus: unknownResult ? 504 : localOffline ? 503 : 403,
           },
         }
       : {}),

@@ -127,26 +127,33 @@ export function messagePerformance(
     estimated: [],
     unknownCalls: 0,
   };
-  for (const { request } of requests) {
-    const reported = request.reportedCost;
+  let subscriptionAttempts = 0;
+  for (const { request, cost: priced } of requests) {
+    if (priced?.reason === "subscription_quota") {
+      subscriptionAttempts += 1;
+      continue;
+    }
+    // Older services only sent reportedCost. An explicit unknown from the
+    // pricing engine must not fall back to an unverified upstream amount.
+    const charge = priced ?? request.reportedCost;
     if (
-      !number(reported?.amount) ||
-      !reported?.currency ||
-      !/^[A-Z]{3}$/.test(reported.currency)
+      priced?.kind === "unknown" ||
+      !number(charge?.amount) ||
+      !charge?.currency ||
+      !/^[A-Z]{3}$/.test(charge.currency)
     ) {
       cost.unknownCalls += 1;
       continue;
     }
-    const total = cost.actual.find(
-      (line) => line.currency === reported.currency,
-    );
+    const amounts = priced?.kind === "estimated" ? cost.estimated : cost.actual;
+    const total = amounts.find((line) => line.currency === charge.currency);
     if (total) {
-      total.amount += reported.amount;
+      total.amount += charge.amount;
       total.calls += 1;
     } else
-      cost.actual.push({
-        currency: reported.currency,
-        amount: reported.amount,
+      amounts.push({
+        currency: charge.currency,
+        amount: charge.amount,
         calls: 1,
       });
   }
@@ -189,6 +196,7 @@ export function messagePerformance(
         )
       : (nativeUsage?.reasoningTokens ?? null),
     cost,
+    subscriptionAttempts,
     streamingEstimated,
     estimated: streamingEstimated,
     partial:

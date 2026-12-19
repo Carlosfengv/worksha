@@ -53,6 +53,25 @@ assert.equal(result.outputTokens, 345);
 assert.equal(result.reasoningTokens, 100);
 assert.deepEqual(result.cost.actual, [{amount: 0.04, currency: "USD", calls: 2}]);
 assert.equal(result.cost.unknownCalls, 1);
+const priced = (activity, kind, amount, reason = null) => ({
+  ...activity, cost: { kind, amount, currency: amount == null ? null : "USD", reason },
+});
+const mixed = messagePerformance([
+  priced(first, "estimated", 0.000024),
+  priced(second, "actual", 0),
+  priced(stream, "unknown", null, "in_progress"),
+], [], at(-60000), now);
+assert.deepEqual(mixed.cost, {
+  actual: [{amount: 0, currency: "USD", calls: 1}],
+  estimated: [{amount: 0.000024, currency: "USD", calls: 1}],
+  unknownCalls: 1,
+});
+const unpriced = messagePerformance([
+  priced(first, "unknown", null, "subscription_quota"),
+  priced(second, "unknown", null, "missing_price"),
+], [], at(-60000), now);
+assert.deepEqual(unpriced.cost, {actual: [], estimated: [], unknownCalls: 1});
+assert.equal(unpriced.subscriptionAttempts, 1);
 assert.equal(result.partial, true);
 assert.equal(result.streamingEstimated, true);
 assert.equal(elapsedLabel(at(-65000), null, now), "1 分 5 秒");

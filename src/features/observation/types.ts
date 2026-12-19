@@ -1,4 +1,4 @@
-import type { Provider } from "@/features/providers/types";
+import type { Provider, ProviderCost } from "@/features/providers/types";
 import type { AgentId } from "@/shared/types/agent";
 import type { Usage } from "@/shared/types/usage";
 import type { SessionContext } from "@/features/sessions/types";
@@ -133,6 +133,13 @@ export interface NativeTelemetryMetrics {
 }
 
 export interface NativeActivity {
+  spans?: {
+    startMs: number;
+    endMs: number | null;
+    phase: string;
+    tool: string | null;
+    returned: boolean;
+  }[];
   messageUsage?: MessageUsage | null;
   realtime?: {
     sampling?: ActivitySampling | null;
@@ -166,6 +173,8 @@ export interface NativeActivity {
 }
 
 export interface GatewayActivity {
+  cost?: Pick<ProviderCost, "kind" | "amount" | "currency" | "reason">;
+  phases?: { offsetMs: number; phase: string }[];
   sampling?: ActivitySampling | null;
   userInput?: ActivityInput | null;
   toolNames?: string[];
@@ -198,6 +207,12 @@ export interface AnalysisValue {
 
 export interface CallAnalysis {
   knownTokens?: number | null;
+  /** Positive totals by routed model, independent of the chart's metric and dimension. */
+  modelTokens?: { id: string; tokens: number }[];
+  knownInputTokens?: number | null;
+  knownOutputTokens?: number | null;
+  knownCachedInputTokens?: number | null;
+  cacheRatio?: number | null;
   providerOptions?: { id: string; label: string }[];
   providers?: AnalysisValue[];
   sourceCounts?: { gateway: number; native: number };
@@ -237,6 +252,14 @@ export interface CallAnalysis {
 
 export interface Overview {
   sessionContexts?: SessionContextSample[];
+  todayGatewayCost?: {
+    windowStart: string;
+    actualUsd: number | null;
+    estimatedUsd: number | null;
+    unknownAttempts: number;
+    unknownReasons: Record<string, number>;
+    subscriptionAttempts: number;
+  };
   asOf: string;
   analysis: CallAnalysis;
   nativeActivities: NativeActivity[];

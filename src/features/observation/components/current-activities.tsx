@@ -427,6 +427,17 @@ const columns: ColumnDef<ActivityRow>[] = [
           </span>
         );
       const stats = activity.statistics;
+      const charges = [
+        stats.requestCount === 0
+          ? "费用未报告"
+          : stats.requestCount > stats.subscriptionAttempts
+            ? providerCosts(stats.cost, true)
+            : null,
+        stats.subscriptionAttempts > 0 &&
+          `${stats.subscriptionAttempts} 次使用订阅额度`,
+      ]
+        .filter(Boolean)
+        .join(" / ");
       const uncached =
         stats.cachedInputTokens != null && stats.inputTokens != null
           ? Math.max(0, stats.inputTokens - stats.cachedInputTokens)
@@ -446,10 +457,8 @@ const columns: ColumnDef<ActivityRow>[] = [
               {stats.streamingEstimated ? "≈ " : ""}
               {compactNumber(stats.totalTokens)} tok
             </span>
-            <span className="truncate text-right text-fg-muted">
-              {stats.requestCount
-                ? providerCosts(stats.cost, true)
-                : "费用未报告"}
+            <span className="truncate text-right text-fg-muted" title={charges}>
+              {charges}
               {stats.streamingEstimated
                 ? " · 估算中"
                 : stats.partial
@@ -640,7 +649,7 @@ export function useCurrentActivities({
       ...activities,
       ...reportedRows,
     ])
-      .filter((a) => withinActivityWindow(a.time, now))
+      .filter((a) => a.active || withinActivityWindow(a.time, now))
       .sort(
         (a, b) =>
           timestamp(b.messageAt ?? (b.reported ? b.time : "")) -

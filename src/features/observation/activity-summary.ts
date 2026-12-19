@@ -3,14 +3,11 @@ import {
   liveMeasurements,
   gatewaySamplingLabel,
   nativeMeasurements,
-  nativeRunningPhases,
+  isNativeActive,
+  latestNativeBySession,
   nativeSamplingLabel,
 } from "./activity-group.ts";
-import {
-  messageFirstRequest,
-  messageGroups,
-  nativeMessageTime,
-} from "./message-groups.ts";
+import { messageFirstRequest, messageGroups } from "./message-groups.ts";
 import type { GatewayActivity, NativeActivity, RateSample } from "./types";
 import { messagePerformance, recentRate } from "./activity-performance.ts";
 
@@ -50,29 +47,10 @@ export function summarizeActivity(
       gateways.filter((a) => matches(a.request)).map((a) => [a.request.id, a]),
     ).values(),
   ].filter((a) => a.request.status === "in_progress" && !a.stale);
-  // A later message or terminal native event supersedes an older running row.
-  const latest = new Map<string, NativeActivity>();
-  const order = (a: NativeActivity) =>
-    Date.parse(nativeMessageTime(a) ?? a.eventAt) || 0;
-  for (const a of natives.filter(matches)) {
-    const previous = latest.get(a.sessionId);
-    if (
-      !previous ||
-      order(a) > order(previous) ||
-      (order(a) === order(previous) &&
-        Date.parse(a.eventAt) >= Date.parse(previous.eventAt))
-    )
-      latest.set(a.sessionId, a);
-  }
-  const activeNative = [...latest.values()].filter((a) => {
-    const age = now - Date.parse(a.eventAt);
-    return (
-      !a.stale &&
-      age >= 0 &&
-      age <= 30000 &&
-      nativeRunningPhases.includes(a.phase)
-    );
-  });
+  const latest = latestNativeBySession(natives.filter(matches));
+  const activeNative = [...latest.values()].filter((a) =>
+    isNativeActive(a, now),
+  );
   const sessions = new Set(activeNative.map((a) => a.sessionId));
   const linked = new Set(
     requests.flatMap((a) => (a.request.sessionId ? [a.request.sessionId] : [])),

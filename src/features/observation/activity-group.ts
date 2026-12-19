@@ -1,15 +1,60 @@
 import type { GatewayActivity, NativeActivity } from "./types";
 import { agentProducts, recordAgentKey } from "../../shared/types/agent.ts";
-import { messageFirstRequest, messageGroups } from "./message-groups.ts";
+import {
+  messageFirstRequest,
+  messageGroups,
+  nativeMessageTime,
+} from "./message-groups.ts";
 import { samplingRate } from "./activity-performance.ts";
 
+const toolPhases = [
+  "tool_requested",
+  "tool_running",
+  "tool_returned",
+  "waiting_approval",
+];
 export const nativeRunningPhases = [
+  ...toolPhases,
   "processing",
   "thinking",
-  "tool_requested",
-  "tool_returned",
   "streaming",
 ];
+
+// A later user turn or terminal update supersedes old pending tools.
+export function latestNativeBySession(rows: NativeActivity[]) {
+  const latest = new Map<string, NativeActivity>();
+  const order = (a: NativeActivity) =>
+    Date.parse(nativeMessageTime(a) ?? a.eventAt) || 0;
+  for (const row of rows) {
+    const previous = latest.get(row.sessionId);
+    if (
+      !previous ||
+      order(row) > order(previous) ||
+      (order(row) === order(previous) &&
+        Date.parse(row.eventAt) >= Date.parse(previous.eventAt))
+    )
+      latest.set(row.sessionId, row);
+  }
+  return latest;
+}
+
+export function isNativeActive(row: NativeActivity, now: number) {
+  const at = Date.parse(row.eventAt);
+  if (row.stale || !Number.isFinite(at) || at > now) return false;
+  // The collector rechecks the current turn independently of its event time.
+  // A parallel result or a progress message may be newer than a pending tool.
+  const waiting = row.spans?.some(
+    (s) =>
+      s.endMs === null &&
+      s.startMs <= now &&
+      ["tool_requested", "tool_running", "waiting_approval"].includes(s.phase),
+  );
+  if (row.phase === "reply_recorded") return !!waiting;
+  return (
+    nativeRunningPhases.includes(row.phase) &&
+    (now - at <= 30_000 || !!waiting || toolPhases.includes(row.phase))
+  );
+}
 const known = (n: number | null | undefined): n is number =>
   n != null && Number.isFinite(n) && n >= 0;
 
@@ -153,15 +198,9 @@ export function activityGroup(
     : gateway.filter((a) => a.request.status === "in_progress" && !a.stale);
   const freshNative = stale
     ? []
-    : native.filter((a) => {
-        const age = now - Date.parse(a.eventAt);
-        return (
-          !a.stale &&
-          age >= 0 &&
-          age <= 30000 &&
-          nativeRunningPhases.includes(a.phase)
-        );
-      });
+    : [...latestNativeBySession(native).values()].filter((a) =>
+        isNativeActive(a, now),
+      );
   const messages = messageGroups(activeGateway, freshNative);
   const linked = new Set(
     messages.filter((m) => m.gateways.length > 0).flatMap((m) => m.natives),

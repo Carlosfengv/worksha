@@ -50,7 +50,6 @@ import { ExtensionSlot } from "@/features/plugins/extension-slot";
 import { AvailableModelsStrip } from "@/features/providers/components/available-models-strip";
 import { modelServicesResource } from "@/features/model-services/queries";
 import { useIam } from "@/features/iam/context";
-import { providerCosts } from "@/features/providers/usage-display";
 import { connectionView } from "@/features/agents/connection-display";
 import { useIcon } from "@/lib/icon-context";
 import { useMemo, useState } from "react";
@@ -66,23 +65,14 @@ import {
 import { OverviewAttention } from "./components/overview-attention";
 import { LoopGuardAttention } from "./components/loop-guard-attention";
 import { OverviewLiveMetrics } from "./components/overview-live-metrics";
+import { CallTimeline } from "./components/call-timeline";
 import { OverviewTopology } from "./components/overview-topology";
 import { OverviewAgentDrawer } from "./components/overview-agent-drawer";
 import { GROK_PLUGIN_ID } from "@/features/plugins/bundled-sources";
 import { ProviderHealthPanel } from "./components/provider-health-panel";
 import { activityWindowSeconds } from "./session-activities";
-import { observationApi } from "./api";
-import { calendarRange } from "./request-display";
 
 const budgetWarnings = createReadResource(localConnectionsApi.warnings);
-const todayGateway = createReadResource(
-  () =>
-    observationApi.requestDashboard({
-      source: "gateway",
-      ...calendarRange("today"),
-    }),
-  { interval: 30_000 },
-);
 
 export function OverviewPage({
   data,
@@ -138,10 +128,6 @@ export function OverviewPage({
   const catalog = serviceCatalog.error ? null : serviceCatalog.data;
 
   const warnings = useSharedRead(budgetWarnings, isDesktopRuntime());
-  const today = useSharedRead(
-    todayGateway,
-    Boolean(data) && isDesktopRuntime(),
-  );
   const budgetAlerts = new Set(
     warnings.data?.warnings
       .filter(
@@ -278,12 +264,22 @@ export function OverviewPage({
   const drawerAgent = drawerAgentId
     ? data?.agents.find(({ id }) => id === drawerAgentId)
     : undefined;
-  const todayCostUnknown = Boolean(today.error || today.data?.sourceError);
-  const todayCostText = todayCostUnknown
-    ? "未知"
-    : providerCosts(today.data?.summary?.cost, true);
+  const periodNotice = sourceAgentSelected
+    ? "此来源未提供周期用量"
+    : observation.error
+      ? "周期用量读取失败"
+      : observation.updating || !overview
+        ? "正在读取周期用量…"
+        : activity.overviewExpired
+          ? "周期用量已过期"
+          : overview.analysis.nativeSourceError &&
+              overview.analysis.samples === 0
+            ? "来源不完整，暂无可核实的用量"
+            : null;
+  const periodUsage = periodNotice ? undefined : overview?.analysis;
   const trendSparkline = useMemo(() => {
-    const buckets = overview?.analysis.buckets;
+    const buckets =
+      periodUsage?.query.metric === "calls" ? periodUsage.buckets : undefined;
     if (!buckets || buckets.length < 24) return undefined;
     const nums = buckets
       .map((bucket) => bucket.value)
@@ -291,7 +287,7 @@ export function OverviewPage({
         (value): value is number => value != null && Number.isFinite(value),
       );
     return nums.length >= 24 ? nums : undefined;
-  }, [overview?.analysis.buckets]);
+  }, [periodUsage]);
 
   return (
     <>
@@ -405,31 +401,33 @@ export function OverviewPage({
               <>
                 <OverviewLiveMetrics
                   activity={activity}
-                  ttftP50Ms={
-                    linkScope !== "native" && !sourceAgentSelected
-                      ? overview?.timings.ttftP50Ms
-                      : undefined
-                  }
-                  ttftP95Ms={
-                    linkScope !== "native" && !sourceAgentSelected
-                      ? overview?.timings.ttftP95Ms
-                      : undefined
-                  }
-                  todayCostText={todayCostText}
-                  todayCostUnknown={todayCostUnknown}
-                  periodSamples={overview?.analysis.samples ?? null}
-                  periodTokens={
-                    sourceAgentSelected ||
-                    observation.updating ||
-                    observation.error
-                      ? undefined
-                      : overview?.analysis.knownTokens
-                  }
+                  overview={overview}
+                  error={observation.error}
+                  periodNotice={periodNotice}
+                  periodUsage={periodUsage}
                   periodRangeLabel={periodRangeLabel}
                   trendSparkline={trendSparkline}
                   onOpenRequests={() => navigate("requests")}
                   onOpenSessions={() => navigate("sessions")}
-                  onOpenProviders={() => navigate("providers")}
+                />
+
+                <CallTimeline
+                  overview={scopedOverview}
+                  activity={activity}
+                  scope={linkScope}
+                  filter={agent}
+                  publishedPage={publishedPage}
+                  sourceAgents={sourceAgents}
+                  authorization={JSON.stringify(
+                    data.sessionSources
+                      .map((source) => [
+                        source.agentId,
+                        source.authorizationRevision,
+                        source.enabled,
+                        source.runtimeActive,
+                      ])
+                      .sort(),
+                  )}
                 />
 
                 {/* Band 2: Reference Screen #3 Hero Row — Multi-Series Trend Chart + Provider Health */}

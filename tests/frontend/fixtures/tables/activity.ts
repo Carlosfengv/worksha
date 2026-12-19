@@ -24,6 +24,8 @@ import type { TableFixtureContext } from "./context";
 import { fixtureProvider } from "./data";
 declare global {
   interface Window {
+    timelineStep?: "complete" | "expire";
+    holdDailyCost?: boolean;
     dshActivity?: "running" | "idle" | "expired" | "revoked";
     removeReportedSource?: boolean;
     codexTelemetryMode?: "disabled" | "custom" | "waiting";
@@ -188,8 +190,129 @@ export function installTableActivity({
   observationApi.overview = async (query) => {
     window.overviewReads.push(query);
     const data = activityOverview(query);
+    if (params.has("dailyCost")) {
+      const mode = params.get("dailyCost");
+      const day = 86_400_000;
+      const start =
+        Math.floor((Date.now() + 28_800_000) / day) * day - 28_800_000;
+      const unknown = mode === "unknown" ? 76 : mode === "mixed" ? 3 : 0;
+      data.todayGatewayCost = {
+        windowStart: new Date(
+          start - (window.holdDailyCost ? day : 0),
+        ).toISOString(),
+        actualUsd: mode === "mixed" ? 0.1 : mode === "zero" ? 0 : null,
+        estimatedUsd:
+          mode === "mixed" ? 0.023456789 : mode === "tiny" ? 0.000000004 : null,
+        unknownAttempts: unknown,
+        unknownReasons: unknown ? { price_outside_period: unknown } : {},
+        subscriptionAttempts: mode === "subscription" ? 4 : 0,
+      };
+      data.analysis.nativeSourceError = "原生来源暂不可用";
+    }
+    if (params.has("timeline") && window.activityCase === "parallel") {
+      const now = Date.parse(data.asOf);
+      const [live, old] = data.gatewayActivities;
+      live.request.startedAt = new Date(now - 48_000).toISOString();
+      live.phases = [
+        { offsetMs: 0, phase: "waiting_first" },
+        { offsetMs: 12_000, phase: "public_reasoning" },
+        { offsetMs: 22_000, phase: "tool_arguments" },
+        { offsetMs: 31_000, phase: "streaming" },
+      ];
+      old.request.startedAt = new Date(now - 150_000).toISOString();
+      old.request.endedAt = new Date(now - 138_000).toISOString();
+      old.request.status = "success";
+      old.request.model = "archived-model";
+      data.gatewayActivities = [live, old];
+      const row = data.nativeActivities.find(
+        (a) => a.sessionId === "opencode:a",
+      )!;
+      row.phase = "tool_requested";
+      row.spans = [
+        {
+          startMs: now - 42_000,
+          endMs: now - 33_000,
+          phase: "tool_running",
+          tool: "Read",
+          returned: true,
+        },
+        {
+          startMs: now - 25_000,
+          endMs: null,
+          phase: "tool_running",
+          tool: "Grep",
+          returned: false,
+        },
+        {
+          startMs: now - 19_000,
+          endMs: null,
+          phase: "tool_requested",
+          tool: "Read",
+          returned: false,
+        },
+        {
+          startMs: now - 12_000,
+          endMs: null,
+          phase: "waiting_approval",
+          tool: "Bash",
+          returned: false,
+        },
+      ];
+      const linked = data.nativeActivities.find(
+        (a) => a.sessionId === live.request.sessionId,
+      )!;
+      data.nativeActivities = [row, linked];
+    }
+    if (params.has("sessionLanes")) {
+      const now = Date.parse(data.asOf);
+      const [a, b] = data.nativeActivities.filter(
+        (row) => row.agentProductId === "codex-desktop",
+      );
+      a.userInput = { text: "当前消息与会话名不同", at: a.eventAt };
+      data.gatewayActivities = [];
+      data.nativeActivities = [a, b];
+      if (window.timelineStep) {
+        a.phase = "reply_recorded";
+        a.spans = [
+          {
+            startMs: now - 15_000,
+            endMs: now - 5_000,
+            phase: "processing",
+            tool: null,
+            returned: false,
+          },
+        ];
+        const added = {
+          ...b,
+          id: "codex:0",
+          sessionId: "codex:0",
+          title: "刚加入的会话标题很长也应保持紧凑布局",
+        };
+        data.nativeActivities =
+          window.timelineStep === "complete" ? [added, b, a] : [added, b];
+      }
+    }
     if (params.has("providerTrend")) {
-      data.analysis.knownTokens = query.provider === "fixture-a" ? 10 : 100;
+      const [total, input, output, cached] =
+        query.provider === "fixture-a"
+          ? [10, 8, 2, 0]
+          : query.provider === "fixture-b"
+            ? [90, 80, 10, null]
+            : [100, 88, 12, 0];
+      data.analysis.knownTokens = total;
+      data.analysis.samples = query.provider ? 1 : 2;
+      data.analysis.modelTokens = [
+        ...(query.provider !== "fixture-a"
+          ? [{ id: "large-model", tokens: 90 }]
+          : []),
+        ...(query.provider !== "fixture-b"
+          ? [{ id: "small-model", tokens: 10 }]
+          : []),
+      ];
+      data.analysis.knownInputTokens = input;
+      data.analysis.knownOutputTokens = output;
+      data.analysis.knownCachedInputTokens = cached;
+      data.analysis.cacheRatio = cached == null ? null : 0;
       data.analysis.providerOptions = [
         { id: "fixture-a", label: "供应商 A" },
         { id: "fixture-b", label: "供应商 B" },
@@ -203,6 +326,37 @@ export function installTableActivity({
           samples: 1,
         },
       ];
+    }
+    if (params.has("largeTokens")) {
+      data.analysis.samples = 231;
+      data.analysis.modelTokens = [
+        { id: "deepseek-flash", tokens: 1_000_000_000 },
+        {
+          id: "provider/a-very-long-model-identifier-that-must-truncate",
+          tokens: 300_000_000,
+        },
+        { id: "deepseek-v4-pro", tokens: 150_000_000 },
+        { id: "model-4", tokens: 49_900_000 },
+        { id: "model-5", tokens: 100_000 },
+      ];
+      data.analysis.knownTokens = 1_500_000_000;
+      data.analysis.knownInputTokens = 1_460_000_000;
+      data.analysis.knownCachedInputTokens = 98_765_432;
+      data.analysis.cacheRatio = 98_765_432 / 1_460_000_000;
+      data.analysis.knownOutputTokens = 40_000_000;
+    }
+    if (params.has("shareCase")) {
+      const mode = params.get("shareCase");
+      data.analysis.samples = mode === "empty" ? 0 : 2;
+      data.analysis.knownTokens =
+        mode === "missing" ? null : mode === "tiny" ? 100_000 : 0;
+      data.analysis.modelTokens =
+        mode === "tiny"
+          ? [
+              { id: "large", tokens: 99_999 },
+              { id: "small", tokens: 1 },
+            ]
+          : [];
     }
     if (params.has("dshActivity")) {
       if (query.agent === reportedAgent.id) throw Error("调用分析筛选无效");

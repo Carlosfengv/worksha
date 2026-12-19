@@ -12,7 +12,7 @@ export const phaseLabels: Record<string, string> = {
   unknown: "状态未知",
 };
 
-export function publishedActivityRows(
+export function publishedActivityEvents(
   page: UnifiedActivityPage | null,
   agents: AgentDiscovery[],
   now: number,
@@ -47,6 +47,7 @@ export function publishedActivityRows(
     return [
       {
         reported: true as const,
+        event: item,
         id: `source:${item.sourceId}:${item.id}`,
         sessionId: item.sessionId ?? null,
         agentKey: agent?.id,
@@ -73,7 +74,13 @@ export function publishedActivityRows(
       },
     ];
   });
-  return latestSessionActivities(rows);
+  return rows;
+}
+
+export function publishedActivityRows(
+  ...args: Parameters<typeof publishedActivityEvents>
+) {
+  return latestSessionActivities(publishedActivityEvents(...args));
 }
 
 export type PublishedActivityRow = ReturnType<

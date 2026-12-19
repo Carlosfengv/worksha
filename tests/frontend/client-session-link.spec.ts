@@ -77,9 +77,14 @@ test("explicit Claude CLI and ambiguous SDK keep separate activities and context
     [cli, "claude:verified-a"],
     [unknown, "claude:sdk-b"],
   ] as const) {
-    await region
-      .getByRole("link", { name: `查看会话上下文：${id}`, exact: true })
-      .click();
+    const link = region.getByRole("link", {
+      name: `查看会话上下文：${id}`,
+      exact: true,
+    });
+    // The accordion keeps links mounted while its height is still animating.
+    await link.scrollIntoViewIfNeeded();
+    await expect(link).toBeInViewport({ ratio: 0.95 });
+    await link.click();
     await expect(page).toHaveURL(
       new RegExp(`${encodeURIComponent(id)}\\?view=context$`),
     );

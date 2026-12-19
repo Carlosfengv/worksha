@@ -134,7 +134,10 @@ export function useOverview(query: OverviewQuery) {
   return {
     // Analysis controls must not clear the independent activity cards while
     // their next statistics response is in flight. Agent scopes stay separate.
-    data: state.agent === agent ? state.data : null,
+    data:
+      state.agent === agent && state.epoch === backendReadEpoch()
+        ? state.data
+        : null,
     error: state.key === key ? state.error : null,
     updating:
       state.key !== key ||

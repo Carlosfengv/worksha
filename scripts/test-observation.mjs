@@ -345,6 +345,8 @@ try {
     return o.gatewayActivities.length === 2 ? o : null;
   }, "Concurrent requests not observed");
   assert.ok(waiting.gatewayActivities.every((a) => a.request.ttftMs === null));
+  for (const activity of waiting.gatewayActivities)
+    assert.deepEqual(activity.phases, [{ offsetMs: 0, phase: "waiting_first" }]);
   const connectionSnapshot = await jsonApi("/api/snapshot");
   for (const agentId of ["claude", "codex"]) {
     const connection = connectionSnapshot.agentConnections.items.find(
@@ -428,6 +430,17 @@ try {
     const o = await overview();
     return o.timings.success === 2 ? o : null;
   }, "Completion not recorded");
+  for (const { request, phases, cost } of completed.gatewayActivities) {
+    assert.deepEqual(cost, {
+      kind: "unknown", reason: "missing_price", amount: null, currency: null,
+    });
+    assert.deepEqual(phases.map((mark) => mark.phase), [
+      "waiting_first",
+      "streaming",
+    ]);
+    assert.equal(phases[1].offsetMs, Math.floor(request.ttftMs));
+    assert.ok(phases[1].offsetMs <= request.durationMs);
+  }
   assert.ok(
     completed.gatewayActivities.every((a) => a.textTokensPerSecond === null),
   );
@@ -440,6 +453,25 @@ try {
     ),
   );
   assert.equal(completed.timings.ttftSamples, 2);
+  assert.equal(completed.todayGatewayCost.actualUsd, null);
+  assert.equal(completed.todayGatewayCost.estimatedUsd, null);
+  const beijingDay = new Date(Date.parse(completed.asOf) + 8 * 3600_000)
+    .toISOString()
+    .slice(0, 10);
+  const midnight = Date.parse(`${beijingDay}T00:00:00+08:00`);
+  assert.equal(Date.parse(completed.todayGatewayCost.windowStart), midnight);
+  const todayCount = completed.gatewayActivities.filter(
+    ({ request }) => Date.parse(request.startedAt) >= midnight,
+  ).length;
+  assert.equal(completed.todayGatewayCost.unknownAttempts, todayCount);
+  assert.deepEqual(
+    completed.todayGatewayCost.unknownReasons,
+    todayCount ? { missing_price: todayCount } : {},
+  );
+  assert.equal(
+    completed.analysis.modelTokens.reduce((total, item) => total + item.tokens, 0),
+    completed.analysis.knownTokens,
+  );
   let records = (await jsonApi("/api/requests")).items;
   const completedActivity = await unifiedActivity();
   assert(

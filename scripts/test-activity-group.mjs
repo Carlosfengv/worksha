@@ -44,6 +44,13 @@ assert.equal(summary.sessions,0);assert.equal(summary.rate,0);assert.equal(summa
 const first=native('session');
 const second={...first,messageId:'new-message',messageStartedAt:new Date(now-1000).toISOString(),phase:'waiting_input'};
 assert.equal(summarize([],[second,first]).sessions,0);
+for(const phase of ['tool_requested','tool_running','tool_returned','waiting_approval']){
+  const quiet = {...native('session',phase,now-120000),messageStartedAt:new Date(now-130000).toISOString()};
+  assert.equal(group([],[quiet]).count,1);
+  assert.equal(summarize([],[quiet]).sessions,1);
+  assert.equal(group([],[second,quiet]).count,0);
+  assert.equal(summarize([],[{...quiet,stale:true}]).sessions,0);
+}
 assert.equal(summarize([modelGateway('a')],[],'codex-desktop').sessions,0);
 const unknown={...modelGateway('unknown'),request:{...modelGateway('unknown').request,agentProductId:null}};
 assert.equal(summarize([unknown,modelGateway('a')],[],'unknown').sources,1);

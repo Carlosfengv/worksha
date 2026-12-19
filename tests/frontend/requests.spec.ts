@@ -43,6 +43,22 @@ test("request detail shows candidate decisions when no upstream send occurred", 
   await expect(page.getByRole("button", { name: /^尝试 \d/ })).toHaveCount(0);
 });
 
+test("local transport skips show the reason without an inference attempt", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/requests.html?route-decisions=offline#/requests/request-001",
+  );
+  await openRouting(page);
+  const decisions = page.getByRole("region", { name: "候选路由决策" });
+  await expect(decisions).toContainText(
+    "本轮未向候选发送请求 · 网关返回 HTTP 503",
+  );
+  await expect(decisions).toContainText("拒绝连接，未发送推理请求");
+  await expect(decisions).toContainText("连接超时，未发送推理请求");
+  await expect(page.getByRole("region", { name: "重试瀑布图" })).toHaveCount(0);
+});
+
 test("request detail distinguishes an unconfirmed send from a skipped candidate", async ({
   page,
 }) => {

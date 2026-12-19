@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { activityMetrics, relativeTime, timingNote } from "../src/features/observation/display.ts";
+import { activityMetrics, periodTokenFormatter, relativeTime, timingNote } from "../src/features/observation/display.ts";
+
+for (const [counts, expected] of [
+  [[1_500_000_000, 1_460_000_000, 1_327_000_000, 40_000_000], ["15亿", "14.6亿", "13.27亿", "0.4亿"]],
+  [[100_000_000, 1, 0, null], ["1亿", "<0.0001亿", "0亿", "—"]],
+  [[undefined, 10_000, 250, 1], ["—", "1万", "0.025万", "0.0001万"]],
+  [[9_999, 0, undefined, null], ["9,999", "0", "—", "—"]],
+  [[1_000_000_000_000, 100_000_000], ["1万亿", "0.0001万亿"]],
+]) {
+  assert.deepEqual(counts.map(periodTokenFormatter(counts)), expected);
+}
 
 const request = {
   phase: "streaming",
