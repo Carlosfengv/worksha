@@ -84,6 +84,7 @@ struct Scope<'a> {
     policy: &'a RoutingPolicy,
     primary: &'a str,
     preferred: Vec<&'a str>,
+    specified: bool,
     required: &'a Capabilities,
 }
 
@@ -101,10 +102,11 @@ impl Scope<'_> {
             "capabilityMismatch"
         } else if self.preferred.contains(&target.id) {
             "preferred"
-        } else if self
-            .preferred
-            .iter()
-            .any(|preferred| self.policy.in_fallback_scope(preferred, target.id))
+        } else if !self.specified
+            && self
+                .preferred
+                .iter()
+                .any(|preferred| self.policy.in_fallback_scope(preferred, target.id))
         {
             "fallback"
         } else {
@@ -184,6 +186,7 @@ impl Reader<'_> {
             };
             let child_scope = Scope {
                 policy,
+                specified: false,
                 primary: &published.default_model_id,
                 preferred: std::iter::once(published.default_model_id.as_str())
                     .chain(
@@ -521,6 +524,7 @@ pub(crate) async fn read(
         };
         let scope = Scope {
             policy,
+            specified: matches!(entry, PreviewEntry::Specified { .. }),
             primary: selected.map_or("", |model| model.id.as_str()),
             preferred: selected
                 .into_iter()

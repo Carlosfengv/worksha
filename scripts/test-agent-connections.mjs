@@ -37,12 +37,17 @@ const sdk = (...args) =>
   execFileSync(binary, ["--plugin-sdk", ...args], { stdio: "pipe" });
 const token = randomUUID();
 const traffic = [];
-const upstream = createServer(async (request, response) => {
+async function serveModel(request, response) {
   try {
     let data = "";
     for await (const chunk of request) data += chunk;
     const body = JSON.parse(data);
-    assert.equal(body.model, "test-model");
+    assert.equal(
+      body.model,
+      request.socket.localPort === upstream.address()?.port
+        ? "test-model"
+        : "backup-model",
+    );
     assert.equal(request.url, "/v1/messages");
     traffic.push(body.model);
     if (body.stream) {
@@ -101,7 +106,9 @@ const upstream = createServer(async (request, response) => {
   } catch {
     response.writeHead(400).end();
   }
-});
+}
+const upstream = createServer(serveModel);
+const backup = createServer(serveModel);
 let child, stopBridge, base;
 const profile = {
   selected: { provider: "fixture", model: "old" },
@@ -530,6 +537,34 @@ try {
       inputModalities: ["text"],
     },
   };
+  const models = [model];
+  if (!ownedSource) {
+    await new Promise((resolve) => backup.listen(0, "127.0.0.1", resolve));
+    const backupProvider = {
+      ...provider,
+      id: "custom-" + randomUUID(),
+      name: "Isolated backup",
+      endpoint: "http://127.0.0.1:" + backup.address().port,
+      model: "backup-model",
+      models: ["backup-model"],
+    };
+    await api("/api/providers", backupProvider, 200, "PUT");
+    const verified = await api(
+      "/api/providers/" + backupProvider.id + "/verify",
+      {
+        expectedRevision: 1,
+        model: backupProvider.model,
+      },
+    );
+    assert.equal(verified.state, "verified");
+    models.push({
+      ...model,
+      id: randomUUID(),
+      name: "Fixture backup",
+      model: backupProvider.model,
+      providerId: backupProvider.id,
+    });
+  }
   const service = await api(
     "/api/model-services",
     {
@@ -537,7 +572,8 @@ try {
       revision: 0,
       name: "Isolated model service",
       defaultModelId: model.id,
-      models: [model],
+      models,
+      ...(!ownedSource && { routingPolicy: { enabled: true, maxAttempts: 1 } }),
     },
     200,
     "PUT",
@@ -562,6 +598,42 @@ try {
   assert.equal(serviceStatus.recovery?.reviewId, serviceReview.reviewId);
   const installed = profile.routes[serviceApply.selected.provider];
   const installedKey = installed ? profile.keys[installed.apiKeyEnv] : null;
+  if (!ownedSource) {
+    const port = upstream.address().port;
+    const exercise = async (expected) => {
+      const before = traffic.length;
+      const response = await fetch(installed.baseURL + "/v1/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": installedKey,
+          "content-type": "application/json",
+          "x-local-agent-session-id": randomUUID(),
+        },
+        body: JSON.stringify({
+          model: serviceApply.selected.model,
+          max_tokens: 32,
+          messages: [{ role: "user", content: "fixture " + randomUUID() }],
+        }),
+      });
+      if (!expected) {
+        assert.equal(response.status, 503);
+        assert.match(await response.text(), /拒绝连接，未发送推理请求/);
+        assert.equal(traffic.length, before);
+        return;
+      }
+      assert.equal(response.status, 200, await response.text());
+      assert.deepEqual(traffic.slice(before), [expected]);
+    };
+    await new Promise((resolve) => {
+      upstream.close(resolve);
+      upstream.closeAllConnections();
+    });
+    // Only a recognized bridge can supply an authoritative turn. The
+    // synthetic third-party agent must stay pinned even with a session header.
+    await exercise(bundled ? "backup-model" : null);
+    await new Promise((resolve) => upstream.listen(port, "127.0.0.1", resolve));
+    await exercise("test-model");
+  }
   if (bundled) {
     const snapshot = await api("/api/snapshot");
     const product = snapshot.agents.find((agent) => agent.id === agentId);
@@ -701,6 +773,8 @@ try {
       installedDshRuntime: !!ownedSource,
       providerApplied: true,
       modelServiceApplied: true,
+      coldFallbackAndRecovery: bundled,
+      untrustedSessionStayedPinned: !bundled && !ownedSource,
       nativeReadback: true,
       authorizationSeparated: true,
       stalePreviewRejected: !ownedSource,
@@ -715,6 +789,8 @@ try {
 } finally {
   await stopService();
   stopBridge?.();
+  backup.closeAllConnections();
+  if (backup.listening) await new Promise((resolve) => backup.close(resolve));
   upstream.closeAllConnections();
   if (upstream.listening)
     await new Promise((resolve) => upstream.close(resolve));

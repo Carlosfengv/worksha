@@ -41,10 +41,10 @@ pub(super) async fn dispatch_pinned(
     }
     let path = if let Some(service) = &selected.service {
         let service = service.clone();
-        match crate::blocking::store(state.store.clone(), move |store| {
-            nested::pinned_scopes(store, &service)
-        })
-        .await
+        match state
+            .route_store()
+            .read(move |store| nested::pinned_scopes(store, &service))
+            .await
         {
             Ok(scopes) => scopes,
             Err(_) => {
@@ -123,28 +123,30 @@ pub(super) async fn dispatch_pinned(
             let state = state.clone();
             let cooldown = policy.cooldown_seconds;
             let check_access = policy.enabled;
-            crate::blocking::store(state.store.clone(), move |store| {
-                let access = if check_access {
-                    AccessRejection::active(store, &access_account, &access_model)?
-                } else {
-                    None
-                };
-                let cooling = store
-                    .service_cooldown(&account)?
-                    .or(store.service_cooldown(&model)?);
-                let probe = if access.is_none() && cooling.is_none() && !exhausted {
-                    CooldownProbe::admit(
-                        store,
-                        &state,
-                        [account, model, access_account, access_model],
-                        cooldown,
-                    )?
-                } else {
-                    ProbeAdmission::Ready(None)
-                };
-                Ok((access, cooling, probe))
-            })
-            .await
+            state
+                .route_store()
+                .write(move |store| {
+                    let access = if check_access {
+                        AccessRejection::active(store, &access_account, &access_model)?
+                    } else {
+                        None
+                    };
+                    let cooling = store
+                        .service_cooldown(&account)?
+                        .or(store.service_cooldown(&model)?);
+                    let probe = if access.is_none() && cooling.is_none() && !exhausted {
+                        CooldownProbe::admit(
+                            store,
+                            &state,
+                            [account, model, access_account, access_model],
+                            cooldown,
+                        )?
+                    } else {
+                        ProbeAdmission::Ready(None)
+                    };
+                    Ok((access, cooling, probe))
+                })
+                .await
         };
         match blocked {
             Ok((Some(access), _, _)) => {
@@ -160,11 +162,33 @@ pub(super) async fn dispatch_pinned(
                 journal.candidate(&selected, policy, admission_reason(&response));
                 return response;
             }
-            Ok((None, None, ProbeAdmission::Ready(probe))) => {
-                if probe.is_some() && probe_deadline.is_none() {
-                    probe_deadline = Some(
-                        tokio::time::Instant::now() + Duration::from_secs(policy.deadline_seconds),
-                    );
+            Ok((None, None, ProbeAdmission::Ready(mut probe))) => {
+                let deadline = probe_deadline.unwrap_or_else(|| {
+                    tokio::time::Instant::now() + Duration::from_secs(policy.deadline_seconds)
+                });
+                if let Some(failure) = super::local::Checks::default()
+                    .check(&state, &target, probe.as_deref(), deadline)
+                    .await
+                {
+                    journal.candidate(&selected, policy, failure.decision());
+                    return failure.response();
+                }
+                if let Some(guard) = &mut probe {
+                    match CooldownProbe::prepare(guard, &state, &target, &selected).await {
+                        Ok(None) => {}
+                        Ok(Some((until, cause))) => {
+                            let response = http_cooling(until, &cause);
+                            journal.candidate(&selected, policy, admission_reason(&response));
+                            return response;
+                        }
+                        Err(_) => {
+                            journal.candidate(&selected, policy, Reason::AdmissionFailed);
+                            return http_recovery_wait();
+                        }
+                    }
+                }
+                if probe.is_some() {
+                    probe_deadline = Some(deadline);
                 }
                 pinned_probe = probe;
             }
@@ -232,7 +256,9 @@ pub(super) async fn dispatch_pinned(
         _ => forward.await,
     };
     if let Some(confirmed) = response.extensions().get::<ConfirmedQuota>().cloned()
-        && crate::blocking::store(state.store.clone(), move |store| confirmed.record(store))
+        && state
+            .route_store()
+            .write(move |store| confirmed.record(store))
             .await
             .is_err()
     {

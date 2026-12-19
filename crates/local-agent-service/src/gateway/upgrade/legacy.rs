@@ -27,6 +27,11 @@ pub(in crate::gateway) struct LegacyOpencode {
 }
 
 impl LegacyOpencode {
+    pub(in crate::gateway) fn visit_bindings(&self, mut visit: impl FnMut(&str, &str)) {
+        for id in self.receipt.bindings.keys() {
+            visit(&self.receipt.store_id, id);
+        }
+    }
     fn open(directory: &Path, receipt: Receipt) -> Result<Self, ConfigError> {
         let desktop = runtime::lock(directory, "desktop.lock")?;
         let service = ServiceGuard::acquire(directory)?;

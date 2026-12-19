@@ -19,6 +19,17 @@ pub(super) fn opencode_initial_user_message(body: &Value) -> bool {
     ) && !tool_history(body)
 }
 
+pub(super) fn claude_initial_prompt(body: &Value) -> bool {
+    let Some(messages) = body["messages"].as_array() else {
+        return false;
+    };
+    // Claude Code can append a system message after the first user message.
+    let mut turns = messages.iter().filter(|m| m["role"] != "system");
+    turns.next().is_some_and(|m| m["role"] == "user")
+        && turns.next().is_none()
+        && !tool_history(body)
+}
+
 pub(super) fn opencode_auxiliary_title(body: &Value) -> bool {
     let system = &body["system"];
     let system = system.as_str().or_else(|| system[0]["text"].as_str());
@@ -549,6 +560,20 @@ fn opencode_text_message(group: &[String]) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_initial_prompt_allows_system_messages_but_excludes_tool_continuations() {
+        let user = json!({"role":"user","content":"hello"});
+        let system = json!({"role":"system","content":"instructions"});
+        assert!(claude_initial_prompt(&json!({"messages":[user]})));
+        assert!(claude_initial_prompt(
+            &json!({"messages":[system,user,system]})
+        ));
+        assert!(!claude_initial_prompt(&json!({"messages":[system]})));
+        assert!(!claude_initial_prompt(&json!({"messages":[user,user]})));
+        assert!(!claude_initial_prompt(&json!({"messages":[
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"done"}]}
+        ]})));
+    }
 
     #[test]
     fn opencode_normalizes_user_text_after_a_tool_result_to_the_separate_user_turn() {

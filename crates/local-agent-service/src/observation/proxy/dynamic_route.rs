@@ -129,12 +129,13 @@ pub(super) async fn resolve_dynamic_route(
         && crate::observation::dynamic_turn::opencode_auxiliary_title(&ingress.parsed);
     let initial_user_message = ingress.agent == "opencode"
         && crate::observation::dynamic_turn::opencode_initial_user_message(&ingress.parsed);
+    let default_alias = alias == local_agent_core::routing::ALIAS;
     let selection = if let Some(overridden) = ingress
         .parts
         .extensions
         .get::<crate::observation::policy::Selected>()
     {
-        Ok(Ok((overridden.0.clone(), None, turn, None)))
+        Ok((overridden.0.clone(), None, turn, None))
     } else {
         let state = state.clone();
         let id = context.binding.id.clone();
@@ -157,82 +158,120 @@ pub(super) async fn resolve_dynamic_route(
                 )
             })
             .flatten();
-        crate::blocking::run(move || {
-            let history = groups.as_ref().and_then(|groups| {
-                let coalesced = groups.iter().any(|group| group.len() > 1);
-                let needs_proof = coalesced
-                    || (groups.len() > 1
-                        && turn.session.as_deref().is_some_and(|session| {
-                            state.store.lock().ok().is_some_and(|store| {
-                                store
-                                    .opencode_boundary_needs_proof(&id, session)
-                                    .unwrap_or(false)
-                            })
-                        }));
-                if !needs_proof {
-                    return None;
-                }
-                crate::observation::dynamic_turn::opencode_history(
-                    &state.observation.hub,
-                    &state.sessions,
-                    groups,
-                    &turn,
-                    &compatible,
-                )
-            });
-            let store = state
-                .store
-                .lock()
-                .map_err(|_| ConfigError::new("unavailable", "动态路由存储不可用"))?;
-            let history = history.filter(|proof| {
-                state.sessions.opencode_routing_authorized(proof.authority)
-                    && store
-                        .native_sources()
-                        .is_ok_and(|sources| sources.iter().any(|source| source == "opencode"))
-            });
-            let selected = store.gateway_admit_request(
-                &id,
-                &turn,
-                local_agent_core::routing::GatewayAdmission {
-                    compatible: &compatible,
-                    opencode_proof: history.as_ref().map(|h| &h.route),
-                    model: model.as_deref(),
-                    requested_output,
-                    initial_user_message,
-                    auxiliary_title,
-                },
-            );
-            if local
-                && selected.as_ref().map_or_else(
-                    |error| {
-                        matches!(
-                            error.code.as_str(),
-                            "route_turn_superseded" | "stale_or_evicted_continuation"
-                        )
-                    },
-                    |_| true,
-                )
-                && let Some(error) = store.loop_rejection(&id, turn.session.as_deref())?
+        let history = if let Some(groups) = groups {
+            let needs_proof = if groups.iter().any(|group| group.len() > 1) {
+                true
+            } else if groups.len() > 1
+                && let Some(session) = turn.session.clone()
             {
-                return Err(error);
+                let binding = id.clone();
+                let Ok(required) = state
+                    .route_store()
+                    .read(move |store| store.opencode_boundary_needs_proof(&binding, &session))
+                    .await
+                else {
+                    return DynamicRouteOutcome::Respond(reject(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "动态路由选择未完成",
+                    ));
+                };
+                required
+            } else {
+                false
+            };
+            if !needs_proof {
+                None
+            } else {
+                let (state, turn, compatible) = (state.clone(), turn.clone(), compatible.clone());
+                let Ok(result) = crate::blocking::run(move || {
+                    crate::observation::dynamic_turn::opencode_history(
+                        &state.observation.hub,
+                        &state.sessions,
+                        &groups,
+                        &turn,
+                        &compatible,
+                    )
+                })
+                .await
+                else {
+                    return DynamicRouteOutcome::Respond(reject(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "动态路由选择未完成",
+                    ));
+                };
+                result
             }
-            let (selected, effective) = selected?;
-            // Reserve the turn before releasing the store lock. A duplicate
-            // cannot overtake admission while the first request checks its input.
-            let guard =
-                dispatch_service.then(|| state.observation.policy.reserve_turn(&id, effective));
-            Ok::<_, ConfigError>((
-                selected,
-                guard,
-                effective.clone(),
-                history.map(|h| h.intent),
-            ))
-        })
-        .await
+        } else {
+            None
+        };
+        state
+            .route_store()
+            .write(move |store| {
+                let history = history.filter(|proof| {
+                    state.sessions.opencode_routing_authorized(proof.authority)
+                        && store
+                            .native_sources()
+                            .is_ok_and(|sources| sources.iter().any(|source| source == "opencode"))
+                });
+                let selected = store.gateway_admit_request(
+                    &id,
+                    &turn,
+                    local_agent_core::routing::GatewayAdmission {
+                        compatible: &compatible,
+                        opencode_proof: history.as_ref().map(|h| &h.route),
+                        model: model.as_deref(),
+                        requested_output,
+                        initial_user_message,
+                        auxiliary_title,
+                    },
+                );
+                if local
+                    && selected.as_ref().map_or_else(
+                        |error| {
+                            matches!(
+                                error.code.as_str(),
+                                "route_turn_superseded" | "stale_or_evicted_continuation"
+                            )
+                        },
+                        |_| true,
+                    )
+                    && let Some(error) = store.loop_rejection(&id, turn.session.as_deref())?
+                {
+                    return Err(error);
+                }
+                let (mut selected, effective) = selected?;
+                // Leases created before adaptive routing stored the catalog minimum.
+                // Restore only the exact pinned member from its immutable publication.
+                if !selected.fresh
+                    && let Some(service) = selected.service.as_mut()
+                    && service.mode == "default"
+                    && service.nested_route.is_empty()
+                    && service.requested_alias == local_agent_core::routing::ALIAS
+                    && let published = store.model_service_version(&service.service_version_id)?
+                    && published.routing_policy.enabled
+                    && let Some(member) = published.models.iter().find(|m| m.id == service.model_id)
+                    && member.child.is_none()
+                    && member.provider.id == selected.version.provider.id
+                    && member.provider.model == selected.version.provider.model
+                {
+                    service.capabilities.context_window = member.capabilities.context_window;
+                }
+                // Reserve the turn before releasing the store lock. A duplicate
+                // cannot overtake admission while the first request checks its input.
+                let guard =
+                    dispatch_service.then(|| state.observation.policy.reserve_turn(&id, effective));
+                Ok::<_, ConfigError>((
+                    selected,
+                    guard,
+                    effective.clone(),
+                    history.map(|h| h.intent),
+                ))
+            })
+            .await
     };
     let (mut selected, guard, policy_turn, native_intent) = match selection {
-        Ok(Ok(s)) => s,
-        Ok(Err(error))
+        Ok(s) => s,
+        Err(error)
             if matches!(
                 error.code.as_str(),
                 "local_agent_loop_circuit_breaker" | "local_agent_loop_dedup_capacity"
@@ -240,7 +279,7 @@ pub(super) async fn resolve_dynamic_route(
         {
             return DynamicRouteOutcome::Respond(crate::observation::budget::error(&error));
         }
-        Ok(Err(error))
+        Err(error)
             if matches!(
                 error.code.as_str(),
                 "route_turn_superseded"
@@ -250,26 +289,34 @@ pub(super) async fn resolve_dynamic_route(
         {
             return DynamicRouteOutcome::Respond(route_conflict(&error));
         }
-        Ok(Err(error)) if error.code == "catalog_sync_required" => {
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "route_writer_busy" | "routing_unavailable" | "busy" | "unavailable"
+            ) =>
+        {
+            let mut response = reject(StatusCode::SERVICE_UNAVAILABLE, &error.message);
+            if error.code == "route_writer_busy" {
+                response
+                    .headers_mut()
+                    .insert("retry-after", HeaderValue::from_static("1"));
+            }
+            return DynamicRouteOutcome::Respond(response);
+        }
+        Err(error) if error.code == "catalog_sync_required" => {
             let mut response = reject(StatusCode::BAD_REQUEST, &error.message);
             response
                 .headers_mut()
                 .insert("x-should-retry", HeaderValue::from_static("false"));
             return DynamicRouteOutcome::Respond(response);
         }
-        Ok(Err(error)) => {
+        Err(error) => {
             let status = if error.code == "invalid_output_limit" {
                 StatusCode::BAD_REQUEST
             } else {
                 StatusCode::CONFLICT
             };
             return DynamicRouteOutcome::Respond(reject(status, &error.message));
-        }
-        Err(_) => {
-            return DynamicRouteOutcome::Respond(reject(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "动态路由选择未完成",
-            ));
         }
     };
     if ingress
@@ -358,16 +405,16 @@ pub(super) async fn resolve_dynamic_route(
         && context.service.is_some()
         && let Some(session) = &policy_turn.session
     {
-        let store = state.store.clone();
         let binding_id = context.binding.id.clone();
         let session = session.clone();
-        let issued = crate::blocking::run(move || {
-            store
-                .lock()
-                .ok()
-                .and_then(|s| s.model_service_notice_hashes(&binding_id, &session).ok())
-        })
-        .await;
+        let issued = state
+            .route_store()
+            .read(move |store| {
+                Ok(store
+                    .model_service_notice_hashes(&binding_id, &session)
+                    .ok())
+            })
+            .await;
         match issued {
             Ok(Some(issued)) => {
                 crate::observation::route_notices::strip_history(&mut ingress.parsed, &issued)
@@ -386,11 +433,10 @@ pub(super) async fn resolve_dynamic_route(
         .as_ref()
         .map(|s| s.capabilities.clone())
         .unwrap_or_else(|| {
-            let mut caps = local_agent_core::model_services::Capabilities::default();
-            if context.binding.agent_id == "hermes" {
-                caps.context_window = 64_000;
-            }
-            caps
+            local_agent_core::model_services::Capabilities::for_direct_route(
+                &context.binding.agent_id,
+                &selected.version.provider,
+            )
         });
     let request_stream = ingress.parsed["stream"] == true;
     let analysis = projection.as_mut().unwrap_or(&mut ingress.parsed);
@@ -403,14 +449,16 @@ pub(super) async fn resolve_dynamic_route(
     if monitor {
         let binding_id = context.binding.id.clone();
         let monitored_turn = policy_turn.clone();
-        match crate::blocking::store(state.store.clone(), move |store| {
-            if auxiliary_title {
-                store.loop_admit_auxiliary(&binding_id, monitored_turn.session.as_deref())
-            } else {
-                store.loop_admit(&binding_id, &monitored_turn, batch.as_ref())
-            }
-        })
-        .await
+        match state
+            .route_store()
+            .write(move |store| {
+                if auxiliary_title {
+                    store.loop_admit_auxiliary(&binding_id, monitored_turn.session.as_deref())
+                } else {
+                    store.loop_admit(&binding_id, &monitored_turn, batch.as_ref())
+                }
+            })
+            .await
         {
             Ok(monitor) => {
                 if let Some(scope) = ingress
@@ -500,19 +548,21 @@ pub(super) async fn resolve_dynamic_route(
         let primary_estimate = scope.quote_override.unwrap_or_else(|| {
             crate::observation::budget::estimate(&provider, &evaluation.budget, now)
         });
-        let choice = crate::blocking::store(state.store.clone(), move |store| {
-            let quote = check_scope.quote(store, &provider, primary_estimate, now)?;
-            let candidate = match &quote {
-                Quote::TryFallback(service) => Some(store.budget_fallback_candidate(
-                    &check_scope.binding,
-                    check_scope.session.as_deref().unwrap_or("unknown"),
-                    service,
-                )?),
-                _ => None,
-            };
-            Ok((quote, candidate))
-        })
-        .await;
+        let choice = state
+            .route_store()
+            .write(move |store| {
+                let quote = check_scope.quote(store, &provider, primary_estimate, now)?;
+                let candidate = match &quote {
+                    Quote::TryFallback(service) => Some(store.budget_fallback_candidate(
+                        &check_scope.binding,
+                        check_scope.session.as_deref().unwrap_or("unknown"),
+                        service,
+                    )?),
+                    _ => None,
+                };
+                Ok((quote, candidate))
+            })
+            .await;
         match choice {
             Ok((Quote::Primary, _)) => (),
             Ok((quote, fallback)) => {
@@ -529,7 +579,7 @@ pub(super) async fn resolve_dynamic_route(
                         ));
                     }
                     evaluation = match crate::observation::context_budget::evaluate(
-                        input,
+                        input.clone(),
                         caps.clone(),
                         fallback.version.provider.clone(),
                         None,
@@ -537,11 +587,10 @@ pub(super) async fn resolve_dynamic_route(
                     .await
                     {
                         Ok(evaluation)
-                            if evaluation
-                                .budget
-                                .input_tokens
-                                .saturating_add(evaluation.budget.output_tokens)
-                                <= u64::from(caps.context_window) =>
+                            if fallback.fresh
+                                || !crate::observation::context_budget::over_limit(
+                                    &evaluation.budget,
+                                ) =>
                         {
                             evaluation
                         }
@@ -593,7 +642,43 @@ pub(super) async fn resolve_dynamic_route(
     }
     let budget = evaluation.budget.clone();
     ingress.parts.extensions.insert(evaluation);
-    if budget.input_tokens.saturating_add(budget.output_tokens) > u64::from(caps.context_window) {
+    // Rebuilt sends must fit their exact target. Only an authenticated
+    // default alias with a complete, portable history can defer the check.
+    let continuation = monitor
+        && default_alias
+        && policy_turn.continuation
+        && policy_turn.portable
+        && turn_guard.is_some()
+        && selected
+            .service
+            .as_ref()
+            .is_some_and(|s| s.mode == "default");
+    let history = continuation
+        .then(|| crate::observation::policy::ToolHistory::parse(&input))
+        .flatten();
+    let can_resume = history.is_some();
+    if let Some(history) = history {
+        ingress.parts.extensions.insert(history);
+    }
+    let plan_window = turn_guard.is_some()
+        && selected
+            .service
+            .as_ref()
+            .is_some_and(|s| s.mode == "default")
+        && (!policy_turn.continuation || can_resume)
+        && policy_turn.portable
+        && policy_turn.session.is_some();
+    if !plan_window && crate::observation::context_budget::over_limit(&budget) {
+        if matches!(ingress.agent.as_str(), "claude" | "claude-desktop")
+            && crate::observation::dynamic_turn::claude_initial_prompt(&ingress.parsed)
+        {
+            return DynamicRouteOutcome::Respond(
+                crate::observation::context_budget::initial_prompt_conflict(
+                    &budget,
+                    context.service.as_ref().zip(selected.service.as_ref()),
+                ),
+            );
+        }
         return DynamicRouteOutcome::Respond(crate::observation::context_budget::rejection(
             &budget,
         ));
@@ -647,6 +732,7 @@ pub(super) async fn resolve_dynamic_route(
             ingress.body.clone(),
             selected,
             crate::observation::policy::DispatchInputs {
+                analysis: input,
                 turn: policy_turn,
                 turn_guard,
                 facts: local_agent_core::model_services::policy::RuleFacts {
@@ -661,6 +747,17 @@ pub(super) async fn resolve_dynamic_route(
             },
         ))
         .await;
+        let response = if response
+            .extensions()
+            .get::<crate::observation::context_budget::ConfirmedOverflow>()
+            .is_some()
+            && ingress.agent == "claude"
+            && crate::observation::dynamic_turn::claude_initial_prompt(&ingress.parsed)
+        {
+            crate::observation::context_budget::initial_upstream_conflict()
+        } else {
+            response
+        };
         journal.finish(response.status());
         if let Some(mut request) = retry
             && let Some(estimate) = response
@@ -718,12 +815,14 @@ pub(super) async fn resolve_dynamic_route(
         .and_then(|s| s.upstream_account.clone());
     binding.provider = if let Some(account) = account {
         let provider = selected.version.provider;
-        match crate::blocking::store(state.store.clone(), move |store| {
-            store
-                .upstream_account_target(&provider, &account)
-                .map(|(target, _)| target)
-        })
-        .await
+        match state
+            .route_store()
+            .read(move |store| {
+                store
+                    .upstream_account_target(&provider, &account)
+                    .map(|(target, _)| target)
+            })
+            .await
         {
             Ok(provider) => provider,
             Err(error) => {

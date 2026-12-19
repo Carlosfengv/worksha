@@ -20,12 +20,15 @@ impl StoreReaders {
         busy: impl FnOnce() -> E,
         work: impl FnOnce(&Store) -> Result<T, E>,
     ) -> Result<T, E> {
-        let reader = self
-            .0
-            .iter()
-            .find_map(|reader| reader.try_lock().ok())
-            .ok_or_else(busy)?;
-        work(&reader)
+        self.try_read(work).unwrap_or_else(|_| Err(busy()))
+    }
+
+    /// Return the untouched closure only if no reader was acquired.
+    pub(crate) fn try_read<T, F: FnOnce(&Store) -> T>(&self, work: F) -> Result<T, F> {
+        let Some(reader) = self.0.iter().find_map(|reader| reader.try_lock().ok()) else {
+            return Err(work);
+        };
+        Ok(work(&reader))
     }
 }
 

@@ -1,5 +1,6 @@
-//! Bounded service attempts before downstream commitment. Committed turns stay pinned.
-use crate::AppState;
+//! Bounded attempts before downstream commitment. A complete tool exchange
+//! can continue within the frozen service plan without replaying prior steps.
+use crate::{AppState, agent_adapters::connection::Recovery};
 #[cfg(test)]
 use axum::{
     body::Body,
@@ -36,6 +37,7 @@ pub(super) mod balance_rejection;
 mod execute;
 mod health;
 pub(super) mod intent;
+mod local;
 mod nested;
 pub(super) mod openrouter_budget;
 mod pinned;
@@ -43,7 +45,9 @@ mod quota_probe;
 mod recovery;
 #[cfg(test)]
 mod tests;
+mod tools;
 pub(super) mod trace;
+mod windows;
 pub(super) use admission::{
     AccessRejection, ConfirmedQuota, mark_upstream_rejection, preflight, quota_blocked, rejection,
     reply_rejection, retry_after_seconds, single_retry_after,
@@ -57,6 +61,7 @@ use execute::{Execution, PolicyChoice, RouteFrame, account_target, execute, grou
 pub(crate) use health::{Cooldown, CooldownSnapshot, unknown_health};
 pub(super) use quota_probe::CheckAccountQuota;
 pub(crate) use quota_probe::{QuotaAdmission, status as quota_admission};
+pub(super) use tools::ToolHistory;
 
 #[derive(Clone)]
 pub(super) struct Selected(pub Selection);
@@ -101,6 +106,8 @@ impl Drop for TurnGuard {
 
 pub(super) struct CooldownProbe {
     guard: Option<TurnGuard>,
+    unloaded: bool,
+    recovery: Option<Recovery>,
     store: local_agent_core::StoreWriter,
     checkpointed: AtomicBool,
     owner: String,
@@ -155,6 +162,9 @@ impl CooldownProbe {
         };
         Ok(ProbeAdmission::Ready(Some(Arc::new(Self {
             guard: Some(guard),
+            unloaded: store.service_cooldown_reason(&scopes[1])?.as_deref()
+                == Some("model_not_loaded"),
+            recovery: None,
             store: state.store.clone(),
             checkpointed: AtomicBool::new(false),
             owner: uuid::Uuid::new_v4().to_string(),
@@ -162,6 +172,38 @@ impl CooldownProbe {
             checked_at,
             cooldown_ms: (cooldown * 1000) as i64,
         }))))
+    }
+
+    /// Called before sharing this reservation with the HTTP layer. A
+    /// loopback catalog can veto a send, never count as a successful probe.
+    async fn prepare(
+        probe: &mut Arc<Self>,
+        state: &AppState,
+        target: &Provider,
+        selected: &Selection,
+    ) -> Result<Option<(i64, String)>, ConfigError> {
+        let this =
+            Arc::get_mut(probe).ok_or_else(|| ConfigError::new("conflict", "恢复探测已开始"))?;
+        if this.unloaded && crate::provider_models::local_model_missing(state, target).await {
+            let until = chrono::Utc::now().timestamp_millis() + this.cooldown_ms;
+            let key = this.scopes[1].clone();
+            return state
+                .route_store()
+                .write(move |store| {
+                    if store.service_cooldown_reason(&key)?.as_deref() == Some("model_not_loaded") {
+                        store.service_set_cooldown(&key, until, "model_not_loaded")?;
+                        return Ok(Some((until, "model_not_loaded".into())));
+                    }
+                    store.service_cooldown(&key)
+                })
+                .await;
+        }
+        let account = selected
+            .service
+            .as_ref()
+            .and_then(|s| s.upstream_account.as_ref());
+        this.recovery = Some(Recovery::new(target, account, this.checked_at));
+        Ok(None)
     }
 
     pub(super) fn begin_send(
@@ -243,18 +285,36 @@ impl CooldownProbe {
     }
 
     async fn finished(self: Arc<Self>, state: &AppState) -> Result<(), ConfigError> {
-        crate::blocking::store(state.store.clone(), move |store| self.clear(store)).await
+        state
+            .route_store()
+            .write(move |store| self.clear(store))
+            .await
     }
 
     async fn recovered(self: Arc<Self>, state: &AppState) {
-        let _ = crate::blocking::store(state.store.clone(), move |store| {
-            store.service_recover_cooldowns(
-                &self.scopes.each_ref().map(String::as_str),
-                self.checked_at,
-            )?;
-            self.clear(store)
-        })
-        .await;
+        let receipt = self.recovery.clone();
+        let result = state
+            .route_store()
+            .write(move |store| {
+                store.service_recover_cooldowns(
+                    &self.scopes.each_ref().map(String::as_str),
+                    self.checked_at,
+                )?;
+                self.clear(store)
+            })
+            .await;
+        if result.is_ok()
+            && let Some(receipt) = receipt
+        {
+            // Keep the store worker free while taking the provider lock.
+            let manager = state.providers.clone();
+            let _ = crate::blocking::run(move || {
+                if let Ok(manager) = manager.lock() {
+                    let _ = receipt.record(&manager);
+                }
+            })
+            .await;
+        }
     }
 }
 
@@ -277,14 +337,16 @@ async fn settle_http_rejection(
         }
     };
     let until = chrono::Utc::now().timestamp_millis() + (retry * 1000) as i64;
-    crate::blocking::store(state.store.clone(), move |store| {
-        store.service_set_cooldown(&scope, until, reason)?;
-        if let Some(probe) = probe {
-            probe.clear(store)?;
-        }
-        Ok(())
-    })
-    .await
+    state
+        .route_store()
+        .write(move |store| {
+            store.service_set_cooldown(&scope, until, reason)?;
+            if let Some(probe) = probe {
+                probe.clear(store)?;
+            }
+            Ok(())
+        })
+        .await
 }
 struct Slot {
     runtime: Arc<Runtime>,
@@ -520,6 +582,7 @@ fn rule_project(
 }
 
 pub(super) struct DispatchInputs<'a> {
+    pub analysis: serde_json::Value,
     pub turn: Turn,
     pub turn_guard: TurnGuard,
     pub facts: RuleFacts,
@@ -535,6 +598,7 @@ pub(super) async fn dispatch(
     inputs: DispatchInputs<'_>,
 ) -> Response {
     let DispatchInputs {
+        analysis,
         turn,
         turn_guard: guard,
         mut facts,
@@ -550,6 +614,7 @@ pub(super) async fn dispatch(
     let binding_id = context.binding.id.clone();
     let runtime = state.observation.policy.clone();
     let mut inputs = nested::PlanningFacts {
+        windows: windows::Windows::new(analysis, &facts.agent, &selected),
         facts: facts.clone(),
         excerpt: parts
             .extensions
@@ -580,27 +645,29 @@ pub(super) async fn dispatch(
                 input_tokens: facts.input_tokens,
                 ..Default::default()
             };
-            crate::blocking::store(state.store.clone(), move |store| {
-                let published = store.model_service_version(&service.service_version_id)?;
-                if published.routing_policy.intent_classifier.is_none() {
-                    return Ok(None);
-                }
-                if published
-                    .routing_policy
-                    .rules
-                    .iter()
-                    .any(|rule| rule.project_id.is_some())
-                {
-                    metadata.project_id = rule_project(
-                        store,
-                        &state.sessions,
-                        turn.session.as_deref(),
-                        &metadata.agent,
-                    );
-                }
-                Ok(intent::prepare(&published, &service, &metadata))
-            })
-            .await
+            state
+                .route_store()
+                .read(move |store| {
+                    let published = store.model_service_version(&service.service_version_id)?;
+                    if published.routing_policy.intent_classifier.is_none() {
+                        return Ok(None);
+                    }
+                    if published
+                        .routing_policy
+                        .rules
+                        .iter()
+                        .any(|rule| rule.project_id.is_some())
+                    {
+                        metadata.project_id = rule_project(
+                            store,
+                            &state.sessions,
+                            turn.session.as_deref(),
+                            &metadata.agent,
+                        );
+                    }
+                    Ok(intent::prepare(&published, &service, &metadata))
+                })
+                .await
         };
         if let Ok(Some((classifier, labels))) = prepared
             && let Some(input) = inputs.excerpt.take()
@@ -630,40 +697,58 @@ pub(super) async fn dispatch(
         let billing = state.billing.clone();
         let runtime = state.observation.policy.clone();
         let sessions = state.sessions.clone();
+        let batches = parts
+            .extensions
+            .get::<ToolHistory>()
+            .map(|history| history.batches.clone());
         let guard = guard.clone();
-        crate::blocking::store(state.store.clone(), move |store| {
-            // This task can outlive the caller while it waits for the store.
-            let _guard = guard;
-            if selected.fresh
-                && let Some(service) = &selected.service
-                && plugins.policy_needed(&service.service_id)
-            {
-                let published = store.model_service_version(&service.service_version_id)?;
-                guard_publication(
-                    store,
-                    &plugins,
-                    &service.service_id,
-                    published.routing_policy.enabled,
-                )?;
-            }
-            let now = chrono::Utc::now();
-            store.service_dispatch(
-                &binding,
-                &turn,
-                &selected,
-                |needs_project| {
-                    if needs_project {
-                        facts.project_id =
-                            rule_project(store, &sessions, turn.session.as_deref(), &facts.agent);
-                    }
-                    facts
-                },
-                |target, reference, limit| {
-                    account_planning_hint(store, &billing, &runtime, target, reference, limit, now)
-                },
-            )
-        })
-        .await
+        state
+            .route_store()
+            .write(move |store| {
+                // This task can outlive the caller while it waits for the store.
+                let _guard = guard;
+                if (selected.fresh || batches.is_some())
+                    && let Some(service) = &selected.service
+                    && plugins.policy_needed(&service.service_id)
+                {
+                    let published = store.model_service_version(&service.service_version_id)?;
+                    guard_publication(
+                        store,
+                        &plugins,
+                        &service.service_id,
+                        published.routing_policy.enabled,
+                    )?;
+                }
+                if let Some(batches) = batches
+                    && let Some(plan) =
+                        store.service_tool_dispatch(&binding, &turn, &selected, &batches)?
+                {
+                    return Ok(Some(plan));
+                }
+                let now = chrono::Utc::now();
+                store.service_dispatch(
+                    &binding,
+                    &turn,
+                    &selected,
+                    |needs_project| {
+                        if needs_project {
+                            facts.project_id = rule_project(
+                                store,
+                                &sessions,
+                                turn.session.as_deref(),
+                                &facts.agent,
+                            );
+                        }
+                        facts
+                    },
+                    |target, reference, limit| {
+                        account_planning_hint(
+                            store, &billing, &runtime, target, reference, limit, now,
+                        )
+                    },
+                )
+            })
+            .await
     };
     let plan = match started {
         Ok(p) => p,
@@ -678,6 +763,10 @@ pub(super) async fn dispatch(
         Err(error) if error.code == "dispatch_not_committed" => {
             journal.note(&selected, Reason::ConfirmedTurnRequired);
             return rejection(StatusCode::CONFLICT, &error.message);
+        }
+        Err(error) if error.code == "tool_step_replayed" => {
+            journal.duplicate(&selected);
+            return tools::conflict(&error.message);
         }
         Err(error) if error.code == "dispatch_already_committed" => {
             journal.note(&selected, Reason::EarlierCandidateAccepted);
@@ -711,6 +800,12 @@ pub(super) async fn dispatch(
         }
     };
     let Some(plan) = plan else {
+        if let Some(budget) = selected.service.as_ref().and_then(|s| s.budget.as_ref())
+            && super::context_budget::over_limit(budget)
+        {
+            journal.note(&selected, Reason::ContextWindowExceeded);
+            return inputs.windows.rejection(budget);
+        }
         return pinned::dispatch_pinned(
             state, binding, parts, body, selected, binding_id, turn, streamed, guard, runtime,
             journal,
@@ -725,9 +820,35 @@ pub(super) async fn dispatch(
         .and_then(|candidate| candidate.service.as_ref())
         .or(selected.service.as_ref())
         .map(nested::Scope::root);
+    let mut window_reason = None;
     let choice = if plan.fallback.is_none()
         && let Some(scope) = &scope
     {
+        let filtered = inputs
+            .windows
+            .filter(&mut candidates, &plan.policy, journal)
+            .await;
+        match filtered {
+            Ok(true) if candidates.is_empty() => {
+                let _ = state
+                    .route_store()
+                    .write(move |store| store.service_dispatch_unsent(&plan))
+                    .await;
+                return inputs
+                    .windows
+                    .overflow_response()
+                    .expect("only rejected candidates were filtered");
+            }
+            Err(error) => {
+                let _ = state
+                    .route_store()
+                    .write(move |store| store.service_dispatch_unsent(&plan))
+                    .await;
+                return rejection(StatusCode::SERVICE_UNAVAILABLE, &error.message);
+            }
+            Ok(true) => window_reason = Some("context_window"),
+            Ok(false) => {}
+        }
         match nested::rank(
             &state,
             scope,
@@ -741,10 +862,10 @@ pub(super) async fn dispatch(
             Ok(choice) => choice,
             Err(error) => {
                 journal.remaining(&candidates, &plan.policy, Reason::PolicyUnavailable);
-                let _ = crate::blocking::store(state.store.clone(), move |store| {
-                    store.service_dispatch_finish(&plan, false)
-                })
-                .await;
+                let _ = state
+                    .route_store()
+                    .write(move |store| store.service_dispatch_finish(&plan, false))
+                    .await;
                 let message = match error.code {
                     "deadline_exceeded" => "外部策略处理超时，未发送答复模型请求。",
                     "resource_limit" => "外部策略达到执行资源限制，未发送答复模型请求。",
@@ -758,14 +879,32 @@ pub(super) async fn dispatch(
     } else {
         None
     };
-    if selected.fresh
+    if plan.is_tool_step() {
+        // A recovered preferred member must not preempt a healthy continuation.
+        // An external policy can remove a candidate, never add one back here.
+        if let Some(index) = candidates.iter().position(|s| {
+            s.version.id == selected.version.id
+                && s.service.as_ref().and_then(|s| s.upstream_account.as_ref())
+                    == selected
+                        .service
+                        .as_ref()
+                        .and_then(|s| s.upstream_account.as_ref())
+        }) {
+            candidates[..=index].rotate_right(1);
+        }
+    }
+    let new_turn = selected.fresh
         && matches!(selected.reason.as_str(), "new_session" | "new_user_turn")
         && !turn.continuation
-        && turn.session.is_some()
-        && choice.is_none()
-        && plan.fallback.is_none()
-    {
-        super::model_latency::prioritize(&state, &mut candidates).await;
+        && turn.session.is_some();
+    if (new_turn || plan.is_tool_step()) && choice.is_none() && plan.fallback.is_none() {
+        if new_turn {
+            super::model_latency::prioritize(&state, &mut candidates).await;
+        }
+        if inputs.facts.tools && windows::prefer_tool_room(&mut candidates, &inputs.windows) {
+            journal.note(&selected, Reason::ToolHeadroom);
+            window_reason.get_or_insert("tool_headroom");
+        }
     }
     execute(
         state,
@@ -775,6 +914,7 @@ pub(super) async fn dispatch(
         guard,
         plan,
         Execution {
+            window_reason,
             scope,
             choice,
             candidates,

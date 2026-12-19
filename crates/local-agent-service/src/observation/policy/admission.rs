@@ -128,14 +128,16 @@ impl AccessRejection {
         scope: String,
         cooldown: u64,
     ) -> Result<(), local_agent_core::providers::ConfigError> {
-        crate::blocking::store(state.store.clone(), move |store| {
-            store.service_set_cooldown(
-                &scope,
-                chrono::Utc::now().timestamp_millis() + (cooldown * 1000) as i64,
-                self.reason(),
-            )
-        })
-        .await
+        state
+            .route_store()
+            .write(move |store| {
+                store.service_set_cooldown(
+                    &scope,
+                    chrono::Utc::now().timestamp_millis() + (cooldown * 1000) as i64,
+                    self.reason(),
+                )
+            })
+            .await
     }
 }
 
@@ -229,7 +231,7 @@ pub(in crate::observation) fn rejection(status: StatusCode, message: &str) -> Re
 }
 
 pub(super) fn http_cooling(until_ms: i64, cause: &str) -> Response {
-    let reason = if cause == "upstream_rate_limit" {
+    let reason = if matches!(cause, "upstream_rate_limit" | "verification_rate_limit") {
         Reason::RateLimitCooldown
     } else {
         Reason::FailureCooldown
@@ -348,7 +350,7 @@ pub(super) fn monitor(
                 }
                 let scope = model_scope.clone();
                 let failed_probe = probe.take();
-                let _ = crate::blocking::store(state.store.clone(), move |store| {
+                let _ = state.route_store().write(move |store| {
                     store.service_set_cooldown(&scope, chrono::Utc::now().timestamp_millis() + (cooldown * 1000) as i64, "stream_interrupted_after_commit")?;
                     if let Some(probe) = failed_probe {
                         probe.clear(store)?;
@@ -366,7 +368,7 @@ pub(super) fn monitor(
             }
             let Some(chunk) = next else {
                 if successful && !marked && let Some(id) = attempt.take() {
-                    let _ = crate::blocking::store(state.store.clone(), move |store| {
+                    let _ = state.route_store().write(move |store| {
                         store.service_attempt_completed(id)
                     }).await;
                 }
@@ -412,6 +414,7 @@ pub(super) enum Failure {
     Quota(QuotaFailure),
     Access(AccessRejection),
     Transient,
+    Context,
     Stop,
     Uncertain,
 }
@@ -628,6 +631,19 @@ pub(in crate::observation) async fn preflight(
                 return Err(response);
             }
         };
+        use crate::observation::context_budget;
+        if parts
+            .extensions
+            .get::<context_budget::RawClientError>()
+            .is_some()
+            && context_budget::confirmed_overflow(parts.status, &bytes)
+        {
+            let mut result = context_budget::upstream_rejection();
+            result
+                .extensions_mut()
+                .insert(context_budget::ConfirmedOverflow);
+            return Err(result);
+        }
         mark_upstream_rejection(parts.status, &bytes, &mut parts.extensions);
         if let Some(access) = parts.extensions.get::<AccessRejection>() {
             return Err(access.response());

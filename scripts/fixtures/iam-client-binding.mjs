@@ -101,7 +101,12 @@ function readBinding(file, data, service, localEndpoint, agentId) {
   return fixtureClaudeCredential(settings, data);
 }
 
-export async function runFixtureAgent(source, configDir, agentId) {
+export async function runFixtureAgent(
+  source,
+  configDir,
+  agentId,
+  openCodeReply = /^(FAST|SLOW)_OK$/,
+) {
   const isOpenCode = agentId === "opencode";
   const project = path.join(source, "project");
   mkdirSync(project, { mode: 0o700 });
@@ -180,7 +185,7 @@ export async function runFixtureAgent(source, configDir, agentId) {
       .filter((entry) => entry.type === "text")
       .map(({ part }) => part.text)
       .join("");
-    assert.match(text, /^(FAST|SLOW)_OK$/, stderr || JSON.stringify(events));
+    assert.match(text, openCodeReply, stderr || JSON.stringify(events));
     assert(!events.some((entry) => entry.type === "error"));
   } else {
     const result = JSON.parse(stdout);

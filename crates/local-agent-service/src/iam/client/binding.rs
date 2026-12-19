@@ -163,7 +163,7 @@ pub(crate) async fn prepare(
     Json(input): Json<Prepare>,
 ) -> crate::ApiResult {
     let agent_id = input.agent_id.unwrap_or_else(|| "claude".into());
-    if !["claude", "opencode"].contains(&agent_id.as_str()) {
+    if !crate::agent_adapters::connection::supports_team(&agent_id) {
         return Err(failure(
             StatusCode::BAD_REQUEST,
             "iam_client_agent",
@@ -189,7 +189,8 @@ pub(crate) async fn prepare(
         let _approval = approval;
         let manager = state.providers.lock().map_err(|_| busy())?;
         let store = state.store.lock().map_err(|_| busy())?;
-        providers::ensure_write_enabled(&state).map_err(providers::error)?;
+        use crate::agent_adapters::connection::{Channel, admit};
+        admit(&state, Channel::Member).map_err(providers::error)?;
         if let Some(preview) =
             crate::local_tokens::replay_draft(&manager, &store, &draft, Purpose::IamClient)
                 .map_err(providers::error)?

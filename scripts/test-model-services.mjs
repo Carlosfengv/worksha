@@ -49,6 +49,11 @@ const token = randomUUID();
 try {
   for (const protocol of ["messages", "chat-completions"]) {
     const server = http.createServer(async (req, res) => {
+      if (req.method === "GET" && req.url.endsWith("/models")) {
+        assert(!req.headers.authorization && !req.headers["x-api-key"]);
+        res.writeHead(404).end();
+        return;
+      }
       let raw = ""; for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
       const account = req.headers.authorization?.replace(/^Bearer /, "");
@@ -174,7 +179,43 @@ try {
   const transactions = {};
   for (const agentId of Object.keys(files)) {
     const config = (await api("/api/provider-status")).configs.find(c => c.agentId === agentId);
-    const t = await api("/api/model-service-connections", { agentId, expectedRevision: config.revision, serviceId: service.id, expectedServiceRevision: service.revision });
+    const beforePlan = seen.length;
+    const request = { agentId, expectedRevision: config.revision, serviceId: service.id, expectedServiceRevision: service.revision };
+    const intent = { ...request, storeId: initialCatalog.writeProtocol.storeId, sync: false };
+    const inventory = await api("/api/agents/connections");
+    const planned = await api("/api/model-services/connection-plan", intent);
+    assert.equal(planned.effect, "configure");
+    assert.deepEqual(planned.approval.intent, intent);
+    assert.deepEqual(planned.verification, []);
+    assert.equal(planned.products.length, ["codex", "opencode"].includes(agentId) ? 2 : 1);
+    assert.equal(planned.capabilities.contextWindow, 48000);
+    assert.equal(planned.capabilities.maxOutputTokens, 4096);
+    assert.equal(inventory.records.length, inventory.total);
+    assert.deepEqual(inventory.incompleteSources, []);
+    assert.equal(new Set(inventory.records.map(r => r.key)).size, inventory.total);
+    for (const v of [inventory, planned]) {
+      assert(!JSON.stringify(v).includes(home));
+      assert(!JSON.stringify(v).includes("credentialRef"));
+    }
+    for (const approval of [{ ...planned.approval, digest: "0".repeat(64) }, { ...planned.approval, expiresAt: 1 }]) {
+      await api("/api/model-service-connections", { ...request, approval }, 409);
+    }
+    if (agentId === "claude") {
+      const recordPath = path.join(directory, "app", "provider-configs", "verifications.json");
+      const saved = readFileSync(recordPath);
+      try {
+        writeFileSync(recordPath, JSON.stringify(JSON.parse(saved).map(v => ({ ...v, state: "failed" }))));
+        const failedPlan = await api("/api/model-services/connection-plan", intent);
+        assert.equal(failedPlan.verification.length, models.length);
+        for (const submitted of [request, { ...request, approval: planned.approval }]) {
+          assert.equal((await api("/api/model-service-connections", submitted, 400)).code, "verification_required");
+        }
+      } finally { writeFileSync(recordPath, saved); }
+    }
+    assert.deepEqual(await api("/api/agents/connections"), inventory);
+    assert.equal(readFileSync(files[agentId], "utf8"), originals[agentId]);
+    assert.equal(seen.length, beforePlan, "Planning and rejecting stale evidence are offline");
+    const t = await api("/api/model-service-connections", { ...request, approval: planned.approval });
     const attachmentsBeforeRetry = (await api("/api/model-services")).attachments.length;
     const retry = await api("/api/model-service-connections", { agentId, expectedRevision: config.revision, serviceId: service.id, expectedServiceRevision: service.revision });
     assert.equal(retry.id, t.id, "Same pending service preview must be reused");
@@ -184,6 +225,15 @@ try {
     assert.equal(readFileSync(files[agentId], "utf8"), originals[agentId]);
     assert.equal(readFileSync(t.backupPath).subarray(0, 4).toString(), "LAC2");
     await api(`/api/provider-switches/${t.id}/apply`, {}); transactions[agentId] = t;
+    const installedConfig = (await api("/api/provider-status")).configs.find(c => c.agentId === agentId);
+    const installedPlan = await api("/api/model-services/connection-plan", { ...intent, expectedRevision: installedConfig.revision });
+    assert.equal(installedPlan.effect, "unchanged");
+    const repeat = await api("/api/model-services/connection-plan", {...intent, expectedRevision:installedConfig.revision, sync:true});
+    assert.equal(repeat.effect,"unchanged");
+    assert.equal(repeat.bindingId,t.routing.id);
+    assert.equal((await api("/api/agents/budgets")).items.find(item=>item.bindingId===t.routing.id).lifecycle,"managed");
+    assert.deepEqual(installedPlan.verification, []);
+    assert.equal(seen.length, beforePlan);
   }
   await api(`/api/model-services/${unused.id}/delete`, { expectedRevision: 1 });
   const cli = JSON.parse(readFileSync(files.claude));
@@ -292,7 +342,15 @@ try {
     return api("/api/builtin-plugins/changes", {operationId:randomUUID(),storeId:view.storeId,expectedRevision:view.revision,expectedGeneration:view.host.generation,expectedImpact:view.impact,composition:{...view.composition,disabledPluginIds}}, expected);
   };
   const callsBeforeStop = seen.length;
+  const beforeDisable = await api("/api/agents/connections");
+  const installed = (await api("/api/provider-status")).configs.find(c => c.agentId === "opencode");
+  const disabledDraft = {
+    agentId: "opencode", expectedRevision: installed.revision,
+    serviceId: unused.id, expectedServiceRevision: unused.revision,
+  };
   await changeBuiltin(["builtin.model-services"]);
+  await api("/api/model-services/connection-plan", { ...disabledDraft, storeId: initialCatalog.writeProtocol.storeId }, 409);
+  await api("/api/model-service-connections", disabledDraft, 409);
   await api("/api/model-services", undefined, 409);
   await api("/api/model-services/routing-projects", undefined, 409);
   const stoppedCatalog = await fetch(local.baseURL + "/models", {headers:{"x-api-key":local.apiKey}});
@@ -304,6 +362,7 @@ try {
   assert(blockedConnections.length>0 && blockedConnections.every(c=>c.mode==="unknown" && c.reason.includes("插件")));
   assert(Object.entries(files).every(([agent,file])=>hash(file)===installedHashes[agent]),"Stopping a plugin must preserve Agent configuration files");
   await changeBuiltin([]);
+  assert.deepEqual(await api("/api/agents/connections"), beforeDisable, "Disabled legacy/new calls must not create receipts or bindings");
   const catalog = await fetch(local.baseURL + "/models?limit=1000", { headers: { "x-api-key": local.apiKey } }); assert.equal(catalog.status, 200); assert.equal((await catalog.json()).data.length, 3);
   const page = await fetch(local.baseURL + "/models?limit=1", { headers: { "x-api-key": local.apiKey } }); const firstPage = await page.json(); assert(firstPage.has_more); assert.equal(firstPage.data.length, 1);
   const next = await fetch(local.baseURL + `/models?limit=1000&after_id=${firstPage.last_id}`, { headers: { "x-api-key": local.apiKey } }); assert.equal((await next.json()).data.length, 2);
@@ -352,12 +411,21 @@ try {
     defaultModelId: models[1].id,
     models: [{ ...models[1], name: "Hot B" }],
   }, 200, "PUT");
-  const rebindToHot = await api("/api/model-service-rebind", {
+  const hotPlan = await api("/api/model-services/connection-plan", {
+    agentId: "opencode", storeId: initialCatalog.writeProtocol.storeId, serviceId: hotTarget.id,
+    expectedRevision: (await api("/api/provider-status")).configs.find(c => c.agentId === "opencode").revision,
+    expectedServiceRevision: hotTarget.revision,
+  });
+  assert.equal(hotPlan.effect, "route");
+  const hotRequest = {
+    approval: hotPlan.approval,
     bindingId: transactions.opencode.routing.id,
     expectedGeneration: "1",
     serviceId: hotTarget.id,
     expectedServiceRevision: hotTarget.revision,
-  });
+  };
+  const rebindToHot=await api("/api/model-service-rebind",hotRequest);
+  assert.deepEqual(await api("/api/model-service-rebind",hotRequest), rebindToHot);
   assert.equal(rebindToHot.hotSwitched, true);
   assert.equal(hash(files.opencode), installedHashes.opencode, "Hot rebind must not modify native config");
   assert.equal((await request(first, "ses_hot_rebind")).model, "b");
@@ -368,6 +436,7 @@ try {
     expectedServiceRevision: service.revision,
   });
   assert.equal(rebindBack.hotSwitched, true);
+  await api("/api/model-service-rebind",hotRequest,409);
   assert.equal(hash(files.opencode), installedHashes.opencode);
   await api(`/api/model-services/${hotTarget.id}/delete`, { expectedRevision: hotTarget.revision });
   const extra = { ...models[0], id: randomUUID(), name: "Added" };
@@ -380,7 +449,12 @@ try {
   assert.notEqual(hash(files.opencode), installedHashes.opencode);
   const synced=readOpenCodeFixture(); assert.equal(synced.model.split("/")[0],group); assert.equal(synced.small_model,opencode.small_model); assert(synced.provider[synced.small_model.split("/")[0]]); assert.deepEqual(Object.keys(synced.provider).sort(),Object.keys(opencode.provider).sort());
   assert.deepEqual(synced.enabled_providers, opencode.enabled_providers);
+  const lifecycle = async id => (await api("/api/model-services")).attachments.find(a=>a.bindingId===id);
+  assert.equal((await lifecycle(transactions.opencode.routing.id)).lifecycle,"archived");
+  assert.equal((await lifecycle(transactions.opencode.routing.id)).directorySyncRequired,false);
   const undoSync = await api(`/api/provider-switches/${sync.id}/restore`, {}); await api(`/api/provider-switches/${undoSync.id}/apply`, {}); assert.equal(hash(files.opencode), installedHashes.opencode);
+  assert.equal((await lifecycle(transactions.opencode.routing.id)).lifecycle,"managed");
+  assert.equal((await lifecycle(sync.routing.id)).lifecycle,"archived");
 
   const alternate = await api("/api/model-services", {
     ...draft,

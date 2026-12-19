@@ -53,9 +53,15 @@ try {
     });await new Promise(r=>server.listen(0,"127.0.0.1",r));servers.push(server);
   }
   const start=async()=>{
-    const env = { ...process.env, LOCAL_AGENT_SERVICE_TOKEN: token, LOCAL_AGENT_SOURCE_HOME: home, LOCAL_AGENT_TEST_IDLE_AGENTS: "1" };
-    if (systemKeychain) delete env.LOCAL_AGENT_TEST_MEMORY_VAULT;
-    else env.LOCAL_AGENT_TEST_MEMORY_VAULT = "1";
+    const env = { ...process.env, LOCAL_AGENT_SERVICE_TOKEN: token, LOCAL_AGENT_SOURCE_HOME: home };
+    if (systemKeychain) {
+      // The signed service enforces the real idle check and rejects debug fixtures.
+      delete env.LOCAL_AGENT_TEST_MEMORY_VAULT;
+      delete env.LOCAL_AGENT_TEST_IDLE_AGENTS;
+    } else {
+      env.LOCAL_AGENT_TEST_MEMORY_VAULT = "1";
+      env.LOCAL_AGENT_TEST_IDLE_AGENTS = "1";
+    }
     child=spawn(process.env.LOCAL_AGENT_TEST_SERVICE_BINARY??"target/debug/local-agent-service",["--data-dir",data],{env,stdio:["ignore","pipe","pipe"]});
     child.stderr.on("data",b=>stderr+=b);return Promise.race([once(createInterface({input:child.stdout}),"line").then(([l])=>JSON.parse(l)),once(child,"exit").then(()=>{throw Error(stderr);})]);
   };
@@ -133,8 +139,18 @@ try {
 
   const preferredAlias=`local-agent-model-${models[2].id}`;
   await publish({order:[models[0].id,models[2].id,models[1].id]});await bind(good);seen.length=0;assert.equal((await send([user("candidate order remains published order")],undefined,preferredAlias)).model,"m2");assert.deepEqual(seen.map(r=>r.i),[2]);
-  const configured=await install("configured",".work/domain-d5-policy-fixtures/configured.wasm");await bind(configured);seen.length=0;assert.equal((await send([user("configured order is not pre-ranked by native preference")],undefined,preferredAlias)).model,"m0");assert.deepEqual(seen.map(r=>r.i),[0]);
-  await publish({order:models.map(m=>m.id)});await bind(good);add("builtin and external contracts share published candidate order and unmodified configured order");
+  const configured=await install("configured",".work/domain-d5-policy-fixtures/configured.wasm");await bind(configured);seen.length=0;
+  assert.equal((await send([user("a named model cannot be replaced by the plugin")],undefined,preferredAlias)).model,"m2");assert.deepEqual(seen.map(r=>r.i),[2]);
+  await publish({rules:[{id:randomUUID(),name:"Service preference",modelId:models[2].id,stream:false}]});await bind(configured);seen.length=0;
+  faults[2]=500;
+  assert.equal((await send([user("a rule prefers m2, then the plugin controls fallback order")])).model,"m0");
+  assert.deepEqual(seen.map(r=>r.i),[2,0]);
+  faults[2]=0;await pause(1100);
+  await publish({rules:[]});await bind(configured);seen.length=0;faults[0]=500;
+  assert.equal((await send([user("configured order is not replaced by catalog order")])).model,"m2");
+  assert.deepEqual(seen.map(r=>r.i),[0,2]);
+  faults[0]=0;await pause(1100);
+  await publish({order:models.map(m=>m.id),rules:[]});await bind(good);add("builtin and external contracts share published candidate order and protect explicit aliases");
   const empty=await install("empty",".work/domain-d5-policy-fixtures/empty.wasm");await bind(empty,"builtin");seen.length=0;
   const emptySession = "ses_policytraceempty";
   await send([user("valid empty subset cannot add omitted candidates")],emptySession,"local-agent-default",429);

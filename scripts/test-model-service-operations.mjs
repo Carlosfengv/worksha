@@ -46,6 +46,11 @@ let child,
   dropNext = false,
   dropped = 0;
 const upstream = createServer(async (req, res) => {
+  if (req.method === "GET" && req.url.endsWith("/models")) {
+    assert(!req.headers.authorization && !req.headers["x-api-key"]);
+    res.writeHead(404).end();
+    return;
+  }
   for await (const _ of req) {
   }
   fakeCalls++;

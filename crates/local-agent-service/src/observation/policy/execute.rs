@@ -38,26 +38,29 @@ pub(super) async fn account_target(
         return Ok((provider, None, false));
     }
     let state = state.clone();
-    crate::blocking::store(state.store.clone(), move |store| {
-        let (target, label) = if let Some(account) = &account {
-            let (target, saved) = store.upstream_account_target(&provider, account)?;
-            (target, Some(saved.label))
-        } else {
-            (provider, None)
-        };
-        let exhausted = state.billing.lock().is_ok_and(|billing| {
-            billing
-                .route_budget(store, &target, chrono::Utc::now())
-                .exhausted
-        });
-        Ok((target, label, exhausted))
-    })
-    .await
+    state
+        .route_store()
+        .read(move |store| {
+            let (target, label) = if let Some(account) = &account {
+                let (target, saved) = store.upstream_account_target(&provider, account)?;
+                (target, Some(saved.label))
+            } else {
+                (provider, None)
+            };
+            let exhausted = state.billing.lock().is_ok_and(|billing| {
+                billing
+                    .route_budget(store, &target, chrono::Utc::now())
+                    .exhausted
+            });
+            Ok((target, label, exhausted))
+        })
+        .await
 }
 
 pub(super) type PolicyChoice = crate::plugin_host::external::policy::Choice;
 
 pub(super) struct Execution<'a> {
+    pub(super) window_reason: Option<&'static str>,
     pub(super) scope: Option<nested::Scope>,
     pub(super) choice: Option<PolicyChoice>,
     pub(super) candidates: Vec<Selection>,
@@ -119,7 +122,7 @@ impl RouteFrame {
             || !match kind {
                 Failure::Rate | Failure::Quota(_) => self.policy.fallback_on_rate_limit,
                 Failure::Access(_) => self.policy.fallback_on_access_denied,
-                Failure::Transient => self.policy.fallback_on_failure,
+                Failure::Transient | Failure::Context => self.policy.fallback_on_failure,
                 Failure::Stop | Failure::Uncertain => false,
             };
     }
@@ -213,6 +216,7 @@ pub(super) async fn execute(
 ) -> Response {
     let plan = Arc::new(plan);
     let Execution {
+        window_reason,
         scope,
         choice,
         candidates,
@@ -226,7 +230,9 @@ pub(super) async fn execute(
         .extensions
         .get::<crate::observation::budget::Scope>()
         .is_some_and(|scope| scope.fallback.is_some());
-    let initial_reason = if first.is_some_and(|s| {
+    let initial_reason = if let Some(reason) = window_reason {
+        Some(reason.to_owned())
+    } else if first.is_some_and(|s| {
         s.routing_rule
             .as_ref()
             .is_some_and(|rule| rule.model_id == s.model_id)
@@ -288,6 +294,8 @@ pub(super) async fn execute(
         }
     };
     let mut stop_reason = None;
+    let mut local = super::local::Checks::default();
+    let mut offline = None;
     while !frames.is_empty() {
         if let Some(index) = frames.iter().position(RouteFrame::expired)
             && index + 1 < frames.len()
@@ -317,6 +325,18 @@ pub(super) async fn execute(
             }
             continue;
         };
+        // A restored checkpoint can only lose candidates, never acquire
+        // a new one. Its request body or output allowance may have changed.
+        if plan.fallback.is_some() {
+            match inputs.windows.fits(&mut selected).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    journal.candidate(&selected, &frame.policy, Reason::ContextWindowExceeded);
+                    continue;
+                }
+                Err(error) => return rejection(StatusCode::SERVICE_UNAVAILABLE, &error.message),
+            }
+        }
         let deadline = frame.deadline;
         let model_id = if let Some(scope) = &frame.scope {
             let Some(id) = scope.model_id(&selected) else {
@@ -378,6 +398,10 @@ pub(super) async fn execute(
                     group_slot: slot,
                     group: Some(recovery::CandidateKey::of(&selected)),
                 }),
+                Ok(Err(error)) if error.code == "context_window" => {
+                    journal.note(&selected, Reason::ContextWindowExceeded);
+                    reason = Some("context_window".into());
+                }
                 Ok(Err(error)) if error.code == "account_affinity_unavailable" => {
                     journal.note(&selected, Reason::StrictAffinity);
                     stop_reason = Some(Reason::StrictAffinity);
@@ -451,32 +475,34 @@ pub(super) async fn execute(
             let account = account.clone();
             let model = model.clone();
             let state = state.clone();
-            crate::blocking::store(state.store.clone(), move |store| {
-                let access = match known_access {
-                    Some(access) => Some(access),
-                    None => AccessRejection::active(store, &access_account, &access_model)?,
-                };
-                if access.is_some() || exhausted || prior.is_some() {
-                    return Ok((access, None, ProbeAdmission::Ready(None)));
-                }
-                let cooling = store
-                    .service_cooldown(&account)?
-                    .or(store.service_cooldown(&model)?);
-                let probe = if cooling.is_none() {
-                    CooldownProbe::admit(
-                        store,
-                        &state,
-                        [account, model, access_account, access_model],
-                        cooldown,
-                    )?
-                } else {
-                    ProbeAdmission::Ready(None)
-                };
-                Ok((None, cooling, probe))
-            })
-            .await
+            state
+                .route_store()
+                .write(move |store| {
+                    let access = match known_access {
+                        Some(access) => Some(access),
+                        None => AccessRejection::active(store, &access_account, &access_model)?,
+                    };
+                    if access.is_some() || exhausted || prior.is_some() {
+                        return Ok((access, None, ProbeAdmission::Ready(None)));
+                    }
+                    let cooling = store
+                        .service_cooldown(&account)?
+                        .or(store.service_cooldown(&model)?);
+                    let probe = if cooling.is_none() {
+                        CooldownProbe::admit(
+                            store,
+                            &state,
+                            [account, model, access_account, access_model],
+                            cooldown,
+                        )?
+                    } else {
+                        ProbeAdmission::Ready(None)
+                    };
+                    Ok((None, cooling, probe))
+                })
+                .await
         };
-        let Ok((blocked, cooling, probe)) = availability else {
+        let Ok((blocked, mut cooling, mut probe)) = availability else {
             journal.candidate(&selected, &frame.policy, Reason::AdmissionFailed);
             break;
         };
@@ -511,8 +537,38 @@ pub(super) async fn execute(
             reason = Some("account_quota_exhausted".into());
             continue;
         }
+        // Access, quotas, cooldown and single-flight recovery take precedence.
+        // A failed handshake never reserves an inference slot or spends a send.
+        if cooling.is_none()
+            && let ProbeAdmission::Ready(guard) = &probe
+            && let Some(failure) = local
+                .check(&state, &target, guard.as_deref(), deadline)
+                .await
+        {
+            journal.candidate(&selected, &frame.policy, failure.decision());
+            offline = Some(failure);
+            if strict {
+                break;
+            }
+            reason = Some(failure.fallback().into());
+            skipped_targets.insert(model, Failure::Transient);
+            frame.fail(Failure::Transient);
+            continue;
+        }
+        if let ProbeAdmission::Ready(Some(guard)) = &mut probe {
+            match CooldownProbe::prepare(guard, &state, &target, &selected).await {
+                Ok(result) => cooling = result,
+                Err(_) => {
+                    journal.candidate(&selected, &frame.policy, Reason::AdmissionFailed);
+                    break;
+                }
+            }
+        }
         if let Some((_, cause)) = cooling {
-            let rate = cause == "upstream_rate_limit";
+            let rate = matches!(
+                cause.as_str(),
+                "upstream_rate_limit" | "verification_rate_limit"
+            );
             journal.candidate(
                 &selected,
                 &frame.policy,
@@ -617,10 +673,10 @@ pub(super) async fn execute(
         let attempt = {
             let plan = plan.clone();
             let selected = selected.clone();
-            crate::blocking::store(state.store.clone(), move |store| {
-                store.service_attempt(&plan, &selected)
-            })
-            .await
+            state
+                .route_store()
+                .write(move |store| store.service_attempt(&plan, &selected))
+                .await
         };
         let Ok(attempt) = attempt else {
             journal.note(&selected, Reason::AdmissionFailed);
@@ -659,29 +715,45 @@ pub(super) async fn execute(
                 req,
             ))
             .await;
-            preflight(response, &binding.client_protocol, inputs.facts.stream).await
+            let response =
+                preflight(response, &binding.client_protocol, inputs.facts.stream).await?;
+            if plan.is_tool_step()
+                && plan.candidates.first().is_some_and(|original| {
+                    original.version.id != selected.version.id
+                        || original
+                            .service
+                            .as_ref()
+                            .and_then(|s| s.upstream_account.as_ref())
+                            != selected
+                                .service
+                                .as_ref()
+                                .and_then(|s| s.upstream_account.as_ref())
+                })
+                && let Some(history) = parts.extensions.get::<super::ToolHistory>()
+            {
+                return history
+                    .protect(response, &binding.client_protocol, inputs.facts.stream)
+                    .await;
+            }
+            Ok(response)
         })
         .await;
         let response = match result {
             Ok(Ok(response)) => {
                 let status = response.status().as_u16();
-                if !inputs.facts.stream
-                    && let Some(check) = &quota
-                {
+                let streaming = inputs.facts.stream && response.status().is_success();
+                if !streaming && let Some(check) = &quota {
                     check.settle(true, 0).await;
                 }
                 let saved = {
                     let plan = plan.clone();
-                    let outcome = if inputs.facts.stream {
-                        "committed"
-                    } else {
-                        "completed"
-                    };
-                    crate::blocking::store(state.store.clone(), move |store| {
-                        store.service_attempt_result(attempt, status, outcome)?;
-                        store.service_dispatch_finish(&plan, true)
-                    })
-                    .await
+                    let winner = selected.clone();
+                    state
+                        .route_store()
+                        .write(move |store| {
+                            store.service_commit_attempt(&plan, &winner, attempt, status, streaming)
+                        })
+                        .await
                 };
                 if saved.is_err() {
                     for frame in frames.iter().rev() {
@@ -691,6 +763,13 @@ pub(super) async fn execute(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "最终路由未能持久保存，未提交模型输出",
                     );
+                }
+                if !response.status().is_success() {
+                    if let Some(probe) = probe.take() {
+                        let _ = probe.finished(&state).await;
+                    }
+                    journal.note(&selected, Reason::FallbackStopped);
+                    return response;
                 }
                 if !inputs.facts.stream
                     && let Some(probe) = probe.take()
@@ -717,7 +796,7 @@ pub(super) async fn execute(
                 }
                 // Candidates suppress recursive admission; this committed dispatch is
                 // nevertheless the first response of a confirmed new user turn.
-                selected.fresh = true;
+                selected.fresh = !plan.is_tool_step();
                 let response = crate::observation::route_notices::apply(
                     response,
                     state.clone(),
@@ -726,7 +805,7 @@ pub(super) async fn execute(
                         session: Some(plan.session.clone()),
                         digest: plan.turn.clone(),
                         chain: vec![],
-                        continuation: false,
+                        continuation: plan.is_tool_step(),
                         portable: true,
                     },
                     selected,
@@ -761,14 +840,16 @@ pub(super) async fn execute(
                         },
                     );
                 }
-                let saved = crate::blocking::store(state.store.clone(), move |store| {
-                    if was_sent {
-                        store.service_attempt_result(attempt, 504, "outcome_unknown")
-                    } else {
-                        store.service_deadline_before_send(&plan, attempt)
-                    }
-                })
-                .await;
+                let saved = state
+                    .route_store()
+                    .write(move |store| {
+                        if was_sent {
+                            store.service_attempt_result(attempt, 504, "outcome_unknown")
+                        } else {
+                            store.service_deadline_before_send(&plan, attempt)
+                        }
+                    })
+                    .await;
                 if was_sent {
                     // A charged generation may still exist upstream. Keep pending across restart.
                     journal.uncertain();
@@ -791,8 +872,34 @@ pub(super) async fn execute(
             }
         };
         let status = response.status();
-        let kind = failure(status, &response);
         let was_sent = sent.was_sent();
+        let mut kind = failure(status, &response);
+        if was_sent
+            && matches!(kind, Failure::Stop)
+            && response
+                .extensions()
+                .get::<crate::observation::context_budget::ConfirmedOverflow>()
+                .is_some()
+            && let Some(service) = selected.service.as_ref().filter(|s| s.mode == "default")
+        {
+            // A provider rejected the estimate before generating anything.
+            // Persist only strictly larger remaining targets in the checkpoint.
+            kind = Failure::Context;
+            for frame in &mut frames {
+                let mut remaining = std::mem::take(&mut frame.candidates).collect::<Vec<_>>();
+                remaining.retain(|candidate| {
+                    if candidate.service.as_ref().is_some_and(|s| {
+                        s.capabilities.context_window > service.capabilities.context_window
+                    }) {
+                        true
+                    } else {
+                        journal.candidate(candidate, &frame.policy, Reason::ContextWindowExceeded);
+                        false
+                    }
+                });
+                frame.candidates = remaining.into_iter();
+            }
+        }
         if !was_sent {
             let frame = frames.last().expect("active leaf scope");
             journal.candidate(&selected, &frame.policy, admission_reason(&response));
@@ -806,6 +913,7 @@ pub(super) async fn execute(
                 kind,
                 Failure::Rate
                     | Failure::Transient
+                    | Failure::Context
                     | Failure::Access(_)
                     | Failure::Quota(QuotaFailure::UpstreamExhausted)
             );
@@ -819,16 +927,17 @@ pub(super) async fn execute(
                 Failure::Quota(reason) => reason.reason(),
                 Failure::Access(access) => access.reason(),
                 Failure::Transient => "temporary_failure",
+                Failure::Context => "context_window",
                 Failure::Uncertain => "outcome_unknown",
                 Failure::Stop => "rejected",
             }
         };
         if !resumable
-            && crate::blocking::store(state.store.clone(), move |store| {
-                store.service_attempt_result(attempt, status.as_u16(), outcome)
-            })
-            .await
-            .is_err()
+            && state
+                .route_store()
+                .write(move |store| store.service_attempt_result(attempt, status.as_u16(), outcome))
+                .await
+                .is_err()
         {
             for frame in frames.iter().rev() {
                 frame.record_remaining(journal, Reason::FallbackStopped);
@@ -885,6 +994,7 @@ pub(super) async fn execute(
                 Some(Reason::RecoveryInProgress) => "recovery_probe_in_progress",
                 _ => match kind {
                     Failure::Rate => "upstream_rate_limit",
+                    Failure::Context => "context_window",
                     Failure::Quota(reason) => reason.reason(),
                     Failure::Access(access) => access.reason(),
                     _ => "upstream_failure",
@@ -899,7 +1009,7 @@ pub(super) async fn execute(
         if resumable {
             let budget = response.extensions().get::<ConfirmedQuota>().cloned();
             let plan = plan.clone();
-            let checkpoint = if stopped {
+            let checkpoint = if stopped || plan.is_tool_step() {
                 None
             } else {
                 let Ok(progress) = recovery::capture(
@@ -923,28 +1033,32 @@ pub(super) async fn execute(
                     },
                 )
             };
-            let saved = crate::blocking::store(state.store.clone(), move |store| {
-                let admission = if let Some(budget) = &budget {
-                    budget.admission()
-                } else if let Some((scope, delay, cause)) = &cooling {
-                    let until = chrono::Utc::now().timestamp_millis() + (delay * 1000) as i64;
-                    FailedAttemptAdmission::Cooldown(scope, until, cause)
-                } else {
-                    return Err(ConfigError::new(
-                        "admission_missing",
-                        "路由失败缺少约束证据",
-                    ));
-                };
-                store.service_record_failed_attempt(
-                    &plan,
-                    attempt,
-                    status.as_u16(),
-                    outcome,
-                    checkpoint.as_ref(),
-                    admission,
-                )
-            })
-            .await;
+            let saved = state
+                .route_store()
+                .write(move |store| {
+                    let admission = if matches!(kind, Failure::Context) {
+                        FailedAttemptAdmission::ContextWindow
+                    } else if let Some(budget) = &budget {
+                        budget.admission()
+                    } else if let Some((scope, delay, cause)) = &cooling {
+                        let until = chrono::Utc::now().timestamp_millis() + (delay * 1000) as i64;
+                        FailedAttemptAdmission::Cooldown(scope, until, cause)
+                    } else {
+                        return Err(ConfigError::new(
+                            "admission_missing",
+                            "路由失败缺少约束证据",
+                        ));
+                    };
+                    store.service_record_failed_attempt(
+                        &plan,
+                        attempt,
+                        status.as_u16(),
+                        outcome,
+                        checkpoint.as_ref(),
+                        admission,
+                    )
+                })
+                .await;
             if saved.is_err() {
                 for frame in frames.iter().rev() {
                     frame.record_remaining(journal, Reason::FallbackStopped);
@@ -965,10 +1079,10 @@ pub(super) async fn execute(
                 frame.record_remaining(journal, stop_reason.unwrap_or(Reason::FallbackStopped));
             }
             let plan = plan.clone();
-            let _ = crate::blocking::store(state.store.clone(), move |store| {
-                store.service_dispatch_finish(&plan, false)
-            })
-            .await;
+            let _ = state
+                .route_store()
+                .write(move |store| store.service_dispatch_finish(&plan, false))
+                .await;
             let groups: Vec<_> = frames
                 .into_iter()
                 .filter_map(|frame| frame.group_slot)
@@ -993,10 +1107,22 @@ pub(super) async fn execute(
                 .unwrap_or(Reason::FallbackStopped),
         );
     }
-    let _ = crate::blocking::store(state.store.clone(), move |store| {
-        store.service_dispatch_finish(&plan, false)
-    })
-    .await;
+    if tried == 0
+        && last.is_none()
+        && let Some(response) = offline
+            .map(|failure| failure.response())
+            .or_else(|| inputs.windows.overflow_response())
+    {
+        let _ = state
+            .route_store()
+            .write(move |store| store.service_dispatch_unsent(&plan))
+            .await;
+        return response;
+    }
+    let _ = state
+        .route_store()
+        .write(move |store| store.service_dispatch_finish(&plan, false))
+        .await;
     last.unwrap_or_else(|| {
         rejection(
             StatusCode::TOO_MANY_REQUESTS,

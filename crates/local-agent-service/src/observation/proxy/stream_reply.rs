@@ -483,6 +483,11 @@ pub(super) async fn deliver_passthrough(
     });
     *result.status_mut() = status;
     *result.headers_mut() = headers;
+    if service_attempt && !compressed && !sse && matches!(status.as_u16(), 400 | 413 | 422) {
+        result
+            .extensions_mut()
+            .insert(crate::observation::context_budget::RawClientError);
+    }
     if reply.openrouter_reply {
         result
             .extensions_mut()

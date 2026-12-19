@@ -240,7 +240,7 @@ impl Destination {
                 service.name.clone(),
                 routing::ALIAS.to_owned(),
                 std::iter::once({
-                    let common = Capabilities::common(&service.models);
+                    let common = service.default_capabilities();
                     bridge::Model {
                         id: routing::ALIAS.to_owned(),
                         name: format!("{} · 默认", service.name),
@@ -353,9 +353,16 @@ fn authorized(state: &AppState, agent: &str) -> Result<ConnectionAccess> {
 }
 
 fn destination(state: &AppState, target: &Target) -> Result<Destination> {
-    if !crate::plugin_host::features::active(state, "builtin.providers") {
-        return Err(fail("plugin_disabled"));
-    }
+    use crate::agent_adapters::connection::{Channel, admit};
+    admit(
+        state,
+        if matches!(target, Target::Service { .. }) {
+            Channel::Service
+        } else {
+            Channel::Bridge
+        },
+    )
+    .map_err(|_| fail("plugin_disabled"))?;
     let manager = state.providers.lock().map_err(|_| fail("unavailable"))?;
     let store = state.store.lock().map_err(|_| fail("unavailable"))?;
     let (provider, service) = match target {
@@ -383,9 +390,6 @@ fn destination(state: &AppState, target: &Target) -> Result<Destination> {
             id,
             expected_revision,
         } => {
-            if !crate::plugin_host::features::active(state, "builtin.model-services") {
-                return Err(fail("plugin_disabled"));
-            }
             let service = store.model_service(id).map_err(|_| fail("not_found"))?;
             if expected_revision.is_some_and(|revision| revision != service.revision) {
                 return Err(fail("stale_snapshot"));
@@ -541,6 +545,32 @@ fn get_review(
     matching_reviews(state, agent, current)?
         .remove(&id.to_string())
         .ok_or(fail("stale_snapshot"))
+}
+
+pub(crate) fn visit_reviews(
+    state: &AppState,
+    mut visit: impl FnMut(&str, &str, &str),
+) -> Result<()> {
+    let mut collect = |reviews: &Reviews| {
+        for (id, review) in reviews {
+            let status = match review.stage {
+                Stage::Preview if review.reviewable() => "pending",
+                Stage::Applying | Stage::Restoring => "needsReview",
+                Stage::Applied => "managed",
+                Stage::Preview | Stage::Restored => "historical",
+            };
+            visit(id, &review.agent, status);
+        }
+    };
+    {
+        let reviews = state
+            .plugins
+            .connection_reviews
+            .lock()
+            .map_err(|_| fail("unavailable"))?;
+        collect(&reviews);
+    }
+    state.plugins.dsh_connection_journal()?.visit(collect)
 }
 
 fn matching_reviews(state: &AppState, agent: &str, access: &ConnectionAccess) -> Result<Reviews> {
@@ -800,6 +830,16 @@ fn known_rejection(error: &external::Error) -> bool {
 }
 
 async fn operation(state: &AppState, request: Request) -> Result<Value> {
+    if matches!(
+        &request.action,
+        Action::Authorize { .. }
+            | Action::Preview { .. }
+            | Action::PreviewAccount { .. }
+            | Action::Apply { .. }
+    ) {
+        use crate::agent_adapters::connection::{Channel, admit};
+        admit(state, Channel::Bridge).map_err(|_| fail("permission_denied"))?;
+    }
     let agent = request.agent_id;
     let gate = state.plugins.agent_connection_gate(&agent)?;
     let _guard = gate.try_lock_owned().map_err(|_| fail("busy"))?;
@@ -1094,6 +1134,11 @@ pub(crate) fn routes() -> crate::routes::Routes {
         .route(
             "/api/agents/budget-warnings",
             get(gateway::budget::warnings).post(gateway::budget::notified),
+        )
+        .route(
+            "/api/agents/connections",
+            get(crate::agent_adapters::connection::get)
+                .post(crate::agent_adapters::connection::lifecycle::preview_archive),
         )
         .route("/api/agents/budgets", get(gateway::budget::bindings))
         .route(

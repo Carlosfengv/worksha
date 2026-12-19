@@ -14,7 +14,7 @@ pub fn catalog(provider: &Provider, models: &[String]) -> Value {
             .is_ok_and(|url| url.host_str() == Some("api.deepseek.com"));
     json!({"models":models.iter().map(|model| entry(
         model, &format!("{} · {model}", provider.name),
-        &format!("{} · Local Agent · {}", provider.name, if thinking {"支持思考模式"} else {"非思考模式"}),
+        &format!("{} · Worksha · {}", provider.name, if thinking {"支持思考模式"} else {"非思考模式"}),
         if official_deepseek && ["deepseek-flash","deepseek-v4-pro"].contains(&model.as_str()) { 1_000_000 } else { 32_000 },
         model == &provider.model, thinking,
     )).collect::<Vec<_>>()})

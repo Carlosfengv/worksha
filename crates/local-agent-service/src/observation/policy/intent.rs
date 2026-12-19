@@ -192,11 +192,11 @@ pub(super) async fn classify(
         let saved = {
             let turn = turn.clone();
             let scope = scope.clone();
-            crate::blocking::store(state.store.clone(), move |store| {
-                store.service_intent_outcome(&turn, &scope)
-            })
-            .await
-            .ok()?
+            state
+                .route_store()
+                .read(move |store| store.service_intent_outcome(&turn, &scope))
+                .await
+                .ok()?
         };
         match saved {
             IntentReceipt::Unavailable => return None,
@@ -220,12 +220,14 @@ pub(super) async fn classify(
             send_context,
         )
         .await?;
-        crate::blocking::store(state.store.clone(), move |store| {
-            store.service_complete_intent(&turn, &scope, &outcome)?;
-            Ok(outcome)
-        })
-        .await
-        .ok()
+        state
+            .route_store()
+            .write(move |store| {
+                store.service_complete_intent(&turn, &scope, &outcome)?;
+                Ok(outcome)
+            })
+            .await
+            .ok()
     })
     .await
     .ok()
@@ -245,30 +247,32 @@ async fn send(
     let (provider, store_id, recovery) = {
         let classifier = classifier.clone();
         let state = state.clone();
-        crate::blocking::store(state.store.clone(), move |store| {
-            let provider = classifier.target(&state, store)?;
-            let (account, model) = scopes(&provider);
-            let (access_account, access_model) = access_scopes(&provider);
-            let ProbeAdmission::Ready(recovery) = CooldownProbe::admit(
-                store,
-                &state,
-                [account, model, access_account, access_model],
-                classifier.cooldown,
-            )?
-            else {
-                return Err(ConfigError::new(
-                    "classifier_unavailable",
-                    "上游账号正在探测恢复",
-                ));
-            };
-            Ok((
-                provider,
-                store.model_service_operation_store_id()?,
-                recovery,
-            ))
-        })
-        .await
-        .ok()?
+        state
+            .route_store()
+            .write(move |store| {
+                let provider = classifier.target(&state, store)?;
+                let (account, model) = scopes(&provider);
+                let (access_account, access_model) = access_scopes(&provider);
+                let ProbeAdmission::Ready(recovery) = CooldownProbe::admit(
+                    store,
+                    &state,
+                    [account, model, access_account, access_model],
+                    classifier.cooldown,
+                )?
+                else {
+                    return Err(ConfigError::new(
+                        "classifier_unavailable",
+                        "上游账号正在探测恢复",
+                    ));
+                };
+                Ok((
+                    provider,
+                    store.model_service_operation_store_id()?,
+                    recovery,
+                ))
+            })
+            .await
+            .ok()?
     };
     if state.plugins.policy_needed(&classifier.service_id) {
         classifier.policy_guard = Some(
@@ -338,7 +342,9 @@ async fn send(
     .await;
     if !response.status().is_success() {
         if let Some(rejection) = response.extensions().get::<ConfirmedQuota>().cloned() {
-            crate::blocking::store(state.store.clone(), move |store| rejection.record(store))
+            state
+                .route_store()
+                .write(move |store| rejection.record(store))
                 .await
                 .ok()?;
         }

@@ -58,8 +58,19 @@ pub(super) async fn handle_error_reply(
         reply.guard.verified_usage = !reply.compressed;
     }
     if crate::observation::context_budget::is_context_error(&bytes) {
-        reply.guard.finish("error", Some("上游上下文超限"));
-        return crate::observation::context_budget::upstream_rejection();
+        use crate::observation::context_budget;
+        finish_error_guard(&mut reply.guard, "上游上下文超限").await;
+        let mut result = context_budget::upstream_rejection();
+        if complete
+            && !reply.compressed
+            && !reply.sse
+            && context_budget::confirmed_overflow(status, &bytes)
+        {
+            result
+                .extensions_mut()
+                .insert(context_budget::ConfirmedOverflow);
+        }
+        return result;
     }
     let budget = flags
         .budget_credential
@@ -93,7 +104,7 @@ pub(super) async fn handle_error_reply(
     } else if status == StatusCode::FORBIDDEN {
         "上游拒绝访问，请检查账号权限"
     } else if flags.codex_upstream_502 {
-        "请求已到达 Local Agent，但上游模型接口返回 502。请在 Local Agent 的「请求」查看对应记录。"
+        "请求已到达 Worksha，但上游模型接口返回 502。请在 Worksha 的「请求」查看对应记录。"
     } else {
         upstream_rejection(&bytes)
     };

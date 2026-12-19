@@ -90,6 +90,15 @@ async fn action(State(s): State<AppState>, Json(r): Json<Request>) -> ApiResult 
         Action::StopConnector => Operation::StopConnector,
         Action::RefreshConnector => Operation::RefreshConnector,
     };
+    if matches!(
+        &r.action,
+        Action::PrepareConfig { .. } | Action::ApplyConfig { .. }
+    ) {
+        use crate::agent_adapters::connection::{Channel, admit};
+        if admit(&s, Channel::JsonFile).is_err() {
+            return response(Err(fail("permission_denied")));
+        }
+    }
     let mut observed = s.plugins.observe(&r.plugin_id, &r.digest, operation);
     let q = Query {
         plugin_id: r.plugin_id,
@@ -142,11 +151,13 @@ async fn action(State(s): State<AppState>, Json(r): Json<Request>) -> ApiResult 
                 }
                 Action::UnbindProtocol => s.plugins.unbind_protocol(&q),
                 Action::ApplyConfig { plan_id, revision } => {
-                    let id = s.plugins.config_provider_id(&q, &plan_id)?;
+                    let manager = s.providers.lock().checked("unavailable")?;
+                    let id = s.plugins.config_provider_id(&q, &plan_id, &manager)?;
                     s.plugins
                         .apply_config(&q, &plan_id, &revision, &provider(&s, &id)?)
                 }
                 Action::RestoreConfig { operation_id } => {
+                    let _writer = s.providers.lock().checked("unavailable")?;
                     s.plugins.restore_config(&q, &operation_id)
                 }
                 Action::DiscardConfig { plan_id } => s.plugins.discard_config(&q, &plan_id),
@@ -161,6 +172,28 @@ async fn action(State(s): State<AppState>, Json(r): Json<Request>) -> ApiResult 
     response(result)
 }
 impl Manager {
+    pub(crate) fn visit_config_plans(&self, mut visit: impl FnMut(&str, &str)) -> Result<()> {
+        let store = self.advanced.lock().checked("unavailable")?;
+        store.ready()?;
+        let db = store.db()?;
+        let mut stmt = db
+            .prepare("SELECT id,json_extract(record,'$.state') FROM ext_adv_plans")
+            .checked("unavailable")?;
+        let mut rows = stmt.query([]).checked("unavailable")?;
+        while let Some(row) = rows.next().checked("unavailable")? {
+            visit(
+                row.get_ref(0)
+                    .checked("invalid_record")?
+                    .as_str()
+                    .checked("invalid_record")?,
+                row.get_ref(1)
+                    .checked("invalid_record")?
+                    .as_str()
+                    .checked("invalid_record")?,
+            );
+        }
+        Ok(())
+    }
     pub(crate) fn extension_history(&self) -> Result<Value> {
         let store = self.advanced.lock().checked("unavailable")?;
         store.ready()?;

@@ -242,6 +242,8 @@ pub(crate) async fn commit_operation(
         let mut secret = None;
         let (action, client_id) = match &request.action {
             Action::Create { draft } => {
+                use crate::agent_adapters::connection::{Channel, admit};
+                admit(&state, Channel::Lan).map_err(api_error)?;
                 if next.entries.len() >= 128 {
                     return Err(api_error(fail("capacity", "局域网客户端已达 128 个")));
                 }

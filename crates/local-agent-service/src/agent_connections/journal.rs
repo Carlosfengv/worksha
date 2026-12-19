@@ -58,6 +58,10 @@ impl Journal {
         Ok(result)
     }
 
+    pub(super) fn visit(&self, mut inspect: impl FnMut(&Reviews)) -> Result<()> {
+        self.read(|saved| inspect(&saved.reviews))
+    }
+
     pub(crate) fn grant(&self) -> Result<Option<ConnectionAccess>> {
         self.read(|saved| saved.grant.clone())
     }

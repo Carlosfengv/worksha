@@ -156,6 +156,8 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
 ];
 
+pub(crate) mod connection;
+
 use local_agent_core::providers::{
     ConfigError,
     config::{self, NativeConfigAdapter},
@@ -198,4 +200,16 @@ pub(crate) fn native_ids() -> Vec<&'static str> {
         .ids()
         .filter(|id| native(id).is_ok())
         .collect()
+}
+
+/// Native protocols come from the same descriptor as configuration generation.
+/// Only the already authorized plugin bridge supports the Messages fallback.
+pub(crate) fn protocol(id: &str) -> &'static str {
+    match id {
+        crate::grok::PRODUCT | local_agent_core::routing::chat::AGENT => "chat-completions",
+        _ => native(id)
+            .ok()
+            .and_then(|a| a.protocol())
+            .unwrap_or("messages"),
+    }
 }

@@ -52,6 +52,7 @@ pub struct Route {
 pub struct Gateway {
     pub lan: crate::lan::LanGateway,
     pub(crate) route_archive: std::sync::Arc<tokio::sync::RwLock<()>>,
+    binding_gates: Mutex<HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
     directory: PathBuf,
     pub host: String,
     routes: Mutex<HashMap<String, Route>>,
@@ -66,6 +67,53 @@ fn route_revision(id: &str) -> u64 {
         >> 4
 }
 impl Gateway {
+    /// Fence one binding from lookup through admission. Do not block requests
+    /// on other bindings while verifying backups or waiting for the vault.
+    pub(crate) fn binding_gate(
+        &self,
+        id: &str,
+    ) -> Result<std::sync::Arc<tokio::sync::RwLock<()>>, ConfigError> {
+        let mut gates = self
+            .binding_gates
+            .lock()
+            .map_err(|_| ConfigError::new("busy", "本机入口正在核查"))?;
+        if let Some(gate) = gates.get(id).and_then(std::sync::Weak::upgrade) {
+            return Ok(gate);
+        }
+        if gates.len() >= 64 {
+            gates.retain(|_, v| v.strong_count() != 0);
+        }
+        let gate = std::sync::Arc::new(tokio::sync::RwLock::new(()));
+        gates.insert(id.into(), std::sync::Arc::downgrade(&gate));
+        Ok(gate)
+    }
+
+    pub(crate) fn visit_legacy_bindings(
+        &self,
+        visit: impl FnMut(&str, &str),
+    ) -> Result<(), ConfigError> {
+        let old = self
+            .legacy_opencode
+            .lock()
+            .map_err(|_| ConfigError::new("busy", "原网关迁移记录暂不可读"))?;
+        if let Some(old) = old.as_ref() {
+            old.visit_bindings(visit);
+        }
+        Ok(())
+    }
+    pub(crate) fn visit_routes(
+        &self,
+        mut visit: impl FnMut(&str, &str, bool),
+    ) -> Result<(), ConfigError> {
+        let routes = self
+            .routes
+            .lock()
+            .map_err(|_| ConfigError::new("busy", "网关记录暂不可读"))?;
+        for (id, route) in routes.iter() {
+            visit(id, &route.agent, route.iam_client);
+        }
+        Ok(())
+    }
     pub(crate) fn iam_client_route(&self, id: &str) -> bool {
         self.routes
             .lock()
@@ -213,6 +261,7 @@ impl Gateway {
             Self {
                 lan: crate::lan::LanGateway::open(directory.parent().ok_or("网关目录无效")?)?,
                 route_archive: Default::default(),
+                binding_gates: Default::default(),
                 directory,
                 host: address.to_string(),
                 routes: Mutex::new(routes),

@@ -73,9 +73,36 @@ pub(crate) async fn prepare(
     Json(input): Json<Operation>,
 ) -> ApiResult {
     let host = state.gateway.host.clone();
-    let receipt = crate::blocking::store(state.store, move |store| store.chat_prepare(&input))
-        .await
-        .map_err(providers::error)?;
+    let receipt = crate::blocking::run(move || {
+        use crate::agent_adapters::connection::{Channel, admit};
+        use local_agent_core::routing::chat::Action;
+        let unavailable = || ConfigError::new("unavailable", "请重新读取本机接入记录");
+        let manager = state.providers.lock().map_err(|_| unavailable())?;
+        let store = state.store.lock().map_err(|_| unavailable())?;
+        let query = OperationQuery {
+            store_id: input.store_id.clone(),
+            operation_id: input.operation_id.clone(),
+        };
+        if !matches!(&input.action, Action::Revoke { .. })
+            && let Err(e) = store.chat_operation(&query)
+        {
+            if e.code != "not_found" {
+                return Err(e);
+            }
+            admit(&state, Channel::Local)?;
+            if let Action::Create { service_id, .. } = &input.action {
+                crate::model_services::verify_snapshot(
+                    &store,
+                    &manager,
+                    &store.model_service(service_id)?,
+                )?;
+            }
+        }
+        store.chat_prepare(&input)
+    })
+    .await
+    .map_err(|e| providers::error(crate::blocking::config_error(e)))?
+    .map_err(providers::error)?;
     reply(&host, receipt)
 }
 
@@ -104,10 +131,19 @@ pub(crate) struct Finish {
 }
 
 pub(crate) async fn finish(State(state): State<AppState>, Json(input): Json<Finish>) -> ApiResult {
-    let receipt = crate::blocking::store(state.store, move |store| {
+    let gateway = state.gateway.clone();
+    let store = state.store.clone();
+    let receipt = crate::blocking::store(store, move |store| {
+        use crate::agent_adapters::connection::{Channel, admit};
+        if input.verified_digest.is_some()
+            && store.chat_operation(&input.query)?.state
+                == local_agent_core::routing::chat::OperationState::Pending
+        {
+            admit(&state, Channel::Local)?;
+        }
         store.chat_finish(&input.query, input.verified_digest.as_deref())
     })
     .await
     .map_err(providers::error)?;
-    reply(&state.gateway.host, receipt)
+    reply(&gateway.host, receipt)
 }

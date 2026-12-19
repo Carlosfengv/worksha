@@ -80,6 +80,26 @@ pub struct Admission {
 }
 
 impl LanGateway {
+    pub(crate) fn visit_clients(
+        &self,
+        store: &str,
+        mut visit: impl FnMut(&str, &str, &str),
+    ) -> Result<(), local_agent_core::providers::ConfigError> {
+        let registry = self.clients.lock().map_err(|_| registry::invalid())?;
+        registry.ensure_store(store)?;
+        for entry in &registry.entries {
+            let c = &entry.client;
+            visit(
+                "lan",
+                &c.id,
+                if c.enabled { "managed" } else { "historical" },
+            );
+        }
+        for op in &registry.operations {
+            visit("lanReceipt", &op.request.operation_id, "historical");
+        }
+        Ok(())
+    }
     pub(crate) fn member_enabled(&self) -> bool {
         self.config
             .as_ref()
@@ -219,9 +239,8 @@ pub async fn create(State(state): State<AppState>, Json(input): Json<CreateClien
     crate::blocking::run(move || {
         validate_client(&input.name, &input.agent, &input.models, input.concurrency)
             .map_err(error)?;
-        if state.gateway.lan.config.is_none() {
-            return Err(error("此服务未配置局域网入口".into()));
-        }
+        use crate::agent_adapters::connection::{Channel, admit};
+        admit(&state, Channel::Lan).map_err(crate::providers::error)?;
         let store = state
             .store
             .lock()

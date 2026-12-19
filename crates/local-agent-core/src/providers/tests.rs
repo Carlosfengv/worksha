@@ -995,6 +995,7 @@ fn verification_binds_to_full_provider_version_and_expiry() {
         model: None,
         fingerprint: fingerprint(&p),
         state: "verified".into(),
+        failure_code: None,
         checked_at: chrono::Utc::now().to_rfc3339(),
         message: "test".into(),
     };
@@ -1611,6 +1612,7 @@ fn per_agent_model_selection_preserves_provider_default_and_encrypted_backup() {
             model: Some(p.model.clone()),
             fingerprint: fingerprint(p),
             state: "verified".into(),
+            failure_code: None,
             checked_at: chrono::Utc::now().to_rfc3339(),
             message: "fixture".into(),
         };

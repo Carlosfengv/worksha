@@ -20,6 +20,7 @@ pub(crate) use request_diagnostics::{capture_settings, save_capture_settings};
 pub(crate) mod request_export;
 pub(crate) mod request_query;
 mod route_notices;
+mod route_store;
 pub(crate) mod stream;
 use crate::{ApiResult, AppState, error, json_value};
 use axum::{
@@ -81,9 +82,13 @@ pub struct Observation {
     codex_desktop: Mutex<codex_desktop::Observer>,
     pub(crate) telemetry: telemetry::Receivers,
     pub capacity: Arc<tokio::sync::Semaphore>,
+    route_writer: Arc<tokio::sync::Mutex<()>>,
+    route_readers: Arc<tokio::sync::Semaphore>,
     policy: Arc<policy::Runtime>,
 }
 impl Observation {
+    const LOCAL_CAPACITY: usize = 64;
+
     /// Metadata for the compiled host gateway read facade; no native source grant.
     pub(crate) fn domain_activity_capability(&self) -> local_agent_core::domain::CapabilityEntry {
         use local_agent_core::domain as d;
@@ -155,6 +160,30 @@ impl Observation {
             now,
         )
     }
+    /// The in-memory view is bounded. Never infer absence of history from it alone.
+    pub(crate) fn observed_bindings(&self) -> Result<std::collections::HashSet<String>, ()> {
+        use rusqlite::{Connection, OpenFlags};
+        let path = self.directory.join("observations.sqlite3");
+        local_agent_core::providers::files::checked_path(&path).map_err(|_| ())?;
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| ())?;
+        let mut stmt = db.prepare("SELECT DISTINCT json_extract(value,'$.routing.bindingId') FROM model_observations WHERE json_extract(value,'$.routing.bindingId') IS NOT NULL").map_err(|_| ())?;
+        let mut bindings = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|_| ())?
+            .collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(|_| ())?;
+        bindings.extend(
+            self.dynamic_route_observations()
+                .into_iter()
+                .filter_map(|row| row.routing.map(|r| r.binding_id)),
+        );
+        Ok(bindings)
+    }
+
     pub(crate) fn dynamic_route_observations(
         &self,
     ) -> Vec<local_agent_core::observation::ModelObservation> {
@@ -412,7 +441,9 @@ impl Observation {
             native: Mutex::new(NativePublication::default()),
             codex_desktop: Mutex::new(codex_desktop::Observer::new(&directory)),
             telemetry: telemetry::Receivers::new(&directory),
-            capacity: Arc::new(tokio::sync::Semaphore::new(64)),
+            capacity: Arc::new(tokio::sync::Semaphore::new(Self::LOCAL_CAPACITY)),
+            route_writer: Arc::default(),
+            route_readers: Arc::new(tokio::sync::Semaphore::new(3)),
             policy: Arc::new(policy::Runtime::default()),
         };
         for binding in result
@@ -557,14 +588,7 @@ impl Observation {
     }
 }
 fn validate_provider(agent: &str, p: &Provider) -> Result<(), String> {
-    if !["claude", "codex"].contains(&agent)
-        || p.protocol
-            != if agent == "claude" {
-                "messages"
-            } else {
-                "responses"
-            }
-    {
+    if crate::agent_adapters::connection::launcher_protocol(agent) != Some(p.protocol.as_str()) {
         return Err(
             "此 Agent 与 Provider 协议不兼容：Claude 需要 Messages，Codex 需要 Responses".into(),
         );
@@ -626,7 +650,7 @@ pub async fn save_binding(
     crate::blocking::management(move||{
         let provider=state.store.lock().map_err(|_|error("数据服务不可用".into()))?.providers().map_err(error)?.into_iter().find(|p|p.id==change.provider_id).ok_or_else(||error("Provider 不存在".into()))?;
         validate_provider(&change.agent_id,&provider).map_err(error)?;
-        if change.enabled { local_agent_core::providers::select_model(&provider, None).map_err(crate::providers::error)?; }
+        if change.enabled { use crate::agent_adapters::connection::{admit,Channel};admit(&state,Channel::Launcher).map_err(crate::providers::error)?;local_agent_core::providers::select_model(&provider, None).map_err(crate::providers::error)?; }
         let mut bindings=state.observation.bindings.lock().map_err(|_|error("观测配置不可用".into()))?;
         if bindings.get(&change.agent_id).map_or(0,|b|b.revision)!=change.expected_revision {return Err((axum::http::StatusCode::CONFLICT,Json(serde_json::json!({"code":"stale_snapshot","message":"观测入口已变化，请重新读取后再提交"}))));}
         if state.observation.hub.active_count(&change.agent_id)>0 && change.enabled {return Err(error("此 Agent 仍有请求进行中，完成后可切换观测目标".into()));}

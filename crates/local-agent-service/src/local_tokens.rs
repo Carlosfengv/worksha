@@ -26,7 +26,9 @@ fn pending(error: ConfigError) -> ConfigError {
     )
 }
 fn require_uncancelled(store: &Store, id: &IdentityV3) -> Result<(), ConfigError> {
-    if store.local_token_cancellation(id)?.is_some() {
+    if store.binding_retirement(&id.operation_id)?.is_some()
+        || store.local_token_cancellation(id)?.is_some()
+    {
         return Err(ConfigError::new(
             "local_token_cancelled",
             "原编号已阻止后续创建，已有本机入口材料保留",
@@ -235,9 +237,13 @@ fn verified(
     }
     if let Some(service) = &request.service {
         let current = store.model_service(&service.id)?;
-        crate::model_services::verify_snapshot(store, manager, &current)?;
+        crate::model_services::verify_snapshot(
+            store,
+            manager,
+            &current.connection_catalog(&request.agent_id),
+        )?;
     } else if request.purpose == Purpose::FixedRoute
-        && ["codex", "opencode", "claude-desktop", "hermes"].contains(&request.agent_id.as_str())
+        && crate::agent_adapters::native(&request.agent_id)?.supports_model_catalog()
     {
         manager
             .require_model_verifications(&request.provider, request.provider.enabled_model_ids())?;
@@ -270,10 +276,19 @@ pub(crate) fn execute(
     if operation.status == Status::Committed {
         return Err(unknown());
     }
+    use crate::agent_adapters::connection::{Channel, admit};
+    admit(
+        state,
+        match request.purpose {
+            Purpose::FixedRoute => Channel::Fixed,
+            Purpose::ModelService => Channel::Service,
+            Purpose::DynamicBinding => Channel::Dynamic,
+            Purpose::IamClient => Channel::Member,
+        },
+    )?;
     verified(manager, store, session)?;
     available(manager, &request.agent_id)?;
     let source = if request.purpose == Purpose::IamClient {
-        providers::ensure_write_enabled(state)?;
         request.provider.clone()
     } else {
         store
@@ -556,7 +571,7 @@ pub async fn cancel(State(state): State<AppState>, Json(id): Json<IdentityV3>) -
             .map_err(|_| providers::error(unknown()))?;
         identity(&manager, &store, &id).map_err(providers::error)?;
         let record = store.local_token_record(&id).map_err(providers::error)?;
-        let mut session = record
+        let session = record
             .as_ref()
             .map(|_| manager.resume_local_token(&store, &id))
             .transpose()
@@ -581,9 +596,7 @@ pub async fn cancel(State(state): State<AppState>, Json(id): Json<IdentityV3>) -
                 json!({"version":2,"identity":id,"operation":null,"preview":found,"cancellation":null}),
             ));
         }
-        let session = session
-            .as_mut()
-            .ok_or_else(|| providers::error(unknown()))?;
+        let mut session = session.ok_or_else(|| providers::error(unknown()))?;
         if let Some(t) = &found {
             if !matches_operation(session.operation(), t) {
                 return Err(providers::error(unknown()));
@@ -594,9 +607,12 @@ pub async fn cancel(State(state): State<AppState>, Json(id): Json<IdentityV3>) -
         } else {
             session.cancel().map_err(providers::error)?;
         }
-        Ok(Json(
-            json!({"version":2,"identity":id,"operation":session.operation(),"preview":found,"cancellation":null}),
-        ))
+        let reply = json!({"version":2,"identity":id,"operation":session.operation(),"preview":found,"cancellation":null});
+        drop(session);
+        drop(store);
+        drop(manager);
+        crate::agent_adapters::connection::lifecycle::after_cancel(&state);
+        Ok(Json(reply))
     })
     .await
     .map_err(|e| providers::error(crate::blocking::config_error(e)))?

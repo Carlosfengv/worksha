@@ -286,8 +286,23 @@ impl Manager {
         }
         Ok(json!({"planId":id,"state":"discarded"}))
     }
-    pub(super) fn config_provider_id(&self, q: &Query, id: &str) -> Result<String> {
-        Ok(self.config_plan(q, id)?.provider.id)
+    pub(super) fn config_provider_id(
+        &self,
+        q: &Query,
+        id: &str,
+        manager: &local_agent_core::providers::ProviderManager,
+    ) -> Result<String> {
+        let plan = self.config_plan(q, id)?;
+        // A JSON extension cannot supersede a native adapter's configuration.
+        let path = std::fs::canonicalize(&plan.grant.path).checked("permission_denied")?;
+        if manager
+            .inspect_configs()
+            .iter()
+            .any(|c| std::fs::canonicalize(&c.path).is_ok_and(|p| p == path))
+        {
+            return Err(fail("permission_denied"));
+        }
+        Ok(plan.provider.id)
     }
     fn save_config_plan(&self, p: &Plan) -> Result<()> {
         self.advanced

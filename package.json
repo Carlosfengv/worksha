@@ -45,6 +45,7 @@
     "test:local-token-cancellation": "node scripts/test-local-token-cancellation.mjs",
     "test:dynamic-routing": "python3 scripts/build_cache.py --service --run node scripts/test-dynamic-routing.mjs",
     "test:model-services": "cargo build --locked -p local-agent-service && node scripts/test-model-services.mjs",
+    "test:context-routing": "python3 scripts/build_cache.py --service --run node scripts/test-context-routing.mjs",
     "test:agent-budgets": "node scripts/test-agent-budgets.mjs",
     "test:loop-guards": "node scripts/test-loop-guards.mjs",
     "lint": "eslint src tests/frontend --max-warnings 0",

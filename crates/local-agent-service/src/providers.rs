@@ -15,7 +15,7 @@ pub(crate) mod upstream_accounts;
 pub(crate) mod versions;
 
 use self::runtime::runtimes;
-pub(crate) use self::runtime::{binary, check_idle, require_supported};
+pub(crate) use self::runtime::{binary, check_idle, require_supported, supported_version};
 use crate::{ApiResult, AppState, json_value};
 use axum::{
     Extension, Json,
@@ -188,7 +188,7 @@ pub async fn status(State(state): State<AppState>) -> ApiResult {
                         if service_bindings.contains(&b.id) {
                             v["modelService"] = json!(true);
                         }
-                        if let Some(row)=observed.iter().find(|row|row.routing.as_ref().is_some_and(|r|r.binding_id==b.id)) {
+                        if let Some(row)=observed.iter().find(|row|row.routing.as_ref().is_some_and(|r|r.binding_id==b.id && r.route_version_id==b.target.id)) {
                             v["lastObserved"]=json!({"providerName":row.provider,"model":row.routed_model,"status":row.status,"routeVersionId":row.routing.as_ref().map(|r|&r.route_version_id),"startedAt":row.started_at});
                         }
                         v
@@ -313,6 +313,8 @@ pub async fn prepare(State(state): State<AppState>, Json(draft): Json<BindingDra
         {
             return json_value(t);
         }
+        use crate::agent_adapters::connection::{Channel, admit};
+        admit(&state, Channel::Fixed).map_err(error)?;
         if draft.provider_id.is_none() && draft.operation.is_some() {
             return Err(error(ConfigError::new(
                 "invalid_local_token",
@@ -341,6 +343,16 @@ pub async fn prepare(State(state): State<AppState>, Json(draft): Json<BindingDra
             )));
         }
         require_supported(&draft.agent_id).map_err(error)?;
+        if p.is_none()
+            && !crate::agent_adapters::native(&draft.agent_id)
+                .map_err(error)?
+                .supports_native_login()
+        {
+            return Err(error(ConfigError::new(
+                "unsupported",
+                "当前客户端没有原生登录入口",
+            )));
+        }
         if p.is_none() && draft.model.is_some() {
             return Err(error(ConfigError::new(
                 "invalid_model",
@@ -352,7 +364,9 @@ pub async fn prepare(State(state): State<AppState>, Json(draft): Json<BindingDra
             .map(|p| select_model(p, draft.model.as_deref()).map_err(error))
             .transpose()?;
         if let Some(source) = &p {
-            if ["opencode", "claude-desktop", "codex", "hermes"].contains(&draft.agent_id.as_str())
+            if crate::agent_adapters::native(&draft.agent_id)
+                .map_err(error)?
+                .supports_model_catalog()
             {
                 m.require_model_verifications(source, source.enabled_model_ids())
                     .map_err(error)?;
@@ -376,14 +390,14 @@ pub async fn prepare(State(state): State<AppState>, Json(draft): Json<BindingDra
 }
 pub async fn cancel(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     crate::blocking::run(move || {
-        json_value(
-            state
-                .providers
-                .lock()
-                .map_err(|_| error(unavailable()))?
-                .cancel(&id)
-                .map_err(error)?,
-        )
+        let cancelled = state
+            .providers
+            .lock()
+            .map_err(|_| error(unavailable()))?
+            .cancel(&id)
+            .map_err(error)?;
+        crate::agent_adapters::connection::lifecycle::after_cancel(&state);
+        json_value(cancelled)
     })
     .await
     .map_err(|e| error(crate::blocking::config_error(e)))?
@@ -492,6 +506,14 @@ async fn switch(
         // Hold the store through the verification and config commit so a
         // concurrent publication cannot replace the checked enrollment.
         let store = state.store.lock().map_err(|_| error(unavailable()))?;
+        if t.state == "pending" && t.is_opencode_archive() {
+            use crate::agent_adapters::connection::{Channel, admit};
+            admit(&state, Channel::Dynamic).map_err(error)?;
+            m.check_opencode_archive(&t, |port, id| {
+                crate::gateway::upgrade::detached(&state, &store, &m, port, id)
+            })
+            .map_err(error)?;
+        }
         if t.state == "pending"
             && t.restore_of.is_none()
             && let Some(p) = &current
@@ -510,8 +532,21 @@ async fn switch(
                 }
                 None => false,
             };
+            use crate::agent_adapters::connection::{Channel, admit};
+            admit(
+                &state,
+                if remote {
+                    Channel::Member
+                } else if service_verified {
+                    Channel::Service
+                } else if binding.is_some() {
+                    Channel::Dynamic
+                } else {
+                    Channel::Fixed
+                },
+            )
+            .map_err(error)?;
             if remote {
-                ensure_write_enabled(&state).map_err(error)?;
                 let identity = t
                     .local_token_operation
                     .as_ref()
@@ -596,6 +631,22 @@ pub async fn verify(
     Path(id): Path<String>,
     Json(input): Json<Verify>,
 ) -> ApiResult {
+    verify_target(state, id, input, ProbeMode::Provider).await
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum ProbeMode {
+    Provider,
+    Member,
+    LocalCatalog,
+}
+
+pub(crate) async fn verify_target(
+    state: AppState,
+    id: String,
+    input: Verify,
+    mode: ProbeMode,
+) -> ApiResult {
     let _permit = state
         .verification_capacity
         .clone()
@@ -622,16 +673,40 @@ pub async fn verify(
         .await
         .map_err(|e| error(crate::blocking::config_error(e)))??
     };
-    let secret = if let Some(reference) = &p.credential_ref {
-        Some(
-            crate::blocking::secret(state.credentials.clone(), reference.clone())
-                .await
-                .map_err(error)?,
-        )
+    let local = mode == ProbeMode::LocalCatalog;
+    let result = if local && account.is_none() && crate::provider_models::loopback_refused(&p).await
+    {
+        Err(ConfigError::new(
+            "probe_network",
+            "本机模型服务拒绝连接，未发送推理请求",
+        ))
+    } else if mode != ProbeMode::Provider
+        && account.is_none()
+        && crate::provider_models::local_model_missing(&state, &p).await
+    {
+        Err(ConfigError::new(
+            "probe_model_unloaded",
+            "本机模型目录未列出所选模型，未发送推理请求",
+        ))
+    } else if local {
+        // Presence, unsupported discovery and ambiguous errors are not proof
+        // of health or failure. Preserve the previous verification in all cases.
+        return Err(error(ConfigError::new(
+            "verification_required",
+            "仅凭本机目录无法判断模型可用性，未发送推理请求",
+        )));
     } else {
-        None
+        let secret = if let Some(reference) = &p.credential_ref {
+            Some(
+                crate::blocking::secret(state.credentials.clone(), reference.clone())
+                    .await
+                    .map_err(error)?,
+            )
+        } else {
+            None
+        };
+        probe_detailed_with(&state.provider_adapters, &state.provider_client, &p, secret).await
     };
-    let result = probe_with(&state.provider_adapters, &state.provider_client, &p, secret).await;
     let now = chrono::Utc::now().to_rfc3339();
     let v = Verification {
         provider_id: account
@@ -640,25 +715,37 @@ pub async fn verify(
         account_revision: account.as_ref().map(|a| a.revision),
         model: Some(p.model.clone()),
         fingerprint: fingerprint(&p),
+        failure_code: result.as_ref().err().map(|e| e.code.clone()),
         state: if result.is_ok() { "verified" } else { "failed" }.into(),
         checked_at: now,
         message: result.unwrap_or_else(|e| e.message),
     };
     crate::blocking::run(move || {
-        let current = select_model(&provider(&state, &id)?, v.model.as_deref()).map_err(error)?;
-        let current = verification_target(&state, current, account.as_ref()).map_err(error)?;
+        let manager = state.providers.lock().map_err(|_| error(unavailable()))?;
+        let store = state.store.lock().map_err(|_| error(unavailable()))?;
+        let source = store
+            .providers()
+            .map_err(crate::error)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| error(ConfigError::new("conflict", "服务商已移除")))?;
+        let selected = select_model(&source, v.model.as_deref()).map_err(error)?;
+        let current = if let Some(account) = &account {
+            store
+                .upstream_account_target(&selected, account)
+                .map_err(error)?
+                .0
+        } else {
+            selected
+        };
         if fingerprint(&current) != v.fingerprint {
             return Err(error(ConfigError::new(
                 "conflict",
                 "验证期间服务商已改变，未保存旧验证结果",
             )));
         }
-        state
-            .providers
-            .lock()
-            .map_err(|_| error(unavailable()))?
-            .save_verification(v.clone())
-            .map_err(error)?;
+        manager.save_verification(v.clone()).map_err(error)?;
+        crate::agent_adapters::connection::record_probe(&store, &current, &v).map_err(error)?;
         json_value(v)
     })
     .await
@@ -694,6 +781,7 @@ pub(crate) async fn probe(
     )
     .await
 }
+#[cfg(test)]
 async fn probe_with(
     adapters: &crate::provider_models::adapters::Adapters,
     client: &reqwest::Client,

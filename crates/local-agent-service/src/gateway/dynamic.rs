@@ -6,8 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use local_agent_core::{
-    Provider,
-    model_services::{self, CONNECTION_AGENTS},
+    Provider, model_services,
     providers::{BindingDraft, ConfigError, Routing, fingerprint, select_model},
     routing::{self, Binding},
 };
@@ -94,7 +93,7 @@ pub(crate) fn client(state: &AppState, b: &Binding) -> Provider {
         p.vendor = "custom".into();
     }
     p.id = format!("dynamic-{}", b.id);
-    p.name = "Local Agent · 动态模型".into();
+    p.name = routing::DYNAMIC_MODEL_NAME.into();
     p.model = routing::ALIAS.into();
     p.models = vec![];
     p.disabled_models = vec![];
@@ -103,28 +102,16 @@ pub(crate) fn client(state: &AppState, b: &Binding) -> Provider {
     } else {
         endpoint(state, b)
     };
-    p.protocol = client_protocol(&b.agent_id).into();
+    p.protocol = crate::agent_adapters::protocol(&b.agent_id).into();
     p.credential_ref = Some(b.credential_ref.clone());
     p.credential_label = Some("固定本机入口认证".into());
     p
 }
 
-fn client_protocol(agent: &str) -> &'static str {
-    match agent {
-        "codex" => "responses",
-        "hermes" | crate::grok::PRODUCT | routing::chat::AGENT => "chat-completions",
-        _ => "messages",
-    }
-}
 pub async fn connect(State(state): State<AppState>, Json(draft): Json<BindingDraft>) -> ApiResult {
     crate::blocking::run(move || {
-        if !CONNECTION_AGENTS.contains(&draft.agent_id.as_str()) {
-            return Err(providers::error(ConfigError::new(
-                "unsupported",
-                "动态接入当前支持 Claude Code、OpenCode、Codex 与 Hermes Agent",
-            )));
-        }
-        providers::require_supported(&draft.agent_id).map_err(providers::error)?;
+        crate::agent_adapters::connection::check_native(&draft.agent_id)
+            .map_err(providers::error)?;
         let manager = state
             .providers
             .lock()
@@ -142,6 +129,17 @@ pub async fn connect(State(state): State<AppState>, Json(draft): Json<BindingDra
         .map_err(providers::error)?
         {
             return json_value(t);
+        }
+        use crate::agent_adapters::connection::{Channel, admit};
+        admit(&state, Channel::Dynamic).map_err(providers::error)?;
+        if !crate::agent_adapters::native(&draft.agent_id)
+            .map_err(providers::error)?
+            .supports_dynamic_binding()
+        {
+            return Err(providers::error(ConfigError::new(
+                "unsupported",
+                "请使用模型服务接入该客户端",
+            )));
         }
         let config = manager
             .inspect_configs()
@@ -209,6 +207,9 @@ pub(crate) fn attached(
     m: &local_agent_core::providers::ProviderManager,
     b: &Binding,
 ) -> Result<(), ConfigError> {
+    use crate::agent_adapters::connection::{Channel, admit, check_native};
+    admit(state, Channel::Dynamic)?;
+    check_native(&b.agent_id)?;
     if !m.inspect_configs().iter().any(|c| {
         c.agent_id == b.agent_id
             && c.path == b.scope
@@ -401,6 +402,18 @@ pub async fn action(
     .map_err(worker_error)?
 }
 pub async fn capture(mut state: AppState, id: String, request: Request) -> Response {
+    let Some(_binding_guard) = state
+        .gateway
+        .binding_gate(&id)
+        .ok()
+        .and_then(|gate| gate.try_read_owned().ok())
+    else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "正在核查此本机入口，请稍后重试",
+        )
+            .into_response();
+    };
     let readers = state.store_readers.clone();
     let store = state.store.clone();
     let legacy = state
@@ -415,14 +428,18 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
         });
     let plugins = state.plugins.clone();
     let credentials = state.credentials.clone();
-    let result = crate::blocking::run(move || {
-        let (b, store, readers) =
-            match readers.read(unavailable, |store| store.dynamic_binding(&id))? {
+    let result = state
+        .route_store()
+        .with_read_slot(move || {
+            let reader_busy = || ConfigError::new("route_reader_busy", "动态入口验证繁忙");
+            let (b, store, readers) = match readers
+                .read(reader_busy, |store| store.dynamic_binding(&id))?
+            {
                 Some(binding) => (binding, store, readers),
                 None => {
                     let (store, readers, reference) = legacy.ok_or_else(unavailable)?;
                     let binding = readers
-                        .read(unavailable, |store| store.dynamic_binding(&id))?
+                        .read(reader_busy, |store| store.dynamic_binding(&id))?
                         .filter(|binding| {
                             binding.agent_id == "opencode" && binding.credential_ref == reference
                         })
@@ -430,116 +447,119 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
                     (binding, store, readers)
                 }
             };
-        let chat = b.agent_id == routing::chat::AGENT;
-        let plugin_active = crate::agent_connections::binding_authorized(&plugins, &b);
-        if !chat && !CONNECTION_AGENTS.contains(&b.agent_id.as_str()) && !plugin_active {
-            return Err(unavailable());
-        }
-        let path = request.uri().path();
-        let prefix = format!("/gateway/{id}/v1/");
-        let catalog =
-            request.method() == axum::http::Method::GET && path == format!("{prefix}models");
-        let codex_catalog = b.agent_id == "codex"
-            && request.method() == axum::http::Method::GET
-            && path == format!("{prefix}codex/models.json");
-        let protocol = client_protocol(&b.agent_id);
-        let wire_path = if protocol == "chat-completions" {
-            "chat/completions"
-        } else {
-            protocol
-        };
-        if !catalog
-            && !codex_catalog
-            && (request.method() != axum::http::Method::POST
-                || path != format!("{prefix}{wire_path}"))
-        {
-            return Err(unavailable());
-        }
-        let query = if catalog {
-            Some(CatalogQuery::parse(request.uri().query())?)
-        } else {
-            if let Some(q) = request.uri().query()
-                && !(if codex_catalog {
-                    let mut pairs = url::form_urlencoded::parse(q.as_bytes());
-                    pairs.next().is_some_and(|(key, version)| {
-                        key == "client_version"
-                            && super::codex_catalog::valid_client_version(&version)
-                    }) && pairs.next().is_none()
-                } else {
-                    protocol == "messages" && q == "beta=true"
-                })
+            let chat = b.agent_id == routing::chat::AGENT;
+            let plugin_active = crate::agent_connections::binding_authorized(&plugins, &b);
+            if !chat && crate::agent_adapters::native(&b.agent_id).is_err() && !plugin_active {
+                return Err(unavailable());
+            }
+            let path = request.uri().path();
+            let prefix = format!("/gateway/{id}/v1/");
+            let catalog =
+                request.method() == axum::http::Method::GET && path == format!("{prefix}models");
+            let codex_catalog = b.agent_id == "codex"
+                && request.method() == axum::http::Method::GET
+                && path == format!("{prefix}codex/models.json");
+            let protocol = crate::agent_adapters::protocol(&b.agent_id);
+            let wire_path = if protocol == "chat-completions" {
+                "chat/completions"
+            } else {
+                protocol
+            };
+            if !catalog
+                && !codex_catalog
+                && (request.method() != axum::http::Method::POST
+                    || path != format!("{prefix}{wire_path}"))
             {
                 return Err(unavailable());
             }
-            None
-        };
-        let key_version = if chat {
-            Some(
-                readers
-                    .read(unavailable, |store| {
-                        super::chat::authenticate(store, &id, request.headers())
-                    })?
-                    .ok_or_else(unavailable)?,
-            )
-        } else {
-            let token = request
-                .headers()
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.strip_prefix("Bearer "))
-                .or_else(|| {
-                    request
-                        .headers()
-                        .get("x-api-key")
-                        .and_then(|v| v.to_str().ok())
-                })
-                .unwrap_or("");
-            if token.is_empty() {
-                return Err(unavailable());
-            }
-            uuid::Uuid::parse_str(&b.credential_ref).map_err(|_| unavailable())?;
-            let key = credentials.get(&b.credential_ref)?;
-            if token.len() != key.len()
-                || token
-                    .bytes()
-                    .zip(key.iter())
-                    .fold(0u8, |a, (b, c)| a | (b ^ c))
-                    != 0
+            let query = if catalog {
+                Some(CatalogQuery::parse(request.uri().query())?)
+            } else {
+                if let Some(q) = request.uri().query()
+                    && !(if codex_catalog {
+                        let mut pairs = url::form_urlencoded::parse(q.as_bytes());
+                        pairs.next().is_some_and(|(key, version)| {
+                            key == "client_version"
+                                && super::codex_catalog::valid_client_version(&version)
+                        }) && pairs.next().is_none()
+                    } else {
+                        protocol == "messages" && q == "beta=true"
+                    })
+                {
+                    return Err(unavailable());
+                }
+                None
+            };
+            let key_version = if chat {
+                Some(
+                    readers
+                        .read(reader_busy, |store| {
+                            super::chat::authenticate(store, &id, request.headers())
+                        })?
+                        .ok_or_else(unavailable)?,
+                )
+            } else {
+                let token = request
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.strip_prefix("Bearer "))
+                    .or_else(|| {
+                        request
+                            .headers()
+                            .get("x-api-key")
+                            .and_then(|v| v.to_str().ok())
+                    })
+                    .unwrap_or("");
+                if token.is_empty() {
+                    return Err(unavailable());
+                }
+                uuid::Uuid::parse_str(&b.credential_ref).map_err(|_| unavailable())?;
+                let key = credentials.get(&b.credential_ref)?;
+                if token.len() != key.len()
+                    || token
+                        .bytes()
+                        .zip(key.iter())
+                        .fold(0u8, |a, (b, c)| a | (b ^ c))
+                        != 0
+                {
+                    return Err(unavailable());
+                }
+                None
+            };
+            let service =
+                readers.read(reader_busy, |store| store.model_service_attachment(&b.id))?;
+            if service.is_none()
+                && !plugin_active
+                && crate::agent_adapters::native(&b.agent_id).is_err()
             {
                 return Err(unavailable());
             }
-            None
-        };
-        let service = readers.read(unavailable, |store| store.model_service_attachment(&b.id))?;
-        if service.is_none() && !plugin_active && !CONNECTION_AGENTS.contains(&b.agent_id.as_str())
-        {
-            return Err(unavailable());
+            Ok::<_, ConfigError>((
+                request,
+                b,
+                query,
+                codex_catalog,
+                service,
+                key_version,
+                store,
+                readers,
+            ))
+        })
+        .await;
+    let (mut request, b, query, codex_catalog, service, key_version, store, readers) = match result
+    {
+        Ok(Ok(entry)) => entry,
+        Ok(Err(error)) if error.code != "route_reader_busy" => {
+            return (StatusCode::UNAUTHORIZED, "未授权的动态入口").into_response();
         }
-        Ok::<_, ConfigError>((
-            request,
-            b,
-            query,
-            codex_catalog,
-            service,
-            key_version,
-            store,
-            readers,
-        ))
-    })
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(_) => {
+        _ => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "动态入口验证繁忙，请稍后重试",
             )
                 .into_response();
         }
-    };
-    let Ok((mut request, b, query, codex_catalog, service, key_version, store, readers)) = result
-    else {
-        return (StatusCode::UNAUTHORIZED, "未授权的动态入口").into_response();
     };
     if service.is_some() && !crate::plugin_host::features::active(&state, "builtin.model-services")
     {
@@ -561,11 +581,13 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
     }
     if let Some(query) = query {
         let entries = service.as_ref().map(|s| s.catalog()).unwrap_or_else(|| {
-            let mut caps = model_services::Capabilities::default();
-            if b.agent_id == "hermes" || b.agent_id == crate::grok::PRODUCT {
-                caps.context_window = 64_000;
-            }
-            vec![(routing::ALIAS.into(), "Local Agent · 动态模型".into(), caps)]
+            let caps =
+                model_services::Capabilities::for_direct_route(&b.agent_id, &b.target.provider);
+            vec![(
+                routing::ALIAS.into(),
+                routing::DYNAMIC_MODEL_NAME.into(),
+                caps,
+            )]
         });
         let client_id_for = |entry: &str| {
             service.as_ref().map_or_else(
@@ -584,8 +606,8 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
         if after.is_some() && start == 0 {
             return (StatusCode::BAD_REQUEST, "模型目录游标无效").into_response();
         }
-        let openai_catalog =
-            key_version.is_some() || client_protocol(&b.agent_id) == "chat-completions";
+        let openai_catalog = key_version.is_some()
+            || crate::agent_adapters::protocol(&b.agent_id) == "chat-completions";
         let data: Vec<_> = entries
             .iter()
             .skip(start)
@@ -635,6 +657,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
         binding: b.clone(),
         service,
     });
+
     let Ok(archive_admission) = state.gateway.route_archive.clone().try_read_owned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -642,7 +665,7 @@ pub async fn capture(mut state: AppState, id: String, request: Request) -> Respo
         )
             .into_response();
     };
-    let protocol = client_protocol(&b.agent_id);
+    let protocol = crate::agent_adapters::protocol(&b.agent_id);
     let diagnostic_connection = Some(format!("dynamic:{}", b.id));
     let (agent, product) = match b.agent_id.as_str() {
         "claude-desktop" => ("claude".into(), Some("claude-code-desktop".into())),

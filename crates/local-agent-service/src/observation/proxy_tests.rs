@@ -82,6 +82,20 @@ fn opencode_v2_fork_uses_session_id_and_not_cache_affinity() {
     }
 }
 #[test]
+fn plugin_bridge_uses_unambiguous_explicit_sessions_for_window_routing() {
+    for agent in ["net.worksha.dsh-desktop", "dev.grok-build.cli"] {
+        let one = headers(&[("x-local-agent-session-id", "bridge-session-1")]);
+        assert_eq!(
+            native_session(agent, &one, &json!({})),
+            Some(format!("{agent}:bridge-session-1"))
+        );
+        let conflicting = headers(&[("x-session-id", "other"), ("session_id", "session")]);
+        assert_eq!(native_session(agent, &conflicting, &json!({})), None);
+        assert_eq!(native_session(agent, &HeaderMap::new(), &json!({})), None);
+    }
+}
+
+#[test]
 fn claude_metadata_must_agree_with_headers_and_be_structured() {
     let body = json!({"metadata":{"user_id":json!({"session_id":ONE,"account_uuid":"not retained"}).to_string()}});
     assert_eq!(

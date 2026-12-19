@@ -456,6 +456,7 @@ impl Store {
             model: Some(provider.model.clone()),
             fingerprint: super::fingerprint(&provider),
             state: "verified".into(),
+            failure_code: None,
             checked_at,
             message: "已自动识别并完成短请求验证；工具、结构化输出及完整容量仍以各自验证为准"
                 .into(),

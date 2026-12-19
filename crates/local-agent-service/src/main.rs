@@ -320,6 +320,10 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
             directory.clone(),
         ));
     }
+    tokio::spawn(agent_adapters::connection::lifecycle::run(
+        state.clone(),
+        runtime.clone(),
+    ));
     // Installing jobs does not start a disabled collector. A background/recovery
     // combination can later activate its declared scopes without a UI runtime.
     tasks::start(&state);

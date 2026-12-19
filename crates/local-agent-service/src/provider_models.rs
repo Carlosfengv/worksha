@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 const MAX_MODELS: usize = 2000;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) mod adapters;
+pub(crate) mod loopback;
 mod metadata;
 mod official;
 
@@ -162,6 +163,54 @@ impl Catalog {
         self.observations = Some(value);
     }
 }
+/// Only a definite refusal can alter a saved catalog-only verification.
+/// A short-lived timeout may influence routing but never persisted health.
+pub(crate) async fn loopback_refused(p: &local_agent_core::Provider) -> bool {
+    let Some(endpoint) = loopback::Endpoint::parse(&p.endpoint) else {
+        return false;
+    };
+    endpoint
+        .offline(tokio::time::Instant::now() + Duration::from_millis(1200))
+        .await
+        == Some(loopback::Offline::Refused)
+}
+
+/// Local engines can accept connections before they have a model loaded.
+/// Only a complete, recognized loopback catalog is negative evidence. A
+/// missing catalog endpoint is common and does not replace the wire check.
+pub(crate) async fn local_model_missing(state: &AppState, p: &local_agent_core::Provider) -> bool {
+    local_catalog(state, p)
+        .await
+        .is_some_and(|catalog| !catalog.models.iter().any(|m| m.id == p.model))
+}
+
+pub(crate) async fn local_catalog(
+    state: &AppState,
+    p: &local_agent_core::Provider,
+) -> Option<Catalog> {
+    loopback::Endpoint::parse(&p.endpoint)?;
+    let input = ModelsRequest {
+        endpoint: p.endpoint.clone(),
+        protocol: p.protocol.clone(),
+        vendor: p.vendor.clone(),
+        credential_ref: p.credential_ref.clone(),
+    };
+    // Never send the saved inference credential to a discovery endpoint.
+    tokio::time::timeout(
+        Duration::from_millis(1200),
+        fetch_detailed_with(
+            &state.provider_adapters,
+            &state.provider_client,
+            &input,
+            None,
+        ),
+    )
+    .await
+    .ok()?
+    .ok()
+    .filter(|catalog| !catalog.truncated)
+}
+
 pub async fn discover(
     State(state): State<AppState>,
     Json(input): Json<ModelsRequest>,

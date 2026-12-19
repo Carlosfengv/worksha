@@ -35,17 +35,17 @@ fn format_warning(result: &OpenCodeUpgrade) -> Option<String> {
     let files = result.referenced_override_files.join("、");
     if result.cleanable_legacy > 0 && !files.is_empty() {
         Some(format!(
-            "发现 {} 个 OpenCode 旧网关分组：其中 {} 个可点击「同步目录并清理旧入口」自动移除；其余被 {} 引用，如需清理请先移除该文件中的旧模型引用。",
+            "发现 {} 个 OpenCode 旧网关分组，可核查其中 {} 个并预览归档。保留被 {} 引用的分组。",
             result.unresolved, result.cleanable_legacy, files
         ))
     } else if result.cleanable_legacy > 0 {
         Some(format!(
-            "发现 {} 个 OpenCode 旧网关分组，可点击「同步目录并清理旧入口」自动移除。",
+            "发现 {} 个 OpenCode 旧网关分组，可预览归档已停用的入口。",
             result.unresolved
         ))
     } else if !files.is_empty() {
         Some(format!(
-            "发现 {} 个 OpenCode 旧网关分组，被 {} 引用；如需清理请先移除该文件中的旧模型引用。",
+            "发现 {} 个 OpenCode 旧网关分组，保留被 {} 引用的分组。",
             result.unresolved, files
         ))
     } else {
@@ -54,6 +54,51 @@ fn format_warning(result: &OpenCodeUpgrade) -> Option<String> {
             result.unresolved
         ))
     }
+}
+
+// Only an unmounted, unknown loopback route on a free port may be
+// archived. A failed credential check on a known route is never ownership.
+pub(crate) fn detached(
+    state: &AppState,
+    store: &local_agent_core::Store,
+    manager: &ProviderManager,
+    port: u16,
+    id: &str,
+) -> Result<bool, ConfigError> {
+    if port == 0
+        || state
+            .gateway
+            .host
+            .parse::<std::net::SocketAddr>()
+            .map_err(|_| unavailable())?
+            .port()
+            == port
+        || state
+            .gateway
+            .routes
+            .lock()
+            .map_err(|_| unavailable())?
+            .contains_key(id)
+        || store.dynamic_binding(id)?.is_some()
+        || state
+            .gateway
+            .legacy_opencode
+            .lock()
+            .map_err(|_| unavailable())?
+            .as_ref()
+            .is_some_and(|m| m.binding_store(id).is_some())
+    {
+        return Ok(false);
+    }
+    let data = manager.data_directory().ok_or_else(unavailable)?;
+    if let Some(dir) = legacy_directory(data)
+        && (legacy_port(&dir)? == Some(port)
+            || legacy_route(&dir, id)?.is_some()
+            || local_agent_core::runtime::legacy_opencode_binding(&dir, id)?.is_some())
+    {
+        return Ok(false);
+    }
+    Ok(std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
 pub(crate) fn refresh_warning(state: &AppState, manager: &mut ProviderManager) {
@@ -124,7 +169,9 @@ fn reconcile(
         .store
         .lock()
         .map_err(|_| ConfigError::new("busy", "暂时无法核对新版网关路由"))?;
-    providers::ensure_write_enabled(state)?;
+    use crate::agent_adapters::connection::{Channel, admit, check_native};
+    admit(state, Channel::Dynamic)?;
+    check_native("opencode")?;
     if !crate::plugin_host::features::active(state, "builtin.agents") {
         return Err(ConfigError::new(
             "plugin_disabled",

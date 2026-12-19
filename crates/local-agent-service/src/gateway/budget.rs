@@ -13,6 +13,7 @@ use serde_json::json;
 pub(crate) async fn bindings(State(state): State<AppState>) -> ApiResult {
     let readers = state.store_readers.clone();
     let data = crate::blocking::run(move || {
+        let status = state.providers.lock().map_err(|_|unavailable())?.status()?;
         readers.read(unavailable, |store| {
             let items = store
                 .dynamic_bindings()?
@@ -21,6 +22,7 @@ pub(crate) async fn bindings(State(state): State<AppState>) -> ApiResult {
                 .map(|b| {
                     json!({
                         "bindingId":b.id,"agentId":b.agent_id,
+                        "lifecycle":crate::agent_adapters::native(&b.agent_id).ok().map(|_|crate::agent_adapters::connection::lifecycle::classify(&state,&status,&b)),
                         "revoked":b.scope.starts_with("revoked:"),
                         "model":b.target.provider.model
                     })

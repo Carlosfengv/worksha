@@ -284,6 +284,7 @@ use std::sync::{
 use zeroize::Zeroizing;
 
 mod accounting;
+mod claude_context;
 mod deadline;
 mod minimax;
 mod openrouter_rejections;
@@ -390,6 +391,117 @@ struct Fixture {
 }
 
 #[tokio::test]
+async fn cold_loopback_skips_without_spending_a_send_for_every_native_adapter() {
+    // Replay each wire format against an isolated gateway. No client binaries,
+    // saved credentials, user settings or actual model inference are involved.
+    let vault = Arc::new(MemoryVault::default());
+    let mut fixture = Fixture::new(vault.clone()).await;
+    let silent = tokio::net::TcpSocket::new_v4().unwrap();
+    silent.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut primary = fixture.provider();
+    primary.endpoint = format!("http://{}", silent.local_addr().unwrap());
+    let mut backup = primary.clone();
+    backup.id = format!("custom-{}", uuid::Uuid::new_v4());
+    backup.vendor = "custom".into();
+    backup.name = "Available local fixture".into();
+    backup.model = "backup".into();
+    backup.models = vec![backup.model.clone()];
+    backup.endpoint = format!("http://{}", upstream.local_addr().unwrap());
+    fixture.tasks.push(tokio::spawn(async move {
+        let router = axum::Router::new().route(
+            "/v1/messages",
+            axum::routing::post(
+                |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    assert_eq!(body["model"], "backup");
+                    axum::Json(json!({
+                        "id":"msg-backup", "type":"message", "role":"assistant", "model":"backup",
+                        "content":[{"type":"text","text":"COLD_OK"}], "stop_reason":"end_turn",
+                        "usage":{"input_tokens":10,"output_tokens":2}
+                    }))
+                },
+            ),
+        );
+        axum::serve(upstream, router).await.unwrap();
+    }));
+    let reference = uuid::Uuid::new_v4().to_string();
+    vault.set(&reference, b"cold-fixture-key").unwrap();
+    let first = uuid::Uuid::new_v4().to_string();
+    let service = {
+        let store = fixture.state.store.lock().unwrap();
+        store.save_provider(primary.clone()).unwrap();
+        store.save_provider(backup.clone()).unwrap();
+        let caps = json!({"contextWindow":32000,"maxOutputTokens":4096,"tools":true,"thinking":false,"inputModalities":["text"]});
+        store.save_model_service(serde_json::from_value(json!({
+            "id":uuid::Uuid::new_v4().to_string(),"revision":0,"name":"Cold local","defaultModelId":first,
+            "models":[{"id":first,"name":"One","providerId":primary.id,"model":primary.model,"capabilities":caps},
+                      {"id":uuid::Uuid::new_v4().to_string(),"name":"Two","providerId":backup.id,"model":backup.model,"capabilities":caps}],
+            "routingPolicy":{"enabled":true,"maxAttempts":1}
+        })).unwrap()).unwrap()
+    };
+    for agent in ["claude", "claude-desktop", "opencode", "codex", "hermes"] {
+        let binding = fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .create_model_service_binding(agent, "fixture", &reference, &service)
+            .unwrap()
+            .0;
+        let base = crate::gateway::dynamic::endpoint(&fixture.state, &binding);
+        let model = local_agent_core::model_services::client_model_id(
+            agent,
+            local_agent_core::routing::ALIAS,
+        );
+        let messages = json!([{"role":"user","content":"short fixture"}]);
+        let (path, body) = match agent {
+            "codex" => (
+                "responses",
+                json!({"model":model,"input":messages,"stream":false}),
+            ),
+            "hermes" => (
+                "chat/completions",
+                json!({"model":model,"messages":messages,"max_completion_tokens":32}),
+            ),
+            _ => (
+                "messages",
+                json!({"model":model,"messages":messages,"max_tokens":32}),
+            ),
+        };
+        let id = uuid::Uuid::new_v4();
+        let session = if agent == "opencode" {
+            format!("ses_{}", id.simple())
+        } else {
+            id.to_string()
+        };
+        let response = fixture
+            .client
+            .post(format!("{base}/v1/{path}"))
+            .bearer_auth("cold-fixture-key")
+            .header("session_id", session)
+            .json(&body)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        assert!(text.contains("COLD_OK"), "{agent}: {text}");
+        assert!(
+            fixture
+                .state
+                .store
+                .lock()
+                .unwrap()
+                .service_cooldown(&scopes(&primary).1)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn desktop_and_codex_service_catalogs_route_authenticated_requests() {
     let vault = Arc::new(MemoryVault::default());
     let mut fixture = Fixture::new(vault.clone()).await;
@@ -442,9 +554,11 @@ async fn desktop_and_codex_service_catalogs_route_authenticated_requests() {
         let store = fixture.state.store.lock().unwrap();
         store.save_provider(provider.clone()).unwrap();
         let caps = json!({"contextWindow":96000,"maxOutputTokens":4096,"tools":true,"thinking":false,"inputModalities":["text"]});
+        let mut small = caps.clone();
+        small["contextWindow"] = json!(32_000);
         let service = store.save_model_service(serde_json::from_value(json!({
             "id":uuid::Uuid::new_v4().to_string(), "revision":0,"name":"Fixture service","defaultModelId":first,
-            "models":[{"id":first,"name":"One","providerId":provider.id,"model":"one","capabilities":caps},
+            "models":[{"id":first,"name":"One","providerId":provider.id,"model":"one","capabilities":small},
                       {"id":second,"name":"Two","providerId":provider.id,"model":"two","capabilities":caps}],
             "routingPolicy":{"enabled":true,"cooldownSeconds":1}
         })).unwrap()).unwrap();
@@ -492,7 +606,25 @@ async fn desktop_and_codex_service_catalogs_route_authenticated_requests() {
         catalog["models"][2]["slug"],
         format!("local-agent-model-{second}")
     );
+    assert_eq!(catalog["models"][0]["context_window"], 96000);
+    assert_eq!(catalog["models"][1]["context_window"], 32000);
     assert_eq!(catalog["models"][2]["context_window"], 96000);
+    // Replay Responses locally. Include developer instructions and a reserved
+    // output that put the otherwise small user query over the first limit.
+    let long = fixture.client.post(format!("{codex}/responses"))
+        .bearer_auth("model-service-fixture-key")
+        .header("thread-id", uuid::Uuid::new_v4().to_string())
+        .json(&json!({
+            "model":catalog["models"][0]["slug"], "store":false,
+            "input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"w".repeat(81_000)}]},
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"offline context"}]}],
+            "max_output_tokens":4096,
+        })).send().await.unwrap();
+    assert_eq!(long.status(), StatusCode::OK);
+    assert_eq!(
+        long.json::<serde_json::Value>().await.unwrap()["output"][0]["content"][0]["text"],
+        "two"
+    );
     for stream in [false, true] {
         let response = fixture.client.post(format!("{codex}/responses"))
             .bearer_auth("model-service-fixture-key")
@@ -955,6 +1087,147 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn queued_route_writes_leave_room_for_snapshots_and_cancel_before_start() {
+    let fixture = Fixture::new(Arc::new(MemoryVault::default())).await;
+    let state = &fixture.state;
+    let locked = state.store.clone();
+    let (writer, entered) = hold(move |ready, wait| {
+        let _guard = locked.lock().unwrap();
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(9)).unwrap();
+    });
+    entered.await.unwrap();
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Exercise the shared three-second store deadline under the same lock.
+    let control = tokio::spawn(crate::blocking::store(
+        state.store.clone(),
+        Store::database_id,
+    ));
+    let mut jobs = Vec::new();
+    for _ in 0..48 {
+        let writes = writes.clone();
+        jobs.push(tokio::spawn(state.route_store().write(move |store| {
+            writes.fetch_add(1, Ordering::SeqCst);
+            store.database_id()
+        })));
+    }
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while state.observation.route_writer.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let aborted =
+        tokio::spawn(state.route_store().write(|_| -> Result<(), ConfigError> {
+            panic!("cancelled waiter entered the database")
+        }));
+    tokio::task::yield_now().await;
+    aborted.abort();
+    assert!(aborted.await.unwrap_err().is_cancelled());
+    let reads: Vec<_> = (0..48)
+        .map(|_| tokio::spawn(state.route_store().read(Store::database_id)))
+        .collect();
+    let ids = tokio::time::timeout(
+        Duration::from_secs(2),
+        futures_util::future::join_all(reads),
+    )
+    .await
+    .unwrap();
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    assert_eq!(crate::blocking::run(|| 42).await.unwrap(), 42);
+    assert_eq!(control.await.unwrap().unwrap_err().code, "unavailable");
+    drop(writer);
+    for (read, write) in ids.into_iter().zip(jobs) {
+        assert_eq!(read.unwrap().unwrap(), write.await.unwrap().unwrap());
+    }
+    assert_eq!(writes.load(Ordering::SeqCst), 48);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dynamic_admission_survives_writer_contention_without_replaying_upstream() {
+    let mut fixture = Fixture::new(Arc::new(MemoryVault::default())).await;
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = fixture.provider();
+    provider.endpoint = format!("http://{}", upstream.local_addr().unwrap());
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    fixture.tasks.push(tokio::spawn(async move {
+        let app = axum::Router::new().route("/v1/messages", axum::routing::post(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            axum::Json(json!({"id":"msg-writer","type":"message","role":"assistant","model":"fixture-model",
+                "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":1}}))
+        }));
+        axum::serve(upstream, app).await.unwrap();
+    }));
+    let binding = fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .dynamic_create(
+            "claude",
+            "fixture",
+            &uuid::Uuid::new_v4().to_string(),
+            &provider,
+        )
+        .unwrap();
+    let mut request = Request::new(Body::from(
+        json!({
+            "model":local_agent_core::routing::ALIAS,"max_tokens":128,"stream":false,
+            "messages":[{"role":"user","content":"local organization fixture"}]
+        })
+        .to_string(),
+    ));
+    *request.method_mut() = axum::http::Method::POST;
+    request
+        .extensions_mut()
+        .insert(crate::gateway::dynamic::Context {
+            binding,
+            service: None,
+        });
+    let forward = crate::observation::proxy::Forward {
+        provider,
+        agent: "claude".into(),
+        agent_product_id: Some("claude-code-cli".into()),
+        diagnostic_connection: None,
+        revision: 1,
+        client_protocol: "messages".into(),
+        credential: None,
+        managed: true,
+        models: vec![],
+    };
+    let locked = fixture.state.store.clone();
+    let (writer, entered) = hold(move |ready, wait| {
+        let _guard = locked.lock().unwrap();
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(9)).unwrap();
+    });
+    entered.await.unwrap();
+    let start = Instant::now();
+    let reply = tokio::spawn(crate::observation::proxy::forward(
+        fixture.state.clone(),
+        forward,
+        request,
+    ));
+    tokio::time::sleep(Duration::from_millis(3300)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    drop(writer);
+    let response = reply.await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    eprintln!(
+        "writer wait {:?}, status {status}, upstream calls {}",
+        start.elapsed(),
+        hits.load(Ordering::SeqCst)
+    );
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn dynamic_authentication_waits_off_runtime_and_does_not_take_the_configuration_lock() {
     let vault = Arc::new(SlowVault::default());
     let fixture = Fixture::new(vault.clone()).await;
@@ -1113,6 +1386,7 @@ async fn cancelled_dispatch_retains_turn_guard_until_its_unfinished_write_return
             Bytes::from_static(b"{}"),
             candidate,
             DispatchInputs {
+                analysis: json!({}),
                 turn: dispatch_turn,
                 turn_guard,
                 facts: RuleFacts::default(),

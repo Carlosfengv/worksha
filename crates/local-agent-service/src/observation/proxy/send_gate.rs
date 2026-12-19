@@ -88,7 +88,7 @@ pub(super) async fn admit_send(
         let state_copy = state.clone();
         let accounting = accounting.clone();
         let observation_id = id.clone();
-        match crate::blocking::store(state.store.clone(), move |store| {
+        match state.route_store().write(move |store| {
             if let Some(member) = &member
                 && let Err(error) = member.check(&state_copy, store)
             {

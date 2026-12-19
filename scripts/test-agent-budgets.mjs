@@ -793,12 +793,27 @@ try {
   );
   mode = "ok";
   const configuredFallback = await service("fallback-model-policy", true);
+  // The revoked in-flight fixture just returned 429. Restart and expiry
+  // cannot verify recovery. Keep that denial and isolate the next scenario.
+  const denied = await api(
+    rootApi + "/prepare",
+    operation({
+      kind: "create",
+      name: "Cooling route fixture",
+      serviceId: primary.id,
+      serviceVersion: primary.versionId,
+      keyDigest: pair().keyDigest,
+    }),
+    400,
+  );
+  assert.equal(denied.code, "verification_required");
+  const pendingPrimary = await service("fallback-independent-primary");
   const last = pair();
   const pendingIssue = operation({
     kind: "create",
     name: "Pending route fixture",
-    serviceId: primary.id,
-    serviceVersion: primary.versionId,
+    serviceId: pendingPrimary.id,
+    serviceVersion: pendingPrimary.versionId,
     keyDigest: last.keyDigest,
   });
   await api(rootApi + "/prepare", pendingIssue);

@@ -180,6 +180,9 @@ pub struct Verification {
     pub model: Option<String>,
     pub fingerprint: String,
     pub state: String,
+    /// Stable host error category. Older records are deliberately unclassified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
     pub checked_at: String,
     pub message: String,
 }
@@ -517,6 +520,7 @@ impl ProviderManager {
             model: Some(saved.model.clone()),
             fingerprint: fingerprint(&saved),
             state: "verified".into(),
+            failure_code: None,
             checked_at,
             message: "已自动识别并完成短请求验证；工具、结构化输出及完整容量仍以各自验证为准"
                 .into(),

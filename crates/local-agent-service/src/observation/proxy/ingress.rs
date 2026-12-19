@@ -73,6 +73,18 @@ pub(super) fn native_session(
             "session_id",
             "x-local-agent-session-id",
         ],
+        // An authenticated plugin bridge can carry its own explicit session
+        // header. Never synthesize one from the prompt or a request id.
+        id if [crate::agent_connections::DSH_DESKTOP, crate::grok::PRODUCT]
+            .iter()
+            .any(|product| {
+                product
+                    .split_once(':')
+                    .is_some_and(|(family, _)| family == id)
+            }) =>
+        {
+            &["x-local-agent-session-id", "session_id", "x-session-id"]
+        }
         _ => return None,
     };
     let normalize = |raw: &str| -> Option<String> {
@@ -82,13 +94,13 @@ pub(super) fn native_session(
                 && suffix.len() <= 128
                 && suffix.bytes().all(|b| b.is_ascii_alphanumeric()))
             .then(|| format!("opencode:{raw}"))
-        } else if agent == "hermes" {
+        } else if !matches!(agent, "claude" | "codex") {
             (!raw.is_empty()
                 && raw.len() <= 128
                 && raw
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-            .then(|| format!("hermes:{raw}"))
+            .then(|| format!("{agent}:{raw}"))
         } else {
             uuid::Uuid::parse_str(raw)
                 .ok()

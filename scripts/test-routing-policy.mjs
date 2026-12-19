@@ -118,9 +118,20 @@ try {
   assert.deepEqual(seen.map(r=>r.i),[0,1],"A corrected request must enter its original published fallback plan");
   await publish({fallbackOnFailure:true});
   faults[0]=0;await pause(1100);
-  faults[1]=500;const specified=`local-agent-model-${models[1].id}`;const ssid="ses_"+randomUUID().replaceAll("-", "");const ss=[user("prefer B")];assert.equal((await send(ss,ssid,specified)).model,"m0");
+  // The service alias may fall back. A named model is an explicit choice.
+  faults[1]=500;const specified=`local-agent-model-${models[1].id}`;const ssid="ses_"+randomUUID().replaceAll("-", "");const ss=[user("only B")];
+  seen.length=0;
+  await send(ss,ssid,specified,500);
+  assert.deepEqual(seen.map(r=>r.i),[1],"A named model must not fall through to a different model after HTTP 500");
+  await send([user("only B while cooling")],undefined,specified,429);
+  assert.deepEqual(seen.map(r=>r.i),[1],"A cooling named model cannot leak a prompt to a fallback");
   faults[1]=0;await pause(1100);assert.equal((await send([...ss,{role:"assistant",content:"OK"},user("prefer B remains")],ssid,specified)).model,"m1");
-  await publish({limits:[{modelId:models[0].id,maxConcurrent:1,requestsPerMinute:0}]});
+  await publish({rules:[{id:randomUUID(),name:"Prefer B on default",modelId:models[1].id,stream:false}]});
+  faults[1]=500;seen.length=0;
+  assert.equal((await send([user("rule prefers B")])).model,"m0");
+  assert.deepEqual(seen.map(r=>r.i),[1,0],"A published preference on the default alias may still fail over");
+  faults[1]=0;await pause(1100);
+  await publish({rules:[],limits:[{modelId:models[0].id,maxConcurrent:1,requestsPerMinute:0}]});
   holdIndex=0;const arriving=new Promise(r=>{arrive=r;});const held=send([user("held")],"ses_heldSession");await arriving;
   assert.equal((await send([user("another session")])).model,"m1");
   await send([user("held")],"ses_heldSession","local-agent-default",409);release();assert.equal((await held).model,"m0");
@@ -135,7 +146,8 @@ try {
   seen.length=0;assert.equal((await send([user("large text ".repeat(12000))])).model,"m0");assert.equal(seen.length,1);
   seen.length=0;const overflow=await send([user("large text ".repeat(50000))],"ses_"+randomUUID().replaceAll("-", ""),"local-agent-default",400);assert.equal(overflow.error.code,"context_length_exceeded");assert.equal(seen.length,0);
   const observations=await api("/api/requests");const rows=observations.items??observations;
-  assert(rows.some(r=>r.routing?.service?.preferredModelId===models[1].id && r.routing.service.modelId===models[0].id && r.routing.service.attempt===2));
+  assert(rows.some(r=>r.routing?.service?.preferredModelId===models[1].id && r.routing.service.modelId===models[1].id && r.routing.service.attempt===1));
+  assert(rows.some(r=>r.routing?.service?.routingRule?.modelId===models[1].id && r.routing.service.modelId===models[0].id && r.routing.service.attempt===2));
   assert.equal(createHash("sha256").update(readFileSync(config)).digest("hex"),configHash);
   assert((await api("/api/model-services")).attachments.filter(a=>a.attached).every(a=>!a.directorySyncRequired));
   faults[0]="quota";seen.length=0;await send([user("quota is not throttling")],undefined,"local-agent-default",429);assert.deepEqual(seen.map(r=>r.i),[0]);faults[0]=0;
@@ -146,7 +158,10 @@ try {
   const streaming=async(session,messages=[user("stream")])=>{const r=await fetch(local.baseURL+"/messages",{method:"POST",headers:headersFor(session),body:JSON.stringify({model:"local-agent-default",max_tokens:100,stream:true,messages})});assert.equal(r.status,200);return r.text();};
   const pinnedDuringProbe="ses_pinnedDuringProbe";
   const pinnedProbeInput=user("Existing session before recovery");
-  assert.equal((await send([pinnedProbeInput],pinnedDuringProbe)).model,"m0");
+  // A named target stays pinned during recovery. The default can now move
+  // a completed tool batch to another candidate (see test-context-routing).
+  const pinnedModel="local-agent-model-"+models[0].id;
+  assert.equal((await send([pinnedProbeInput],pinnedDuringProbe,pinnedModel)).model,"m0");
   const pinnedProbeTurn=[
     pinnedProbeInput,
     {role:"assistant",content:[{type:"tool_use",id:"call-during-probe",name:"read",input:{}}]},

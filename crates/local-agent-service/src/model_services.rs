@@ -1,3 +1,4 @@
+use crate::agent_adapters::connection::{self, Approval, Channel, Effect};
 use crate::observation::policy::{CooldownSnapshot, unknown_health};
 use crate::{ApiResult, AppState, json_value, providers};
 use axum::{
@@ -6,7 +7,7 @@ use axum::{
 };
 use local_agent_core::{
     model_services::{
-        CONNECTION_AGENTS, ModelService, ServiceDraft,
+        ModelService, ServiceDraft,
         operations::{OperationAction, OperationRequest, RECEIPT_LIMIT},
     },
     projects::routing::{self, RoutingProjectQuery},
@@ -55,16 +56,22 @@ pub(crate) async fn routing_projects(
 
 pub(crate) fn verify_snapshot(
     store: &local_agent_core::Store,
-    _manager: &local_agent_core::providers::ProviderManager,
+    manager: &local_agent_core::providers::ProviderManager,
     service: &ModelService,
 ) -> Result<(), ConfigError> {
     let sources = store
         .providers()
         .map_err(|_| ConfigError::new("service_unavailable", "Provider 不可读取"))?;
-    verify_sources(store, service, &sources)
+    verify_sources(store, service, &sources)?;
+    connection::check_evidence(
+        store,
+        manager,
+        service,
+        &local_agent_core::model_services::Capabilities::common(&service.models),
+    )
 }
 
-fn verify_sources(
+pub(crate) fn verify_sources(
     store: &local_agent_core::Store,
     service: &ModelService,
     sources: &[local_agent_core::Provider],
@@ -101,7 +108,8 @@ pub async fn list(State(state): State<AppState>) -> ApiResult {
     let grok = crate::agent_connections::grok_snapshot(&state).await;
     crate::blocking::run(move||{
         let m=state.providers.lock().map_err(|_|unavailable())?;
-        let configs=m.inspect_configs();
+        let status=m.status().map_err(providers::error)?;
+        let configs=&status.configs;
         state.store_readers.read(unavailable, |store| {
         let services=store.model_services().map_err(providers::error)?;
         let bindings=store.dynamic_bindings().map_err(providers::error)?;
@@ -128,26 +136,33 @@ pub async fn list(State(state): State<AppState>) -> ApiResult {
                 binding.is_none_or(|b|configs.iter().find(|c|c.agent_id==b.agent_id && c.path==b.scope).is_none_or(|c|c.error.is_some()))
             };
             let current=services.iter().find(|s|s.id==a.service_id);
-            let directory_sync_required = if a.is_single_alias() {
+            let lifecycle=binding.filter(|b|crate::agent_adapters::native(&b.agent_id).is_ok()).map(|b|connection::lifecycle::classify(&state,&status,b));
+            let directory_sync_required = if lifecycle.is_some_and(|s| matches!(s,connection::lifecycle::Lifecycle::Archived | connection::lifecycle::Lifecycle::CleanupPending)) {
                 false
+            } else if a.is_single_alias() {
+                attached && binding.zip(current).is_some_and(|(b, service)| !connection::alias_window_current(&state, &m, b, service))
             } else {
                 current.is_none_or(|s| {
                     let a_ids = a.installed.models.iter().map(|m| (&m.id, &m.name, &m.capabilities)).collect::<Vec<_>>();
-                    let b_ids = s.models.iter().map(|m| (&m.id, &m.name, &m.capabilities)).collect::<Vec<_>>();
+                    let target = s.connection_catalog(binding.map_or("", |b| b.agent_id.as_str()));
+                    let b_ids = target.models.iter().map(|m| (&m.id, &m.name, &m.capabilities)).collect::<Vec<_>>();
                     a.installed.id != s.id || a_ids != b_ids || a.installed.name != s.name
-                }) || (attached
+                        || a.installed.default_capabilities() != target.default_capabilities()
+                }) || (attached && binding.is_some_and(|b| !m.service_window_current(&b.agent_id, &crate::gateway::dynamic::client(&state,b), &a)))
+                || (attached
                     && binding.is_some_and(|b| b.agent_id == "codex")
                     && !m.codex_catalog_current(&crate::gateway::codex_catalog::service_catalog_bytes(&a)))
             };
-            Some(json!({"bindingId":a.binding_id,"serviceId":a.service_id,"installed":a.installed,"catalogMode":a.catalog_mode,"agentId":binding.map(|b|&b.agent_id),"localEndpoint":endpoint,"attached":attached,"referenced":referenced,"configurationUnknown":configuration_unknown,"directorySyncRequired":directory_sync_required}))
+            Some(json!({"bindingId":a.binding_id,"serviceId":a.service_id,"installed":a.installed,"catalogMode":a.catalog_mode,"agentId":binding.map(|b|&b.agent_id),"localEndpoint":endpoint,"attached":attached,"referenced":referenced,"configurationUnknown":configuration_unknown,"directorySyncRequired":directory_sync_required,"lifecycle":lifecycle}))
         }).collect::<Vec<_>>();
+        let availability=connection::catalog_availability(store,&m,&services);
         let cooldowns=CooldownSnapshot::read(&state,store);
         let health=services.iter().flat_map(|s|s.models.iter().map(|m|json!({
             "serviceId":s.id,"modelId":m.id,
             "status":cooldowns.as_ref().filter(|_|m.child.is_none()).map_or_else(unknown_health,|snapshot|
                 snapshot.pool(store,&m.provider,s.routing_policy.accounts(&m.id)))
         }))).collect::<Vec<_>>();
-        Ok(Json(json!({"services":services,"attachments":attachments,"connectionAgents":CONNECTION_AGENTS,"routingHealth":health,"writeProtocol":{"version":1,"receiptLimit":RECEIPT_LIMIT,"storeId":store.model_service_operation_store_id().map_err(providers::error)?}})))
+        Ok(Json(json!({"services":services,"attachments":attachments,"connectionAgents":crate::agent_adapters::native_ids(),"routingHealth":health,"availability":availability,"writeProtocol":{"version":1,"receiptLimit":RECEIPT_LIMIT,"storeId":store.model_service_operation_store_id().map_err(providers::error)?}})))
         })
     }).await.map_err(|e|providers::error(crate::blocking::config_error(e)))?
 }
@@ -335,6 +350,8 @@ pub async fn commit_operation(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Connect {
     #[serde(default)]
+    pub(crate) approval: Option<Approval>,
+    #[serde(default)]
     pub operation: Option<local_agent_core::providers::credential_scope::IdentityV3>,
     pub agent_id: String,
     pub expected_revision: String,
@@ -343,19 +360,31 @@ pub struct Connect {
 }
 pub async fn connect(State(state): State<AppState>, Json(input): Json<Connect>) -> ApiResult {
     crate::blocking::run(move || {
-        if !CONNECTION_AGENTS.contains(&input.agent_id.as_str()) {
-            return Err(providers::error(ConfigError::new(
-                "unsupported",
-                "此 Agent 尚未支持模型服务接入",
-            )));
-        }
-        providers::require_supported(&input.agent_id).map_err(providers::error)?;
+        connection::check_native(&input.agent_id).map_err(providers::error)?;
         let manager = state.providers.lock().map_err(|_| unavailable())?;
         let store = state.store.lock().map_err(|_| unavailable())?;
         if let Some(t) = crate::local_tokens::replay_service(&manager, &store, &input)
             .map_err(providers::error)?
         {
             return json_value(t);
+        }
+        connection::admit(&state, Channel::Service).map_err(providers::error)?;
+        if let Some(a) = &input.approval {
+            if a.intent.agent_id != input.agent_id
+                || a.intent.expected_revision != input.expected_revision
+            {
+                return Err(providers::error(connection::changed()));
+            }
+            connection::confirm(
+                &state,
+                &store,
+                &manager,
+                a,
+                (&input.service_id, input.expected_service_revision),
+                Effect::Configure,
+                None,
+            )
+            .map_err(providers::error)?;
         }
         let status = manager.status().map_err(providers::error)?;
         let config = status
@@ -404,7 +433,12 @@ pub async fn connect(State(state): State<AppState>, Json(input): Json<Connect>) 
                 "已有未完成的配置切换，请继续处理或撤销现有预览后再选择服务",
             )));
         }
-        verify_snapshot(&store, &manager, &service).map_err(providers::error)?;
+        verify_snapshot(
+            &store,
+            &manager,
+            &service.connection_catalog(&input.agent_id),
+        )
+        .map_err(providers::error)?;
         let model = service
             .models
             .iter()
@@ -436,6 +470,8 @@ pub async fn connect(State(state): State<AppState>, Json(input): Json<Connect>) 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Rebind {
+    #[serde(default)]
+    pub(crate) approval: Option<Approval>,
     pub binding_id: String,
     pub expected_generation: String,
     pub service_id: String,
@@ -451,13 +487,12 @@ pub async fn rebind(State(state): State<AppState>, Json(input): Json<Rebind>) ->
             .ok_or_else(|| {
                 providers::error(ConfigError::new("not_found", "固定网关入口不存在"))
             })?;
-        if !CONNECTION_AGENTS.contains(&binding.agent_id.as_str()) {
-            return Err(providers::error(ConfigError::new(
-                "unsupported",
-                "此 Agent 尚未支持模型服务热切换",
-            )));
+        connection::admit(&state,Channel::Service).map_err(providers::error)?;
+        let receipt=local_agent_core::providers::files::hash(&serde_json::to_vec(&(&input.approval,&input.binding_id,&input.expected_generation,&input.service_id,input.expected_service_revision)).map_err(|_|unavailable())?);
+        let replay=store.matches_route_receipt(&binding.id,&binding.target.id,&receipt).map_err(providers::error)?;
+        if !replay && let Some(a) = &input.approval {
+            connection::confirm(&state,&store,&manager,a,(&input.service_id,input.expected_service_revision),Effect::Route,Some((&input.binding_id,&input.expected_generation))).map_err(providers::error)?;
         }
-        providers::require_supported(&binding.agent_id).map_err(providers::error)?;
         crate::gateway::dynamic::attached(&state, &manager, &binding).map_err(providers::error)?;
         let status = manager.status().map_err(providers::error)?;
         if status
@@ -479,13 +514,26 @@ pub async fn rebind(State(state): State<AppState>, Json(input): Json<Rebind>) ->
                 "模型服务已改变，请重新读取",
             )));
         }
-        verify_snapshot(&store, &manager, &service).map_err(providers::error)?;
-        let (attachment, updated_binding) = store
-            .rebind_model_service(&binding.id, &input.expected_generation, &service)
-            .map_err(providers::error)?;
-        let directory_sync_required = !attachment.is_single_alias()
-            && (attachment.installed.id != service.id
+        let (attachment, updated_binding) = if replay {
+            let saved=store.model_service_attachment(&binding.id).map_err(providers::error)?.filter(|a|a.service_id==service.id).ok_or_else(||providers::error(connection::changed()))?;
+            (saved,binding)
+        }else {
+            verify_sources(&store,&service,&store.providers().map_err(crate::error)?).map_err(providers::error)?;
+            let installed=store.model_service_attachment(&binding.id).map_err(providers::error)?;
+            let default = service.models.iter().find(|m|m.id==service.default_model_id).ok_or_else(unavailable)?;
+            let floor=connection::route_floor(installed.as_ref(),&default.capabilities);
+            if !default.capabilities.covers(&floor) {
+                return Err(providers::error(ConfigError::new("catalog_sync_required","目标服务能力低于客户端当前目录，请先同步目录")));
+            }
+            connection::check_evidence(&store,&manager,&service,&floor).map_err(providers::error)?;
+            store.rebind_model_service_with_receipt(&binding.id,&input.expected_generation,&service,Some(&receipt)).map_err(providers::error)?
+        };
+        let directory_sync_required = if attachment.is_single_alias() {
+            !connection::alias_window_current(&state, &manager, &updated_binding, &service)
+        } else {
+            attachment.installed.id != service.id
                 || attachment.installed.name != service.name
+                || attachment.installed.default_capabilities() != service.default_capabilities()
                 || attachment
                     .installed
                     .models
@@ -496,7 +544,8 @@ pub async fn rebind(State(state): State<AppState>, Json(input): Json<Rebind>) ->
                         .models
                         .iter()
                         .map(|m| (&m.id, &m.name, &m.capabilities))
-                        .collect::<Vec<_>>());
+                        .collect::<Vec<_>>()
+        };
         Ok(Json(json!({
             "binding": updated_binding,
             "attachment": {
@@ -532,7 +581,7 @@ pub(crate) fn ensure_enrollment(
                 "接入预览生成后模型服务已更新，请撤销旧预览并重新同步",
             ));
         }
-        verify_snapshot(store, manager, &service)?;
+        verify_snapshot(store, manager, &a.installed)?;
         return Ok(true);
     }
     Ok(false)
@@ -553,14 +602,19 @@ pub async fn verify_member(
     })
     .await
     .map_err(|e| providers::error(crate::blocking::config_error(e)))??;
-    providers::verify(
-        State(state),
-        Path(input.provider_id),
-        Json(providers::Verify {
+    providers::verify_target(
+        state,
+        input.provider_id,
+        providers::Verify {
             expected_revision: input.expected_revision,
             model: Some(input.model),
             upstream_account: input.upstream_account,
-        }),
+        },
+        if input.catalog_only {
+            providers::ProbeMode::LocalCatalog
+        } else {
+            providers::ProbeMode::Member
+        },
     )
     .await
 }
@@ -590,6 +644,10 @@ pub(crate) fn routes() -> crate::routes::Routes {
     use axum::routing::get;
     Routes::owned("builtin.model-services", &["/api/model-service"])
         .route("/api/model-services", get(list).put(save))
+        .route(
+            "/api/model-services/connection-plan",
+            axum::routing::post(connection::plan),
+        )
         .route(
             "/api/model-service-latency",
             axum::routing::post(crate::observation::model_latency::service),

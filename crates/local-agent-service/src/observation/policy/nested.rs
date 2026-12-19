@@ -84,71 +84,73 @@ pub(super) async fn rank(
     let (id, request) = {
         let scope = scope.clone();
         let candidates = candidates.clone();
-        crate::blocking::store(state.store.clone(), move |store| {
-            use local_agent_core::domain::routing_policy::{
-                Candidate, CandidateHealth, RankRequest,
-            };
-            let published = store.model_service_child(&scope.reference)?;
-            let ids: HashSet<_> = candidates
-                .iter()
-                .filter_map(|c| scope.model_id(c))
-                .collect();
-            if candidates
-                .iter()
-                .any(|candidate| scope.model_id(candidate).is_none())
-            {
-                return Err(ConfigError::new("invalid_record", "候选服务版本不一致"));
-            }
-            let preferred = candidates
-                .first()
-                .and_then(|c| scope.rule(c))
-                .map(|rule| rule.model_id.clone())
-                .or(scope.preferred)
-                .or_else(|| Some(published.default_model_id.clone()));
-            let request = RankRequest {
-                service_id: published.id,
-                service_version_id: published.version_id,
-                preferred_model_id: preferred.filter(|id| ids.contains(id.as_str())),
-                default_model_id: ids
-                    .contains(published.default_model_id.as_str())
-                    .then_some(published.default_model_id),
-                configured_order: published
-                    .routing_policy
-                    .order
+        state
+            .route_store()
+            .read(move |store| {
+                use local_agent_core::domain::routing_policy::{
+                    Candidate, CandidateHealth, RankRequest,
+                };
+                let published = store.model_service_child(&scope.reference)?;
+                let ids: HashSet<_> = candidates
                     .iter()
-                    .filter(|id| ids.contains(id.as_str()))
-                    .cloned()
-                    .collect(),
-                candidates: published
-                    .models
+                    .filter_map(|c| scope.model_id(c))
+                    .collect();
+                if candidates
                     .iter()
-                    .filter(|model| ids.contains(model.id.as_str()))
-                    .map(|model| Candidate {
-                        model_id: model.id.clone(),
-                        capabilities: (&model.capabilities).into(),
-                        health: if model.child.is_some() {
-                            CandidateHealth::Unknown
-                        } else {
-                            match pool_health(
-                                store,
-                                &model.provider,
-                                published.routing_policy.accounts(&model.id),
-                                published.routing_policy.fallback_on_access_denied,
-                            )["state"]
-                                .as_str()
-                            {
-                                Some("cooling") => CandidateHealth::Cooling,
-                                Some("ready") => CandidateHealth::Available,
-                                _ => CandidateHealth::Unknown,
-                            }
-                        },
-                    })
-                    .collect(),
-            };
-            Ok((store.model_service_operation_store_id()?, request))
-        })
-        .await
-        .map_err(|_| external::fail("unavailable"))?
+                    .any(|candidate| scope.model_id(candidate).is_none())
+                {
+                    return Err(ConfigError::new("invalid_record", "候选服务版本不一致"));
+                }
+                let preferred = candidates
+                    .first()
+                    .and_then(|c| scope.rule(c))
+                    .map(|rule| rule.model_id.clone())
+                    .or(scope.preferred)
+                    .or_else(|| Some(published.default_model_id.clone()));
+                let request = RankRequest {
+                    service_id: published.id,
+                    service_version_id: published.version_id,
+                    preferred_model_id: preferred.filter(|id| ids.contains(id.as_str())),
+                    default_model_id: ids
+                        .contains(published.default_model_id.as_str())
+                        .then_some(published.default_model_id),
+                    configured_order: published
+                        .routing_policy
+                        .order
+                        .iter()
+                        .filter(|id| ids.contains(id.as_str()))
+                        .cloned()
+                        .collect(),
+                    candidates: published
+                        .models
+                        .iter()
+                        .filter(|model| ids.contains(model.id.as_str()))
+                        .map(|model| Candidate {
+                            model_id: model.id.clone(),
+                            capabilities: (&model.capabilities).into(),
+                            health: if model.child.is_some() {
+                                CandidateHealth::Unknown
+                            } else {
+                                match pool_health(
+                                    store,
+                                    &model.provider,
+                                    published.routing_policy.accounts(&model.id),
+                                    published.routing_policy.fallback_on_access_denied,
+                                )["state"]
+                                    .as_str()
+                                {
+                                    Some("cooling") => CandidateHealth::Cooling,
+                                    Some("ready") => CandidateHealth::Available,
+                                    _ => CandidateHealth::Unknown,
+                                }
+                            },
+                        })
+                        .collect(),
+                };
+                Ok((store.model_service_operation_store_id()?, request))
+            })
+            .await
+            .map_err(|_| external::fail("unavailable"))?
     };
     let ranked = tokio::time::timeout_at(deadline, state.plugins.policy_rank(id, request))
         .await
@@ -184,6 +186,7 @@ pub(super) async fn rank(
 }
 
 pub(super) struct PlanningFacts {
+    pub windows: super::windows::Windows,
     pub facts: RuleFacts,
     // A trusted fresh default turn owns one excerpt for its entire routing tree.
     pub excerpt: Option<String>,
@@ -207,20 +210,22 @@ pub(super) async fn open(
         let state = state.clone();
         let root = root.clone();
         let selection = selection.clone();
-        crate::blocking::store(state.store.clone(), move |store| {
-            let published = store.model_service_child(&reference)?;
-            guard_publication(
-                store,
-                &state.plugins,
-                &published.id,
-                published.routing_policy.enabled,
-            )?;
-            Ok((
-                published,
-                store.service_saved_child_plan(&root, &selection)?,
-            ))
-        })
-        .await?
+        state
+            .route_store()
+            .read(move |store| {
+                let published = store.model_service_child(&reference)?;
+                guard_publication(
+                    store,
+                    &state.plugins,
+                    &published.id,
+                    published.routing_policy.enabled,
+                )?;
+                Ok((
+                    published,
+                    store.service_saved_child_plan(&root, &selection)?,
+                ))
+            })
+            .await?
     };
     let deadline =
         deadline.min(opened + Duration::from_secs(published.routing_policy.deadline_seconds));
@@ -237,10 +242,10 @@ pub(super) async fn open(
             let state = state.clone();
             let session = root.session.clone();
             let agent = facts.agent.clone();
-            facts.project_id = crate::blocking::store(state.store.clone(), move |store| {
-                Ok(rule_project(store, &state.sessions, Some(&session), &agent))
-            })
-            .await?;
+            facts.project_id = state
+                .route_store()
+                .read(move |store| Ok(rule_project(store, &state.sessions, Some(&session), &agent)))
+                .await?;
         }
         if selection.mode == "default"
             && let Some((classifier, labels)) = intent::prepare(&published, selection, &facts)
@@ -267,20 +272,32 @@ pub(super) async fn open(
         }
         let billing = state.billing.clone();
         let runtime = state.observation.policy.clone();
-        crate::blocking::store(state.store.clone(), move |store| {
-            let now = chrono::Utc::now();
-            store.service_child_dispatch(
-                &root,
-                &group,
-                |_| facts,
-                |target, reference, limit| {
-                    account_planning_hint(store, &billing, &runtime, target, reference, limit, now)
-                },
-            )
-        })
-        .await?
+        state
+            .route_store()
+            .write(move |store| {
+                let now = chrono::Utc::now();
+                store.service_child_dispatch(
+                    &root,
+                    &group,
+                    |_| facts,
+                    |target, reference, limit| {
+                        account_planning_hint(
+                            store, &billing, &runtime, target, reference, limit, now,
+                        )
+                    },
+                )
+            })
+            .await?
     };
     journal.extend(child.skipped.iter().cloned());
+    if inputs
+        .windows
+        .filter(&mut child.candidates, &child.policy, journal)
+        .await?
+        && child.candidates.is_empty()
+    {
+        return Err(ConfigError::new("context_window", "子服务窗口不足"));
+    }
     let choice = match rank(
         state,
         &scope,
