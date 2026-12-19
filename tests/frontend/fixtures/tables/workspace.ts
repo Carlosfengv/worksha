@@ -1,3 +1,4 @@
+import { providersApi } from "@/features/providers/api";
 import { appApi } from "@/app/api";
 import { observationApi } from "@/features/observation/api";
 import { settingsApi } from "@/features/settings/api";
@@ -17,6 +18,25 @@ export const fixtureClient = "7bc3273c-8ca4-4b6b-9de9-5da3876ccbe1";
 export const fixtureSecret = `la_${"a".repeat(64)}`;
 
 export function installProviderLifecycleFixture() {
+  const status = providersApi.providerStatus;
+  providersApi.providerStatus = async () => ({
+    ...(await status()),
+    configs: [
+      {
+        agentId: "opencode",
+        path: "~/.config/opencode/opencode.json",
+        state: "present",
+        revision: "fixture-opencode-1",
+        mode: "native",
+        endpoint: null,
+        model: null,
+        providerName: "",
+        credential: "none",
+        error: null,
+        warnings: [],
+      },
+    ],
+  });
   const standalone = {
     ...fixtureProvider(0),
     name: "独立供应商",

@@ -76,6 +76,7 @@ const status: ProviderStatus = {
   verifications: [],
 };
 const catalog: ModelServiceCatalog = {
+  connectionAgents: ["claude"],
   writeProtocol: { version: 1, storeId: protocol.storeId, receiptLimit: 256 },
   services: [
     {
@@ -97,6 +98,31 @@ const catalog: ModelServiceCatalog = {
   ],
   attachments: [],
 };
+const archive = new URLSearchParams(location.search).has("archive");
+if (archive) {
+  status.configs[0] = {
+    ...status.configs[0],
+    agentId: "opencode",
+    path: "/fixture/opencode.json",
+    warnings: ["发现旧网关分组"],
+  };
+  catalog.connectionAgents = ["opencode"];
+}
+const archivedPreview = {
+  id: crypto.randomUUID(),
+  state: "pending",
+  agentId: "opencode",
+  createdAt: new Date().toISOString(),
+  appliedAt: null,
+  before: status.configs[0],
+  targetName:
+    "归档 1 个失效的 OpenCode 旧网关分组。同时移除 agents/chat.md 的失效模型指定，让 chat 跟随 OpenCode 当前默认模型。提示词和权限保持不变",
+  provider: null,
+  backupPath: "/fixture/backup.sealed",
+  restoreOf: null,
+  error: null,
+  removedProviderGroups: 1,
+};
 const calls: { name: string; args: unknown }[] = [];
 const cancelled = new Set<string>();
 let cancelMode = "fail",
@@ -110,7 +136,63 @@ mockIPC(async (name, args) => {
   calls.push({ name, args: structuredClone(args) });
   if (name === "get_provider_status") return structuredClone(status);
   if (name === "get_local_token_protocol") return structuredClone(protocol);
-  if (name === "verify_provider") {
+  if (archive && name === "get_agent_connection") {
+    const states = [
+      "managed",
+      "archived",
+      "archived",
+      "retired",
+      "cleanupPending",
+      "needsReview",
+    ];
+    return {
+      schemaVersion: 1,
+      storeId: protocol.storeId,
+      total: states.length,
+      incompleteSources: [],
+      records: states.map((state, i) => ({
+        state,
+        key: String(i),
+        agentId: "opencode",
+        source: "service",
+      })),
+    };
+  }
+  if (archive && name === "apply_agent_connection")
+    return structuredClone(archivedPreview);
+  if (archive && name === "control_agent_connection") {
+    const cancelled = args && "action" in args && args.action === "cancel";
+    return {
+      ...archivedPreview,
+      state: cancelled ? "cancelled" : "applied",
+      appliedAt: cancelled ? null : new Date().toISOString(),
+    };
+  }
+  if (name === "plan_agent_connection") {
+    const intent = (args as { input: unknown }).input;
+    return {
+      approval: {
+        intent,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+        digest: "1".repeat(64),
+      },
+      effect: "configure",
+      capabilities: defaultCapabilities(),
+      products: ["claude-code-cli"],
+      warnings: [],
+      limitedCatalog: false,
+      protocol: "messages",
+      verification: [
+        {
+          storeId: protocol.storeId,
+          providerId: provider.id,
+          expectedRevision: provider.revision,
+          model: provider.model,
+        },
+      ],
+    };
+  }
+  if (name === "verify_provider" || name === "verify_model_service_member") {
     return {
       providerId: provider.id,
       model: (args as { model?: string }).model ?? provider.model,
@@ -124,7 +206,7 @@ mockIPC(async (name, args) => {
     [
       "prepare_provider_switch",
       "prepare_dynamic_connection",
-      "prepare_model_service_connection",
+      "apply_agent_connection",
     ].includes(name)
   )
     throw {
@@ -182,8 +264,9 @@ root.render(
     <main className="space-y-4 p-6">
       {purpose === "model_service" ? (
         <AgentServiceControl
-          agentId="claude"
-          name="Claude Code CLI"
+          compact={new URLSearchParams(location.search).has("compact")}
+          agentId={archive ? "opencode" : "claude"}
+          name={archive ? "OpenCode CLI" : "Claude Code CLI"}
           providers={[provider]}
           status={status}
           catalog={catalog}

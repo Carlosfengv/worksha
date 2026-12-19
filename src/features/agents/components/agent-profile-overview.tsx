@@ -1,4 +1,5 @@
 import type { Snapshot } from "@/app/types";
+import { AgentVersions } from "./agent-versions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SegmentedBar } from "@/components/ui/chart-primitives";
@@ -21,7 +22,7 @@ import {
 import { observationApi } from "@/features/observation/api";
 import { calendarRange } from "@/features/observation/request-display";
 import type { RequestSummary } from "@/features/observation/request-types";
-import { providerStatusResource } from "@/features/providers/queries";
+import { AgentInstallationStatus } from "./agent-installation";
 import { overviewAccountState } from "@/features/providers/overview";
 import { providerCosts } from "@/features/providers/usage-display";
 import { sessionsApi } from "@/features/sessions/api";
@@ -74,13 +75,7 @@ export function AgentProfileOverview({
   const source = data.sessionSources.find(
     ({ agentId }) => agentId === agent.family,
   );
-  const runtimes = useSharedRead(providerStatusResource);
-  const version =
-    runtimes.error || agent.id === "opencode-desktop"
-      ? undefined
-      : runtimes.data?.runtimes.find(
-          ({ agentId }) => agentId === agent.configId,
-        )?.version;
+
   const profileSource = {
     family: agent.family,
     native: !!source?.enabled && source.runtimeActive !== false,
@@ -209,7 +204,8 @@ export function AgentProfileOverview({
             <h2 className="flex flex-wrap items-center gap-2 text-body font-semibold text-fg-default">
               <EntityMark kind="agent" name={agent.name} size={18} />
               <span>{agent.name}</span>
-              <Badge size="sm">{version ?? "版本待确认"}</Badge>
+              <AgentInstallationStatus agent={agent} compact />
+              <AgentVersions agentId={agent.configId ?? agent.family} />
             </h2>
             <p className="mt-1 wrap-anywhere text-label text-fg-muted">
               观测源{" "}

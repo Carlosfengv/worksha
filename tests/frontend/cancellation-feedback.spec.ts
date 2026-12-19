@@ -7,6 +7,63 @@ const recovery = (page: Page) =>
   page.getByRole("region", { name: "本机入口结果核查", exact: true });
 const snapshot = (page: Page) =>
   page.evaluate(() => window.cancellationFeedback.snapshot());
+test("核查只区分原生绑定，归档预览与确认分两步执行", async ({ page }) => {
+  await page.goto("/tests/frontend/cancellation-feedback.html?archive");
+  await page.getByRole("button", { name: "核查接入记录" }).click();
+  await expect(
+    page.getByText(
+      /当前绑定 1 条.*已归档 2 条.*已回收 1 条.*待安全回收 1 条.*待核查记录 1 条/,
+    ),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "预览归档旧入口" }).click();
+  await expect(
+    dialog(page).getByText(/agents\/chat\.md.*跟随 OpenCode 当前默认模型/),
+  ).toBeVisible();
+  await expect(
+    dialog(page).getByText(/旧分组可在配置备份中恢复/),
+  ).toBeVisible();
+  const preview = (await snapshot(page)).calls;
+  expect(
+    preview.find((c) => c.name === "apply_agent_connection")?.args,
+  ).toMatchObject({
+    input: {
+      kind: "previewArchive",
+      input: { expectedRevision: "a".repeat(64) },
+    },
+  });
+  expect(preview.some((c) => c.name === "control_agent_connection")).toBe(
+    false,
+  );
+  await dialog(page).getByRole("button", { name: "确认归档" }).click();
+  await expect(
+    dialog(page).getByRole("heading", { name: "旧入口已归档" }),
+  ).toBeVisible();
+  const actions = (await snapshot(page)).calls.filter(
+    (c) => c.name === "control_agent_connection",
+  );
+  expect(actions).toHaveLength(1);
+  expect(actions[0].args).toMatchObject({ action: "apply" });
+});
+
+test("本机列表发现旧网关时可直接预览并取消，不写配置", async ({ page }) => {
+  await page.goto("/tests/frontend/cancellation-feedback.html?archive&compact");
+  await expect(page.getByRole("button", { name: "核查接入记录" })).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: "预览归档旧入口" }).click();
+  await expect(
+    dialog(page).getByText(/agents\/chat\.md.*跟随 OpenCode 当前默认模型/),
+  ).toBeVisible();
+  await expect(dialog(page).getByText(/应用时会移除/)).toHaveCount(0);
+  await dialog(page).getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  const actions = (await snapshot(page)).calls.filter(
+    (c) => c.name === "control_agent_connection",
+  );
+  expect(actions).toHaveLength(1);
+  expect(actions[0].args).toMatchObject({ action: "cancel" });
+});
+
 async function choose(page: Page, purpose: Purpose) {
   if (purpose === "fixed_route")
     await page
@@ -78,7 +135,10 @@ for (const purpose of [
     const state = await snapshot(page);
     expect(state.recovery.hints).toHaveLength(0);
     expect(
-      state.calls.filter((v) => v.name.startsWith("prepare_")),
+      state.calls.filter(
+        (v) =>
+          v.name.startsWith("prepare_") || v.name === "apply_agent_connection",
+      ),
     ).toHaveLength(1);
   });
   test(`${purpose}: shared recovery clears the matching parent's error after the draft closes`, async ({
@@ -175,15 +235,12 @@ for (const purpose of ["fixed_route", "model_service"] as const) {
     await expect(
       page.getByText("原准备请求失败，请核查原编号", { exact: true }),
     ).toHaveCount(0);
-    const preparations = (await snapshot(page)).calls.filter((call) =>
-      call.name.startsWith("prepare_"),
+    const preparations = (await snapshot(page)).calls.filter(
+      (call) =>
+        call.name.startsWith("prepare_") ||
+        call.name === "apply_agent_connection",
     );
-    if (purpose === "model_service") {
-      // Service probes report warnings and retry preparation with the original identity.
-      expect(preparations).toEqual([preparations[0], preparations[0]]);
-    } else {
-      expect(preparations).toHaveLength(1);
-    }
+    expect(preparations).toHaveLength(1);
   });
 }
 test("a cancellation reply from a closed draft cannot erase a new draft's error", async ({
@@ -228,7 +285,10 @@ test("a rejected changed draft keeps its validation error when the original requ
     .click();
   await expect(dialog(page).getByText(/回复或来源不可核查/)).toBeVisible();
   expect(
-    (await snapshot(page)).calls.filter((v) => v.name.startsWith("prepare_")),
+    (await snapshot(page)).calls.filter(
+      (v) =>
+        v.name.startsWith("prepare_") || v.name === "apply_agent_connection",
+    ),
   ).toHaveLength(1);
   await page.evaluate(() =>
     window.cancellationFeedback.setCancelMode("success"),

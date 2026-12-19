@@ -29,7 +29,7 @@ pub(crate) async fn perform_routing_policy(
                 .file()
                 .set_parent(&window)
                 .set_title("选择纯路由策略插件包")
-                .add_filter("Local Agent 插件", &["laplug"])
+                .add_filter("Worksha 插件", &["laplug"])
                 .blocking_pick_file()
         })
         .await

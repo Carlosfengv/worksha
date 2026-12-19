@@ -625,7 +625,7 @@ export function ServiceEditor({
               }
             />
             <span className="text-label text-fg-muted">
-              按 #1 → #2 顺序自动回退，工具续调保持原路由
+              按 #1 → #2 顺序回退，优先为工具结果预留空间
             </span>
           </div>
         )}

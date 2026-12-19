@@ -11,8 +11,8 @@ export function ServiceVerificationAlert({
     <Alert status="warning" role="status">
       <AlertTitle>
         {summary.passed === 0
-          ? "模型可用性验证均未通过（已继续接入）"
-          : `部分模型未通过可用性验证（${summary.passed}/${summary.total} 可用，已继续接入）`}
+          ? "本次模型验证均未通过"
+          : `部分模型未通过可用性验证（${summary.passed}/${summary.total} 可用）`}
       </AlertTitle>
       <AlertDescription className="space-y-1.5">
         <ul className="list-disc space-y-0.5 pl-4 text-label">
@@ -23,7 +23,7 @@ export function ServiceVerificationAlert({
           ))}
         </ul>
         <p className="text-label text-fg-muted">
-          已保留接入流程，运行期会按路由策略自动处理或回退。
+          仅当服务允许回退且有已验证的可用模型时，才能在首选暂不可用时继续接入。
         </p>
       </AlertDescription>
     </Alert>

@@ -133,7 +133,15 @@ function SignIn({ onFinished }: { onFinished: () => Promise<void> }) {
       <main className="flex min-h-0 flex-1 overflow-y-auto px-6 py-8">
         <section className="m-auto w-full max-w-md space-y-5">
           <div>
-            <p className="text-label text-fg-muted">Local Agent</p>
+            <p className="mb-3 flex items-center gap-1.5 font-semibold">
+              <img
+                src="/worksha.svg"
+                alt=""
+                className="size-8"
+                draggable={false}
+              />
+              Worksha
+            </p>
             <h1 className="text-title font-medium">
               {recovery ? "恢复 Owner 账号" : "登录账号"}
             </h1>

@@ -1,3 +1,4 @@
+import { connectionProfile } from "@/shared/types/agent-connection";
 import { DesktopError } from "@/shared/lib/desktop-command";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import {
@@ -89,8 +90,7 @@ const text = (value: unknown, max: number): value is string =>
 const integer = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const agent = (value: unknown): value is string =>
-  typeof value === "string" &&
-  ["claude", "codex", "opencode", "claude-desktop", "hermes"].includes(value);
+  typeof value === "string" && !!connectionProfile(value);
 const purpose = (value: unknown): value is LocalTokenPurpose =>
   typeof value === "string" &&
   ["fixed_route", "dynamic_binding", "model_service", "iam_client"].includes(
@@ -162,9 +162,9 @@ export function localTokenOperation(value: unknown): LocalTokenOperation {
       object(request.iamClientCapabilities) ||
     !agent(request.agentId) ||
     (request.purpose === "dynamic_binding" &&
-      !["claude", "opencode", "hermes"].includes(request.agentId)) ||
+      !connectionProfile(request.agentId)?.dynamic) ||
     (request.purpose === "iam_client" &&
-      !["claude", "opencode"].includes(request.agentId)) ||
+      !connectionProfile(request.agentId)?.member) ||
     !text(request.configurationPath, 16384) ||
     !request.configurationPath ||
     !revision(request.configurationPathHash) ||

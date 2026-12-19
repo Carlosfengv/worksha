@@ -1,3 +1,4 @@
+import { providerTransaction } from "@/features/providers/status-response";
 import { command } from "@/shared/lib/desktop-command";
 import { DesktopError } from "@/shared/lib/desktop-command";
 import {
@@ -18,6 +19,10 @@ import {
   type LocalTokenSource,
 } from "@/features/providers/local-token-operation";
 import type {
+  AgentConnectionIntent,
+  AgentConnectionPlan,
+  ConnectionInventory,
+  ConnectionApproval,
   ModelService,
   ModelServiceCatalog,
   ModelServiceDraft,
@@ -25,7 +30,81 @@ import type {
   ServicePreview,
   ServicePreviewRequest,
 } from "./types";
+function applyConnection<T>(
+  kind: "route" | "configure" | "previewArchive",
+  request: object,
+): Promise<T> {
+  return command("apply_agent_connection", { input: { kind, input: request } });
+}
+
 export const modelServicesApi = {
+  async plan(input: AgentConnectionIntent): Promise<AgentConnectionPlan> {
+    const plan = await command<AgentConnectionPlan>("plan_agent_connection", {
+      input,
+    });
+    const intent = plan?.approval?.intent;
+    if (
+      !intent ||
+      (Object.keys(input) as (keyof AgentConnectionIntent)[]).some(
+        (key) => input[key] !== intent[key],
+      ) ||
+      !/^[0-9a-f]{64}$/.test(plan.approval.digest) ||
+      !Number.isSafeInteger(plan.approval.expiresAt) ||
+      !["configure", "route", "unchanged"].includes(plan.effect) ||
+      (plan.effect === "route" && (!plan.bindingId || !plan.generation)) ||
+      !Array.isArray(plan.products) ||
+      !plan.products.length ||
+      !Array.isArray(plan.warnings) ||
+      !Array.isArray(plan.verification) ||
+      plan.verification.some((v) => v.storeId !== input.storeId) ||
+      !Number.isSafeInteger(plan.capabilities?.contextWindow) ||
+      !Number.isSafeInteger(plan.capabilities?.maxOutputTokens)
+    )
+      throw Error("接入计划与当前配置不匹配，请重新选择服务。");
+    return plan;
+  },
+  async previewArchive(storeId: string, expectedRevision: string) {
+    const result = providerTransaction(
+      await applyConnection("previewArchive", { storeId, expectedRevision }),
+      { agentId: "opencode", beforeRevision: expectedRevision },
+    );
+    if (
+      result.state !== "pending" ||
+      !result.removedProviderGroups ||
+      result.routing ||
+      result.provider ||
+      result.restoreOf
+    )
+      throw Error("旧入口归档计划已变化，请重新核查。");
+    return result;
+  },
+  async inventory(storeId: string): Promise<ConnectionInventory> {
+    const result = await command<ConnectionInventory>("get_agent_connection");
+    if (
+      result?.schemaVersion !== 1 ||
+      result.storeId !== storeId ||
+      !Array.isArray(result.records) ||
+      result.total !== result.records.length ||
+      !Array.isArray(result.incompleteSources) ||
+      new Set(result.records.map((r) => r.key)).size !== result.total
+    )
+      throw Error("接入记录暂时无法核对。");
+    return result;
+  },
+  control(
+    transactionId: string,
+    action: "apply" | "cancel" | "restore" | "defer",
+  ): Promise<ProviderTransaction> {
+    return command("control_agent_connection", { transactionId, action }).then(
+      (value) =>
+        providerTransaction(
+          value,
+          action === "restore"
+            ? { restoreOf: transactionId }
+            : { id: transactionId },
+        ),
+    );
+  },
   async preview(input: ServicePreviewRequest): Promise<ServicePreview> {
     const result = await command<ServicePreview>("preview_model_service", {
       input,
@@ -62,6 +141,7 @@ export const modelServicesApi = {
     return catalog.writeProtocol.storeId;
   },
   async verifyMember(input: {
+    catalogOnly?: boolean;
     storeId: string;
     providerId: string;
     expectedRevision: number;
@@ -108,8 +188,11 @@ export const modelServicesApi = {
     expectedGeneration: string;
     serviceId: string;
     expectedServiceRevision: number;
+    approval?: ConnectionApproval;
   }): Promise<ModelServiceRebindResult> {
-    return command("rebind_model_service", { input });
+    return input.approval
+      ? applyConnection<ModelServiceRebindResult>("route", input)
+      : command("rebind_model_service", { input });
   },
   prepareConnection(
     input: {
@@ -117,6 +200,7 @@ export const modelServicesApi = {
       expectedRevision: string;
       serviceId: string;
       expectedServiceRevision: number;
+      approval?: ConnectionApproval;
     },
     source?: LocalTokenSource,
     provider?: import("@/features/providers/types").Provider,
@@ -133,9 +217,14 @@ export const modelServicesApi = {
       serviceId: input.serviceId,
       serviceRevision: input.expectedServiceRevision,
     });
-    return command<unknown>("prepare_model_service_connection", {
-      input: { ...input, operation: origin.identity },
-    })
+    const request = { ...input, operation: origin.identity };
+    return (
+      input.approval
+        ? applyConnection<unknown>("configure", request)
+        : command<unknown>("prepare_model_service_connection", {
+            input: request,
+          })
+    )
       .then((value) => acceptLocalTokenPreview(value, origin, hint))
       .catch((reason) => {
         throw new LocalTokenPreparationError(reason, origin.identity);

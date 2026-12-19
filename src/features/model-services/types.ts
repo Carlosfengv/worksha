@@ -78,6 +78,79 @@ export const defaultRoutingPolicy = (): RoutingPolicy => ({
   limits: [],
 });
 import type { Provider, UpstreamAccountRef } from "@/features/providers/types";
+export interface AgentConnectionIntent {
+  agentId: string;
+  serviceId: string;
+  storeId: string;
+  expectedRevision: string;
+  expectedServiceRevision: number;
+  sync: boolean;
+}
+export interface ConnectionApproval {
+  intent: AgentConnectionIntent;
+  digest: string;
+  expiresAt: number;
+}
+export interface ServiceAvailability {
+  state: "healthy" | "degraded" | "unavailable" | "unknown";
+  effectiveModelId: string | null;
+}
+
+export function serviceAvailabilityText(
+  service: ModelService,
+  availability?: ServiceAvailability,
+) {
+  if (!availability) return "";
+  if (availability.state === "healthy") return "首选已验证";
+  if (availability.state === "unavailable") return "暂时没有通过验证的可用模型";
+  const alternative = service.models.find(
+    (m) => m.id === availability.effectiveModelId,
+  );
+  if (availability.state === "degraded" && alternative)
+    return `首选暂不可用，优先使用「${alternative.name}」。首选恢复后，符合条件的新轮次会自动切回。`;
+  return "可用性待验证";
+}
+
+export interface AgentConnectionPlan {
+  availability?: ServiceAvailability;
+  approval: ConnectionApproval;
+  products: string[];
+  effect: "unchanged" | "route" | "configure";
+  protocol: string;
+  capabilities: ModelCapabilities;
+  limitedCatalog: boolean;
+  bindingId: string | null;
+  generation: string | null;
+  verification: {
+    storeId: string;
+    providerId: string;
+    expectedRevision: number;
+    model: string;
+    upstreamAccount?: import("@/features/providers/types").UpstreamAccountRef;
+  }[];
+  warnings: string[];
+}
+export type BindingLifecycle =
+  | "managed"
+  | "referenced"
+  | "pending"
+  | "archived"
+  | "cleanupPending"
+  | "needsReview";
+
+export interface ConnectionInventory {
+  schemaVersion: 1;
+  storeId: string;
+  total: number;
+  incompleteSources: string[];
+  records: {
+    key: string;
+    source: string;
+    agentId: string | null;
+    state: BindingLifecycle | "retired" | "needsAuthorization" | "historical";
+  }[];
+}
+
 export interface ModelCapabilities {
   contextWindow: number;
   maxOutputTokens: number;
@@ -122,6 +195,7 @@ export interface ModelServiceDraft {
   }[];
 }
 export interface ServiceAttachment {
+  lifecycle?: BindingLifecycle | null;
   bindingId: string;
   serviceId: string;
   installed: ModelService;
@@ -188,6 +262,7 @@ export interface PreviewAccount {
   quota: string | null;
 }
 export interface ModelServiceCatalog {
+  availability?: Record<string, ServiceAvailability>;
   connectionAgents?: string[];
   writeProtocol?: { version: number; storeId: string; receiptLimit: number };
   routingHealth?: {
@@ -224,6 +299,22 @@ export const serviceDraft = (service: ModelService): ModelServiceDraft => ({
     capabilities: { ...m.capabilities },
   })),
 });
+// Mirror the published default alias. Child declarations and hot-switch
+// checks still need the shared minimum returned by commonCapabilities.
+export function defaultContextWindow(service: ModelService) {
+  const policy = service.routingPolicy;
+  if (!policy?.enabled) return commonCapabilities(service).contextWindow;
+  const scoped = policy.accountPools?.length && !policy.fallbackAcrossModels;
+  const eligible = service.models.filter(
+    ({ id }) =>
+      !policy.disabledModels.includes(id) &&
+      (!scoped || id === service.defaultModelId),
+  );
+  return eligible.length
+    ? Math.max(...eligible.map((m) => m.capabilities.contextWindow))
+    : commonCapabilities(service).contextWindow;
+}
+
 export const commonCapabilities = (
   service: ModelService,
 ): ModelCapabilities => ({

@@ -16,6 +16,8 @@ import { ModelServiceSettings } from "@/features/model-services/components/model
 import { modelServicesApi } from "@/features/model-services/api";
 import {
   defaultCapabilities,
+  commonCapabilities,
+  defaultContextWindow,
   defaultRoutingPolicy,
   type ModelService,
   type ModelServiceCatalog,
@@ -77,6 +79,23 @@ const service: ModelService = {
   ],
 };
 const params = new URLSearchParams(location.search);
+if (params.has("legacy-claude")) {
+  Object.assign(sources[1], {
+    endpoint: "https://api.deepseek.com/v1",
+    protocol: "chat-completions",
+    model: "deepseek-flash",
+    models: ["deepseek-flash"],
+  });
+  for (const member of service.models)
+    member.capabilities.contextWindow = 32000;
+}
+if (params.has("adaptive")) {
+  service.routingPolicy = { ...defaultRoutingPolicy(), enabled: true };
+  service.models[0].capabilities.contextWindow = 32000;
+  service.models[1].capabilities.contextWindow = 128000;
+  if (params.has("disabled-large"))
+    service.routingPolicy.disabledModels = [service.models[1].id];
+}
 if (params.has("nested")) {
   service.id = "620d7132-b3f3-4e56-8f5a-2c06c8282a01";
   service.versionId = "70130e70-ef47-4cd7-9b01-2da76b6101d5";
@@ -154,6 +173,13 @@ const fixture = (window.modelServiceFixture = {
   processes: params.has("running") ? 2 : 0,
   inUse: false,
   catalog: {
+    connectionAgents: [
+      "claude",
+      "claude-desktop",
+      "opencode",
+      "codex",
+      "hermes",
+    ],
     writeProtocol: params.has("legacy-write")
       ? undefined
       : {
@@ -403,11 +429,91 @@ modelServicesApi.operation = async (request) => {
     });
   return serviceReceipt(structuredClone(found.receipt), request);
 };
+modelServicesApi.inventory = async (storeId) => ({
+  schemaVersion: 1,
+  storeId,
+  total: 0,
+  incompleteSources: [],
+  records: [],
+});
+modelServicesApi.plan = async (intent) => {
+  const chosen = fixture.catalog.services.find(
+    (s) => s.id === intent.serviceId,
+  )!;
+  const slot = params.has("slot");
+  const fallback = params.has("outage");
+  const degraded =
+    fallback &&
+    verifications.get("source-Alpha:a")?.state === "failed" &&
+    verifications.get("source-Beta:b")?.state === "verified";
+  const effect =
+    slot && !intent.sync && !params.has("stale-limit")
+      ? intent.serviceId === service.id
+        ? "unchanged"
+        : "route"
+      : "configure";
+  const capabilities = {
+    ...commonCapabilities(chosen),
+    contextWindow: defaultContextWindow(chosen),
+  };
+  return {
+    approval: {
+      intent,
+      digest: "f".repeat(64),
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    },
+    effect,
+    availability: fallback
+      ? {
+          state: degraded ? "degraded" : "unknown",
+          effectiveModelId: degraded ? "model-flash" : null,
+        }
+      : undefined,
+    products: [agent],
+    protocol: "messages",
+    bindingId: slot ? "slot-1" : null,
+    generation: slot ? "1" : null,
+    capabilities,
+    limitedCatalog: false,
+    warnings:
+      capabilities.contextWindow <= 32000 && agent.startsWith("claude")
+        ? [
+            "当前服务的窗口较小，项目说明与工具可能占满首轮。请选用已发布的大窗口服务。",
+          ]
+        : [],
+    verification:
+      effect === "unchanged"
+        ? []
+        : chosen.models.flatMap((m) => {
+            if (
+              fallback &&
+              verifications.has(`${m.provider.id}:${m.provider.model}`)
+            )
+              return [];
+            const pool = chosen.routingPolicy?.accountPools?.find(
+              (p) => p.modelId === m.id,
+            )?.accounts;
+            return (pool?.length ? pool : [undefined]).map(
+              (upstreamAccount) => ({
+                storeId: intent.storeId,
+                providerId: m.provider.id,
+                expectedRevision: m.provider.revision,
+                model: m.provider.model,
+                upstreamAccount,
+              }),
+            );
+          }),
+  };
+};
+modelServicesApi.control = async (id, action) =>
+  providersApi.providerSwitchAction(id, action);
 modelServicesApi.prepareConnection = async (input) => {
   fixture.actions.push("prepare-service");
   const selected = fixture.catalog.services.find(
     (s) => s.id === input.serviceId,
   )!;
+  if (input.expectedServiceRevision !== selected.revision)
+    throw new Error("预览使用了过期的服务版本");
   const t: ProviderTransaction = {
     id: crypto.randomUUID(),
     agentId: original.agentId,
@@ -768,13 +874,13 @@ if (params.has("slot")) {
       bindingId: "slot-1",
       serviceId: service.id,
       installed: service,
-      catalogMode: "full",
+      catalogMode: params.has("stale-limit") ? "single_alias" : "full",
       agentId: agent,
       localEndpoint: config.endpoint!,
       attached: true,
       referenced: true,
       configurationUnknown: false,
-      directorySyncRequired: false,
+      directorySyncRequired: params.has("stale-limit"),
     },
   ];
 }
@@ -796,7 +902,13 @@ if (params.has("agent")) {
       <main className="mx-auto max-w-5xl p-4">
         <ModelServiceSettings
           agentId={agent}
-          name={agent === "claude" ? "Claude Code CLI" : "OpenCode"}
+          name={
+            agent === "claude"
+              ? "Claude Code CLI"
+              : agent === "claude-desktop"
+                ? "Claude 桌面端"
+                : "OpenCode"
+          }
           providers={sources}
         />
       </main>

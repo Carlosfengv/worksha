@@ -25,6 +25,7 @@ import { modelServicesApi } from "@/features/model-services/api";
 import { modelServicesResource } from "@/features/model-services/queries";
 import {
   serviceDraft,
+  serviceAvailabilityText,
   type ModelService,
 } from "@/features/model-services/types";
 import { ServiceVerificationAlert } from "@/features/model-services/components/service-verification-alert";
@@ -316,21 +317,15 @@ export function PluginAgentConnection({
           providers,
           setProgress,
           async (providerId, expectedRevision, model, upstreamAccount) =>
-            upstreamAccount
-              ? modelServicesApi.verifyMember({
-                  storeId: await modelServicesApi.requireWriteProtocol(
-                    services.data?.writeProtocol?.storeId,
-                  ),
-                  providerId,
-                  expectedRevision,
-                  model,
-                  upstreamAccount,
-                })
-              : providersApi.verifyProvider(
-                  providerId,
-                  expectedRevision,
-                  model,
-                ),
+            modelServicesApi.verifyMember({
+              storeId: await modelServicesApi.requireWriteProtocol(
+                services.data?.writeProtocol?.storeId,
+              ),
+              providerId,
+              expectedRevision,
+              model,
+              upstreamAccount,
+            }),
         );
         setServiceVerification(summary);
         const review = await agentConnectionApi.preview(agent.id, {
@@ -353,9 +348,7 @@ export function PluginAgentConnection({
       await refreshConnection();
       open(null);
       setNotice(
-        flow.kind === "restore"
-          ? "已恢复变更前的连接"
-          : "已回读连接配置 · 默认模型已选中",
+        flow.kind === "restore" ? "已恢复变更前的连接" : "已回读连接配置",
       );
     } catch (reason) {
       const code = reason instanceof DesktopError ? reason.code : undefined;
@@ -451,6 +444,18 @@ export function PluginAgentConnection({
         title={status.error ?? undefined}
       >
         {status.error ? "当前连接待核对" : currentLabel(status.data)}
+        {!status.error &&
+          publishedService &&
+          services.data?.availability?.[publishedService.id] && (
+            <>
+              {" "}
+              ·{" "}
+              {serviceAvailabilityText(
+                publishedService,
+                services.data.availability[publishedService.id],
+              )}
+            </>
+          )}
       </p>
       <AgentConnectionPicker
         name={agent.name}
@@ -592,8 +597,8 @@ export function PluginAgentConnection({
                       : authorized
                         ? `为 ${agent.name} 的新会话选择默认连接，预览后再确认写入。`
                         : canRemember
-                          ? `继续会授权 Local Agent 管理 ${agent.name} 的默认连接。授权保存在此设备，重启后可继续使用，随时可撤销。写入前仍需确认预览。`
-                          : `继续会授权 Local Agent 在本次运行中管理 ${agent.name} 的默认连接。预览后仍需确认写入。`}
+                          ? `继续会授权 Worksha 管理 ${agent.name} 的默认连接。授权保存在此设备，重启后可继续使用，随时可撤销。写入前仍需确认预览。`
+                          : `继续会授权 Worksha 在本次运行中管理 ${agent.name} 的默认连接。预览后仍需确认写入。`}
               {flow?.kind === "switch" &&
                 !flow.review &&
                 (account

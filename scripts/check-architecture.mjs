@@ -246,3 +246,69 @@ assert.deepEqual(names, Object.keys(expected), "Tauri registration drift");
 console.log(
   `通过：${expected ? Object.keys(expected).length : 0} 个 IPC 名称 / 参数 / 注册一致；业务依赖无循环，shared 无反向依赖。`,
 );
+
+/** Keep the checked-in product directory and both consumers in lockstep.
+ * The independent service tests exercise the actual allow/deny and replay paths. */
+const readSource = (file) => fs.readFileSync(file, "utf8");
+const { products } = JSON.parse(readSource("resources/agent-catalog.json"));
+const profiles = JSON.parse(
+  readSource("resources/agent-connection-profiles.json"),
+);
+assert.deepEqual(
+  profiles.map(({ id }) => id).sort(),
+  [...new Set(products.map(({ configId }) => configId))].sort(),
+  "Every native configuration needs exactly one connection profile",
+);
+const serviceRoot = "crates/local-agent-service/src/";
+for (const file of [
+  "crates/local-agent-core/src/providers/config.rs",
+  "src/shared/types/agent-connection.ts",
+]) {
+  assert.match(readSource(file), /agent-connection-profiles\.json/, file);
+}
+const entrances = {
+  "providers.rs": ["Fixed", "Service", "Dynamic", "Member"],
+  "local_tokens.rs": ["Fixed", "Service", "Dynamic", "Member"],
+  "gateway/dynamic.rs": ["Dynamic"],
+  "gateway/upgrade.rs": ["Dynamic"],
+  "model_services.rs": ["Service"],
+  "agent_connections.rs": ["Bridge", "Service"],
+  "iam/client/binding.rs": ["Member"],
+  "gateway/chat.rs": ["Local"],
+  "observation/mod.rs": ["Launcher"],
+  "lan.rs": ["Lan"],
+  "lan/operations.rs": ["Lan"],
+  "plugin_host/external/advanced/api.rs": ["JsonFile"],
+};
+for (const [file, channels] of Object.entries(entrances)) {
+  const source = readSource(serviceRoot + file);
+  assert.match(
+    source,
+    /\badmit\s*\(/,
+    `Missing adapter authorization in ${file}`,
+  );
+  for (const channel of channels)
+    assert(
+      source.includes("Channel::" + channel),
+      `Missing ${channel} in ${file}`,
+    );
+}
+const bind = readSource(
+  "src/features/model-services/components/agent-service-control.tsx",
+);
+assert.match(
+  bind,
+  /modelServicesApi\.plan\(/,
+  "Model service binding needs a host plan",
+);
+assert.doesNotMatch(
+  bind,
+  /claudeConnectionDefaults|modelServicesApi\.(?:save|publish)\(/,
+  "Attaching an Agent may not edit shared services",
+);
+assert.doesNotMatch(
+  readSource("src-tauri/src/commands/provider_restart.rs"),
+  /\b(?:SIGTERM|SIGKILL|pkill|killall)\b/,
+  "Do not terminate Hermes by process name or PID",
+);
+console.log("通过：原生配置目录、接入授权入口、接入与服务发布边界。");

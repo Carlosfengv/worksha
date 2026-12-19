@@ -1,3 +1,4 @@
+import { connectionProfile } from "@/shared/types/agent-connection";
 import { useEffect, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -27,7 +28,6 @@ import {
 } from "@/features/providers/local-token-operation";
 import { useLocalTokenError } from "@/features/providers/hooks/use-local-token-error";
 import {
-  activeGatewaySlotFor,
   dynamicBindingFor,
   type NativeConfig,
 } from "@/features/providers/types";
@@ -37,21 +37,40 @@ import type {
   ProviderStatus,
   ProviderTransaction,
 } from "@/features/providers/types";
-import type { AgentProductId } from "@/shared/types/agent";
+import { agentProducts, type AgentProductId } from "@/shared/types/agent";
 import { modelServicesApi } from "../api";
 import {
+  serviceAvailabilityText,
   commonCapabilities,
-  serviceDraft,
+  defaultContextWindow,
+  type AgentConnectionPlan,
+  type ConnectionInventory,
   type ModelService,
   type ModelServiceCatalog,
   type ModelServiceRebindResult,
 } from "../types";
-import { ServiceVerificationAlert } from "./service-verification-alert";
-import {
-  probeServiceModels,
-  type ServiceVerificationSummary,
-} from "../verification";
 import { AgentConnectionPicker } from "./agent-connection-picker";
+
+function serviceDestinations(service: ModelService) {
+  const policy = service.routingPolicy;
+  const targets = service.models.flatMap(({ id, provider, name, child }) => {
+    if (policy?.enabled && policy.disabledModels?.includes(id)) return [];
+    if (child) return [`子服务「${name}」（沿用已发布版本）`];
+    const pool = policy?.accountPools?.find((entry) => entry.modelId === id);
+    const account = pool?.accounts.length
+      ? `已授权账号池 · ${pool.accounts.length} 个账号`
+      : provider.credentialLabel;
+    // Credentials, path fragments and query strings must not enter the confirmation.
+    let host;
+    try {
+      host = new URL(provider.endpoint).host;
+    } catch {
+      host = "地址待核对";
+    }
+    return [[provider.name, host, account].filter(Boolean).join(" · ")];
+  });
+  return [...new Set(targets)].join("、");
+}
 
 export function AgentServiceControl({
   agentId,
@@ -93,8 +112,16 @@ export function AgentServiceControl({
   const [hotSwitched, setHotSwitched] =
     useState<ModelServiceRebindResult | null>(null);
   const [syncFallbackNeeded, setSyncFallbackNeeded] = useState(false);
-  const [verificationSummary, setVerificationSummary] =
-    useState<ServiceVerificationSummary | null>(null);
+  const [plan, setPlan] = useState<AgentConnectionPlan | null>(null);
+  const [reviewedAvailability, setReviewedAvailability] =
+    useState<AgentConnectionPlan["availability"]>();
+  const availability =
+    reviewedAvailability ??
+    plan?.availability ??
+    (choice && catalog?.availability?.[choice.id]);
+  const [history, setHistory] = useState<ConnectionInventory | null>(null);
+  const [historyError, setHistoryError] = useState("");
+  const [readingHistory, setReadingHistory] = useState(false);
   const [tokenSource, setTokenSource] = useState<LocalTokenSource | null>(null);
   useEffect(
     () => () => {
@@ -106,20 +133,17 @@ export function AgentServiceControl({
   const [transaction, setTransaction] = useState<ProviderTransaction | null>(
     null,
   );
-  const [busy, setBusy] = useState(false);
+  const [acting, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useLocalTokenError();
   const config = status?.configs.find((c) => c.agentId === agentId);
-  const activeSlot =
-    status && config ? activeGatewaySlotFor(status, config) : undefined;
-  const hermesRestart = agentId === "hermes" || agentProductId === "hermes";
   const desktopRestart = [
     "claude-code-desktop",
     "codex-desktop",
     "opencode",
     "opencode-desktop",
   ].includes(agentProductId);
-  const canAutoRestart = desktopRestart || hermesRestart;
+  const canAutoRestart = desktopRestart;
   const attachment = catalog?.attachments.find(
     (a) => a.agentId === agentId && a.attached,
   );
@@ -133,10 +157,8 @@ export function AgentServiceControl({
   const pendingAttachment = catalog?.attachments.find(
     (a) => !pending?.restoreOf && a.bindingId === pending?.routing?.id,
   );
-  const serviceSupported = (
-    catalog?.connectionAgents ?? ["claude", "opencode"]
-  ).includes(agentId);
-  const native = ["claude", "codex"].includes(agentId);
+  const serviceSupported = (catalog?.connectionAgents ?? []).includes(agentId);
+  const native = !!connectionProfile(agentId)?.nativeLogin;
   const activeRoute = config?.endpoint
     ? status?.transactions.find(
         (t) =>
@@ -144,7 +166,7 @@ export function AgentServiceControl({
           t.before.path === config.path &&
           t.state === "applied" &&
           (t.routing?.localEndpoint === config.endpoint ||
-            (["opencode", "hermes"].includes(agentId) &&
+            (connectionProfile(agentId)?.inline &&
               t.routing &&
               `${t.routing.localEndpoint}/v1` === config.endpoint)),
       )
@@ -180,20 +202,66 @@ export function AgentServiceControl({
                 : !config
                   ? "正在读取当前连接…"
                   : "尚未选择连接";
+  const busy = acting;
+  const archive =
+    agentId === "opencode" &&
+    !!transaction?.removedProviderGroups &&
+    !transaction.routing &&
+    !transaction.provider &&
+    !transaction.restoreOf;
+  const nativeBindings =
+    history?.records.filter(
+      (r) => r.agentId === agentId && ["service", "dynamic"].includes(r.source),
+    ) ?? [];
+  const countState = (...states: string[]) =>
+    nativeBindings.filter((r) => states.includes(r.state)).length;
+  const previewArchive = async () => {
+    const storeId = catalog?.writeProtocol?.storeId;
+    if (!storeId || !config?.revision || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setTransaction(
+        await modelServicesApi.previewArchive(storeId, config.revision),
+      );
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const showHistory = async () => {
+    const storeId = catalog?.writeProtocol?.storeId;
+    if (!storeId || readingHistory) return;
+    setReadingHistory(true);
+    setHistoryError("");
+    setHistory(null);
+    try {
+      setHistory(await modelServicesApi.inventory(storeId));
+    } catch {
+      setHistoryError("接入记录暂时无法核查。");
+    } finally {
+      setReadingHistory(false);
+    }
+  };
   const closeDialog = () => {
+    setTokenSource(null);
     setChoice(null);
     setTransaction(null);
     setHotSwitched(null);
     setForceSync(false);
     setSyncFallbackNeeded(false);
-    setVerificationSummary(null);
+    setPlan(null);
+    setReviewedAvailability(undefined);
     onDialogClose?.();
   };
   const open = (service: ModelService, sync = false) => {
     setSourceConfig(config ? { ...config } : null);
     setHotSwitched(null);
     setSyncFallbackNeeded(false);
-    setVerificationSummary(null);
+    setPlan(null);
+    setReviewedAvailability(undefined);
     try {
       setTokenSource(
         captureLocalTokenSource(
@@ -211,7 +279,7 @@ export function AgentServiceControl({
       setError(null);
       return;
     }
-    setForceSync(sync || attachment?.serviceId === service.id);
+    setForceSync(sync);
     setChoice(service);
     setTransaction(null);
     setError(null);
@@ -237,116 +305,146 @@ export function AgentServiceControl({
       setTransaction(pending);
       return;
     }
-    setForceSync(attachment?.serviceId === initialService.id);
+    setForceSync(false);
     setChoice(initialService);
     setTransaction(null);
     // Initialize dialogOnly modal once per mounted instance.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dialogOnly, initialService?.id]);
-  const canHotSwitch =
-    !!choice &&
-    !!activeSlot &&
-    !forceSync &&
-    !transaction &&
-    !pending &&
-    !hotSwitched;
+  useEffect(() => {
+    setPlan(null);
+    if (!choice || !sourceConfig || transaction || hotSwitched) return;
+    let current = true;
+    const read = async () => {
+      const origin = requireLocalTokenSource(tokenSource);
+      if (!sourceConfig.revision || sourceConfig.error)
+        throw Error("无法核对配置，请重新读取。");
+      const result = await modelServicesApi.plan({
+        agentId,
+        storeId: origin.identity.storeId,
+        expectedRevision: sourceConfig.revision,
+        serviceId: choice.id,
+        expectedServiceRevision: choice.revision,
+        sync: forceSync,
+      });
+      if (!current) return;
+      requireLocalTokenSource(origin);
+      setPlan(result);
+    };
+    void read().catch((e) => {
+      if (current) setError(e instanceof Error ? e.message : String(e));
+    });
+    return () => {
+      current = false;
+    };
+  }, [
+    choice,
+    sourceConfig,
+    transaction,
+    hotSwitched,
+    agentId,
+    tokenSource,
+    forceSync,
+    setError,
+  ]);
+  const canHotSwitch = plan?.effect === "route";
+  const unchanged = plan?.effect === "unchanged";
   const changed = () => {
+    setHistory(null);
     reload();
     window.dispatchEvent(new Event("provider-status-changed"));
     window.dispatchEvent(new Event("model-services-changed"));
   };
-  const hotSwitch = async () => {
-    if (!choice || !activeSlot || busy) return;
+  async function connect(previewOnly = false) {
+    if (!choice || !plan || busy || plan.effect === "unchanged") return;
     setBusy(true);
     setError(null);
-    setSyncFallbackNeeded(false);
-    setVerificationSummary(null);
     try {
-      await providersApi.requireCompatibleAgent(agentId);
-      const storeId = catalog?.writeProtocol?.storeId ?? "";
-      const summary = await probeServiceModels(
-        serviceDraft(choice),
-        providers,
-        setProgress,
-        (providerId, expectedRevision, model, upstreamAccount) =>
-          upstreamAccount
-            ? modelServicesApi.verifyMember({
-                storeId,
-                providerId,
-                expectedRevision,
-                model,
-                upstreamAccount,
-              })
-            : providersApi.verifyProvider(providerId, expectedRevision, model),
-      );
-      setVerificationSummary(summary);
-      setProgress("正在热切换固定网关入口…");
-      const result = await modelServicesApi.rebind({
-        bindingId: activeSlot.id,
-        expectedGeneration: activeSlot.generation,
+      const source = requireLocalTokenSource(tokenSource);
+      const { approval } = plan;
+      if (approval.expiresAt * 1000 <= Date.now())
+        throw Error("接入计划已过期，请关闭后重新选择。");
+      setReviewedAvailability(undefined);
+      let reviewed = plan;
+      for (const [index, request] of plan.verification.entries()) {
+        requireLocalTokenSource(source);
+        setProgress(`正在验证模型 ${index + 1}/${plan.verification.length}…`);
+        const result = await modelServicesApi.verifyMember(request);
+        if (result.state === "verified") continue;
+        requireLocalTokenSource(source);
+        // Only the host may waive a temporarily unavailable member. Never
+        // enlarge the approved probe list or replace the initial consent.
+        if (plan.availability)
+          reviewed = await modelServicesApi.plan(approval.intent);
+        if (
+          !reviewed.availability ||
+          reviewed.effect !== plan.effect ||
+          reviewed.bindingId !== plan.bindingId ||
+          reviewed.generation !== plan.generation ||
+          reviewed.verification.some(
+            (v) =>
+              v.providerId === request.providerId &&
+              v.model === request.model &&
+              v.upstreamAccount?.id === request.upstreamAccount?.id,
+          )
+        )
+          throw Error(
+            `模型 ${request.model} 验证失败，已保留原连接。${result.message || "请核对服务后重试。"}`,
+          );
+      }
+      requireLocalTokenSource(source);
+      if (reviewed !== plan) {
+        const checked = reviewed.verification.length
+          ? await modelServicesApi.plan(approval.intent)
+          : reviewed;
+        if (
+          !checked.availability?.effectiveModelId ||
+          checked.verification.length
+        )
+          throw Error("当前没有通过验证的可用模型，已保留原连接。");
+        requireLocalTokenSource(source);
+        setReviewedAvailability(checked.availability);
+      }
+      const target = {
         serviceId: choice.id,
         expectedServiceRevision: choice.revision,
-      });
-      setHotSwitched(result);
-      changed();
-    } catch (e) {
-      if (e instanceof DesktopError && e.code === "catalog_sync_required") {
-        setSyncFallbackNeeded(true);
-      }
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      setProgress("");
-    }
-  };
-  const prepare = async () => {
-    if (!choice || busy) return;
-    setBusy(true);
-    setError(null);
-    setVerificationSummary(null);
-    try {
-      if (pending)
-        throw new Error("请先继续处理或撤销已有预览，再准备新的切换。");
-      await providersApi.requireCompatibleAgent(agentId);
-      if (sourceConfig?.error || !sourceConfig?.revision)
-        throw new Error(
-          sourceConfig?.error || "无法确认当前配置版本，请重新读取后重试。",
-        );
-      const source = requireLocalTokenSource(tokenSource);
-      const defaultProvider = choice.models.find(
-        (model) => model.id === choice.defaultModelId,
-      )?.provider;
-      const summary = await probeServiceModels(
-        serviceDraft(choice),
-        providers,
-        setProgress,
-        (providerId, expectedRevision, model, upstreamAccount) =>
-          upstreamAccount
-            ? modelServicesApi.verifyMember({
-                storeId: source.identity.storeId,
-                providerId,
-                expectedRevision,
-                model,
-                upstreamAccount,
-              })
-            : providersApi.verifyProvider(providerId, expectedRevision, model),
-      );
-      setVerificationSummary(summary);
-      setProgress("正在生成配置预览与加密备份…");
-      setTransaction(
-        await modelServicesApi.prepareConnection(
+        approval,
+      };
+      if (plan.effect === "route") {
+        if (!plan.bindingId || !plan.generation)
+          throw Error("入口已变化，请重新选择。");
+        setProgress("正在切换下一轮的服务…");
+        const result = await modelServicesApi.rebind({
+          ...target,
+          bindingId: plan.bindingId,
+          expectedGeneration: plan.generation,
+        });
+        requireLocalTokenSource(source, true);
+        setHotSwitched(result);
+      } else {
+        const provider = choice.models.find(
+          (m) => m.id === choice.defaultModelId,
+        )?.provider;
+        setProgress("正在备份配置…");
+        const preview = await modelServicesApi.prepareConnection(
           {
+            ...target,
             agentId,
-            expectedRevision: sourceConfig.revision,
-            serviceId: choice.id,
-            expectedServiceRevision: choice.revision,
+            expectedRevision: approval.intent.expectedRevision,
           },
           source,
-          defaultProvider,
-        ),
-      );
-      changed();
+          provider,
+        );
+        setTransaction(preview);
+        if (!previewOnly && preview.state === "pending") {
+          requireLocalTokenSource(source, true);
+          setProgress("正在应用配置…");
+          setTransaction(await modelServicesApi.control(preview.id, "apply"));
+        }
+      }
     } catch (e) {
+      if (e instanceof DesktopError && e.code === "catalog_sync_required")
+        setSyncFallbackNeeded(true);
       setError(
         e instanceof Error ? e.message : String(e),
         e instanceof LocalTokenPreparationError ? e.identity : undefined,
@@ -354,8 +452,9 @@ export function AgentServiceControl({
     } finally {
       setBusy(false);
       setProgress("");
+      changed();
     }
-  };
+  }
   const action = async (
     kind: "apply" | "cancel" | "restart",
     target = transaction,
@@ -363,20 +462,12 @@ export function AgentServiceControl({
     if (!target || busy) return;
     setBusy(true);
     setError(null);
-    if (kind === "restart") {
-      setProgress(
-        hermesRestart
-          ? "正在自动停止运行中的 Hermes 进程、写入配置并按需重启 Gateway…"
-          : "正在安全退出客户端、写入配置并重启…",
-      );
-    }
+    if (kind === "restart") setProgress("正在安全退出客户端、写入配置并重启…");
     try {
-      const restartProduct =
-        agentProductId || (agentId === "hermes" ? "hermes" : "");
       const result =
         kind === "restart"
-          ? await providersApi.restartAgentProvider(target.id, restartProduct)
-          : await providersApi.providerSwitchAction(target.id, kind);
+          ? await providersApi.restartAgentProvider(target.id, agentProductId)
+          : await modelServicesApi.control(target.id, kind);
       setTransaction(result);
       changed();
       if (kind === "cancel") {
@@ -390,246 +481,269 @@ export function AgentServiceControl({
     }
   };
   if (
-    !["claude", "opencode", "claude-desktop", "codex", "hermes"].includes(
-      agentId,
-    )
+    !config &&
+    !connectionProfile(agentId) &&
+    !serviceSupported &&
+    !checking &&
+    !unavailable
   )
     return dialogOnly ? null : (
       <span className="text-label text-fg-muted">暂不支持切换</span>
     );
-  const dialog = (
-    <Dialog
-      open={!!choice || !!transaction || !!hotSwitched}
-      onOpenChange={(open) => {
-        if (!open && !busy) closeDialog();
-      }}
-    >
-      <DialogContent size="lg" className="flex max-h-[85dvh] flex-col">
-        <DialogHeader>
-          <DialogTitle>
-            {hotSwitched
-              ? "已热切换模型服务（无需重启）"
-              : canHotSwitch
-                ? "热切换模型服务（免重启）"
-                : transaction?.state === "applied"
-                  ? "模型服务配置已写入"
-                  : "接入模型服务"}
-          </DialogTitle>
-          <DialogDescription>
-            {hotSwitched
-              ? `${name} 已切换至「${choice?.name}」，下一轮新消息立即生效。`
-              : canHotSwitch
-                ? `直接将 ${name} 的固定网关入口热切换至「${choice?.name}」，无需改写配置文件或重启客户端。`
-                : `${name} → ${choice?.name ?? transaction?.targetName}。会加密备份原配置并保持现有 MCP 与权限。${
-                    agentId === "codex"
-                      ? " Codex CLI 与桌面端共用配置，应用前请退出两端。"
-                      : ""
-                  }`}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="min-h-0 space-y-4 overflow-y-auto px-1">
-          {!canHotSwitch && !hotSwitched && (
-            <LocalTokenRecovery
-              protocol={status?.localTokenProtocol}
-              agentId={agentId}
-              onPreview={(preview) => {
-                setTransaction(preview);
-                reload();
-              }}
-            />
-          )}
-          {error && (
-            <Alert status="danger" role="alert">
-              <AlertTitle>操作未完成</AlertTitle>
-              <AlertDescription className="space-y-2">
-                <p>{error}</p>
-                {syncFallbackNeeded && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => {
-                      setForceSync(true);
-                      setSyncFallbackNeeded(false);
-                      setError(null);
-                    }}
-                  >
-                    改用目录同步（需重启）
-                  </Button>
-                )}
-                {hermesRestart &&
-                  transaction?.state === "pending" &&
-                  error.includes("Hermes Agent 进程") && (
+  // WKWebView may keep a closing portal alive after its plan has been cleared.
+  // End the dialog's lifetime together with its connection target.
+  const dialog =
+    choice || transaction || hotSwitched ? (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open && !busy) closeDialog();
+        }}
+      >
+        <DialogContent size="lg" className="flex max-h-[85dvh] flex-col">
+          <DialogHeader>
+            <DialogTitle>
+              {archive
+                ? transaction?.state === "applied"
+                  ? "旧入口已归档"
+                  : "归档旧入口"
+                : unchanged
+                  ? "当前配置已匹配"
+                  : hotSwitched
+                    ? "已热切换模型服务（无需重启）"
+                    : canHotSwitch
+                      ? "热切换模型服务（免重启）"
+                      : transaction?.state === "applied"
+                        ? "模型服务配置已写入"
+                        : "接入模型服务"}
+            </DialogTitle>
+            <DialogDescription>
+              {name} →{" "}
+              {archive
+                ? transaction?.targetName
+                : (choice?.name ?? transaction?.targetName)}
+              。
+              {hotSwitched
+                ? "下一轮新消息将使用该服务，实际调用结果待核对。"
+                : unchanged
+                  ? "无需改写配置、重新验证或重启。"
+                  : canHotSwitch
+                    ? "保留当前配置和进行中的对话，新一轮使用所选服务。"
+                    : transaction
+                      ? "查看本次配置和备份。"
+                      : plan
+                        ? "应用时会加密备份原配置，保留现有 MCP 与权限。请先结束该客户端正在运行的任务。"
+                        : "正在核对接入范围。"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 space-y-4 overflow-y-auto px-1">
+            {!canHotSwitch && !hotSwitched && !busy && !unchanged && (
+              <LocalTokenRecovery
+                protocol={status?.localTokenProtocol}
+                agentId={agentId}
+                onPreview={(preview) => {
+                  setTransaction(preview);
+                  reload();
+                }}
+              />
+            )}
+            {error && (
+              <Alert status="danger" role="alert">
+                <AlertTitle>操作未完成</AlertTitle>
+                <AlertDescription className="space-y-2">
+                  <p>{error}</p>
+                  {syncFallbackNeeded && (
                     <Button
                       size="sm"
-                      variant="primary"
-                      loading={busy}
-                      onClick={() => void action("restart")}
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => {
+                        setForceSync(true);
+                        setSyncFallbackNeeded(false);
+                        setError(null);
+                      }}
                     >
-                      一键停止旧进程并写入
+                      改用目录同步（需重启）
                     </Button>
                   )}
-              </AlertDescription>
-            </Alert>
-          )}
-          <ServiceVerificationAlert summary={verificationSummary} />
-          {agentId === "hermes" &&
-            choice &&
-            commonCapabilities(choice).contextWindow < 64_000 && (
-              <Alert status="warning" role="alert">
-                <AlertTitle>
-                  Hermes Agent 要求上下文窗口至少为 64K（64,000 tokens）
-                </AlertTitle>
-                <AlertDescription className="space-y-2">
-                  <p>
-                    当前服务「{choice.name}」的默认入口共同下限为{" "}
-                    {commonCapabilities(choice).contextWindow.toLocaleString(
-                      "zh-CN",
-                    )}{" "}
-                    tokens（低于 64,000 tokens 的成员：
-                    {choice.models
-                      .filter((m) => m.capabilities.contextWindow < 64_000)
-                      .map((m) => m.name)
-                      .join("、")}
-                    ）。接入后 Hermes
-                    会拒绝调用，请先在模型服务中将这些成员的上下文窗口调整至 ≥
-                    64K tokens。
-                  </p>
-                  <Button size="sm" variant="secondary" asChild>
-                    <a
-                      href={`#/model-services/${encodeURIComponent(choice.id)}`}
-                      onClick={() => closeDialog()}
-                    >
-                      去调整模型上下文窗口
-                    </a>
-                  </Button>
                 </AlertDescription>
               </Alert>
             )}
-          {hotSwitched && (
-            <Alert status="default" role="status">
-              <AlertTitle>固定入口已热更新</AlertTitle>
-              <AlertDescription className="space-y-2">
+            {choice && availability?.state === "degraded" && (
+              <Alert status="warning" role="status">
+                <AlertDescription>
+                  {serviceAvailabilityText(choice, availability)}
+                </AlertDescription>
+              </Alert>
+            )}
+            {plan && !transaction && !hotSwitched && (
+              <div className="space-y-2 text-body">
                 <p>
-                  当前正在运行的工具续调保持原路由，下一条新用户消息将路由到「
-                  {choice?.name}」。
+                  默认入口最多{" "}
+                  {plan.capabilities.contextWindow.toLocaleString("zh-CN")}{" "}
+                  tokens 上下文 · 最大输出{" "}
+                  {plan.capabilities.maxOutputTokens.toLocaleString("zh-CN")}{" "}
+                  tokens
                 </p>
-                {hotSwitched.directorySyncRequired && choice && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>
-                      默认入口已生效；如需更新客户端下拉菜单中的多模型列表，可按需同步目录。
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="tertiary"
-                      disabled={busy}
-                      onClick={() => {
-                        setHotSwitched(null);
-                        setForceSync(true);
-                      }}
-                    >
-                      同步模型目录
-                    </Button>
-                  </div>
+                {choice && !unchanged && (
+                  <p className="break-words">
+                    服务可用的上游和账号包括 {serviceDestinations(choice)}。
+                  </p>
                 )}
-              </AlertDescription>
-            </Alert>
-          )}
-          {transaction && (
-            <DetailList>
-              <DetailListItem>
-                <DetailListLabel>配置备份状态</DetailListLabel>
-                <DetailListValue>
-                  原配置加密备份已保存。
-                  {transaction.state === "applied"
-                    ? hermesRestart
-                      ? transaction.activation?.state === "launch_requested"
-                        ? "已自动重启 Hermes Gateway，新配置立即生效；后续切换模型服务支持免重启热切换。"
-                        : "已自动清理旧进程并写入配置，重新打开 Hermes 即可使用；后续切换模型服务支持免重启热切换。"
-                      : "请重新启动客户端，在新会话中选择模型。调用期间请保持 Local Agent 运行。"
-                    : hermesRestart
-                      ? "点击「一键应用并重启」将自动停止运行中的 Hermes 进程（含后台 Gateway）、写入配置并按需重启。"
-                      : "确认写入后，按原方式重新启动客户端。关闭此窗口会保留待应用事务，可在连接页继续。"}
-                </DetailListValue>
-              </DetailListItem>
-              <DetailListItem>
-                <DetailListLabel>本机入口</DetailListLabel>
-                <DetailListValue className="break-all font-mono text-label">
-                  {transaction.routing?.localEndpoint}
-                </DetailListValue>
-              </DetailListItem>
-              {agentId === "codex" && transaction.state === "applied" && (
+                {plan.products.length > 1 && (
+                  <p>
+                    这项变更同时影响共用配置的客户端（
+                    {plan.products
+                      .map(
+                        (id) =>
+                          agentProducts.find((p) => p.id === id)?.name ?? id,
+                      )
+                      .join("、")}
+                    ）。
+                  </p>
+                )}
+                {plan.limitedCatalog && (
+                  <p>仅为本次连接保留大窗口成员。共享模型服务保持原样。</p>
+                )}
+                {plan.warnings.map((w) => (
+                  <Alert key={w} status="warning">
+                    <AlertDescription>{w}</AlertDescription>
+                  </Alert>
+                ))}
+                {plan.verification.length > 0 && (
+                  <p>
+                    确认后最多会向所选服务发送 {plan.verification.length}{" "}
+                    次短验证请求，可能计费。验证目标为{" "}
+                    {plan.verification.map((v) => v.model).join("、")}。
+                  </p>
+                )}
+              </div>
+            )}
+            {hotSwitched && (
+              <Alert status="default" role="status">
+                <AlertTitle>固定入口已热更新</AlertTitle>
+                <AlertDescription className="space-y-2">
+                  <p>
+                    当前工具调用沿用原服务版本，下一条新用户消息将路由到「
+                    {choice?.name}」。
+                  </p>
+                  {hotSwitched.directorySyncRequired && choice && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        默认入口已生效；如需更新客户端下拉菜单中的多模型列表，可按需同步目录。
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="tertiary"
+                        disabled={busy}
+                        onClick={() => {
+                          setHotSwitched(null);
+                          setForceSync(true);
+                        }}
+                      >
+                        同步模型目录
+                      </Button>
+                    </div>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            {transaction && (
+              <DetailList>
                 <DetailListItem>
-                  <DetailListLabel>系统代理提示</DetailListLabel>
+                  <DetailListLabel>配置备份状态</DetailListLabel>
                   <DetailListValue>
-                    如果启用了系统代理或代理工具，请将 127.0.0.1 设为直连。
+                    原配置加密备份已保存。
+                    {archive
+                      ? "默认模型和会话记录保持原样。旧分组可在配置备份中恢复，续聊前可能需要重新选择可用模型。"
+                      : transaction.state === "applied"
+                        ? "配置已写入，实际调用待验证。请按原方式重新打开客户端，使用时保持 Worksha 运行。"
+                        : "可稍后继续或撤销。请先自行结束占用配置的进程。"}
                   </DetailListValue>
                 </DetailListItem>
-              )}
-            </DetailList>
-          )}
-          {transaction ? (
-            <ConfigCleanupNotice transaction={transaction} />
-          ) : null}
-          {!hotSwitched && (
-            <p role="status" className="text-label text-fg-muted">
-              {progress ||
-                (!transaction
-                  ? canHotSwitch
-                    ? "热切换前会核验目标服务模型状态，不改动本机配置文件。"
-                    : "准备时会向服务内模型发送连接验证短请求。"
-                  : "")}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          {hotSwitched || transaction?.state === "applied" ? (
-            <Button onClick={closeDialog}>完成</Button>
-          ) : (
-            <>
-              <Button
-                variant="tertiary"
-                disabled={busy}
-                onClick={() => {
-                  if (transaction) void action("cancel");
-                  else closeDialog();
-                }}
-              >
-                取消
-              </Button>
-              {transaction ? (
-                <>
-                  <Button
-                    variant={canAutoRestart ? "neutral" : "primary"}
-                    loading={busy}
-                    onClick={() => void action("apply")}
-                  >
-                    {hermesRestart ? "仅写入配置" : "写入配置"}
-                  </Button>
-                  {canAutoRestart && (
+                {transaction.routing && (
+                  <DetailListItem>
+                    <DetailListLabel>本机入口</DetailListLabel>
+                    <DetailListValue className="break-all font-mono text-label">
+                      {transaction.routing.localEndpoint}
+                    </DetailListValue>
+                  </DetailListItem>
+                )}
+                {agentId === "codex" && transaction.state === "applied" && (
+                  <DetailListItem>
+                    <DetailListLabel>系统代理提示</DetailListLabel>
+                    <DetailListValue>
+                      如果启用了系统代理或代理工具，请将 127.0.0.1 设为直连。
+                    </DetailListValue>
+                  </DetailListItem>
+                )}
+              </DetailList>
+            )}
+            {transaction && !archive && (
+              <ConfigCleanupNotice transaction={transaction} />
+            )}
+            {!hotSwitched && (
+              <p role="status" className="text-label text-fg-muted">
+                {progress ||
+                  (!transaction && !plan && !error ? "正在读取接入计划…" : "")}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            {unchanged || hotSwitched || transaction?.state === "applied" ? (
+              <Button onClick={closeDialog}>完成</Button>
+            ) : (
+              <>
+                <Button
+                  variant="tertiary"
+                  disabled={busy}
+                  onClick={() => {
+                    if (transaction) void action("cancel");
+                    else closeDialog();
+                  }}
+                >
+                  取消
+                </Button>
+                {transaction ? (
+                  <>
                     <Button
+                      variant={canAutoRestart ? "neutral" : "primary"}
                       loading={busy}
-                      onClick={() => void action("restart")}
+                      onClick={() => void action("apply")}
                     >
-                      {hermesRestart ? "一键应用并重启" : "确认重启并生效"}
+                      {archive ? "确认归档" : "写入配置"}
                     </Button>
-                  )}
-                </>
-              ) : canHotSwitch ? (
-                <Button loading={busy} onClick={() => void hotSwitch()}>
-                  验证并热切换
-                </Button>
-              ) : (
-                <Button loading={busy} onClick={() => void prepare()}>
-                  验证并生成预览
-                </Button>
-              )}
-            </>
-          )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
+                    {canAutoRestart && (
+                      <Button
+                        loading={busy}
+                        onClick={() => void action("restart")}
+                      >
+                        确认重启并生效
+                      </Button>
+                    )}
+                  </>
+                ) : plan && !syncFallbackNeeded ? (
+                  <>
+                    {!canHotSwitch && (
+                      <Button
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => void connect(true)}
+                      >
+                        验证并生成预览
+                      </Button>
+                    )}
+                    <Button loading={busy} onClick={() => void connect()}>
+                      {canHotSwitch ? "验证并热切换" : "接入并应用"}
+                    </Button>
+                  </>
+                ) : null}
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    ) : null;
   if (dialogOnly) return dialog;
   return (
     <div className={compact ? "min-w-48 max-w-72 space-y-1" : "space-y-4"}>
@@ -647,10 +761,61 @@ export function AgentServiceControl({
         <div className="space-y-2">
           <h3 className="text-heading-sm font-semibold">模型连接</h3>
           <p className="text-body text-fg-muted">
-            选择已配置的 Provider，或接入已发布的模型服务。
+            选择已发布的模型服务，或单独选择 Provider。
           </p>
+          {catalog?.writeProtocol && (
+            <Button
+              variant="tertiary"
+              size="sm"
+              loading={readingHistory}
+              onClick={() => void showHistory()}
+            >
+              核查接入记录
+            </Button>
+          )}
+          {historyError && <p role="alert">{historyError}</p>}
+          {history && history.storeId === catalog?.writeProtocol?.storeId && (
+            <p className="text-label text-fg-muted" role="status">
+              当前绑定 {countState("managed")} 条
+              {countState("referenced") > 0 &&
+                ` · 目录引用 ${countState("referenced")} 条`}
+              {countState("archived") > 0 &&
+                ` · 已归档 ${countState("archived")} 条`}
+              {countState("retired") > 0 &&
+                ` · 已回收 ${countState("retired")} 条`}
+              {countState("cleanupPending") > 0 &&
+                ` · 待安全回收 ${countState("cleanupPending")} 条`}
+              {countState("pending") > 0 &&
+                ` · 待应用 ${countState("pending")} 条`}
+              {" · 待核查记录 "}
+              {
+                history.records.filter(
+                  (r) =>
+                    r.agentId === agentId &&
+                    ["needsReview", "needsAuthorization"].includes(r.state),
+                ).length
+              }{" "}
+              条。
+              {history.incompleteSources.length > 0 && "部分来源暂时无法读取。"}
+            </p>
+          )}
         </div>
       )}
+      {agentId === "opencode" &&
+        catalog?.writeProtocol &&
+        config?.revision &&
+        !pending &&
+        (config.warnings?.some((w) => w.includes("旧网关")) ||
+          (!compact && history)) && (
+          <Button
+            size="sm"
+            variant="tertiary"
+            disabled={busy || unavailable || !!config.error}
+            onClick={() => void previewArchive()}
+          >
+            预览归档旧入口
+          </Button>
+        )}
       {error && !choice && (
         <Alert status="danger" role="alert">
           <AlertTitle>操作未完成</AlertTitle>
@@ -666,20 +831,24 @@ export function AgentServiceControl({
             {pending.targetName}。继续完成，或撤销后选择其他服务。
             {!pendingAttachment && " 该预览可在配置备份与恢复中查看。"}
             <div className="mt-2 flex flex-wrap gap-2">
-              {hermesRestart && (
-                <Button
-                  size="sm"
-                  loading={busy}
-                  disabled={busy || unavailable}
-                  onClick={() => void action("restart", pending)}
-                >
-                  一键应用并重启
-                </Button>
-              )}
+              {pending.agentId === "opencode" &&
+                pending.removedProviderGroups &&
+                !pending.provider &&
+                !pending.routing &&
+                !pending.restoreOf && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={busy || unavailable}
+                    onClick={() => setTransaction(pending)}
+                  >
+                    继续归档
+                  </Button>
+                )}
               {pendingAttachment && (
                 <Button
                   size="sm"
-                  variant={hermesRestart ? "secondary" : "primary"}
+                  variant="primary"
                   disabled={busy || unavailable}
                   onClick={() => open(pendingAttachment.installed)}
                 >
@@ -746,6 +915,16 @@ export function AgentServiceControl({
           {current.models.find((m) => m.id === current.defaultModelId)?.name ??
             "未知"}
           {attachment?.directorySyncRequired ? " · 目录待同步" : ""}
+          {catalog?.availability?.[current.id] && (
+            <>
+              {" "}
+              ·{" "}
+              {serviceAvailabilityText(
+                current,
+                catalog.availability[current.id],
+              )}
+            </>
+          )}
         </p>
       ) : (
         !compact &&
@@ -763,46 +942,31 @@ export function AgentServiceControl({
                   : `固定服务入口 · 目录版本 ${attachment?.installed.revision}`}
               </Badge>
               <p className="text-body">
-                {current.models.map((m) => m.name).join(" · ")}
+                {(attachment?.installed.models ?? current.models)
+                  .map((m) => m.name)
+                  .join(" · ")}
               </p>
               <p className="text-label text-fg-muted">
-                默认入口{" "}
-                {commonCapabilities(
-                  attachment?.installed ?? current,
-                ).contextWindow.toLocaleString("zh-CN")}{" "}
-                tokens 上下文 /{" "}
+                默认入口最多{" "}
+                {defaultContextWindow(current).toLocaleString("zh-CN")} tokens
+                上下文 /{" "}
                 {commonCapabilities(
                   attachment?.installed ?? current,
                 ).maxOutputTokens.toLocaleString("zh-CN")}{" "}
-                tokens
-                最大输出；指定模型保持选择。同轮工具续调和重试保持原路由。
+                tokens 最大输出。
+                {current.routingPolicy?.enabled
+                  ? "默认入口按请求大小选模。工具结果完整时，可按原服务策略回退。"
+                  : "同轮工具续调和重试保持原路由。"}
               </p>
-              {agentId === "hermes" &&
-                commonCapabilities(attachment?.installed ?? current)
-                  .contextWindow < 64_000 && (
-                  <Alert status="warning" role="alert">
-                    <AlertTitle>
-                      上下文窗口低于 Hermes 最低要求（64K）
-                    </AlertTitle>
-                    <AlertDescription>
-                      Hermes Agent 要求模型上下文窗口至少为 64,000
-                      tokens。请先在模型服务中将所有成员调至 ≥
-                      64K，再点击下方「同步模型目录」。
-                    </AlertDescription>
-                  </Alert>
-                )}
               <Button
                 variant="secondary"
                 disabled={busy || unavailable || !!pending}
                 onClick={() => open(current, true)}
               >
-                {config?.warnings?.some((w) =>
-                  w.includes("同步目录并清理旧入口"),
-                )
-                  ? "同步目录并清理旧入口"
-                  : attachment?.catalogMode === "single_alias"
-                    ? "同步多模型菜单（可选）"
-                    : "同步模型目录"}
+                {attachment?.catalogMode === "single_alias" &&
+                !attachment.directorySyncRequired
+                  ? "同步多模型菜单（可选）"
+                  : "同步模型目录"}
               </Button>
             </div>
           )}
@@ -811,7 +975,7 @@ export function AgentServiceControl({
               <a href="#/model-services">创建模型服务</a>
             </Button>
           )}
-          {["claude", "opencode"].includes(agentId) && (
+          {connectionProfile(agentId)?.member && (
             <Button size="sm" variant="link" asChild>
               <a href="#/providers?tab=iam-client">绑定 IAM 远端服务</a>
             </Button>
@@ -823,9 +987,7 @@ export function AgentServiceControl({
               </summary>
               <p className="mt-2 text-label text-fg-muted">
                 Claude Code
-                菜单显示各模型能力声明；实际上下文与输出预算使用组内共同保守上限。OpenCode
-                按模型注入独立上限。Claude
-                仍可能显示通用思考选项，请保持关闭；网关会拒绝未发布能力。首批仅发布文本与标准工具。
+                使用默认入口的窗口和共同输出上限。启用自动路由后，网关按输入大小和预留输出选择模型。手动指定模型时使用该模型的上限。请保持思考选项关闭。
               </p>
             </details>
           )}

@@ -51,6 +51,21 @@ export function AgentConnectionPicker({
     >
       <SelectTrigger aria-label={`${name} 模型连接`} placeholder="切换" />
       <SelectContent>
+        <SelectGroup aria-label="模型服务">
+          <SelectLabel>模型服务</SelectLabel>
+          {services?.length ? (
+            services.map((service) => (
+              <SelectItem key={service.id} value={`service:${service.id}`}>
+                {service.name}
+              </SelectItem>
+            ))
+          ) : (
+            <SelectItem value="empty-services" disabled>
+              {emptyServices}
+            </SelectItem>
+          )}
+        </SelectGroup>
+        <SelectSeparator />
         <SelectGroup aria-label="Provider">
           <SelectLabel>Provider</SelectLabel>
           {native && <SelectItem value="native">{nativeLabel}</SelectItem>}
@@ -72,21 +87,6 @@ export function AgentConnectionPicker({
               </SelectItem>
             );
           })}
-        </SelectGroup>
-        <SelectSeparator />
-        <SelectGroup aria-label="模型服务">
-          <SelectLabel>模型服务</SelectLabel>
-          {services?.length ? (
-            services.map((service) => (
-              <SelectItem key={service.id} value={`service:${service.id}`}>
-                {service.name}
-              </SelectItem>
-            ))
-          ) : (
-            <SelectItem value="empty-services" disabled>
-              {emptyServices}
-            </SelectItem>
-          )}
         </SelectGroup>
       </SelectContent>
     </Select>

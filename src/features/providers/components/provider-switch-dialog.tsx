@@ -1,3 +1,4 @@
+import { connectionProfile } from "@/shared/types/agent-connection";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -158,9 +159,7 @@ export function ProviderSwitchDialog({
                     placeholder="选择供应商或官方登录"
                   />
                   <SelectContent>
-                    {!["opencode", "claude-desktop", "hermes"].includes(
-                      draft.agentId,
-                    ) && (
+                    {connectionProfile(draft.agentId)?.nativeLogin && (
                       <SelectItem value="native">
                         官方原生登录 · 模型由 Agent 管理
                       </SelectItem>
@@ -188,15 +187,7 @@ export function ProviderSwitchDialog({
                 <>
                   <Field>
                     <FieldLabel>
-                      {!usingDynamic &&
-                      [
-                        "opencode",
-                        "claude-desktop",
-                        "codex",
-                        "hermes",
-                      ].includes(draft.agentId)
-                        ? "分组默认模型"
-                        : "目标模型"}
+                      {publishesCatalog ? "分组默认模型" : "目标模型"}
                     </FieldLabel>
                     <Combobox<string>
                       items={modelIds}
@@ -249,13 +240,7 @@ export function ProviderSwitchDialog({
                     )}
                   </div>
                   {!dynamicBinding &&
-                    [
-                      "claude",
-                      "opencode",
-                      "claude-desktop",
-                      "codex",
-                      "hermes",
-                    ].includes(draft.agentId) && (
+                    connectionProfile(draft.agentId)?.dynamic && (
                       <Switch
                         label="启用免重启固定入口（首次重启一次，后续换模型/服务免重启）"
                         checked={enrollDynamic}
@@ -317,7 +302,7 @@ export function ProviderSwitchDialog({
                   )}
                   <p>
                     上游密钥留在钥匙串，客户端仅保存本机网关令牌；调用时保持
-                    Local Agent 运行。
+                    Worksha 运行。
                   </p>
                 </div>
               </details>

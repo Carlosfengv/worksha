@@ -353,6 +353,8 @@ export const localConnectionsApi = {
         bindingId: string;
         agentId: string;
         model: string;
+        lifecycle?:
+          import("@/features/model-services/types").BindingLifecycle | null;
         revoked: boolean;
       }[];
     }>({ kind: "budgetBindings" }),

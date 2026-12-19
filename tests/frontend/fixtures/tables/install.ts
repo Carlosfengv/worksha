@@ -156,10 +156,21 @@ export function installTableFixtures() {
         ],
         publishedAt: new Date().toISOString(),
       };
+      const storeId = "10000000-0000-4000-8000-000000000001";
       modelServicesApi.catalog = async () => ({
         services: [service],
         attachments: [],
+        writeProtocol: { version: 1, storeId, receiptLimit: 100 },
       });
+      modelServicesApi.verifyMember = async (input) => {
+        if (input.storeId !== storeId || input.upstreamAccount)
+          throw Error("wrong service member");
+        return providersApi.verifyProvider(
+          input.providerId,
+          input.expectedRevision,
+          input.model,
+        );
+      };
       agentConnectionApi.status = async (
         agentId,
         action = { kind: "status" },

@@ -133,6 +133,24 @@ const configs = list
       agentId,
     }))
   : [config];
+modelServicesApi.plan = async (intent) => ({
+  approval: {
+    intent,
+    digest: "f".repeat(64),
+    expiresAt: Math.floor(Date.now() / 1000) + 300,
+  },
+  effect: "configure",
+  capabilities: defaultCapabilities(),
+  products: agentProducts
+    .filter((p) => p.configId === intent.agentId)
+    .map((p) => p.id),
+  bindingId: null,
+  generation: null,
+  limitedCatalog: false,
+  protocol: "messages",
+  warnings: [],
+  verification: [],
+});
 modelServicesApi.catalog = async () => ({
   connectionAgents: ["claude", "opencode", "claude-desktop", "codex", "hermes"],
   writeProtocol: {
@@ -360,6 +378,10 @@ createRoot(document.getElementById("root")!).render(
     <main className="mx-auto max-w-5xl p-4">
       {list ? (
         <AgentList
+          activeId="claude-code-desktop"
+          onInspectAgent={(agent) =>
+            fixture.actions.push(`inspect:${agent.id}`)
+          }
           data={
             {
               agents: [

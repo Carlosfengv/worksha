@@ -47,6 +47,11 @@ function Connections({ onClose }: { onClose?: () => void }) {
   const [name, setName] = useState("");
   const [serviceId, setService] = useState<string | null>(null);
   const [bindingId, setBinding] = useState<string | null>(null);
+  const [showArchive, setShowArchive] = useState(false);
+  const items = bindings.data?.items ?? [];
+  const archived = items.filter((item) => item.lifecycle === "archived");
+  const available = items.filter((item) => item.lifecycle !== "archived");
+  const selected = items.find((item) => item.bindingId === bindingId);
   const [confirm, setConfirm] = useState<{
     entry: LocalBinding;
     kind: "rotate" | "revoke";
@@ -241,23 +246,44 @@ function Connections({ onClose }: { onClose?: () => void }) {
       {!!bindings.data?.items.length && (
         <Field className="max-w-md">
           <FieldLabel>选择本机绑定详情</FieldLabel>
+          {archived.length > 0 && (
+            <Button
+              size="sm"
+              variant="tertiary"
+              aria-pressed={showArchive}
+              onClick={() => {
+                if (showArchive && selected?.lifecycle === "archived")
+                  setBinding(null);
+                setShowArchive(!showArchive);
+              }}
+            >
+              {showArchive ? "隐藏" : "显示"}已归档绑定（{archived.length}）
+            </Button>
+          )}
           <Select value={bindingId ?? ""} onValueChange={setBinding}>
             <SelectTrigger
               aria-label="选择本机绑定详情"
               placeholder="选择已创建的连接绑定"
             />
             <SelectContent>
-              {bindings.data.items.map((item) => {
-                const entryName = connections.data?.items.find(
-                  (entry) => entry.bindingId === item.bindingId,
-                )?.name;
-                return (
-                  <SelectItem key={item.bindingId} value={item.bindingId}>
-                    {entryName ??
-                      `${item.agentId} · ${item.model} · ${item.bindingId.slice(0, 8)}`}
-                  </SelectItem>
-                );
-              })}
+              {(showArchive ? [...available, ...archived] : available).map(
+                (item) => {
+                  const entryName = connections.data?.items.find(
+                    (entry) => entry.bindingId === item.bindingId,
+                  )?.name;
+                  return (
+                    <SelectItem key={item.bindingId} value={item.bindingId}>
+                      {item.lifecycle === "archived" && "已归档 · "}
+                      {item.lifecycle === "needsReview" && "待核查 · "}
+                      {item.lifecycle === "referenced" && "目录引用 · "}
+                      {item.lifecycle === "pending" && "待应用 · "}
+                      {item.lifecycle === "cleanupPending" && "待回收 · "}
+                      {entryName ??
+                        `${item.agentId} · ${item.model} · ${item.bindingId.slice(0, 8)}`}
+                    </SelectItem>
+                  );
+                },
+              )}
             </SelectContent>
           </Select>
         </Field>
@@ -317,10 +343,9 @@ function Connections({ onClose }: { onClose?: () => void }) {
             (service) => service.id !== entry?.serviceId,
           )}
           revoked={
-            entry?.revoked ??
-            bindings.data?.items.find((item) => item.bindingId === bindingId)
-              ?.revoked ??
-            false
+            selected?.lifecycle === "archived" ||
+            selected?.lifecycle === "cleanupPending" ||
+            (entry?.revoked ?? selected?.revoked ?? false)
           }
         />
       )}

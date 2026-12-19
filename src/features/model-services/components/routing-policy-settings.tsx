@@ -39,7 +39,7 @@ export function RoutingPolicySettings({
           onCheckedChange={(enabled) => update({ enabled })}
         />
         <p className="text-label text-fg-muted">
-          默认入口先检查条件规则，再按优先级选择。指定模型优先尝试所选条目。
+          默认入口按条件规则和优先级选择模型。手动指定模型时，仅使用所选条目。
         </p>
       </div>
 
@@ -111,8 +111,9 @@ export function RoutingPolicySettings({
             </FieldGroup>
 
             <p className="text-label text-fg-muted">
-              仅在模型输出提交前回退；工具续调、签名历史和已开始的回复保留原目标。429
-              优先遵守上游冷却时间，同一凭据共享冷却状态。
+              默认入口优先沿用当前模型。工具结果完整且本次回复尚未开始时，可按策略回退。
+              指定模型和签名历史不会跨模型切换。遇到 429
+              时优先遵守上游冷却时间，同一凭据共享冷却状态。
             </p>
           </div>
         </details>

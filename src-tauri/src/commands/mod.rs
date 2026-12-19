@@ -1,4 +1,5 @@
 pub(crate) mod accounts;
+pub(crate) mod agent_connections;
 pub(crate) mod antigravity;
 pub(crate) mod backend;
 pub(crate) mod credential_recovery;

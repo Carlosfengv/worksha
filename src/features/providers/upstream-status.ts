@@ -11,6 +11,9 @@ export const verificationLabels = {
 
 export const cooldownLabels: Record<string, string> = {
   upstream_rate_limit: "上游限流",
+  verification_rate_limit: "模型验证时上游限流",
+  verification_failure: "模型验证时上游暂不可用",
+  model_not_loaded: "本机模型尚未加载",
   upstream_credential_rejected: "上游拒绝凭据",
   upstream_model_access_denied: "上游拒绝模型权限",
   upstream_failure: "上游临时故障",

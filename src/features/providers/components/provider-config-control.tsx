@@ -1,3 +1,4 @@
+import { connectionProfile } from "@/shared/types/agent-connection";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -300,11 +301,7 @@ export function ProviderConfigControl({
             : "完成后将重新读取切换与恢复记录。",
     });
     try {
-      const restartProduct =
-        agentProductId ||
-        (transactions.find((item) => item.id === id)?.agentId === "hermes"
-          ? "hermes"
-          : "");
+      const restartProduct = agentProductId;
       const result =
         action === "restart"
           ? await providersApi.restartAgentProvider(id, restartProduct)
@@ -455,23 +452,11 @@ export function ProviderConfigControl({
     selection !== "native" && (!!dynamicBinding || enrollDynamic);
   const modelIds = chosen ? availableProviderModelIds(chosen) : [];
 
-  const nativeSelection =
-    selection === "native" &&
-    ["claude", "codex"].includes(draft?.agentId ?? "");
+  const profile = connectionProfile(draft?.agentId);
+  const nativeSelection = selection === "native" && !!profile?.nativeLogin;
   const converted =
-    !!draft &&
-    !!chosen &&
-    chosen.protocol !==
-      (draft.agentId === "codex"
-        ? "responses"
-        : draft.agentId === "hermes"
-          ? "chat-completions"
-          : "messages");
-  const publishesCatalog =
-    !usingDynamic &&
-    ["opencode", "claude-desktop", "codex", "hermes"].includes(
-      draft?.agentId ?? "",
-    );
+    !!profile && !!chosen && profile.protocol !== chosen.protocol;
+  const publishesCatalog = !usingDynamic && !!profile?.catalog;
   const modelsToVerify =
     !chosen || !model
       ? []
@@ -531,7 +516,7 @@ export function ProviderConfigControl({
       return;
     if (
       providerId === "native" &&
-      !["claude", "codex"].includes(config.agentId)
+      !connectionProfile(config.agentId)?.nativeLogin
     )
       return;
     setDraft(config);
@@ -648,7 +633,7 @@ export function ProviderConfigControl({
                         openSwitch(
                           config,
                           config.mode === "native" &&
-                            ["claude", "codex"].includes(config.agentId)
+                            connectionProfile(config.agentId)?.nativeLogin
                             ? "native"
                             : "",
                         )
@@ -660,9 +645,7 @@ export function ProviderConfigControl({
                         {agentName(config.agentId)}
                       </span>
                     </Button>
-                    {["claude", "opencode", "hermes"].includes(
-                      config.agentId,
-                    ) &&
+                    {connectionProfile(config.agentId)?.dynamic &&
                       !activeGatewaySlotFor(status, config) && (
                         <Button
                           variant="tertiary"

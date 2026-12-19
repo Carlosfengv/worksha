@@ -165,8 +165,8 @@ export function IamAgentBinding({
           )}
           {applied && (
             <p className="text-label text-fg-muted">
-              重新打开 {name} 即可使用此连接。调用时请保持 Local Agent
-              运行并登录该 Host。
+              重新打开 {name} 即可使用此连接。调用时请保持 Worksha 运行并登录该
+              Host。
             </p>
           )}
           {!transaction && (

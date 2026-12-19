@@ -106,7 +106,7 @@ export function DynamicRouteControl({
               </p>
             )}
             <p>
-              Agent 使用“Local Agent ·
+              Agent 使用“Worksha ·
               动态模型”时跟随此选择。可确认的下一用户轮次切换；工具续调、历史思考和未知轮次保留原路由。实际目标请核对调用记录。
             </p>
             <p>

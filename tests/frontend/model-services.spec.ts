@@ -556,6 +556,155 @@ test("create a cross-provider model service and publish capability metadata", as
   );
 });
 
+for (const disabled of [false, true]) {
+  test(`Claude window accounts for eligible models, disabled large member ${disabled}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `/tests/frontend/model-services.html?agent=claude&adaptive=1${disabled ? "&disabled-large=1" : ""}`,
+    );
+    await page.getByRole("combobox", { name: /模型连接$/ }).click();
+    await page.getByRole("option", { name: "编程服务", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText(disabled ? "32,000" : "128,000");
+    if (disabled) await expect(dialog).toContainText("窗口较小");
+    else await expect(dialog).not.toContainText("窗口较小");
+    expect(
+      await page.evaluate(() => window.modelServiceFixture.actions),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => window.modelServiceFixture.catalog.services[0].defaultModelId,
+      ),
+    ).toBe("model-pro");
+  });
+}
+
+async function openLegacyService(page: Page, agent: string) {
+  await page.goto(
+    `/tests/frontend/model-services.html?agent=${agent}&legacy-claude=1`,
+  );
+  await page.getByRole("combobox", { name: /模型连接$/ }).click();
+  await page.getByRole("option", { name: "编程服务", exact: true }).click();
+}
+
+test("Claude Desktop applies a verified connection without publishing or raising its limits", async ({
+  page,
+}) => {
+  await openLegacyService(page, "claude-desktop");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("32,000");
+  await expect(dialog).toContainText("窗口较小");
+  await expect(dialog).toContainText("api.deepseek.com");
+  await expect(dialog).not.toContainText("api.deepseek.com/v1");
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    [],
+  );
+  await dialog.getByRole("button", { name: "接入并应用" }).click();
+  await expect(dialog).toContainText("实际调用待验证");
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    [
+      "verify:source-Alpha:a",
+      "verify:source-Beta:deepseek-flash",
+      "prepare-service",
+      "apply",
+    ],
+  );
+  expect(
+    await page.evaluate(
+      () => window.modelServiceFixture.catalog.services[0].revision,
+    ),
+  ).toBe(1);
+  expect(
+    await page.evaluate(() =>
+      window.modelServiceFixture.catalog.services[0].models.map(
+        (m) => m.capabilities.contextWindow,
+      ),
+    ),
+  ).toEqual([32000, 32000]);
+});
+test("Claude CLI stops on a failed default without changing configuration or service", async ({
+  page,
+}) => {
+  await openLegacyService(page, "claude");
+  await page.evaluate(() => {
+    window.modelServiceFixture.failVerifyModels = ["a", "deepseek-flash"];
+  });
+  await page.getByRole("button", { name: "接入并应用" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "验证失败，已保留原连接",
+  );
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    ["verify:source-Alpha:a"],
+  );
+  expect(
+    await page.evaluate(() => window.modelServiceFixture.config.revision),
+  ).toBe("original");
+});
+test("cancelling a Claude plan has no side effects", async ({ page }) => {
+  await openLegacyService(page, "claude");
+  await expect(page.getByRole("button", { name: "接入并应用" })).toBeVisible();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    [],
+  );
+  expect(
+    await page.evaluate(() => window.modelServiceFixture.transactions),
+  ).toEqual([]);
+});
+
+test("OpenCode keeps the published DeepSeek window without a Claude recommendation", async ({
+  page,
+}) => {
+  await openLegacyService(page, "opencode");
+  await expect(
+    page.getByRole("button", { name: "验证并生成预览" }),
+  ).toBeVisible();
+  await expect(page.getByText("使用 Claude Code 推荐的上下文窗口")).toHaveCount(
+    0,
+  );
+});
+
+test("Claude does not offer a shared update for custom limits, proxies or stale sources", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/model-services.html?agent=claude&legacy-claude=1",
+  );
+  const picker = page.getByRole("combobox", { name: /模型连接$/ });
+  await expect(picker).toBeEnabled();
+  for (const kind of ["limit", "proxy", "stale"]) {
+    await page.evaluate((kind) => {
+      const service = window.modelServiceFixture.catalog.services[0];
+      service.name = kind;
+      const model = service.models[1];
+      model.capabilities.maxOutputTokens = kind === "limit" ? 4096 : 8192;
+      model.provider.endpoint =
+        kind === "proxy"
+          ? "https://api.deepseek.com.example.org/v1"
+          : "https://api.deepseek.com/v1";
+      if (kind === "stale")
+        service.models[0].provider = {
+          ...service.models[0].provider,
+          revision: 0,
+        };
+      window.dispatchEvent(new Event("model-services-changed"));
+    }, kind);
+    await picker.click();
+    await page.getByRole("option", { name: kind, exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "验证并生成预览" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("使用 Claude Code 推荐的上下文窗口"),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "取消", exact: true }).click();
+  }
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    [],
+  );
+});
+
 test("previews enrollment using only the model's published upstream accounts", async ({
   page,
 }) => {
@@ -1519,13 +1668,36 @@ test("unreadable recovery metadata remains visible and never triggers a verifica
   ).toEqual([]);
 });
 
+test("shows a stale single alias as requiring sync and previews the larger window on service selection", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/model-services.html?agent=opencode&slot=1&stale-limit=1&adaptive=1",
+  );
+  await expect(page.getByText(/目录待同步/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "同步模型目录" }),
+  ).toBeVisible();
+  await expect(page.getByText("同步多模型菜单（可选）")).toHaveCount(0);
+  await page.getByRole("combobox", { name: /模型连接$/ }).click();
+  await page.getByRole("option", { name: "编程服务", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("128,000");
+  await expect(
+    dialog.getByRole("button", { name: "验证并生成预览" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    [],
+  );
+});
+
 test("hot-switches an attached gateway slot between model services without rewriting config", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/model-services.html?slot=1");
   await openModelService(page, "极速服务");
   await page.getByRole("button", { name: "分配给 Agent", exact: true }).click();
-  await expect(page.getByText("免重启", { exact: true })).toBeVisible();
+  await expect(page.getByText("免重启", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: /OpenCode/ }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("热切换模型服务（免重启）");
@@ -1558,7 +1730,36 @@ test("falls back to directory sync when hot-switch rejects due to narrower capab
   ).toBeVisible();
 });
 
-test("warns without blocking when a model fails verification during agent enrollment and hot-switch", async ({
+test("uses the host-approved fallback after an offline preferred model without changing the selected service", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/model-services.html?agent=opencode&adaptive=1&outage=1",
+  );
+  await page.evaluate(() => {
+    window.modelServiceFixture.failVerifyModels = ["a"];
+  });
+  await page
+    .getByRole("combobox", { name: "OpenCode 模型连接", exact: true })
+    .click();
+  await page.getByRole("option", { name: "编程服务", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("128,000");
+  await dialog.getByRole("button", { name: "验证并生成预览" }).click();
+  await expect(dialog).toContainText("首选暂不可用，优先使用「Flash」");
+  await expect(dialog).toContainText("符合条件的新轮次会自动切回");
+  await expect(
+    dialog.getByRole("button", { name: "写入配置", exact: true }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => window.modelServiceFixture.actions)).toEqual(
+    ["verify:source-Alpha:a", "verify:source-Beta:b", "prepare-service"],
+  );
+  expect(
+    await page.evaluate(() => window.modelServiceFixture.transactions[0].model),
+  ).toBe("a");
+});
+
+test("blocks an unverified catalog member before preparing a connection", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/model-services.html?agent=opencode");
@@ -1571,13 +1772,13 @@ test("warns without blocking when a model fails verification during agent enroll
   await page.getByRole("option", { name: "编程服务", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "验证并生成预览" }).click();
-  await expect(dialog).toContainText(
-    "部分模型未通过可用性验证（1/2 可用，已继续接入）",
-  );
-  await expect(dialog).toContainText("上游暂时不可达（503）");
+  await expect(dialog).toContainText("模型 b 验证失败，已保留原连接");
   await expect(
     dialog.getByRole("button", { name: "写入配置", exact: true }),
-  ).toBeEnabled();
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.modelServiceFixture.transactions),
+  ).toEqual([]);
 });
 
 test("provides common presets and explicit token units for context window and max output", async ({

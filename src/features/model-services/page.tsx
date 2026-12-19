@@ -51,6 +51,7 @@ import {
 } from "./components/service-editor";
 import {
   serviceDraft,
+  serviceAvailabilityText,
   defaultCapabilities,
   defaultRoutingPolicy,
   type ModelServiceDraft,
@@ -381,6 +382,14 @@ export function ModelServicesPage({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge status="neutral">rev#{selected.revision}</Badge>
+                    {catalog.data.availability?.[selected.id] && (
+                      <p className="text-label text-fg-muted">
+                        {serviceAvailabilityText(
+                          selected,
+                          catalog.data.availability[selected.id],
+                        )}
+                      </p>
+                    )}
                     {routingStatus(selected, catalog.data?.routingHealth)
                       .length > 0 && (
                       <Badge status="warning">

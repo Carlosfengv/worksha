@@ -256,6 +256,9 @@ export interface ProviderStatus {
   runtimes: {
     agentId: ConfigAgentId;
     version: string | null;
+    desktopVersion?: string | null;
+    baseline?: string | null;
+    belowBaseline?: boolean | null;
     supported: boolean;
     processes: number | null;
     reason: string;

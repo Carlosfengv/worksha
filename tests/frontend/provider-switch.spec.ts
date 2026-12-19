@@ -226,15 +226,39 @@ test("Agent list supports keyboard selection and recovers from configuration rea
     .getByRole("option", { name: "编程服务", exact: true })
     .press("Enter");
   await expect(page.getByRole("dialog")).toContainText("接入模型服务");
+  await expect(page.getByRole("button", { name: "接入并应用" })).toBeEnabled();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "取消", exact: true })
     .click();
+  await expect(page.getByRole("dialog", { includeHidden: true })).toHaveCount(
+    0,
+  );
+  await selector.focus();
+  await selector.press("ArrowDown");
+  await page
+    .getByRole("option", { name: "编程服务", exact: true })
+    .press("Enter");
+  await expect(page.getByRole("button", { name: "接入并应用" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { includeHidden: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText("正在读取接入计划…")).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      window.providerSwitchFixture.actions.filter((action) =>
+        action.startsWith("inspect:"),
+      ),
+    ),
+  ).toEqual([]);
   await page.evaluate(() => {
     window.providerSwitchFixture.readFailure = true;
   });
   await page.getByRole("button", { name: "重新读取配置", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText("隔离配置读取失败");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Provider 配置读取未完成" }),
+  ).toContainText("隔离配置读取失败");
   await expect(selector).toBeDisabled();
   await page.evaluate(() => {
     window.providerSwitchFixture.readFailure = false;

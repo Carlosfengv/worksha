@@ -1,3 +1,4 @@
+import { connectionProfile } from "@/shared/types/agent-connection";
 import { AssociatedCostsView } from "@/shared/ui/associated-costs";
 import type { Snapshot } from "@/app/types";
 import { Button } from "@/components/ui/button";
@@ -88,13 +89,8 @@ export function AgentDetail({
     epoch: symbol;
     items: NativeSession[];
   } | null>(null);
-  const canConfigure = [
-    "claude",
-    "claude-desktop",
-    "codex",
-    "opencode",
-    "hermes",
-  ].includes(agent.configId);
+  const canConfigure =
+    !agent.readonly && !agent.sourceId && !!connectionProfile(agent.configId);
   const loader = useCallback(
     (cursor?: string) =>
       sessionsApi.sessions({
