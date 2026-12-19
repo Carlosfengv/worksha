@@ -1,4 +1,4 @@
-# Local Agent 外部插件 SDK
+# Worksha 外部插件 SDK
 
 所有外部插件使用同一套清单、包检查器、签名格式与 worker 入口。当前 `manifestVersion` 为 1，宿主 API 为 `1.0.0`，WIT ABI 为 `local-agent:plugin@1.0.0`。按 `capabilities` 声明功能，按 `requires` 声明宿主特性或依赖，按 `permissions` 申请有限权限。
 
@@ -10,6 +10,7 @@
 
 | 示例 | 能力 | 接入说明 |
 | --- | --- | --- |
+| [skill-observation](examples/skill-observation/plugin.yaml) | 四种来源的 Skill 使用概览、任务成果评价、执行过程分析、Token 用量、规则评测与离线版本对照 | [观测范围与权限](docs/agent-playbook.md#skill-observation) |
 | `aurora-agent` | 单个 JSONL 的会话来源 | 用户选定文件，手动刷新，按需读取正文 |
 | `pulse-quota` | 额度解析与静态连接预设 | 绑定已有连接，由宿主请求固定 `/quota` |
 | `provider-presets` | 无代码的连接预设 | [预设](docs/provider-presets.md) |
@@ -32,7 +33,7 @@ rustup target add wasm32-unknown-unknown --toolchain 1.92.0
 cargo +1.92.0 build --locked --release --target wasm32-unknown-unknown
 ```
 
-`SERVICE` 指向应用随包提供的 `Local Agent.app/Contents/MacOS/local-agent-service` 绝对路径。以下以 Aurora 为例；输出使用新路径，私钥保存在包目录外。
+`SERVICE` 指向应用随包提供的 `Worksha.app/Contents/MacOS/local-agent-service` 绝对路径。以下以 Aurora 为例；输出使用新路径，私钥保存在包目录外。
 
 ```sh
 "$SERVICE" --plugin-sdk componentize target/wasm32-unknown-unknown/release/aurora_agent_plugin.wasm /absolute/package/plugin.wasm

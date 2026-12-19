@@ -10,12 +10,12 @@
 
 ```sh
 pnpm clean:test-apps --min-age-minutes 0 \
-  --app 'target/debug/bundle/macos/Local Agent Validation.app' \
-  --app '.work/my-validation/Local Agent Validation.app'
+  --app 'target/debug/bundle/macos/Worksha Validation.app' \
+  --app '.work/my-validation/Worksha Validation.app'
 
 pnpm clean:test-apps --apply --min-age-minutes 0 \
-  --app 'target/debug/bundle/macos/Local Agent Validation.app' \
-  --app '.work/my-validation/Local Agent Validation.app'
+  --app 'target/debug/bundle/macos/Worksha Validation.app' \
+  --app '.work/my-validation/Worksha Validation.app'
 ```
 
 4. 在验收记录中链接命令返回的 JSON 报告。核对 `errors`、`remainingTargetRegistrations` 为空，`removed` 包含本批路径。若 `skipped` 或 `preserve` 中的本批路径仍在运行，结束自己的测试进程后重新执行；不能把跳过写成清理完成。
@@ -34,7 +34,7 @@ pnpm clean:test-apps --apply
 
 扫描范围限定为本仓库的 `target/debug/bundle/macos`、`target/release/bundle/macos`、`.work` 和 `output`。仅识别 `app.localagent.*` 且具有有效 Info.plist、桌面可执行文件及包内 service 的 `.app`；不跟随符号链接，不删除父目录或 App 外文件。系统进程列表查询失败时停止删除。每个包删除前再次检查进程与文件指纹，保护新启动或被构建更新的包，包括从包内直接运行的 sidecar。
 
-先删除已确认的测试包，再按确切路径逐项注销系统登记；批量模式也注销已不存在的 Local Agent 包路径。最终复核若发现异步索引再次登记了已删除的目标路径，仅对这些路径补注销一次，仍有残留则返回失败并如实记录。现存的仓库外 App 不处理。不会重置 Launch Services 数据库、重建全盘 Spotlight 索引或重启 Dock；当前运行包的系统登记会复核并在需要时恢复。搜索界面若暂时保留旧结果，等待系统索引更新后重新打开搜索。
+先删除已确认的测试包，再按确切路径逐项注销系统登记；批量模式也注销已不存在的 Worksha 包路径。最终复核若发现异步索引再次登记了已删除的目标路径，仅对这些路径补注销一次，仍有残留则返回失败并如实记录。现存的仓库外 App 不处理。不会重置 Launch Services 数据库、重建全盘 Spotlight 索引或重启 Dock；当前运行包的系统登记会复核并在需要时恢复。搜索界面若暂时保留旧结果，等待系统索引更新后重新打开搜索。
 
 Spotlight 搜索缓存与应用登记分别核对。若文件和应用登记已清除，但 `mdfind` 仍返回缺失路径，单独记录缓存残影；不能写成搜索结果已全部清除。索引只读或系统目录选择器不可用时保留该限制，可参考 [Apple 的局部索引重建步骤](https://support.apple.com/en-us/102321)，不要为消除一个残影而自动重建全盘索引或改变用户既有搜索设置。
 

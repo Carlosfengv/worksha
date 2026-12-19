@@ -1,8 +1,8 @@
-# Local Agent
+# Worksha
 
 本地 AI Agent 网关与可观测性桌面应用。统一管理模型连接，查看会话与调用，追踪用量、费用和运行状态。
 
-Local Agent 使用 Tauri 2 和 Rust，界面与本地服务随 macOS 应用包分发。应用运行时无需 Node.js、Vite 或外部浏览器，业务数据保存在本机 SQLite 中。
+Worksha 使用 Tauri 2 和 Rust，界面与本地服务随 macOS 应用包分发。应用运行时无需 Node.js、Vite 或外部浏览器，业务数据保存在本机 SQLite 中。
 
 应用处于开发与验收阶段，尚未完成完整功能及正式发布验收。内容按天到期、完整归档恢复和部分客户端能力仍未完成。当前构建版本显示在左侧导航底部的「插件中心」分隔线上方。
 
@@ -26,13 +26,48 @@ Local Agent 使用 Tauri 2 和 Rust，界面与本地服务随 macOS 应用包�
 
 项目是默认关闭的内置插件，可在插件中心启用，项目页面和监听随它启停。任务工作台待接入，已有数据保留。现有任务实现见[架构说明](docs/architecture.md#agent-任务工作台)。
 
-[任务记忆](docs/plugin-functions.md#任务记忆)也默认关闭。在插件中心启用后，从会话的「整理记忆」或「任务记忆 → 整理会话」选择同一项目的多段对话，勾选需要保留的目标、约束、决定和待办，核对后保存。可复制摘要给下一个 Agent，或单独导出一项任务的短期只读 MCP 连接。手动整理在本机完成，无需模型账号或启用项目插件。
+[项目记忆](docs/plugin-functions.md#项目记忆)也默认关闭。在插件中心启用后，从会话的「管理项目记忆」或「项目记忆 → 手动整理」选择同一项目的多段对话，勾选需要保留的目标、约束、决定和待办，核对后保存。可复制摘要给下一个 Agent，或单独导出一项任务的短期只读 MCP 连接。手动整理在本机完成，无需模型账号或启用项目插件。
 
-在「任务记忆 → 配置自动化」中可按项目选择参与的 Agent 和固定模型服务或已接入本机的动态路由服务。模型从近期对话中提取仍生效的决定，生成中英文检索词和场景短句。macOS 构建可在本机用 E5 检索，再用独立的 BGE 模型比较问题与候选记忆。模型不可用时逐级回退。构建前运行 `pnpm prepare:memory-model` 准备约 709 MB 的可选模型资源，详见[任务记忆](docs/plugin-functions.md#任务记忆)。另行打开跨 Agent 注入后，经过 Worksha 本机网关、能唯一识别项目且与任务相关的提问会带上其他会话的用户摘录。两项功能都可能向选定的供应商发送内容并产生费用，服务重启后要重新授权。
+在「项目记忆 → 设置自动记忆」中可按项目选择参与的 Agent 和固定模型服务或已接入本机的动态路由服务。模型从近期对话中提取仍生效的决定，生成中英文检索词和场景短句。启用项目记忆后，Worksha 从 Hugging Face 按需下载本机 E5 检索和 BGE 重排模型，合计约 709 MB。安装包不含这些模型。下载期间和离线时仍可手动整理和搜索，详见[项目记忆](docs/plugin-functions.md#项目记忆)。另行打开跨 Agent 注入后，经过 Worksha 本机网关、能唯一识别项目且与任务相关的提问会带上其他会话的用户摘录。两项功能都可能向选定的供应商发送内容并产生费用。服务重启后保持暂停。对只整理新内容、使用已确认约定的项目，可在「项目记忆」核对上次授权并点「确认按原设置恢复」。本机检索和重排模型按需加载，空闲后自动释放。
 
 Hermes Agent 与其他内置原生会话来源一样默认开启只读观测。可在「本机 Agents → Hermes Agent → 连接与观测」关闭，已有选择在升级和重启后保留。应用只读 `~/.hermes/state.db` 和 `~/.hermes/profiles/*/state.db`，自动刷新会话与用量。[Hermes 会话存储](https://hermesagent.com/docs/developer-guide/session-storage)
 
 支持 Chat Completions 的本机客户端可在「Agents → 添加本机连接」获取授权模型目录和连接文件。文件含回环 Base URL 与 Key，通过系统保存面板交付，权限为 `0600`。绑定详情支持轮换 Key、撤销绑定、配置预算和核查冻结用量。总览提供熔断原因、会话链接与可用的放行操作。详见[模型服务](docs/model-services.md#本机-chat-completions-连接和预算)与[轮次保护](docs/dynamic-routing.md#轮次保护与放行)。
+
+### 缓存原生会话与用量
+
+内置来源会在本机缓存模型用量。要在重启后复用会话与搜索索引，请打开「设置 → 存储与留存预览 → 原生会话与数仓」。首次建立索引需要读取已授权的历史。之后启动仍会核对来源和文件版本，只重新解析新增、变化或缓存损坏的日志。OpenCode 和 Hermes 会核对原生库的会话元数据。
+
+可以选择存储目录、会话数量和保留天数。默认最多保留 50,000 个会话索引，容量预算为 **900 MiB**（约 944 MB），由会话、搜索、本地统计、外发队列和独立模型用量缓存共用。超限优先回收旧索引。原始文件和应用的其他数据库另计。标题可能来自首条消息。保存和搜索对话正文需要另外开启。
+
+- **本地轻量数仓**复用 SQLite，按 UTC 日期、来源和模型统计用量，无需额外进程。设置页显示最近七个有统计的日期，可用只读 SQL 查询所选目录下的 `daily_usage` 视图。
+- **外部 ClickHouse** 可独立开启，也可以和本地数仓同时使用。填写已有数据库、用户和 HTTPS 根地址。本机回环地址也允许 HTTP。用户需有建表和写入权限，密码存入系统钥匙串。同步仅发送按会话去标识化的统计。关闭同步或撤权后，已发往外部的数据仍由目标端管理。
+
+更换位置或重建会清理旧缓存并重新建立索引。清理并关闭会保留原生文件和独立模型用量缓存。关闭某个来源会清除该来源的本地缓存及待同步数据。详见[原生会话存储](docs/database-design.md#原生会话存储)。
+
+### 管理客户端版本与原生历史
+
+「本机 Agents」的「安装与版本」列显示已安装、未安装或随应用安装，以及检测到的版本。桌面端和 CLI 分开显示。多个副本并存时优先显示首选版本，其次是 PATH 命中的独立命令。只发现配置目录、会话或插件授权不能证明客户端已安装。
+
+打开列表时，对已安装客户端复用 24 小时内的查新结果，缺少结果或结果过期时自动查询公开发布信息。也可以点击「检查更新」立即复查。发现新版后，点击「更新至…」可预览变更，确认后才下载安装。其他客户端会提示通过应用内或原安装渠道更新。查新失败时保留本机版本。
+
+「版本管理」提供完整清单，列出本机发现的独立命令、桌面应用和应用内的 CLI。指向同一可执行文件的入口合并展示。PATH 首选表示本地服务继承的搜索顺序。进程匹配只核对启动路径，磁盘版本与正在运行的版本可能不同。
+
+「在线查新」按需查询 npm、Google 发布清单或 Homebrew，分开显示独立 CLI、桌面应用和 OpenCode 的 1.x、2.x 发行线。查新失败或上次成功已超过 24 小时，旧结果标为过期。验证基线、预发布版本、系统要求与插件兼容性分别提示。仅供核对的渠道仍通过原安装方维护。随包 CLI 跟随所属应用更新。
+
+「更新与回滚」支持在 macOS 上为 Claude Code 2.x 和 OpenCode 1.x、2.x 选择当前架构有原生平台包的正式版。输入完整版本号或选择查新结果，预览目标路径、包摘要和兼容性提示后确认。新程序独立保存在 Worksha 数据目录。已受管版本可离线切换，也可以回滚到上一次首选或恢复自动选择。
+
+「安装与升级」支持以下三种受管安装。在线查新后，先预览再确认。选中已安装的受管版本后，可以用「在访达中显示」定位程序。
+
+| Agent | 可安装的版本 | 首选的使用范围 |
+| --- | --- | --- |
+| Codex CLI | 带有完整运行清单的 0.x 正式版，支持指定版本 | 保存 CLI 和配套资源，按完整路径使用。安装校验不启动 Codex，不更改桌面端 |
+| DeepSeek Harness（DSH） | Apple 芯片 Mac 的当前发布版，可能包含 RC | 保留完整签名应用与随包 CLI，可从访达打开。检查桥接兼容性，安装不启用桥接 |
+| Antigravity CLI | Google 为当前 Mac 架构发布的最新 agy | 用于已授权的额度和历史查询。恢复自动选择后使用 `~/.local/bin/agy`，不更改桌面端 |
+
+DSH 和 Antigravity CLI 支持回切本机已保留的副本。Claude Code 与 OpenCode 的任务首选影响「活动笔记」等功能下次调用本机 CLI，变更后可能需要重新授权。安装和切换均保留原有安装、Shell、客户端配置和已有进程。首选文件被替换或移除后需重新选择。不同版本可能共用客户端数据，回滚只恢复程序选择。
+
+在 DeepSeek Harness 或 Antigravity 的「连接与观测」选择「授权并同步原生历史」，允许随附的签名来源读取本机会话。DSH 支持 `~/.dsh/sessions` 中的 JSONL 和 Zstandard 压缩日志。Antigravity 支持 `~/.gemini/antigravity` 与 `~/.gemini/antigravity-cli` 下的 `brain` 对话日志。两者都不必安装 Agent 端桥接。该授权包含统一展示和重启后同步，可在插件中心撤权。切换来源会替换当前读取授权，原文件保留。需要实时事件时可选桥接快照，模型控制仍须单独授权。
 
 ## 快速开始
 
@@ -58,11 +93,11 @@ pnpm tauri dev
 
 ### 打包应用
 
-给其他 Apple 芯片 Mac 安装时，在仓库根目录运行 `pnpm package:macos`。安装包位于 `target/release/bundle/pkg/`。macOS 安装器在原位置替换 `/Applications/Local Agent.app`，并在安装前要求退出正在运行的应用。可用 `pnpm package:macos --debug` 构建测试安装包。
+给其他 Apple 芯片 Mac 安装时，在仓库根目录运行 `pnpm package:macos`。安装包位于 `target/release/bundle/pkg/`。macOS 安装器会要求先退出应用，再安装或更新 `/Applications/Worksha.app`。可用 `pnpm package:macos --debug` 构建测试安装包。
 
 版本格式为 `主版本.次版本.YYMMDDHHmm`。打包前按构建机当地时间更新版本，同一前缀下末段至少递增 1。构建命令同步前端、桌面配置、Rust 工作区和锁文件。可运行 `pnpm bump:version` 单独生成版本，或通过 `pnpm package:macos --app <应用路径>` 为已构建的应用生成安装包。
 
-确认新版已安装后，安装器先归档已识别的 `Local Agent Test dd10794.app`，校验归档后移除旧 App。安装日志会记录 `/Applications/.local-agent-rollback.*/` 下的具体归档路径。若需恢复旧 App，请先退出新版，再用管理员权限将该归档解压到 `/Applications`。
+Worksha 沿用原应用标识 `app.localagent.desktop`、数据目录和钥匙串服务。确认新版已安装后，安装器先归档已识别的 `Local Agent.app` 和 `Local Agent Test dd10794.app`，校验各自的归档后移除旧 App。安装日志会记录 `/Applications/.local-agent-rollback.*/` 下的具体归档路径。若需恢复旧 App，请先退出新版，再用管理员权限将该归档解压到 `/Applications`。
 
 新版首次启动时会继续使用已有网关数据。OpenCode 中归属已确认的旧连接会自动更新地址，仍使用会话原先保存的供应商 ID、模型 ID 和变体。需要改写配置时，服务会等 OpenCode CLI 和桌面端退出，并保留加密备份。在两套独立数据目录并存时，已确认的旧动态绑定会通过新版监听地址继续使用原库的模型目录和会话路由记录。有等价新版路由的旧固定连接会自动重接。无法确认的连接会在 OpenCode 配置状态中显示提示。
 
@@ -70,13 +105,13 @@ pnpm tauri dev
 
 ```sh
 pnpm tauri build --debug --bundles app
-pnpm sign:desktop --app 'target/debug/bundle/macos/Local Agent.app'
+pnpm sign:desktop --app 'target/debug/bundle/macos/Worksha.app'
 ```
 
 构建命令自动准备随包服务和前端资源，签名命令为开发包和服务分别签名并执行校验。产物路径为：
 
 ```text
-target/debug/bundle/macos/Local Agent.app
+target/debug/bundle/macos/Worksha.app
 ```
 
 双击应用包即可启动。Developer ID 签名、Apple 公证和正式更新渠道仍需单独完成与验收。原生测试结束后按 [测试 App 回收流程](docs/test-app-cleanup.md) 清理本次产物。
@@ -117,6 +152,9 @@ pnpm test:plugin-database
 pnpm test:retention-preview
 pnpm test:sqlite-wal
 pnpm test:plugin-source-host
+pnpm test:agent-adapters
+pnpm test:connections
+pnpm cache:run node scripts/test-agent-connections.mjs
 pnpm test:external-routing-policy
 pnpm test:dynamic-routing
 pnpm test:model-services
@@ -126,6 +164,8 @@ pnpm test:loop-guards
 ```
 
 先完成共享调试产物的构建，再运行依赖该产物的脚本。其他专项入口见 `package.json`，持续集成范围以 `.github/workflows/ci.yml` 为准。自动回归使用临时数据与模拟上游。原生交互使用打包窗口验证，真实模型调用验收使用隔离配置下的 Claude Code 和 OpenCode。开发约定见 [AGENTS.md](AGENTS.md)。
+
+版本管理的联网专项单独运行 `pnpm test:agent-version-updates`。它查询真实发布源，在临时数据目录下载并验证 Claude Code 和 OpenCode 平台包，检查安装、取消、跨主版本升级、降级、重启与回滚。另用 `pnpm test:agent-vendor-updates` 验证 Antigravity CLI 和 Apple 芯片 Mac 上的 DSH 完整应用。测试只对 CLI 执行 `--version`，不启动 DSH 或调用模型。Codex 安装、回滚和资源校验通过 Rust 离线夹具测试，不运行 Codex。
 
 ## 构建缓存
 

@@ -7,7 +7,7 @@
 以下 `SERVICE` 指向应用包 `Contents/MacOS/local-agent-service`，或开发构建的 `target/debug/local-agent-service`。将地址替换为网关所在 Mac 的局域网私有地址，端口应独立且未被占用。
 
 ```sh
-SERVICE='/Applications/Local Agent.app/Contents/MacOS/local-agent-service'
+SERVICE='/Applications/Worksha.app/Contents/MacOS/local-agent-service'
 GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 "$SERVICE" gateway configure --data-dir "$GATEWAY_DATA" --listen 192.168.1.10:43210 --concurrency 16
 "$SERVICE" gateway install --data-dir "$GATEWAY_DATA"
@@ -69,7 +69,7 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 ### 成员端登录与 Agent 绑定
 
-在成员设备的 Local Agent 中打开「可用模型 → 连接与账号 → 团队网关」，输入 Host 地址及成员账号密码。登录后可以查看授权服务的能力、UTC 日 Token 额度、剩余量和重置时间。打开目录时会读取 Host，支持手动刷新。Host 暂时无法连接时提示目录不可用，会话失效时提示重新登录。
+在成员设备的 Worksha 中打开「可用模型 → 连接与账号 → 团队网关」，输入 Host 地址及成员账号密码。登录后可以查看授权服务的能力、UTC 日 Token 额度、剩余量和重置时间。打开目录时会读取 Host，支持手动刷新。Host 暂时无法连接时提示目录不可用，会话失效时提示重新登录。
 
 连接地址填写受信任的 HTTPS 源地址，或数字形式的本机回环地址，例如 `http://127.0.0.1:43210`。使用 SSH 本地转发时，先核对 SSH 主机密钥，让本机监听端口与 Host 的成员入口端口一致。使用 HTTPS 前置代理时，代理转发到 Host 的成员回环入口，并将请求 Host 头部设为该回环监听地址和端口。客户端会验证 HTTPS 证书，也会拒绝明文的非回环地址和远端重定向。
 
@@ -77,7 +77,7 @@ GATEWAY_DATA="$HOME/Library/Application Support/app.localagent.gateway"
 
 在授权服务所在行点击「绑定 Claude Code」或「绑定 OpenCode」，生成配置预览。确认应用前先退出相应客户端。OpenCode CLI 和桌面端共用用户级配置，需退出两端。应用时会重新检查远端授权和本机配置版本。
 
-应用后重新打开客户端，保持 Local Agent 运行并登录该 Host。仅支持文本的服务需用 `--tools ""` 启动 Claude Code。OpenCode 会把授权模型设为默认模型和小模型，并使用 Host 目录声明的上下文、输出上限和工具能力。两种客户端都通过本机回环入口访问所选服务，Client 记录用量和首 Token 时间，Host 按远端成员身份结算额度。
+应用后重新打开客户端，保持 Worksha 运行并登录该 Host。仅支持文本的服务需用 `--tools ""` 启动 Claude Code。OpenCode 会把授权模型设为默认模型和小模型，并使用 Host 目录声明的上下文、输出上限和工具能力。两种客户端都通过本机回环入口访问所选服务，Client 记录用量和首 Token 时间，Host 按远端成员身份结算额度。
 
 通过「本机 Agents」中对应客户端的「连接」进入配置备份与恢复，可预览并确认恢复原有配置。已经恢复的远端绑定会停止接收请求。
 
