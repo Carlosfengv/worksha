@@ -498,6 +498,55 @@ fn owned_dynamic_binding_and_service_attachment_reuse_the_original_owner() {
 }
 
 #[test]
+fn interrupted_preview_only_retires_explicitly_cancelled_unused_binding() {
+    for purpose in [Purpose::ModelService, Purpose::DynamicBinding] {
+        let f = Fixture::new();
+        let request = f.request(purpose);
+        let id = &request.identity;
+        let mut staging = f
+            .manager
+            .begin_local_token(&f.store, request.clone())
+            .unwrap();
+        let reference = staging.ensure_credential().unwrap().credential_ref;
+        let b = f
+            .store
+            .create_owned_local_binding(staging.operation())
+            .unwrap();
+        staging.mark_owner_saved().unwrap();
+        drop(staging);
+        assert!(f.store.cancelled_binding_owners().unwrap().is_empty());
+        assert!(!f.manager.retire_cancelled_preview(&f.store, id).unwrap());
+        f.manager.cancel_local_token(&f.store, id).unwrap();
+        assert_eq!(
+            f.store.cancelled_binding_owners().unwrap(),
+            vec![id.clone()]
+        );
+        let db = &f.store.connection;
+        db.execute("INSERT INTO gateway_session_watermarks(binding,session,head_seq,updated_at_ms,max_evicted_seq,archived,anchor_chain) VALUES(?1,'history',1,1,0,0,'[]')",[&b.id]).unwrap();
+        assert!(!f.manager.retire_cancelled_preview(&f.store, id).unwrap());
+        assert!(f.vault.get(&reference).is_ok());
+        db.execute(
+            "DELETE FROM gateway_session_watermarks WHERE binding=?1",
+            [&b.id],
+        )
+        .unwrap();
+        assert!(f.manager.retire_cancelled_preview(&f.store, id).unwrap());
+        assert!(f.manager.retire_cancelled_preview(&f.store, id).unwrap());
+        assert_eq!(f.store.binding_retirement(&b.id).unwrap(), Some(true));
+        assert!(f.store.dynamic_binding(&b.id).unwrap().is_none());
+        assert!(f.vault.get(&reference).is_err());
+        assert_eq!(f.count("local_token_owners"), 1);
+        assert_eq!(
+            f.manager
+                .local_token_operation(&f.store, id)
+                .unwrap()
+                .status,
+            Status::Cancelled
+        );
+    }
+}
+
+#[test]
 fn failed_owner_marker_rolls_back_binding_without_deleting_the_staged_token() {
     for trigger in [
         "CREATE TRIGGER fault BEFORE UPDATE ON local_token_owners WHEN json_extract(NEW.value,'$.operation.ownerSaved')=1 BEGIN SELECT RAISE(IGNORE);END;",

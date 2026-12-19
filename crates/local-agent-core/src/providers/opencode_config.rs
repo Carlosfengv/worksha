@@ -49,9 +49,13 @@ pub(super) fn is_legacy_managed_service_group(value: &Value, sdk: &str, settings
         .and_then(local_gateway_endpoint)
         .is_some();
     let has_key = config["apiKey"].as_str().is_some_and(|k| !k.is_empty());
-    let has_managed_name = value["name"]
-        .as_str()
-        .is_some_and(|name| name.starts_with("Local Agent · ") || name.ends_with(" · Local Agent"));
+    // Previously installed groups keep their original label until the next confirmed write.
+    let has_managed_name = value["name"].as_str().is_some_and(|name| {
+        name.starts_with("Worksha · ")
+            || name.ends_with(" · Worksha")
+            || name.starts_with("Local Agent · ")
+            || name.ends_with(" · Local Agent")
+    });
     let has_managed_models = value["models"].as_object().is_some_and(|models| {
         !models.is_empty()
             && models.keys().all(|key| {
@@ -348,10 +352,12 @@ pub(super) fn prune_routes(
         let definitions = DIALECTS.into_iter().filter_map(|(field, sdk, settings)| {
             old[field].get(group).map(|value| (value, sdk, settings))
         });
-        if definitions.into_iter().all(|(value, sdk, settings)| {
-            is_owned(value, group, sdk, settings)
-                || is_legacy_managed_service_group(value, sdk, settings)
-        }) {
+        // A generated-looking label does not prove ownership. Unmatched
+        // groups use a separate reversible archive preview, never normal sync.
+        if definitions
+            .into_iter()
+            .all(|(value, sdk, settings)| is_owned(value, group, sdk, settings))
+        {
             retired.insert(group);
         }
     }
@@ -465,10 +471,27 @@ pub(super) fn check_route_allowlist(
     before: Option<&[u8]>,
     after: &[u8],
 ) -> Result<(), ConfigError> {
+    check_archive_allowlist(path, before, after, None)
+}
+
+pub(super) fn check_archive_allowlist(
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+    approved: Option<(&str, &str)>,
+) -> Result<(), ConfigError> {
     let before = parse(before)?;
     let next = parse(Some(after))?;
     let removed = removed_groups(&before, &next);
-    if !removed.is_empty() && !referenced_file_groups(path, &removed)?.is_empty() {
+    if !removed.is_empty()
+        && referenced_override_files(path.parent().ok_or_else(invalid)?, &removed)?
+            .iter()
+            .any(|(group, files)| {
+                files
+                    .iter()
+                    .any(|file| approved != Some((group.as_str(), file.as_str())))
+            })
+    {
         return fail(
             "conflict",
             "OpenCode 的模型覆盖文件引用了待清理分组，请重新预览",

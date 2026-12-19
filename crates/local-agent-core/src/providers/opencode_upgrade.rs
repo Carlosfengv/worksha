@@ -7,6 +7,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod archive;
+mod default_agent;
+pub(super) use default_agent::DefaultAgentEdit;
+
 struct Layer {
     path: PathBuf,
     snapshot: files::FileSnapshot,
@@ -174,8 +178,9 @@ impl ProviderManager {
         }
         if !unresolved_groups.is_empty() {
             let root = self.home.join(".config/opencode");
-            let referenced = opencode_config::referenced_override_files(&root, &unresolved_groups)
-                .unwrap_or_default();
+            let overrides = opencode_config::referenced_override_files(&root, &unresolved_groups);
+            let overrides_verified = overrides.is_ok();
+            let referenced = overrides.unwrap_or_default();
             let mut override_files = BTreeSet::new();
             for files in referenced.values() {
                 for file in files {
@@ -211,7 +216,7 @@ impl ProviderManager {
                         }
                     }
                 }
-                if found && all_legacy {
+                if overrides_verified && found && all_legacy {
                     result.cleanable_legacy += 1;
                 }
             }

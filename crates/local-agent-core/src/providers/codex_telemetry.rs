@@ -286,6 +286,7 @@ impl ProviderManager {
                 activation: None,
             },
             Plan {
+                default_agent: None,
                 before: before.bytes,
                 after,
                 before_stamp: before.stamp,

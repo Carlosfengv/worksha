@@ -625,6 +625,64 @@ fn restart_preflight_rejects_stale_provider_and_external_edits_without_mutation(
     assert!(f.manager.check_switch(&t.id, Some(&provider)).is_err());
 }
 #[test]
+fn claude_direct_route_uses_the_selected_upstream_for_window_defaults() {
+    use crate::model_services::Capabilities;
+    let f = fixture();
+    let path = config(&f, "claude", br#"{"env":{"KEEP_ME":"ok"}}"#);
+    let mut source = p(&f, "chat-completions");
+    source.endpoint = "https://api.deepseek.com/v1".into();
+    source.models = vec![source.model.clone(), "deepseek-flash".into()];
+    let mut rendered = source.clone();
+    let id = uuid::Uuid::new_v4().to_string();
+    rendered.id = format!("dynamic-{id}");
+    rendered.endpoint = format!("http://127.0.0.1:12345/gateway/{id}");
+    rendered.protocol = "messages".into();
+    rendered.model = crate::routing::ALIAS.into();
+    rendered.models.clear();
+    let transaction = f
+        .manager
+        .prepare_routed(
+            BindingDraft {
+                operation: None,
+                agent_id: "claude".into(),
+                expected_revision: config::inspect(&f.home, "claude").revision.unwrap(),
+                provider_id: Some(source.id.clone()),
+                expected_provider_revision: Some(source.revision),
+                model: Some("deepseek-flash".into()),
+            },
+            Some(&source),
+            Some((
+                &rendered,
+                Routing {
+                    id,
+                    client_protocol: rendered.protocol.clone(),
+                    upstream_protocol: source.protocol.clone(),
+                    local_endpoint: rendered.endpoint.clone(),
+                    models: vec![],
+                },
+            )),
+        )
+        .unwrap();
+    f.manager
+        .apply(&transaction.id, Some(&source), true)
+        .unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(config["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "128000");
+    assert_eq!(config["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "8192");
+    assert_eq!(config["env"]["KEEP_ME"], "ok");
+    assert_eq!(config["model"], crate::routing::ALIAS);
+
+    let window = |agent, p: &Provider| Capabilities::for_direct_route(agent, p).context_window;
+    assert_eq!(window("claude", &source), 32_000);
+    source.model = "deepseek-v4-pro".into();
+    assert_eq!(window("claude-desktop", &source), 128_000);
+    assert_eq!(window("opencode", &source), 32_000);
+    assert_eq!(window("hermes", &source), 64_000);
+    source.endpoint = "https://api.deepseek.com.example.org/v1".into();
+    assert_eq!(window("claude", &source), 32_000);
+}
+
+#[test]
 fn claude_switch_backup_restore_preserves_original_bytes_and_unrelated_config() {
     let f = fixture();
     let original=br#"{ "env":{"ANTHROPIC_AUTH_TOKEN":"original-secret-sentinel","KEEP_ME":"ok"}, "hooks":{"custom":[]},"permissions":{"deny":["Read(.env)"]},"mcpServers":{"x":{}},"unknown":42 }"#;
@@ -1052,7 +1110,7 @@ fn opencode_keeps_other_groups_uses_local_auth_and_restores_exactly() {
         assert_eq!(doc["mcp"]["keep"], serde_json::json!({}));
         let group = doc["model"].as_str().unwrap().split_once('/').unwrap().0;
         assert_eq!(doc["enabled_providers"], serde_json::json!(["old", group]));
-        assert_eq!(doc["provider"][group]["name"], "MyDeepSeek · Local Agent");
+        assert_eq!(doc["provider"][group]["name"], "MyDeepSeek · Worksha");
         let published = doc["provider"][group]["models"].as_object().unwrap();
         assert_eq!(
             published.len(),
@@ -1233,13 +1291,14 @@ fn opencode_removes_only_owned_unreferenced_groups_on_apply() {
 }
 
 #[test]
-fn opencode_prunes_orphaned_legacy_local_agent_service_groups_and_restores() {
+fn opencode_sync_preserves_unknown_groups_and_explicit_archive_is_reversible() {
     let f = fixture();
     let stale_a = "local_agent_6548d3e7dc08e0d6";
     let stale_b = "local_agent_7bc2ccbab11fb57c";
     let unverified = "local_agent_aabbccddeeff0011";
     let old_model = format!("local-agent-model-{}", uuid::Uuid::new_v4());
     let original = serde_json::json!({
+        "default_agent": "chat",
         "model": format!("{stale_a}/local-agent-default"),
         "small_model": format!("{stale_a}/local-agent-default"),
         "provider": {
@@ -1256,7 +1315,7 @@ fn opencode_prunes_orphaned_legacy_local_agent_service_groups_and_restores() {
                 }
             },
             (stale_b): {
-                "name": "Local Agent · 本地聊天 · Ollama",
+                "name": "本地聊天 · Ollama · Worksha",
                 "npm": "@ai-sdk/anthropic",
                 "options": {
                     "apiKey": "legacy-key-b",
@@ -1311,13 +1370,98 @@ fn opencode_prunes_orphaned_legacy_local_agent_service_groups_and_restores() {
             )),
         )
         .unwrap();
-    assert_eq!(preview.removed_provider_groups, Some(2));
+    assert_eq!(preview.removed_provider_groups, None);
     f.manager.apply(&preview.id, Some(&provider), true).unwrap();
 
     let after = opencode_config::parse(Some(&fs::read(&path).unwrap())).unwrap();
     let providers = after["provider"].as_object().unwrap();
-    assert!(!providers.contains_key(stale_a));
-    assert!(!providers.contains_key(stale_b));
+    assert!(providers.contains_key(stale_a));
+    assert!(providers.contains_key(stale_b));
+    let agent = path.with_file_name("agents").join("chat.md");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    let original_agent = format!(
+        "---\nmode: primary\nmodel: {stale_b}/local-agent-default\npermission:\n  edit: deny\n---\nUser text\n"
+    );
+    let inherited = "---\nmode: primary\npermission:\n  edit: deny\n---\nUser text\n";
+    fs::write(&agent, &original_agent).unwrap();
+    let revision = config::inspect(&f.home, "opencode").revision.unwrap();
+    let interrupted = f
+        .manager
+        .prepare_opencode_archive(&revision, |port, _| Ok(port == 62464))
+        .unwrap();
+    assert!(interrupted.target_name.contains("agents/chat.md"));
+    assert_eq!(fs::read_to_string(&agent).unwrap(), original_agent);
+    let mut journal = f.manager.journal().unwrap();
+    journal.transactions.last_mut().unwrap().state = "applying".into();
+    f.manager.save(&journal).unwrap();
+    fs::write(&agent, inherited).unwrap();
+    assert_eq!(
+        f.manager.status().unwrap().transactions[0].state,
+        "conflict"
+    );
+    assert_eq!(fs::read_to_string(&agent).unwrap(), original_agent);
+    assert_eq!(
+        opencode_config::parse(Some(&fs::read(&path).unwrap())).unwrap(),
+        after
+    );
+    let archive = f
+        .manager
+        .prepare_opencode_archive(&revision, |port, _| Ok(port == 62464))
+        .unwrap();
+    assert_eq!(archive.removed_provider_groups, Some(2));
+    assert_eq!(
+        archive.id,
+        f.manager
+            .prepare_opencode_archive(&revision, |_, _| Ok(true))
+            .unwrap()
+            .id
+    );
+    assert!(
+        f.manager
+            .check_opencode_archive(&archive, |_, _| Ok(false))
+            .is_err()
+    );
+    f.manager
+        .check_opencode_archive(&archive, |_, _| Ok(true))
+        .unwrap();
+    f.manager.apply(&archive.id, None, true).unwrap();
+    assert_eq!(fs::read_to_string(&agent).unwrap(), inherited);
+    let archived = opencode_config::parse(Some(&fs::read(&path).unwrap())).unwrap();
+    assert!(archived["provider"].get(stale_a).is_none());
+    assert!(archived["provider"].get(stale_b).is_none());
+    assert_eq!(
+        archived["provider"][unverified],
+        after["provider"][unverified]
+    );
+    assert_eq!(archived["model"], after["model"]);
+    let undo = f.manager.prepare_restore(&archive.id).unwrap();
+    let mut journal = f.manager.journal().unwrap();
+    journal.transactions.last_mut().unwrap().state = "applying".into();
+    f.manager.save(&journal).unwrap();
+    let plan = f.manager.plan(&undo.id).unwrap();
+    files::replace(
+        &path,
+        &plan.before_stamp,
+        plan.after.as_deref(),
+        plan.after_mode,
+    )
+    .unwrap();
+    assert_eq!(
+        f.manager.status().unwrap().transactions[0].state,
+        "conflict"
+    );
+    assert_eq!(fs::read_to_string(&agent).unwrap(), inherited);
+    assert_eq!(
+        opencode_config::parse(Some(&fs::read(&path).unwrap())).unwrap(),
+        archived
+    );
+    let undo = f.manager.prepare_restore(&archive.id).unwrap();
+    f.manager.apply(&undo.id, None, true).unwrap();
+    assert_eq!(fs::read_to_string(&agent).unwrap(), original_agent);
+    assert_eq!(
+        opencode_config::parse(Some(&fs::read(&path).unwrap())).unwrap(),
+        after
+    );
     assert!(providers.contains_key(unverified));
     assert!(providers.contains_key("zstack"));
     assert!(providers.contains_key(&desktop_clients::opencode_group("fresh-service")));

@@ -274,6 +274,32 @@ pub(in crate::providers) fn check_codex_provider_profiles(
     Ok(())
 }
 
+fn claude_limits(settings: &mut Value, caps: &crate::model_services::Capabilities) {
+    settings["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = json!(caps.context_window.to_string());
+    settings["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = json!(caps.max_output_tokens.to_string());
+}
+
+pub(in crate::providers) fn claude_direct_limits(
+    bytes: &mut Vec<u8>,
+    source: &Provider,
+) -> Result<(), ConfigError> {
+    use crate::model_services::Capabilities;
+    use zeroize::Zeroize;
+    // The native renderer only sees the loopback URL and local alias.
+    let caps = Capabilities::for_direct_route("claude", source);
+    if caps == Capabilities::default() {
+        return Ok(());
+    }
+    let mut settings: Value = serde_json::from_slice(bytes)
+        .map_err(|_| ConfigError::new("invalid_config", "Claude Code 配置无法解析"))?;
+    claude_limits(&mut settings, &caps);
+    bytes.zeroize();
+    *bytes = serde_json::to_vec_pretty(&settings)
+        .map_err(|_| ConfigError::new("invalid_config", "无法生成 Claude Code 配置"))?;
+    bytes.push(b'\n');
+    Ok(())
+}
+
 pub(super) fn service_models(
     agent: &str,
     bytes: &mut Vec<u8>,
@@ -290,8 +316,7 @@ pub(super) fn service_models(
     if agent == "opencode" {
         let group = super::super::desktop_clients::opencode_group(&provider.id);
         return opencode_config::update(bytes, |d| {
-            d["provider"][&group]["name"] =
-                json!(format!("Local Agent · {}", catalog.installed.name));
+            d["provider"][&group]["name"] = json!(format!("Worksha · {}", catalog.installed.name));
             d["provider"][&group]["models"] = Value::Object(
                 entries
                     .iter()
@@ -318,11 +343,10 @@ pub(super) fn service_models(
                 );
             }
         }
-        let common = crate::model_services::Capabilities::common(&catalog.installed.models);
-        d["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = json!(common.context_window.to_string());
-        d["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = json!(common.max_output_tokens.to_string());
-        // Unknown service IDs use a conservative shared window; no Anthropic impersonation.
-        d["modelPicker"] = json!({"replaceBuiltInOptions":true,"options":entries.iter().map(|(id,name,c)|json!({"model":id,"label":name,"description":format!("{} Token 上下文 · {} Token 输出 · 文本{} · 不启用思考；Claude 使用 {} Token 共同窗口",c.context_window,c.max_output_tokens,if c.tools {" / 标准工具"}else{""},common.context_window)})).collect::<Vec<_>>()});
+        let limits = catalog.installed.default_capabilities();
+        claude_limits(&mut d, &limits);
+        // Claude has one process limit. The gateway enforces each named model's window.
+        d["modelPicker"] = json!({"replaceBuiltInOptions":true,"options":entries.iter().map(|(id,name,c)|json!({"model":id,"label":name,"description":format!("{} Token 上下文 · {} Token 输出 · 文本{} · 不启用思考 · 默认入口最多 {} Token",c.context_window,c.max_output_tokens,if c.tools {" / 标准工具"}else{""},limits.context_window)})).collect::<Vec<_>>()});
         d["env"]["ANTHROPIC_DEFAULT_MODEL"] = json!(crate::routing::ALIAS);
         for family in ["HAIKU", "SONNET", "OPUS", "FABLE"] {
             d["env"][format!("ANTHROPIC_DEFAULT_{family}_MODEL_NAME")] =
@@ -387,10 +411,7 @@ pub(in crate::providers) fn iam_client_model(
     }) {
         return fail("unsupported", "已有模型白名单未允许此远端服务");
     }
-    settings["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] =
-        json!(capabilities.context_window.to_string());
-    settings["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] =
-        json!(capabilities.max_output_tokens.to_string());
+    claude_limits(&mut settings, capabilities);
     settings["env"]["ANTHROPIC_DEFAULT_MODEL"] = json!(provider.model);
     settings["alwaysThinkingEnabled"] = json!(false);
     settings["modelPicker"] = json!({
@@ -757,8 +778,7 @@ pub fn render(
             d["env"]["ANTHROPIC_BASE_URL"] = json!(p.endpoint);
             d["model"] = json!(p.model);
             if p.id.starts_with("dynamic-") && p.model == crate::routing::ALIAS {
-                d["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = json!("8192");
-                d["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = json!("32000");
+                claude_limits(&mut d, &crate::model_services::Capabilities::default());
                 d["alwaysThinkingEnabled"] = json!(false);
             }
             for key in [

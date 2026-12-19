@@ -2,7 +2,8 @@
 mod formats;
 pub(super) use formats::iam_client_model;
 pub(super) use formats::{
-    check_codex_provider_profiles, preserve_service_selection, prune_codex_providers,
+    check_codex_provider_profiles, claude_direct_limits, preserve_service_selection,
+    prune_codex_providers,
 };
 mod planner;
 use super::{ConfigError, fail};
@@ -26,6 +27,18 @@ pub trait NativeConfigAdapter: BuiltinPlugin {
     fn model_id(&self, provider_id: &str, model: &str) -> String;
     fn supports_model_catalog(&self) -> bool;
     fn requires_inline_credential(&self) -> bool;
+    fn supports_native_login(&self) -> bool {
+        false
+    }
+    fn supports_dynamic_binding(&self) -> bool {
+        false
+    }
+    fn supports_member(&self) -> bool {
+        false
+    }
+    fn supports_launcher(&self) -> bool {
+        false
+    }
     fn path(&self, home: &Path) -> Result<PathBuf, ConfigError>;
     fn inspect(&self, home: &Path) -> NativeConfig;
     /// Returns bytes only. No vault, journal, process control or write access is passed.
@@ -51,7 +64,15 @@ pub trait NativeConfigAdapter: BuiltinPlugin {
         fail("unsupported", "此配置适配器尚不支持模型服务目录")
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Format {
+    catalog: bool,
+    inline: bool,
+    native_login: bool,
+    dynamic: bool,
+    member: bool,
+    launcher: bool,
     id: &'static str,
     protocol: Option<&'static str>,
 }
@@ -100,10 +121,22 @@ impl NativeConfigAdapter for Format {
         self.id
     }
     fn supports_model_catalog(&self) -> bool {
-        ["codex", "opencode", "claude-desktop", "hermes"].contains(&self.id)
+        self.catalog
     }
     fn requires_inline_credential(&self) -> bool {
-        ["opencode", "hermes"].contains(&self.id)
+        self.inline
+    }
+    fn supports_native_login(&self) -> bool {
+        self.native_login
+    }
+    fn supports_dynamic_binding(&self) -> bool {
+        self.dynamic
+    }
+    fn supports_member(&self) -> bool {
+        self.member
+    }
+    fn supports_launcher(&self) -> bool {
+        self.launcher
     }
     fn protocol(&self) -> Option<&'static str> {
         self.protocol
@@ -160,28 +193,12 @@ impl NativeConfigAdapter for Format {
         }
     }
 }
-static FORMATS: [Format; 5] = [
-    Format {
-        id: "claude",
-        protocol: Some("messages"),
-    },
-    Format {
-        id: "codex",
-        protocol: Some("responses"),
-    },
-    Format {
-        id: "opencode",
-        protocol: Some("messages"),
-    },
-    Format {
-        id: "claude-desktop",
-        protocol: Some("messages"),
-    },
-    Format {
-        id: "hermes",
-        protocol: Some("chat-completions"),
-    },
-];
+static FORMATS: LazyLock<Vec<Format>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../resources/agent-connection-profiles.json"
+    ))
+    .expect("invalid built-in connection profiles")
+});
 pub struct ConfigAdapters {
     host: PluginHost,
     adapters: Vec<&'static dyn NativeConfigAdapter>,

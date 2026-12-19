@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 mod cancellations;
+mod retirement;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,7 @@ impl Purpose {
 
     fn label(self) -> &'static str {
         match self {
+            // This label is part of the persisted credential digest, including pending retries.
             Self::FixedRoute => "Local Agent 本机路由",
             Self::DynamicBinding => "固定动态入口",
             Self::ModelService => "模型服务本机入口",
@@ -164,15 +166,15 @@ fn encoded<T: Serialize>(value: &T) -> Result<String, ConfigError> {
 fn validate(request: &Request) -> Result<(), ConfigError> {
     let identity = &request.identity;
     let revision = &request.expected_revision;
+    let profile = super::config::builtin().resolve(&request.agent_id).ok();
     if !valid_id(&identity.store_id)
         || !valid_id(&identity.namespace_id)
         || !valid_id(&identity.operation_id)
-        || !["claude", "codex", "opencode", "claude-desktop", "hermes"]
-            .contains(&request.agent_id.as_str())
+        || profile.is_none()
         || request.purpose == Purpose::DynamicBinding
-            && !["claude", "opencode", "hermes"].contains(&request.agent_id.as_str())
+            && !profile.is_some_and(|p| p.supports_dynamic_binding())
         || request.purpose == Purpose::IamClient
-            && (!["claude", "opencode"].contains(&request.agent_id.as_str())
+            && (!profile.is_some_and(|p| p.supports_member())
                 || !iam_client_source(&request.provider))
         || (request.purpose == Purpose::IamClient) != request.iam_client_capabilities.is_some()
         || request
@@ -218,6 +220,13 @@ impl Session<'_> {
     }
     pub fn check_credential(&self) -> Result<Option<OperationStatus>, ConfigError> {
         if self.stored.protected_token.is_none() {
+            if self.stored.operation.owner_saved {
+                return Ok(Some(OperationStatus {
+                    operation_id: self.stored.operation.owner_id.clone(),
+                    status: super::credential_operations::Status::Removed,
+                    receipt: None,
+                }));
+            }
             return Ok(None);
         }
         match self
@@ -248,7 +257,12 @@ impl Session<'_> {
         self.store.replace_local_token(&self.stored)
     }
     pub fn ensure_credential(&mut self) -> Result<Receipt, ConfigError> {
-        if self.stored.operation.status == Status::Cancelled {
+        if self.stored.operation.status == Status::Cancelled
+            || self
+                .store
+                .binding_retirement(&self.stored.operation.owner_id)?
+                .is_some()
+        {
             return fail(
                 "local_token_cancelled",
                 "原本机令牌操作已停止，未再次创建令牌",

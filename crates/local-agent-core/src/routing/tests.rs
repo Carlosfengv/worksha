@@ -351,6 +351,172 @@ fn commit_idempotency_cas_cancellation_and_rollback_are_explicit() {
     );
 }
 #[test]
+fn recent_heads_can_burst_past_the_reclamation_threshold_without_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let b = store
+        .dynamic_create(
+            "claude",
+            "burst",
+            &uuid::Uuid::new_v4().to_string(),
+            &provider(&store, "a"),
+        )
+        .unwrap();
+    let db = &store.connection;
+    db.execute(
+        "WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n<?1)
+         INSERT INTO gateway_route_leases(seq,binding,session,turn,version,chain,trusted,reason)
+         SELECT n,?2,'session-'||n,'seed',?3,'[]',1,'new_session' FROM x",
+        params![RECLAIM_LEASES_AT, b.id, b.target.id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE gateway_route_sequences SET sequence=?1 WHERE kind='lease'",
+        [RECLAIM_LEASES_AT],
+    )
+    .unwrap();
+    retention::backfill(db).unwrap();
+    // Old installations at the previous cap don't yet have the lookup index.
+    db.execute_batch("DROP INDEX agent_budget_unsettled_turn")
+        .unwrap();
+    let id = store.database_id().unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.database_id().unwrap(), id);
+    for n in 0..66 {
+        let new = turn(&format!("burst-{n}"), &["one"], false, true);
+        store.dynamic_admit(&b.id, &new).unwrap();
+        store.dynamic_admit(&b.id, &new).unwrap();
+    }
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    store
+        .dynamic_admit(&b.id, &turn("burst-65", &["one"], false, true))
+        .unwrap();
+    let count: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM gateway_route_leases", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, RECLAIM_LEASES_AT + 66);
+}
+
+#[test]
+fn pending_budget_keeps_turn_and_invalidates_whole_session_archive_until_settlement() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let b = store
+        .dynamic_create(
+            "claude",
+            "pending",
+            &uuid::Uuid::new_v4().to_string(),
+            &provider(&store, "a"),
+        )
+        .unwrap();
+    let db = &store.connection;
+    db.execute(
+        "INSERT INTO gateway_route_leases(seq,binding,session,turn,version,chain,trusted,reason,output_validated)
+         VALUES (1,?1,'s','old',?2,'[]',1,'new_session',1),
+                (2,?1,'s','new',?2,'[]',1,'new_user_turn',1)",
+        params![b.id, b.target.id],
+    ).unwrap();
+    retention::backfill(db).unwrap();
+    let store_id = store.database_id().unwrap();
+    let preview = store.preview_route_archive(&store_id).unwrap();
+    assert_eq!(preview.leases, 2);
+    let request = ArchiveRequest {
+        store_id: store_id.clone(),
+        confirmation: Some(preview.confirmation),
+    };
+    db.execute(
+        "INSERT INTO agent_budget_reservations VALUES ('attempt',?1,'observation','preparing',
+            json_object('session','s','turn','old'))",
+        [&b.id],
+    )
+    .unwrap();
+    for state in ["preparing", "sending", "uncertain"] {
+        db.execute("UPDATE agent_budget_reservations SET state=?1", [state])
+            .unwrap();
+        assert_eq!(store.preview_route_archive(&store_id).unwrap().leases, 0);
+        assert_eq!(
+            store.archive_route_sessions(&request).err().unwrap().code,
+            "conflict"
+        );
+        assert_eq!(
+            retention::reclaim_lease(db, "", "", None).unwrap_err().code,
+            "capacity"
+        );
+    }
+    db.execute("UPDATE agent_budget_reservations SET state='released'", [])
+        .unwrap();
+    assert_eq!(store.preview_route_archive(&store_id).unwrap().leases, 2);
+    retention::reclaim_lease(db, "", "", None).unwrap();
+    assert_eq!(store.preview_route_archive(&store_id).unwrap().leases, 1);
+}
+
+#[test]
+fn automatic_archive_protects_the_latest_512_even_when_timestamps_tie() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let b = store
+        .dynamic_create(
+            "claude",
+            "archive",
+            &uuid::Uuid::new_v4().to_string(),
+            &provider(&store, "a"),
+        )
+        .unwrap();
+    let db = &store.connection;
+    db.execute(
+        "WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n<513)
+         INSERT INTO gateway_route_leases(seq,binding,session,turn,version,chain,trusted,reason)
+         SELECT n,?1,printf('session-%03d',n),'seed',?2,'[]',1,'new_session' FROM x",
+        params![b.id, b.target.id],
+    )
+    .unwrap();
+    retention::backfill(db).unwrap();
+    db.execute("UPDATE gateway_session_watermarks SET updated_at_ms=1", [])
+        .unwrap();
+    assert_eq!(
+        retention::reclaim_lease(db, &b.id, "session-001", None)
+            .unwrap_err()
+            .code,
+        "capacity"
+    );
+    // An older build may already have evicted the unresolved turn's lease.
+    // The only session outside the latest 512 must still stay recoverable.
+    db.execute(
+        "INSERT INTO agent_budget_reservations VALUES ('earlier',?1,'observation','uncertain',
+            json_object('session','session-001','turn','already-evicted'))",
+        [&b.id],
+    )
+    .unwrap();
+    assert_eq!(
+        retention::reclaim_lease(db, "", "", None).unwrap_err().code,
+        "capacity"
+    );
+    db.execute(
+        "UPDATE agent_budget_reservations SET state='committed' WHERE attempt_key='earlier'",
+        [],
+    )
+    .unwrap();
+    retention::reclaim_lease(db, "", "", None).unwrap();
+    let archived: String = db
+        .query_row(
+            "SELECT session FROM gateway_session_watermarks WHERE archived=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(archived, "session-001");
+    assert_eq!(
+        retention::reclaim_lease(db, "", "", None).unwrap_err().code,
+        "capacity"
+    );
+}
+
+#[test]
 fn capacity_does_not_evict_existing_tools_and_migration_keeps_a_real_backup() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

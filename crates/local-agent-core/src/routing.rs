@@ -15,6 +15,7 @@ pub(crate) mod retention;
 pub use retention::{ArchivePreview, ArchiveRequest};
 
 pub const ALIAS: &str = "local-agent-default";
+pub const DYNAMIC_MODEL_NAME: &str = "Worksha · 动态模型";
 pub const AGENT_CONNECTION_SCOPE: &str = "agent-connection@1:";
 
 pub fn agent_connection_digest<'a>(agent: &str, scope: &'a str) -> Option<&'a str> {
@@ -30,7 +31,10 @@ pub fn agent_connection_digest<'a>(agent: &str, scope: &'a str) -> Option<&'a st
         && digest.bytes().all(|b| b.is_ascii_hexdigit()))
     .then_some(digest)
 }
-const MAX_LEASES: i64 = 4096;
+// Keep the normal reclamation threshold. A burst of independent sessions can
+// fill it with protected heads before any of them reach the seven-day cutoff.
+const RECLAIM_LEASES_AT: i64 = 4096;
+const MAX_LEASES: i64 = 16_384;
 const MAX_VERSIONS: i64 = 4096;
 
 fn db(_: impl std::fmt::Display) -> ConfigError {
@@ -51,6 +55,9 @@ pub(crate) fn initialize(db: &Connection) -> Result<(), ConfigError> {
     tx.execute_batch("
       CREATE TABLE IF NOT EXISTS gateway_bindings(id TEXT PRIMARY KEY,agent TEXT NOT NULL,scope TEXT NOT NULL,credential TEXT NOT NULL,target TEXT NOT NULL REFERENCES gateway_route_versions(id) DEFERRABLE INITIALLY DEFERRED,generation INTEGER NOT NULL CHECK(generation>0),created TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS gateway_route_versions(id TEXT PRIMARY KEY,binding TEXT NOT NULL REFERENCES gateway_bindings(id) DEFERRABLE INITIALLY DEFERRED,value TEXT NOT NULL CHECK(json_valid(value)),UNIQUE(id,binding));
+      CREATE TABLE IF NOT EXISTS gateway_binding_retirements(
+        binding TEXT PRIMARY KEY, agent TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN('service','dynamic')),
+        retired_at TEXT NOT NULL, cleaned INTEGER NOT NULL DEFAULT 0 CHECK(cleaned IN (0,1)));
       CREATE INDEX IF NOT EXISTS gateway_versions_binding ON gateway_route_versions(binding);
       CREATE TABLE IF NOT EXISTS gateway_route_changes(id TEXT PRIMARY KEY,binding TEXT NOT NULL REFERENCES gateway_bindings(id),state TEXT NOT NULL CHECK(state IN ('pending','applied','cancelled')),value TEXT NOT NULL CHECK(json_valid(value)));
       CREATE UNIQUE INDEX IF NOT EXISTS gateway_pending_change ON gateway_route_changes(binding) WHERE state='pending';
@@ -495,7 +502,17 @@ pub(crate) fn create_binding(
     provider: &Provider,
 ) -> Result<Binding, ConfigError> {
     uuid::Uuid::parse_str(id).map_err(self::db)?;
-    if !crate::model_services::CONNECTION_AGENTS.contains(&agent)
+    if db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM gateway_binding_retirements WHERE binding=?1)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(db_error)?
+    {
+        return fail("local_token_cancelled", "原预览已回收，请使用新的操作编号");
+    }
+    if crate::providers::config::builtin().resolve(agent).is_err()
         && agent_connection_digest(agent, scope).is_none()
         && (agent, scope) != (chat::AGENT, chat::SCOPE)
         && (agent, scope)
@@ -744,6 +761,13 @@ impl Store {
                     }
                 } else {
                     crate::model_services::attach_binding(&tx, &operation.owner_id, &current)?;
+                    // Only newly created attachments opt in. Legacy catalogs and
+                    // outstanding previews continue to advertise their original limits.
+                    if current.connection_catalog(&request.agent_id).models.len()
+                        != current.models.len()
+                    {
+                        tx.execute("INSERT INTO model_service_binding_profiles(binding, version, profile) VALUES(?1,?2,'claude_large_v1')",params![operation.owner_id, service.version_id]).map_err(db_error)?;
+                    }
                 }
             }
             None => {
@@ -1329,9 +1353,14 @@ impl Store {
                 r.get(0)
             })
             .map_err(db_error)?;
-        if count >= MAX_LEASES {
+        if count >= MAX_LEASES || (count >= RECLAIM_LEASES_AT && count % 64 == 0) {
+            // A successful eviction keeps the count at this checkpoint. When
+            // all heads are protected, amortize the next scan over 64 inserts.
             retention::reclaim_attempts(&tx, 4096)?;
-            retention::reclaim_lease(&tx, id, session, old_seq)?;
+            match retention::reclaim_lease(&tx, id, session, old_seq) {
+                Err(error) if error.code == "capacity" && count < MAX_LEASES => (),
+                result => result?,
+            }
         }
         let seq = retention::sequence(&tx, "lease")?;
         tx.execute("INSERT INTO gateway_route_leases(seq,binding,session,turn,version,chain,trusted,reason,service_selection,output_validated) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![seq,id,session,digest,selected.id,encode(&turn.chain)?,trusted,saved_reason,service.as_ref().map(encode).transpose()?,output_validated]).map_err(db_error)?;

@@ -22,6 +22,10 @@ pub(crate) fn initialize(conn: &Connection) -> Result<(), ConfigError> {
              attempt_key TEXT PRIMARY KEY, binding TEXT NOT NULL REFERENCES gateway_bindings(id),
              observation TEXT NOT NULL UNIQUE, state TEXT NOT NULL, value TEXT NOT NULL CHECK(json_valid(value)));
          CREATE INDEX IF NOT EXISTS agent_budget_attempt_lookup ON agent_budget_reservations(binding,state,attempt_key);
+         CREATE INDEX IF NOT EXISTS agent_budget_unsettled_turn
+             ON agent_budget_reservations(binding,CAST(json_extract(value,'$.session') AS TEXT),
+                                          CAST(json_extract(value,'$.turn') AS TEXT))
+             WHERE state IN ('preparing','sending','uncertain');
          CREATE TABLE IF NOT EXISTS agent_budget_reviews(
              operation TEXT PRIMARY KEY, request TEXT NOT NULL CHECK(json_valid(request)),
              receipt TEXT NOT NULL CHECK(json_valid(receipt)));

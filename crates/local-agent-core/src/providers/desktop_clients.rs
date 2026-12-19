@@ -190,6 +190,14 @@ pub(super) fn opencode_group(provider_id: &str) -> String {
     format!("local_agent_{}", &files::hash(provider_id.as_bytes())[..16])
 }
 
+pub(super) fn provider_label(provider: &Provider) -> String {
+    if provider.id.starts_with("dynamic-") && provider.model == crate::routing::ALIAS {
+        crate::routing::DYNAMIC_MODEL_NAME.to_owned()
+    } else {
+        format!("{} · Worksha", provider.name)
+    }
+}
+
 fn render_opencode(d: &mut Value, p: &Provider) -> Result<(), ConfigError> {
     if !url::Url::parse(&p.endpoint).is_ok_and(|u| super::is_loopback_url(&u)) {
         return fail(
@@ -207,7 +215,7 @@ fn render_opencode(d: &mut Value, p: &Provider) -> Result<(), ConfigError> {
         d["provider"] = json!({});
     }
     let group = opencode_group(&p.id);
-    d["provider"][&group] = json!({"npm":"@ai-sdk/anthropic","name":format!("{} · Local Agent",p.name),"options":{"baseURL":format!("{}/v1",p.endpoint.trim_end_matches('/'))},"models":{p.model.clone():{"name":p.model,"options":{"thinking":{"type":"disabled"}}}}});
+    d["provider"][&group] = json!({"npm":"@ai-sdk/anthropic","name":provider_label(p),"options":{"baseURL":format!("{}/v1",p.endpoint.trim_end_matches('/'))},"models":{p.model.clone():{"name":p.model,"options":{"thinking":{"type":"disabled"}}}}});
     d["model"] = json!(format!("{group}/{}", p.model));
     d["small_model"] = d["model"].clone();
     // An existing allowlist must include the new group. Preserve all existing entries.
@@ -248,7 +256,7 @@ pub fn opencode_credential(
                 d["$schema"] = json!("https://opencode.ai/config.json");
             }
             d["provider"][&group]["models"][crate::routing::ALIAS] = json!({
-                "name":"Local Agent · 动态模型", "limit":{"context":32000,"output":8192},
+                "name":crate::routing::DYNAMIC_MODEL_NAME, "limit":{"context":32000,"output":8192},
                 "options":{"thinking":{"type":"disabled"}}
             });
             d["provider"][&group]["options"]["maxRetries"] = json!(0);

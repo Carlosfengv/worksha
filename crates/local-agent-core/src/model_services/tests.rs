@@ -200,14 +200,13 @@ fn policy_commits_fallback_without_changing_preference_and_retains_pending_after
     let store = Store::open(dir.path()).unwrap();
     let mut d = draft(&store);
     d.routing_policy.enabled = true;
-    d.routing_policy.order = d.models.iter().map(|m| m.id.clone()).collect();
     let preferred = d.models[1].id.clone();
+    d.default_model_id.clone_from(&preferred);
+    d.routing_policy.order = d.models.iter().rev().map(|m| m.id.clone()).collect();
     let service = store.save_model_service(d).unwrap();
     let a = attach(&store, &service);
     let t = turn("policy", &["one"], false);
-    let selected = store
-        .model_service_admit(&a.binding_id, &t, &format!("local-agent-model-{preferred}"))
-        .unwrap();
+    let selected = store.model_service_admit(&a.binding_id, &t, ALIAS).unwrap();
     let plan = store
         .service_dispatch(
             &a.binding_id,
@@ -290,6 +289,11 @@ fn policy_commits_fallback_without_changing_preference_and_retains_pending_after
         plan.candidates[0].service.as_ref().unwrap().model_id,
         preferred
     );
+    assert_eq!(
+        plan.candidates.len(),
+        1,
+        "named aliases cannot cross models"
+    );
     let attempt = store.service_attempt(&plan, &plan.candidates[0]).unwrap();
     store.service_attempt_begin_send(&plan, attempt).unwrap();
     drop(store);
@@ -365,6 +369,95 @@ fn v4_upgrade_saves_consistent_backup_and_defaults_old_policies_off() {
             .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
             .unwrap(),
         "ok"
+    );
+}
+
+#[test]
+fn adaptive_alias_keeps_disabled_and_account_scopes_and_freezes_the_winning_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut d = draft(&store);
+    d.models[1].capabilities.context_window = 128_000;
+    d.models[1].capabilities.max_output_tokens = 16_384;
+    d.routing_policy.enabled = true;
+    let service = store.save_model_service(d).unwrap();
+    let mut shadow = service.clone();
+    let alternate = service.models[1].id.clone();
+    shadow
+        .routing_policy
+        .disabled_models
+        .push(alternate.clone());
+    assert_eq!(shadow.default_capabilities().context_window, 32_000);
+    shadow.routing_policy.disabled_models.clear();
+    shadow.routing_policy.enabled = false;
+    assert_eq!(shadow.default_capabilities().context_window, 32_000);
+    shadow.routing_policy.enabled = true;
+    shadow.routing_policy.account_pools.push(
+        serde_json::from_value(serde_json::json!({
+            "modelId": service.default_model_id, "accounts": []
+        }))
+        .unwrap(),
+    );
+    assert_eq!(shadow.default_capabilities().context_window, 32_000);
+    shadow.routing_policy.fallback_across_models = true;
+    assert_eq!(shadow.default_capabilities().context_window, 128_000);
+
+    let attachment = attach(&store, &service);
+    let catalog = attachment.catalog();
+    assert_eq!(
+        (catalog[0].2.context_window, catalog[0].2.max_output_tokens),
+        (128_000, 8192)
+    );
+    assert_eq!(
+        (catalog[1].2.context_window, catalog[2].2.context_window),
+        (32_000, 128_000)
+    );
+    let t = turn("window", &["q"], false);
+    let initial = store
+        .model_service_admit(&attachment.binding_id, &t, ALIAS)
+        .unwrap();
+    let plan = store
+        .service_dispatch(
+            &attachment.binding_id,
+            &t,
+            &initial,
+            |_| Default::default(),
+            |_, _, _| Default::default(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.candidates.len(), 2);
+    assert_eq!(
+        plan.candidates[0]
+            .service
+            .as_ref()
+            .unwrap()
+            .capabilities
+            .context_window,
+        32_000
+    );
+    let winner = &plan.candidates[1];
+    let attempt = store.service_attempt(&plan, winner).unwrap();
+    store.service_attempt_begin_send(&plan, attempt).unwrap();
+    store
+        .service_attempt_result(attempt, 200, "completed")
+        .unwrap();
+    store.service_dispatch_finish(&plan, true).unwrap();
+    drop(store);
+    let reopened = Store::open(dir.path()).unwrap();
+    let tools = turn("window", &["q"], true);
+    let pinned = reopened
+        .model_service_admit(&attachment.binding_id, &tools, ALIAS)
+        .unwrap();
+    assert!(!pinned.fresh);
+    let saved = pinned.service.unwrap();
+    assert_eq!(saved.model_id, alternate);
+    assert_eq!(
+        (
+            saved.capabilities.context_window,
+            saved.capabilities.max_output_tokens
+        ),
+        (128_000, 8192)
     );
 }
 
@@ -1827,7 +1920,7 @@ fn permanent_gateway_slot_hot_switches_between_direct_and_model_services_safely(
     assert_eq!(att_single.catalog().len(), 1);
     assert!(att_single.accepts(ALIAS));
     assert!(!att_single.accepts(&service_a.models[0].alias()));
-    // Stale Local Agent model aliases left in an un-restarted client (e.g. OpenCode)
+    // Stale Worksha model aliases left in an un-restarted client (e.g. OpenCode)
     // normalize to the slot's default alias in single_alias and direct modes, while
     // arbitrary upstream model names remain rejected.
     let stale_alias = format!("local-agent-model-{}", uuid::Uuid::new_v4());

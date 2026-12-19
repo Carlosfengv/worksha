@@ -167,10 +167,14 @@ impl Store {
         rows.collect::<Result<_, _>>().map_err(db_error)
     }
 
+    pub fn chat_operation_history(&self) -> Result<Vec<Receipt>, ConfigError> {
+        self.chat_receipts("SELECT receipt FROM gateway_chat_operations ORDER BY id")
+    }
     pub fn chat_pending_operations(&self) -> Result<Vec<Receipt>, ConfigError> {
-        let mut stmt = self.connection.prepare(
-            "SELECT receipt FROM gateway_chat_operations WHERE json_extract(receipt,'$.state')='pending' ORDER BY id"
-        ).map_err(db_error)?;
+        self.chat_receipts("SELECT receipt FROM gateway_chat_operations WHERE json_extract(receipt,'$.state')='pending' ORDER BY id")
+    }
+    fn chat_receipts(&self, sql: &str) -> Result<Vec<Receipt>, ConfigError> {
+        let mut stmt = self.connection.prepare(sql).map_err(db_error)?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(db_error)?;

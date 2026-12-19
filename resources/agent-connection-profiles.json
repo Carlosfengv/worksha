@@ -1,0 +1,52 @@
+[
+  {
+    "id": "claude",
+    "protocol": "messages",
+    "catalog": false,
+    "inline": false,
+    "nativeLogin": true,
+    "dynamic": true,
+    "member": true,
+    "launcher": true
+  },
+  {
+    "id": "codex",
+    "protocol": "responses",
+    "catalog": true,
+    "inline": false,
+    "nativeLogin": true,
+    "dynamic": false,
+    "member": false,
+    "launcher": true
+  },
+  {
+    "id": "opencode",
+    "protocol": "messages",
+    "catalog": true,
+    "inline": true,
+    "nativeLogin": false,
+    "dynamic": true,
+    "member": true,
+    "launcher": false
+  },
+  {
+    "id": "claude-desktop",
+    "protocol": "messages",
+    "catalog": true,
+    "inline": false,
+    "nativeLogin": false,
+    "dynamic": false,
+    "member": false,
+    "launcher": false
+  },
+  {
+    "id": "hermes",
+    "protocol": "chat-completions",
+    "catalog": true,
+    "inline": true,
+    "nativeLogin": false,
+    "dynamic": true,
+    "member": false,
+    "launcher": false
+  }
+]

@@ -62,6 +62,8 @@ pub(crate) fn initialize(db: &Connection) -> Result<(), ConfigError> {
       CREATE TABLE IF NOT EXISTS model_service_versions(id TEXT PRIMARY KEY,service TEXT NOT NULL REFERENCES model_services(id) DEFERRABLE INITIALLY DEFERRED,value TEXT NOT NULL CHECK(json_valid(value)));
       CREATE INDEX IF NOT EXISTS model_service_history ON model_service_versions(service);
       CREATE TABLE IF NOT EXISTS model_service_bindings(binding TEXT PRIMARY KEY REFERENCES gateway_bindings(id),service TEXT NOT NULL REFERENCES model_services(id),version TEXT NOT NULL REFERENCES model_service_versions(id));
+      CREATE TABLE IF NOT EXISTS model_service_route_receipts(binding TEXT PRIMARY KEY REFERENCES gateway_bindings(id) ON DELETE CASCADE, route TEXT NOT NULL, digest TEXT NOT NULL CHECK(length(digest)=64));
+      CREATE TABLE IF NOT EXISTS model_service_binding_profiles(binding TEXT PRIMARY KEY REFERENCES model_service_bindings(binding) ON DELETE CASCADE, version TEXT NOT NULL REFERENCES model_service_versions(id), profile TEXT NOT NULL CHECK(profile='claude_large_v1'));
       CREATE TABLE IF NOT EXISTS model_service_targets(binding TEXT NOT NULL REFERENCES gateway_bindings(id),version TEXT NOT NULL REFERENCES model_service_versions(id),model TEXT NOT NULL,route TEXT NOT NULL REFERENCES gateway_route_versions(id),PRIMARY KEY(binding,version,model));
       COMMIT;").map_err(error)?;
     let columns = db
@@ -108,6 +110,28 @@ impl Default for Capabilities {
     }
 }
 impl Capabilities {
+    /// Only for direct dynamic routes. An installed service or IAM catalog
+    /// supplies its own contract, including any explicitly smaller limits.
+    pub fn for_direct_route(agent: &str, provider: &Provider) -> Self {
+        let mut caps = Self::default();
+        if agent == "hermes" {
+            caps.context_window = 64_000;
+        } else if matches!(agent, "claude" | "claude-desktop")
+            && matches!(
+                provider.model.as_str(),
+                "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-pro"
+            )
+            && url::Url::parse(&provider.endpoint).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str() == Some("api.deepseek.com")
+                    && url.port().is_none()
+            })
+        {
+            caps.context_window = 128_000;
+        }
+        caps
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if !(2048..=2_000_000).contains(&self.context_window)
             || !(16..=65_536).contains(&self.max_output_tokens)
@@ -211,6 +235,59 @@ pub struct ModelService {
     #[serde(default)]
     pub routing_policy: RoutingPolicy,
 }
+impl ModelService {
+    /// The default alias can use any permitted window. Other capabilities remain
+    /// a shared contract. Keep the minimum separate for hot-switch validation,
+    /// explicit model aliases, and the initial policy candidate set.
+    pub fn default_capabilities(&self) -> Capabilities {
+        let mut caps = Capabilities::common(&self.models);
+        let policy = &self.routing_policy;
+        if policy.enabled
+            && let Some(window) = self
+                .models
+                .iter()
+                .filter(|model| {
+                    policy
+                        .candidate_exclusion(&model.id, &self.default_model_id)
+                        .is_none()
+                        && policy.in_fallback_scope(&self.default_model_id, &model.id)
+                        && model.capabilities.covers(&caps)
+                })
+                .map(|model| model.capabilities.context_window)
+                .max()
+        {
+            caps.context_window = window;
+        }
+        caps
+    }
+
+    /// A Claude process has one context limit. Never promote a secondary
+    /// provider, change the published default or discard a conditional rule.
+    pub fn connection_catalog(&self, agent: &str) -> Self {
+        let mut installed = self.clone();
+        if matches!(agent, "claude" | "claude-desktop")
+            && self.routing_policy.rules.is_empty()
+            && self.routing_policy.intent_classifier.is_none()
+            && self.models.iter().any(|m| {
+                m.id == self.default_model_id
+                    && m.capabilities.context_window >= 64_000
+                    && m.capabilities.tools
+                    && m.child.is_none()
+                    && !self.routing_policy.disabled_models.contains(&m.id)
+            })
+            && self
+                .models
+                .iter()
+                .any(|m| m.capabilities.context_window < 64_000)
+        {
+            installed
+                .models
+                .retain(|m| m.capabilities.context_window >= 64_000);
+        }
+        installed
+    }
+}
+
 fn default_catalog_mode() -> String {
     "full".into()
 }
@@ -309,25 +386,38 @@ pub(crate) fn attachment(
     db: &Connection,
     binding: &str,
 ) -> Result<Option<ServiceAttachment>, ConfigError> {
+    // Legacy read-only databases predate per-binding catalog projections.
+    let sql = if db
+        .table_exists(None, "model_service_binding_profiles")
+        .map_err(error)?
+    {
+        "SELECT b.service,b.version,b.catalog_mode,p.version FROM model_service_bindings b LEFT JOIN model_service_binding_profiles p ON p.binding=b.binding WHERE b.binding=?1"
+    } else {
+        "SELECT service,version,catalog_mode,NULL FROM model_service_bindings WHERE binding=?1"
+    };
     let raw = db
-        .query_row(
-            "SELECT service,version,catalog_mode FROM model_service_bindings WHERE binding=?1",
-            [binding],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
-        )
+        .query_row(sql, [binding], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
         .optional()
         .map_err(error)?;
-    raw.map(|(service_id, id, catalog_mode)| {
+    raw.map(|(service_id, id, catalog_mode, profile)| {
+        let mut installed = version(db, &id)?;
+        if let Some(profile_version) = profile {
+            if profile_version != id {
+                return fail("conflict", "接入能力版本与已安装目录不一致");
+            }
+            installed = installed.connection_catalog("claude");
+        }
         Ok(ServiceAttachment {
             binding_id: binding.into(),
             service_id,
-            installed: version(db, &id)?,
+            installed,
             catalog_mode,
             previous_endpoint: None,
             previous_codex_endpoints: Vec::new(),
@@ -473,7 +563,7 @@ impl ServiceAttachment {
         let default_entry = (
             crate::routing::ALIAS.into(),
             format!("{} · 默认", self.installed.name),
-            Capabilities::common(&self.installed.models),
+            self.installed.default_capabilities(),
         );
         if self.is_single_alias() {
             return vec![default_entry];
@@ -512,9 +602,26 @@ impl ServiceAttachment {
         let service = current(db, &self.service_id)?;
         let cross_service = self.service_id != self.installed.id;
         let replaced = installed.is_some_and(|old| {
-            (cross_service || (follow_removed_default && old.id == self.installed.default_model_id))
+            (cross_service || follow_removed_default)
+                && old.id == self.installed.default_model_id
                 && service.models.iter().all(|model| model.id != old.id)
         });
+        if cross_service
+            && installed.is_some_and(|old| {
+                old.id != self.installed.default_model_id
+                    && !service.models.iter().any(|new| {
+                        new.id == old.id
+                            && new.provider.id == old.provider.id
+                            && new.provider.model == old.provider.model
+                            && new.child == old.child
+                    })
+            })
+        {
+            return fail(
+                "catalog_sync_required",
+                "指定模型不属于当前服务，请同步目录后重新选择",
+            );
+        }
         let (id, required, mode) = match installed {
             Some(old) if replaced => (
                 &service.default_model_id,
@@ -801,11 +908,29 @@ impl Store {
         tx.commit().map_err(error)?;
         Ok(attachment)
     }
+    /// One receipt per active binding. A later route always supersedes it.
+    pub fn matches_route_receipt(
+        &self,
+        binding: &str,
+        route: &str,
+        digest: &str,
+    ) -> Result<bool, ConfigError> {
+        self.connection.query_row("SELECT EXISTS(SELECT 1 FROM model_service_route_receipts WHERE binding=?1 AND route=?2 AND digest=?3)",params![binding,route,digest],|row|row.get(0)).map_err(error)
+    }
     pub fn rebind_model_service(
         &self,
         binding_id: &str,
         expected_generation: &str,
         service: &ModelService,
+    ) -> Result<(ServiceAttachment, crate::routing::Binding), ConfigError> {
+        self.rebind_model_service_with_receipt(binding_id, expected_generation, service, None)
+    }
+    pub fn rebind_model_service_with_receipt(
+        &self,
+        binding_id: &str,
+        expected_generation: &str,
+        service: &ModelService,
+        receipt: Option<&str>,
     ) -> Result<(ServiceAttachment, crate::routing::Binding), ConfigError> {
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
@@ -849,6 +974,9 @@ impl Store {
             expected_generation,
             &default_model.provider,
         )?;
+        if let Some(digest) = receipt {
+            tx.execute("INSERT INTO model_service_route_receipts(binding,route,digest) VALUES(?1,?2,?3) ON CONFLICT(binding) DO UPDATE SET route=excluded.route,digest=excluded.digest",params![binding_id,binding.target.id,digest]).map_err(error)?;
+        }
         let saved = attachment(&tx, binding_id)?.ok_or_else(|| error("missing attachment"))?;
         tx.commit().map_err(error)?;
         Ok((saved, binding))

@@ -20,7 +20,9 @@ mod openrouter_rejections;
 mod quota;
 mod quota_probes;
 mod rules;
+mod tool_steps;
 mod trace;
+use tool_steps::ToolCursor;
 mod upstream_balance;
 pub use account_order::{
     AccountAffinity, AccountPlanningHint, AccountStrategy, access_scopes, scopes,
@@ -366,9 +368,14 @@ pub struct Dispatch {
     children: BTreeMap<String, ChildDispatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<FallbackCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_cursor: Option<ToolCursor>,
+    #[serde(skip)]
+    next_tool: Option<ToolCursor>,
 }
 
 pub enum FailedAttemptAdmission<'a> {
+    ContextWindow,
     Cooldown(&'a str, i64, &'a str),
     OpenRouterBudget(&'a OpenRouterBudgetRejection),
     Balance(&'a BalanceRejection),
@@ -449,7 +456,7 @@ fn fallback_crossed_strict_account(
         .prepare(
             "SELECT DISTINCT route FROM service_route_attempts
              WHERE binding=?1 AND session=?2 AND turn=?3 AND id<=?4
-               AND outcome IN ('rate_limited','temporary_failure')",
+               AND outcome IN ('rate_limited','temporary_failure','context_window')",
         )
         .map_err(error)?;
     let routes = statement
@@ -474,7 +481,12 @@ fn finish_dispatch(
 ) -> Result<(), ConfigError> {
     let retry_at = chrono::Utc::now().timestamp_millis()
         + i64::try_from(plan.policy.cooldown_seconds * 1000).unwrap_or(3_600_000);
-    let state = if committed { "committed" } else { "failed" };
+    // A failed continuation must not invalidate the previous accepted model.
+    let state = if committed || plan.is_tool_step() {
+        "committed"
+    } else {
+        "failed"
+    };
     let changed = db
         .execute(
             "UPDATE service_route_dispatch SET state=?5,retry_at=?6,
@@ -680,9 +692,10 @@ impl Store {
         let eligible: Vec<_> = eligible
             .into_iter()
             .filter(|model| {
-                if published
-                    .routing_policy
-                    .in_fallback_scope(preferred, &model.id)
+                if (service.mode != "specified" || model.id == service.model_id)
+                    && published
+                        .routing_policy
+                        .in_fallback_scope(preferred, &model.id)
                 {
                     true
                 } else {
@@ -745,6 +758,12 @@ impl Store {
                 target
             };
             let mut choice = service.clone();
+            // Bind a new default turn to the selected member's real window.
+            // A child inherits the parent's published ceiling, not the largest
+            // model hidden inside that child. Explicit aliases keep their limit.
+            if service.mode == "default" && service.nested_scope.is_none() {
+                choice.capabilities.context_window = model.capabilities.context_window;
+            }
             choice.model_id = id;
             choice.model_name = model.name.clone();
             choice.routing_rule = matched.map(RouteRule::evidence);
@@ -947,6 +966,8 @@ impl Store {
                 deprioritized,
                 children: BTreeMap::new(),
                 fallback: None,
+                tool_cursor: None,
+                next_tool: None,
             }
         };
         plan.owner = uuid::Uuid::new_v4().to_string();
@@ -995,9 +1016,8 @@ impl Store {
                 return fail("capacity", "路由尝试记录已满，保留待核查及恢复证据");
             }
         }
-        let changed=tx.execute("UPDATE gateway_route_leases SET version=?4,service_selection=?5 WHERE binding=?1 AND session=?2 AND turn=?3",params![plan.binding,plan.session,plan.turn,selected.version.id,serde_json::to_string(&selected.service).map_err(error)?]).map_err(error)?;
-        if changed != 1 {
-            return fail("conflict", "轮次原路由无法匹配，未发送新目标请求");
+        if !plan.is_tool_step() {
+            tool_steps::update_lease(&tx, plan, selected)?;
         }
         let id = crate::routing::retention::sequence(&tx, "attempt")?;
         tx.execute("INSERT INTO service_route_attempts(id,binding,session,turn,route,model,outcome,created) VALUES(?1,?2,?3,?4,?5,?6,'preparing',?7)",params![id,plan.binding,plan.session,plan.turn,selected.version.id,selected.service.as_ref().map(|s|s.model_id.as_str()).unwrap_or(""),chrono::Utc::now().to_rfc3339()]).map_err(error)?;
@@ -1073,10 +1093,14 @@ impl Store {
                 outcome,
                 "rate_limited"
                     | "temporary_failure"
+                    | "context_window"
                     | "upstream_credential_rejected"
                     | "upstream_model_access_denied"
                     | "upstream_quota_exhausted"
             )
+            || (outcome == "context_window")
+                != matches!(&admission, FailedAttemptAdmission::ContextWindow)
+            || (outcome == "context_window" && status != 400)
             || (outcome == "upstream_quota_exhausted")
                 != matches!(
                     &admission,
@@ -1112,6 +1136,9 @@ impl Store {
             }
         }
         match admission {
+            // Request-specific and already excluded from the checkpoint.
+            // A smaller next turn may still use this model.
+            FailedAttemptAdmission::ContextWindow => {}
             FailedAttemptAdmission::Cooldown(scope, until, reason) => {
                 set_cooldown(&tx, scope, until, reason)?;
             }
@@ -1123,6 +1150,25 @@ impl Store {
             }
         }
         tx.commit().map_err(error)
+    }
+
+    /// A local preflight rejection is immediately correctable. Keep the frozen
+    /// plan and do not clear any checkpoint or cool down an unsent request.
+    pub fn service_dispatch_unsent(&self, plan: &Dispatch) -> Result<(), ConfigError> {
+        if plan.is_tool_step() {
+            return self.service_dispatch_finish(plan, false);
+        }
+        let changed = self.connection.execute(
+            "UPDATE service_route_dispatch SET state='failed',retry_at=0
+             WHERE binding=?1 AND session=?2 AND turn=?3 AND owner=?4 AND state='pending'
+             AND NOT EXISTS(SELECT 1 FROM service_route_attempts WHERE binding=?1 AND session=?2 AND turn=?3
+                AND outcome NOT IN ('not_sent','deadline_before_send'))",
+            params![plan.binding, plan.session, plan.turn, plan.owner],
+        ).map_err(error)?;
+        if changed == 0 {
+            return self.service_dispatch_finish(plan, false);
+        }
+        Ok(())
     }
 
     pub fn service_dispatch_finish(
@@ -1189,6 +1235,23 @@ impl Store {
             .map_err(error)?;
         }
         tx.commit().map_err(error)
+    }
+    pub fn service_cooldown_reason(&self, scope: &str) -> Result<Option<String>, ConfigError> {
+        self.connection
+            .query_row(
+                "SELECT reason FROM service_route_cooldowns WHERE scope=?1",
+                [scope],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)
+    }
+    /// A manual verification may clear only the marker it owns. Runtime
+    /// rate limits, access restrictions and unsettled sends have separate owners.
+    pub fn service_clear_verification(&self, scope: &str) -> Result<(), ConfigError> {
+        self.connection.execute("DELETE FROM service_route_cooldowns WHERE scope=?1 AND reason IN ('model_not_loaded','verification_failure','verification_rate_limit')
+                AND NOT EXISTS (SELECT 1 FROM service_cooldown_probe_sends WHERE scope=?1)",[scope]).map_err(error)?;
+        Ok(())
     }
     pub fn service_cooldown(&self, scope: &str) -> Result<Option<(i64, String)>, ConfigError> {
         self.connection.query_row("SELECT until_ms,reason FROM service_route_cooldowns WHERE scope=?1 AND until_ms>?2",params![scope,chrono::Utc::now().timestamp_millis()],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)

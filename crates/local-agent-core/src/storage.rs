@@ -45,14 +45,22 @@ impl StoreWriter {
     }
 
     pub fn lock(&self) -> Result<ReentrantMutexGuard<'_, Store>, TryLockError<()>> {
-        let guard = self
-            .0
-            .try_lock_for(Duration::from_secs(3))
-            .ok_or(TryLockError::WouldBlock)?;
+        self.try_lock_for(Duration::from_secs(3))?
+            .ok_or(TryLockError::WouldBlock)
+    }
+
+    /// A timeout is retryable before admission. A changed database must fail closed.
+    pub fn try_lock_for(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<ReentrantMutexGuard<'_, Store>>, TryLockError<()>> {
+        let Some(guard) = self.0.try_lock_for(timeout) else {
+            return Ok(None);
+        };
         if !guard.database_file_matches() {
             return Err(TryLockError::WouldBlock);
         }
-        Ok(guard)
+        Ok(Some(guard))
     }
 
     pub fn try_lock(&self) -> Result<ReentrantMutexGuard<'_, Store>, TryLockError<()>> {
@@ -126,6 +134,28 @@ impl Store {
 
     pub(crate) fn database_file_matches(&self) -> bool {
         database_file_identity(Path::new(&self.path)) == Some(self.file_identity)
+    }
+
+    /// Read related routing facts from one WAL snapshot, even when the
+    /// configuration writer is updating another session.
+    pub fn read_snapshot<T>(
+        &self,
+        work: impl FnOnce(&Store) -> Result<T, providers::ConfigError>,
+    ) -> Result<T, providers::ConfigError> {
+        let unavailable = || providers::ConfigError::new("routing_unavailable", "路由快照不可用");
+        if !self.database_file_matches() {
+            return Err(unavailable());
+        }
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|_| unavailable())?;
+        let result = work(self)?;
+        tx.commit().map_err(|_| unavailable())?;
+        if !self.database_file_matches() {
+            return Err(unavailable());
+        }
+        Ok(result)
     }
 
     pub fn open_reader(&self) -> Result<Self, String> {

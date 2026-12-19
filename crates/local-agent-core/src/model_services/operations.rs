@@ -14,6 +14,9 @@ pub const MAX_REQUEST_BYTES: usize = 65_536;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VerifyMemberRequest {
+    /// Only collect negative evidence from the local endpoint. Never run inference.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub catalog_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_account: Option<crate::providers::upstream_accounts::AccountRef>,
     pub store_id: String,

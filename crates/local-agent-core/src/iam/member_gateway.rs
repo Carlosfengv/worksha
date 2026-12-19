@@ -286,8 +286,8 @@ impl Store {
                 catalog.push(PublishedService {
                     id: quota.service_id,
                     model,
+                    capabilities: attached.installed.default_capabilities(),
                     name: attached.installed.name,
-                    capabilities: Capabilities::common(&attached.installed.models),
                     daily_quota,
                 });
             }

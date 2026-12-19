@@ -146,6 +146,8 @@ pub struct Routing {
 }
 #[derive(Serialize, Deserialize)]
 struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_agent: Option<opencode_upgrade::DefaultAgentEdit>,
     before: Option<Vec<u8>>,
     after: Option<Vec<u8>>,
     before_stamp: files::Stamp,
@@ -382,12 +384,20 @@ impl ProviderManager {
             .filter(|t| t.state == "applying")
         {
             let p = self.plan(&t.id)?;
-            let current = files::read(&self.transaction_path(t)?)?;
-            let after = p.after.as_deref().map(files::hash);
-            if current.stamp.digest == after {
+            let path = self.transaction_path(t)?;
+            let current = files::read(&path)?;
+            let (applied, untouched) = if let Some(edit) = &p.default_agent {
+                edit.recover(&path, &p, &current.stamp)?
+            } else {
+                (
+                    current.stamp.digest == p.after.as_deref().map(files::hash),
+                    current.stamp == p.before_stamp,
+                )
+            };
+            if applied {
                 t.state = "applied".into();
                 t.applied_at = Some(chrono::Utc::now().to_rfc3339());
-            } else if current.stamp == p.before_stamp {
+            } else if untouched {
                 t.state = "pending".into();
             } else {
                 t.state = "conflict".into();
@@ -658,7 +668,10 @@ impl ProviderManager {
         files::atomic_write(&file, &encrypted, 0o600)?;
         // Read and authenticate the durable backup before exposing an applicable transaction.
         let check = self.plan(&t.id)?;
-        if check.before != p.before || check.after != p.after {
+        if check.before != p.before
+            || check.after != p.after
+            || check.default_agent != p.default_agent
+        {
             return fail("backup_failed", "配置备份复核失败，原文件未修改");
         }
         t.backup_path = file.to_string_lossy().into();
@@ -752,6 +765,60 @@ impl ProviderManager {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
         .then(|| (path.clone(), digest.to_owned()))
     }
+    /// Old managed files can still contain the shared minimum even when the
+    /// service revision did not change. Compare only adapter-owned limits.
+    pub fn service_window_current(
+        &self,
+        agent: &str,
+        provider: &Provider,
+        catalog: &crate::model_services::ServiceAttachment,
+    ) -> bool {
+        let limits = catalog.installed.default_capabilities();
+        if !matches!(agent, "claude" | "opencode" | "hermes")
+            || (!catalog.is_single_alias()
+                && limits.context_window
+                    == crate::model_services::Capabilities::common(&catalog.installed.models)
+                        .context_window)
+        {
+            return true;
+        }
+        let Ok(adapter) = self.adapters.resolve(agent) else {
+            return false;
+        };
+        let Some(bytes) = adapter
+            .path(&self.home)
+            .and_then(|path| files::read(&path))
+            .ok()
+            .and_then(|file| file.bytes)
+        else {
+            return false;
+        };
+        let bytes = Zeroizing::new(bytes);
+        match agent {
+            "claude" => serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|doc| {
+                doc["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]
+                    .as_str()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    == Some(limits.context_window)
+            }),
+            "opencode" => opencode_config::parse(Some(&bytes)).is_ok_and(|doc| {
+                // Synchronizing a catalog keeps the previous group key even
+                // when the replacement binding gets a new id.
+                let Some(group) = opencode_config::model_group(&doc["model"]) else {
+                    return false;
+                };
+                let (entry, settings) = opencode_config::group_settings(&doc, group);
+                settings["baseURL"] == format!("{}/v1", provider.endpoint.trim_end_matches('/'))
+                    && entry["models"][crate::routing::ALIAS]["limit"]["context"]
+                        == limits.context_window
+            }),
+            _ => {
+                hermes_config::service_window(&bytes, &provider.endpoint)
+                    == Some(limits.context_window)
+            }
+        }
+    }
+
     pub fn codex_catalog_current(&self, bytes: &[u8]) -> bool {
         let expected = self.codex_catalog_path(bytes);
         let Ok(path) = self
@@ -1005,6 +1072,14 @@ impl ProviderManager {
             let provider = rendered
                 .ok_or_else(|| ConfigError::new("invalid_provider", "成员服务缺少本机入口"))?;
             config::iam_client_model(&draft.agent_id, &mut after, provider, capabilities)?;
+        } else if catalog.is_none()
+            && draft.agent_id == "claude"
+            && let Some((entry, _)) = &routed
+            && entry.id.starts_with("dynamic-")
+            && entry.model == crate::routing::ALIAS
+            && let Some(source) = &selected
+        {
+            config::claude_direct_limits(&mut after, source)?;
         }
         let removed_provider_groups = if draft.agent_id == "opencode" {
             let removed = opencode_config::prune_routes(
@@ -1083,6 +1158,7 @@ impl ProviderManager {
             &mut j,
             t,
             Plan {
+                default_agent: None,
                 before: before.bytes,
                 after: Some(after),
                 before_stamp: before.stamp,
@@ -1113,6 +1189,11 @@ impl ProviderManager {
         }
         let backup = self.plan(id)?;
         let path = self.transaction_path(&original)?;
+        let default_agent = backup
+            .default_agent
+            .as_ref()
+            .map(|a| a.reverse(&path))
+            .transpose()?;
         let before = files::read(&path)?;
         let (after, after_mode) = if before.stamp.digest == backup.after.as_deref().map(files::hash)
         {
@@ -1137,7 +1218,14 @@ impl ProviderManager {
             created_at: chrono::Utc::now().to_rfc3339(),
             applied_at: None,
             before: self.inspect_target(&original.agent_id, &path),
-            target_name: format!("恢复 {} 的原配置", original.created_at),
+            target_name: match &default_agent {
+                Some(edit) => format!(
+                    "恢复 {} 的原配置。{}",
+                    original.created_at,
+                    edit.description()
+                ),
+                None => format!("恢复 {} 的原配置", original.created_at),
+            },
             provider: None,
             model: None,
             backup_path: String::new(),
@@ -1151,6 +1239,7 @@ impl ProviderManager {
             &mut j,
             t,
             Plan {
+                default_agent,
                 before: before.bytes,
                 after,
                 before_stamp: before.stamp,
@@ -1207,10 +1296,16 @@ impl ProviderManager {
         self.save(&j)?;
         Ok(result)
     }
+    pub fn applied_preview_current(&self, t: &Transaction) -> bool {
+        t.state == "applied" && self.check_target(t).is_ok()
+    }
     fn check_target(&self, t: &Transaction) -> Result<(), ConfigError> {
         let plan = self.plan(&t.id)?;
-        let current = files::read(&self.transaction_path(t)?)?;
-        if current.stamp.digest != plan.after.as_deref().map(files::hash) {
+        let path = self.transaction_path(t)?;
+        let current = files::read(&path)?;
+        if current.stamp.digest != plan.after.as_deref().map(files::hash)
+            || matches!(&plan.default_agent,Some(edit) if !edit.check_after(&path)?)
+        {
             return fail("conflict", "当前配置已变化，请重新读取；未重启 Agent");
         }
         Ok(())
@@ -1251,11 +1346,19 @@ impl ProviderManager {
         Ok(t.clone())
     }
     fn check_route_profiles(t: &Transaction, plan: &Plan, path: &Path) -> Result<(), ConfigError> {
+        if let Some(edit) = &plan.default_agent {
+            edit.check_before(path)?;
+        }
         if t.agent_id == "opencode"
             && t.restore_of.is_none()
             && let Some(after) = plan.after.as_deref()
         {
-            opencode_config::check_route_allowlist(path, plan.before.as_deref(), after)?;
+            opencode_config::check_archive_allowlist(
+                path,
+                plan.before.as_deref(),
+                after,
+                plan.default_agent.as_ref().map(|e| e.reference()),
+            )?;
         }
         if t.agent_id == "codex" && t.restore_of.is_none() {
             config::check_codex_provider_profiles(
@@ -1341,9 +1444,14 @@ impl ProviderManager {
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
         self.save(&j)?;
-        if (!auxiliary || p.before != p.after)
-            && let Err(e) = files::replace(&path, &p.before_stamp, p.after.as_deref(), p.after_mode)
-        {
+        let result = if let Some(edit) = &p.default_agent {
+            edit.write(&path, &p)
+        } else if !auxiliary || p.before != p.after {
+            files::replace(&path, &p.before_stamp, p.after.as_deref(), p.after_mode)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = result {
             self.recover(&mut j)?;
             return Err(e);
         }

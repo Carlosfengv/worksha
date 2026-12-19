@@ -1,5 +1,5 @@
 //! Surgical, comment-preserving YAML configuration adapter for Hermes Agent (`~/.hermes/config.yaml`).
-//! Only routing fields under `model:` and Local Agent-owned entries under `providers:` are modified.
+//! Only routing fields under `model:` and Worksha-owned entries under `providers:` are modified.
 use super::{ConfigError, config::NativeConfig, fail, files, local_gateway_endpoint};
 use crate::{Provider, sessions::sanitize_label};
 use std::{
@@ -1445,7 +1445,7 @@ pub fn render(before: Option<&[u8]>, provider: Option<&Provider>) -> Result<Vec<
     let group = group_id(&p.id);
     let slug = format!("custom:{group}");
     let base_url = p.endpoint.trim_end_matches('/');
-    let display_name = format!("{} · Local Agent", p.name);
+    let display_name = super::desktop_clients::provider_label(p);
     let model_lines = build_model_lines(
         doc.section("model").map(|s| doc.section_lines(s)),
         &slug,
@@ -1485,12 +1485,12 @@ pub fn credential_and_models(
     let doc = Document::parse(Some(rendered))?;
     let group = group_id(&provider.id);
     let base_url = provider.endpoint.trim_end_matches('/');
-    let display_name = format!("{} · Local Agent", provider.name);
+    let display_name = super::desktop_clients::provider_label(provider);
     let model_specs =
         if provider.id.starts_with("dynamic-") && provider.model == crate::routing::ALIAS {
             vec![ManagedModelSpec {
                 id: crate::routing::ALIAS.to_owned(),
-                display_name: Some(format!("{} · 动态模型", provider.name)),
+                display_name: Some(crate::routing::DYNAMIC_MODEL_NAME.to_owned()),
                 context_length: Some(HERMES_MIN_CONTEXT_WINDOW),
                 max_tokens: Some(8192),
                 tools: Some(true),
@@ -1535,6 +1535,45 @@ pub fn credential_and_models(
     Ok(())
 }
 
+/// Read the default alias from the active managed group, including a group
+/// retained by preserve_service. Ignore custom models and unrelated YAML.
+pub(super) fn service_window(bytes: &[u8], endpoint: &str) -> Option<u32> {
+    let doc = Document::parse(Some(bytes)).ok()?;
+    let model = parse_model_section(doc.section_lines(doc.section("model")?)).ok()?;
+    let active = model.provider.as_deref()?;
+    let group = active.strip_prefix("custom:").unwrap_or(active);
+    let lines = doc.section_lines(doc.section("providers")?);
+    let (indent, providers) = parse_providers_section(lines).ok()?;
+    let entry = providers.iter().find(|entry| entry.key == group)?;
+    if entry.base_url.as_deref()?.trim_end_matches('/') != endpoint.trim_end_matches('/') {
+        return None;
+    }
+    // Worksha renders managed entries with two spaces per level.
+    let mut models = false;
+    let mut default_alias = false;
+    for line in &lines[entry.start + 1..entry.end] {
+        if is_blank_or_comment(line) {
+            continue;
+        }
+        let depth = line_indent(line).ok()?.checked_sub(indent)?;
+        let Some((key, raw)) = split_key_value(line.trim()) else {
+            continue;
+        };
+        match depth {
+            2 => {
+                models = key == "models";
+                default_alias = false;
+            }
+            4 => default_alias = models && key == crate::routing::ALIAS,
+            6 if default_alias && key == "context_length" => {
+                return parse_yaml_scalar(raw).ok()??.parse().ok();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn service_model_specs(
     catalog: &crate::model_services::ServiceAttachment,
 ) -> Vec<ManagedModelSpec> {
@@ -1568,7 +1607,7 @@ pub fn service_models(
         .find(|e| e.key == group)
         .and_then(|e| e.api_key.clone());
     let base_url = provider.endpoint.trim_end_matches('/');
-    let display_name = format!("Local Agent · {}", catalog.installed.name);
+    let display_name = format!("Worksha · {}", catalog.installed.name);
     let model_specs = service_model_specs(catalog);
     let spec = ManagedProviderSpec {
         group: &group,
@@ -1661,7 +1700,7 @@ pub(super) fn preserve_service(
         .as_deref()
         .or(next_model.base_url.as_deref())
         .ok_or_else(|| invalid("新服务入口缺失"))?;
-    let display_name = next_entry.name.as_deref().unwrap_or("Local Agent");
+    let display_name = next_entry.name.as_deref().unwrap_or("Worksha");
     let model_specs = service_model_specs(catalog);
     let spec = ManagedProviderSpec {
         group: old_group,
@@ -1852,7 +1891,7 @@ mod tests {
             inspected.endpoint.as_deref(),
             Some("http://127.0.0.1:41234/gateway/00000000-0000-4000-8000-000000000001/v1")
         );
-        assert_eq!(inspected.provider_name, "DeepSeek · Local Agent");
+        assert_eq!(inspected.provider_name, "DeepSeek · Worksha");
         assert_eq!(inspected.catalog_endpoints.len(), 2);
     }
 

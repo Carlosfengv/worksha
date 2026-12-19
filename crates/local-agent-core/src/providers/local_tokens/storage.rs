@@ -148,7 +148,11 @@ fn ownership_scope(
         revision,
     })
 }
-fn validate_stored(value: &Stored, identity: &IdentityV3) -> Result<(), ConfigError> {
+fn validate_stored(
+    db: &Connection,
+    value: &Stored,
+    identity: &IdentityV3,
+) -> Result<(), ConfigError> {
     let operation = &value.operation;
     validate(&operation.request)?;
     if encoded(&operation.request.identity)? != encoded(identity)?
@@ -167,12 +171,15 @@ fn validate_stored(value: &Stored, identity: &IdentityV3) -> Result<(), ConfigEr
             .as_ref()
             .is_some_and(|v| v.len() != 64)
         || operation.owner_saved && value.protected_token.is_none()
+            && (operation.status == Status::Pending || operation.request.purpose.uses_fixed_route()
+                || !db.query_row("SELECT EXISTS(SELECT 1 FROM gateway_binding_retirements WHERE binding=?1 AND agent=?2 AND cleaned=1)",
+                    params![operation.owner_id,operation.request.agent_id], |row|row.get::<_,bool>(0)).map_err(self::db)?)
     {
         return Err(corrupt());
     }
     Ok(())
 }
-fn load(db: &Connection, identity: &IdentityV3) -> Result<Option<Stored>, ConfigError> {
+pub(super) fn load(db: &Connection, identity: &IdentityV3) -> Result<Option<Stored>, ConfigError> {
     let row:Option<(String,String,String,i64,String)>=db.query_row("SELECT state,request_hash,value_hash,value_bytes,CAST(substr(CAST(value AS BLOB),1,2097153) AS TEXT) FROM local_token_owners WHERE operation_id=?1",[&identity.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(self::db)?;
     row.map(|(state, request_hash, value_hash, value_bytes, raw)| {
         if raw.len() > RECORD_LIMIT
@@ -182,7 +189,7 @@ fn load(db: &Connection, identity: &IdentityV3) -> Result<Option<Stored>, Config
             return Err(corrupt());
         }
         let value: Stored = serde_json::from_str(&raw).map_err(self::db)?;
-        validate_stored(&value, identity)?;
+        validate_stored(db, &value, identity)?;
         if encoded(&value.operation.status)? != format!("\"{state}\"")
             || files::hash(encoded(&value.operation.request)?.as_bytes()) != request_hash
         {
@@ -192,10 +199,10 @@ fn load(db: &Connection, identity: &IdentityV3) -> Result<Option<Stored>, Config
     })
     .transpose()
 }
-fn write(db: &Connection, value: &Stored, added: bool) -> Result<(), ConfigError> {
+pub(super) fn write(db: &Connection, value: &Stored, added: bool) -> Result<(), ConfigError> {
     let operation = &value.operation;
     let identity = &operation.request.identity;
-    validate_stored(value, identity)?;
+    validate_stored(db, value, identity)?;
     let counters = scope(db, &identity.store_id, &identity.namespace_id)?;
     let (count, bytes) = (counters.owners, counters.bytes);
     let (old_bytes, old_pending): (i64, i64) = if added {
@@ -272,6 +279,35 @@ pub(crate) fn save_binding_owner(
     write(db, &saved, false)
 }
 impl Store {
+    /// Iterate the original receipts without reading encrypted tokens or
+    /// loading the protected payloads into the connection inventory.
+    pub fn visit_local_token_receipts(
+        &self,
+        store: &str,
+        namespace: &str,
+        mut visit: impl FnMut(&str, Option<&str>, &str),
+    ) -> Result<(), ConfigError> {
+        scope(&self.connection, store, namespace)?;
+        let mut query=self.connection.prepare(
+            "SELECT operation_id, json_extract(value,'$.operation.request.agentId'), state FROM local_token_owners UNION ALL SELECT operation_id,NULL,'cancelled' FROM local_token_cancellations"
+        ).map_err(db)?;
+        let mut rows = query.query([]).map_err(db)?;
+        while let Some(row) = rows.next().map_err(db)? {
+            let id: String = row.get(0).map_err(db)?;
+            let agent: Option<String> = row.get(1).map_err(db)?;
+            let state: String = row.get(2).map_err(db)?;
+            if !valid_id(&id)
+                || agent
+                    .as_deref()
+                    .is_some_and(|id| super::super::config::builtin().resolve(id).is_err())
+                || (agent.is_none() && state != "cancelled")
+            {
+                return Err(corrupt());
+            }
+            visit(&id, agent.as_deref(), &state);
+        }
+        Ok(())
+    }
     /// Read ownership metadata only; does not read Vault or resubmit creation.
     pub fn local_token_record(
         &self,

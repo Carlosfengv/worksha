@@ -127,6 +127,8 @@ pub(crate) fn check_closed(
 
 pub(crate) fn reclaim_attempts(db: &Connection, limit: i64) -> Result<(), ConfigError> {
     // Unknown legacy outcome labels are evidence, not candidates for deletion.
+    // Without this index hint SQLite can scan every unsettled reservation of
+    // the binding for each dispatch while we hold the gateway write lock.
     let mut rows = db
         .prepare(
             "SELECT d.binding,d.session,d.turn,w.head_seq,count(a.id),d.state
@@ -136,8 +138,10 @@ pub(crate) fn reclaim_attempts(db: &Connection, limit: i64) -> Result<(), Config
          JOIN gateway_session_watermarks w USING(binding,session)
          WHERE d.state IN ('failed','committed') AND s.superseded_by IS NULL AND w.head_seq>s.seq
            AND json_type(d.value,'$.fallback') IS NULL
-           AND NOT EXISTS(SELECT 1 FROM agent_budget_reservations r WHERE r.binding=d.binding
-               AND json_extract(r.value,'$.session')=d.session AND json_extract(r.value,'$.turn')=d.turn
+           AND NOT EXISTS(SELECT 1 FROM agent_budget_reservations r INDEXED BY agent_budget_unsettled_turn
+               WHERE r.binding=d.binding
+               AND CAST(json_extract(r.value,'$.session') AS TEXT)=d.session
+               AND CAST(json_extract(r.value,'$.turn') AS TEXT)=d.turn
                AND r.state IN ('preparing','sending','uncertain'))
          GROUP BY d.binding,d.session,d.turn
          HAVING sum(a.outcome NOT IN ('not_sent','deadline_before_send','rate_limited',
@@ -227,6 +231,10 @@ pub(super) fn reclaim_lease(
                  OR (d.state='failed' AND s.superseded_by IS NULL)))
            AND NOT EXISTS(SELECT 1 FROM service_route_attempts a WHERE a.binding=l.binding
              AND a.session=l.session AND a.turn=l.turn AND a.outcome IN ('pending','preparing','outcome_unknown','committed'))
+           AND NOT EXISTS(SELECT 1 FROM agent_budget_reservations r INDEXED BY agent_budget_unsettled_turn
+             WHERE r.binding=l.binding AND CAST(json_extract(r.value,'$.session') AS TEXT)=l.session
+               AND CAST(json_extract(r.value,'$.turn') AS TEXT)=l.turn
+               AND r.state IN ('preparing','sending','uncertain'))
          ORDER BY l.seq LIMIT 1", [retained_seq],
          |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).optional().map_err(db_error)?;
@@ -272,6 +280,8 @@ fn archive_candidates(
     limit: i64,
 ) -> Result<Vec<ArchiveCandidate>, ConfigError> {
     let (binding, session, cutoff) = automatic.map_or(("", "", None), |(b, s, c)| (b, s, Some(c)));
+    // Archiving removes every turn. A completed fallback does not settle an
+    // earlier attempt, including when the attempt's own lease is already gone.
     let mut query = db.prepare(
         "SELECT w.binding,w.session,max(l.seq),count(l.seq),
            (SELECT a.chain FROM gateway_route_leases a WHERE a.binding=w.binding AND a.session=w.session
@@ -282,9 +292,10 @@ fn archive_candidates(
          FROM gateway_session_watermarks w JOIN gateway_route_leases l USING(binding,session)
          WHERE w.archived=0 AND w.session<>'unknown'
            AND (?3 IS NULL OR ((w.binding<>?1 OR w.session<>?2) AND w.updated_at_ms<?3
-             AND (SELECT count(*) FROM gateway_session_watermarks x WHERE x.archived=0
-                  AND x.session<>'unknown'
-                  AND (x.updated_at_ms,x.binding,x.session)>(w.updated_at_ms,w.binding,w.session))>=512))
+             AND (w.updated_at_ms,w.binding,w.session) < (
+                 SELECT updated_at_ms,binding,session FROM gateway_session_watermarks
+                 WHERE archived=0 AND session<>'unknown'
+                 ORDER BY updated_at_ms DESC,binding DESC,session DESC LIMIT 1 OFFSET 511)))
            AND NOT EXISTS(SELECT 1 FROM service_route_dispatch d LEFT JOIN gateway_dispatch_sequences s
                  USING(binding,session,turn)
                 WHERE d.binding=w.binding AND d.session=w.session
@@ -292,6 +303,9 @@ fn archive_candidates(
                   OR (d.state='failed' AND s.superseded_by IS NULL)))
            AND NOT EXISTS(SELECT 1 FROM service_route_attempts a WHERE a.binding=w.binding
              AND a.session=w.session AND a.outcome IN ('pending','preparing','outcome_unknown','committed'))
+           AND NOT EXISTS(SELECT 1 FROM agent_budget_reservations r INDEXED BY agent_budget_unsettled_turn
+             WHERE r.binding=w.binding AND CAST(json_extract(r.value,'$.session') AS TEXT)=w.session
+               AND r.state IN ('preparing','sending','uncertain'))
          GROUP BY w.binding,w.session ORDER BY w.updated_at_ms,w.binding,w.session LIMIT ?4",
     ).map_err(db_error)?;
     query
@@ -425,7 +439,7 @@ pub(super) fn reclaim_versions(
             row.get(0)
         })
         .map_err(db_error)?;
-    if leases >= super::MAX_LEASES {
+    if leases >= super::RECLAIM_LEASES_AT {
         match reclaim_lease(db, binding, session, None) {
             Ok(()) => remove_unreferenced_versions(db)?,
             Err(error) if error.code == "capacity" => (),
