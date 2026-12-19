@@ -2,6 +2,56 @@ use crate::backend::Backend;
 use local_agent_core::{Provider, settings::SettingsUpdate};
 
 #[tauri::command]
+pub(crate) async fn get_native_storage(
+    backend: tauri::State<'_, Backend>,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(reqwest::Method::GET, "/api/settings/native-storage", None)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn save_native_storage(
+    backend: tauri::State<'_, Backend>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(
+            reqwest::Method::PUT,
+            "/api/settings/native-storage",
+            Some(request),
+        )
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn choose_native_storage_directory(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    let window = app.get_webview_window("main").ok_or("应用窗口不可用")?;
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("选择会话索引与本地数仓的存储位置")
+            .set_parent(&window)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|_| "目录选择未完成")?;
+    selected
+        .map(|file| {
+            file.into_path()
+                .ok()
+                .and_then(|p| p.canonicalize().ok())
+                .and_then(|p| p.into_os_string().into_string().ok())
+                .ok_or_else(|| "请选择可访问的本地目录".to_owned())
+        })
+        .transpose()
+}
+
+#[tauri::command]
 pub(crate) async fn preview_retention_inventory(
     backend: tauri::State<'_, Backend>,
     request: local_agent_core::observation::retention::impact::InventoryRequest,

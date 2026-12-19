@@ -5,6 +5,8 @@ import type {
   PendingGatewayOperation,
   RequestCaptureStatus,
   RequestCaptureUpdate,
+  NativeStorageStatus,
+  NativeStorageUpdate,
 } from "@/features/settings/types";
 import { command, DesktopError } from "@/shared/lib/desktop-command";
 import {
@@ -47,6 +49,11 @@ export class SettingsPreflightError extends DesktopError {
   }
 }
 export const settingsApi = {
+  nativeStorage: () => command<NativeStorageStatus>("get_native_storage"),
+  saveNativeStorage: (request: NativeStorageUpdate) =>
+    command<NativeStorageStatus>("save_native_storage", { request }),
+  chooseNativeStorageDirectory: () =>
+    command<string | null>("choose_native_storage_directory"),
   requestCaptureSettings: () =>
     command<RequestCaptureStatus>("get_request_capture_settings"),
   saveRequestCaptureSettings: (settings: RequestCaptureUpdate) =>
@@ -73,7 +80,7 @@ export const settingsApi = {
       result.sessions > 128 ||
       !Number.isSafeInteger(result.leases) ||
       result.leases < result.sessions ||
-      result.leases > 4096
+      result.leases > 16_384
     ) {
       throw new Error("无法核对路由归档结果，请重新预览。");
     }

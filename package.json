@@ -90,6 +90,7 @@
     "test:sqlite-wal": "node scripts/test-sqlite-wal-lock.mjs",
     "test:history": "node scripts/test-history-sql.mjs",
     "test:native-history": "node scripts/test-native-history.mjs",
+    "test:native-storage": "python3 scripts/build_cache.py --service --run node scripts/test-native-storage.mjs",
     "test:native-capacity": "node scripts/test-native-capacity.mjs",
     "test:plugin-recovery": "node scripts/test-plugin-recovery.mjs",
     "test:plugin-records": "node scripts/test-plugin-records.mjs",

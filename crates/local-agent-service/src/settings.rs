@@ -204,3 +204,4 @@ pub(crate) async fn route_archive(
     .await
     .map_err(worker_error)?
 }
+pub(crate) mod native_storage;

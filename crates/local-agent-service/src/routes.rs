@@ -98,6 +98,12 @@ pub(crate) fn management(state: AppState) -> Router {
         .permanent("/api/snapshot", get(settings::snapshot))
         .route("/api/settings", axum::routing::put(settings::save_settings))
         .route(
+            "/api/settings/native-storage",
+            get(settings::native_storage::status)
+                .put(settings::native_storage::save)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/api/settings/request-capture",
             get(observation::capture_settings).put(observation::save_capture_settings),
         )

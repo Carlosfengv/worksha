@@ -6,6 +6,41 @@ const request = {
   expectedRevision: 0,
   value: { captureContent: false, retentionDays: 7 as const },
 };
+for (const action of ["清理并关闭", "重建索引"]) {
+  test(`native storage invalidates ${action} after a settings change`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await page.goto("/tests/frontend/settings-api.html?mode=storage");
+    await page.getByRole("button", { name: action }).click();
+    const dialog = page.getByRole("dialog");
+    const confirm = dialog.getByRole("button", { name: "确认" });
+    await expect(confirm).toBeEnabled();
+    await page.clock.fastForward(16000);
+    await expect(page.getByText("/fixture/changed")).toBeAttached();
+    await expect(confirm).toBeDisabled();
+    await expect(dialog.getByRole("alert")).toContainText("重新确认");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await page.getByRole("button", { name: action }).click();
+    await expect(confirm).toBeEnabled();
+    expect(await page.evaluate(() => window.settingsScopedCommands)).toEqual(
+      [],
+    );
+  });
+}
+
+test("native storage resets a draft password when changing the destination database", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/settings-api.html?mode=storage");
+  const password = page.getByLabel("密码", { exact: true });
+  await password.fill("synthetic");
+  await page.getByLabel("数据库", { exact: true }).fill("two");
+  await expect(password).toHaveValue("");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(page.getByRole("dialog")).toContainText("two");
+});
+
 async function save(page: Page, value = request) {
   return page.evaluate(async (input) => {
     try {
@@ -18,6 +53,20 @@ async function save(page: Page, value = request) {
     }
   }, value);
 }
+test("route archive accepts protected overflow only up to the lease cap", async ({
+  page,
+}) => {
+  for (const leases of [4097, 16_384, 16_385]) {
+    await page.goto(`/tests/frontend/settings-api.html?leases=${leases}`);
+    const preview = page.evaluate(
+      (storeId) =>
+        window.settingsScopedClient.archiveRouteSessions({ storeId }),
+      request.storeId,
+    );
+    if (leases <= 16_384) expect((await preview).leases).toBe(leases);
+    else await expect(preview).rejects.toThrow("无法核对路由归档结果");
+  }
+});
 for (const [mode, code] of [
   ["unsupported", "settings_protocol_unavailable"],
   ["wrong-store", "operation_store_changed"],

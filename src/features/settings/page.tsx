@@ -31,6 +31,7 @@ import { RetentionPreviewPanel } from "./components/retention-preview";
 import { NativeTelemetry } from "@/features/agents/components/native-telemetry";
 import { RouteArchive } from "./components/route-archive";
 import { RequestCapturePreferences } from "./components/request-capture-preferences";
+import { NativeStorage } from "./components/native-storage";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { createReadResource } from "@/shared/lib/read-resource";
 import { settingsApi } from "./api";
@@ -249,13 +250,15 @@ export function SettingsPage({
               <p className="text-label text-fg-muted">
                 后续将支持按 OTel GenAI 语义规范将本地脱敏 Trace / Span
                 批量推送至自建 Jaeger、Grafana Tempo、Langfuse 或 ClickHouse
-                做长期回溯；当前版本所有遥测仅保存在本机 SQLite WAL 中。
+                做长期回溯。原生会话用量的 ClickHouse
+                同步可在「存储与留存预览」中单独设置。
               </p>
             </section>
           </div>
         )}
         {current === "storage" && (
           <>
+            <NativeStorage />
             <SqliteStorage storage={data?.sqliteStorage} />
             <h2 className="text-title font-medium">
               留存到期干跑预览

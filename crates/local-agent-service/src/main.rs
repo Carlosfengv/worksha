@@ -328,6 +328,10 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
     // Installing jobs does not start a disabled collector. A background/recovery
     // combination can later activate its declared scopes without a UI runtime.
     tasks::start(&state);
+    tokio::spawn(settings::native_storage::run(
+        state.clone(),
+        runtime.clone(),
+    ));
     tokio::spawn(task_memory::run(state.clone(), runtime.clone()));
     state.observation.telemetry.start_retention(runtime.clone());
     tokio::spawn(observation::model_latency::run(

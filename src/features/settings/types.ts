@@ -12,6 +12,45 @@ export interface RequestCaptureSettings {
   maxRequests: number;
 }
 
+export interface NativeStorageSettings {
+  enabled: boolean;
+  directory: string | null;
+  maxSessions: number;
+  maxMib: number;
+  retentionDays: number | null;
+  search: boolean;
+  bodies: boolean;
+  localWarehouse: boolean;
+  clickhouse: { url: string; database: string; user: string } | null;
+}
+
+export interface NativeStorageStatus {
+  storeId: string;
+  revision: number;
+  value: NativeStorageSettings;
+  credentialSaved: boolean;
+  path: string;
+  bytes: number;
+  count: number | null;
+  evicted: number | null;
+  restored: number;
+  facts: number | null;
+  pending: number | null;
+  daily: { day: string; calls: number; tokens: number | null }[];
+  error: string | null;
+  lastScan: string | null;
+  lastSync: string | null;
+  syncError: string | null;
+}
+
+export interface NativeStorageUpdate {
+  storeId: string;
+  revision: number;
+  value: NativeStorageSettings;
+  password?: string;
+  rebuild: boolean;
+}
+
 export interface RequestCaptureStatus {
   storeId: string;
   revision: number;
