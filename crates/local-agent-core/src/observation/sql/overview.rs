@@ -2,6 +2,56 @@ use super::aggregates::quote;
 use super::*;
 use chrono::{DateTime, Duration, Utc};
 impl History {
+    /// The calendar-day card covers all gateway attempts, independently of
+    /// the sliding analysis window. A retry can start on a different day.
+    pub fn today_gateway_cost(&self, now: DateTime<Utc>) -> Result<Value, String> {
+        let offset = Duration::hours(8);
+        let start = (now + offset)
+            .date_naive()
+            .and_time(chrono::NaiveTime::MIN)
+            .and_utc()
+            - offset;
+        let mut statement = self
+            .db
+            .prepare_cached(
+                "SELECT cost_basis, count(*), sum(cost_usd) FROM attempts
+             WHERE start_ms >= ?1 AND start_ms < ?2 GROUP BY cost_basis",
+            )
+            .map_err(fail)?;
+        let groups = statement
+            .query_map(
+                params![start.timestamp_millis(), now.timestamp_millis()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        sql_count(r, 1)?,
+                        r.get::<_, Option<f64>>(2)?,
+                    ))
+                },
+            )
+            .map_err(fail)?;
+        let mut cost = super::super::AnalysisCost::default();
+        let mut reasons = std::collections::BTreeMap::new();
+        let mut subscriptions = 0;
+        for group in groups {
+            let (basis, count, amount) = group.map_err(fail)?;
+            match (basis.as_str(), amount) {
+                ("actual", Some(_)) => cost.actual_usd = amount,
+                ("estimated", Some(_)) => cost.estimated_usd = amount,
+                ("subscription_quota", _) => subscriptions = count,
+                _ => {
+                    cost.unknown_attempts += count;
+                    reasons.insert(basis, count);
+                }
+            }
+        }
+        let mut result = value(&cost)?;
+        result["windowStart"] = json!(start.to_rfc3339());
+        result["subscriptionAttempts"] = json!(subscriptions);
+        result["unknownReasons"] = json!(reasons);
+        Ok(result)
+    }
+
     pub(super) fn update_analysis(
         &self,
         key: &str,
@@ -17,7 +67,8 @@ impl History {
             return Ok(());
         }
         let mut cost = super::super::AnalysisCost::default();
-        let mut tokens: Option<u64> = None;
+        let mut usage = Usage::default();
+        let (mut cache_in, mut cache_read) = (0u128, 0u128);
         let mut first = &rows[0];
         let mut partial = false;
         let mut provisional = false;
@@ -27,30 +78,33 @@ impl History {
             {
                 first = row;
             }
-            if row.usage.total_tokens.is_some() {
-                tokens = Some(
-                    tokens
-                        .unwrap_or(0)
-                        .saturating_add(row.usage.total_tokens.unwrap()),
-                );
+            if let Some((input, cached)) = row.usage.cache_sample() {
+                cache_in += u128::from(input);
+                cache_read += u128::from(cached);
             }
+            usage.add(&row.usage);
             partial |= row.usage.total_tokens.is_none() || row.status != "success";
             provisional |= row.status == "in_progress";
             cost.add(&crate::provider_cost::observed(row));
         }
         execute(
             &self.db,
-            "INSERT INTO analyses VALUES(?1,'gateway',?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO analyses VALUES(?1,'gateway',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 key,
                 crate::agents::group(&first.agent_id, first.agent_product_id.as_deref()),
                 first.model,
                 timestamp(&first.started_at),
-                tokens.map(|n| n.to_string()),
+                usage.total_tokens.map(|n| n.to_string()),
                 partial,
                 provisional,
                 encode(&cost)?,
-                rows.len() as i64
+                rows.len() as i64,
+                usage.input_tokens.map(|n| n as f64),
+                usage.output_tokens.map(|n| n as f64),
+                usage.cached_input_tokens.map(|n| n as f64),
+                cache_in as f64,
+                cache_read as f64
             ],
         )
         .map_err(fail)?;
@@ -103,23 +157,37 @@ impl History {
                 .map_err(fail)?;
             }
             let mut loaded = 0;
+            let unknown = Usage::default();
             for call in added
                 .iter()
                 .flat_map(|c| c.iter())
                 .filter(|c| c.kind == "model")
             {
+                let usage = call.usage.as_ref().unwrap_or(&unknown);
+                let (cache_in, cache_read) = usage.cache_sample().unwrap_or_default();
                 loaded += execute(
                     &self.db,
-                    "INSERT INTO analyses VALUES(?1,'native',?2,?3,?4,?5,?6,0,?7,0) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,agent=excluded.agent,model=excluded.model,time=excluded.time,tokens=excluded.tokens,partial=excluded.partial,provisional=excluded.provisional,cost=excluded.cost,attempts=excluded.attempts WHERE analyses.kind IS NOT excluded.kind OR analyses.agent IS NOT excluded.agent OR analyses.model IS NOT excluded.model OR analyses.time IS NOT excluded.time OR analyses.tokens IS NOT excluded.tokens OR analyses.partial IS NOT excluded.partial OR analyses.provisional IS NOT excluded.provisional OR analyses.cost IS NOT excluded.cost OR analyses.attempts IS NOT excluded.attempts",
+                    "INSERT INTO analyses VALUES(?1,'native',?2,?3,?4,?5,?6,0,?7,0,?8,?9,?10,?11,?12)
+                     ON CONFLICT(id) DO UPDATE SET
+                       kind=excluded.kind,agent=excluded.agent,model=excluded.model,time=excluded.time,
+                       tokens=excluded.tokens,partial=excluded.partial,provisional=excluded.provisional,
+                       cost=excluded.cost,attempts=excluded.attempts,input_tokens=excluded.input_tokens,
+                       output_tokens=excluded.output_tokens,cached_input_tokens=excluded.cached_input_tokens,
+                       cache_in=excluded.cache_in,cache_read=excluded.cache_read
+                     WHERE (analyses.kind,analyses.agent,analyses.model,analyses.time,analyses.tokens,
+                            analyses.partial,analyses.provisional,analyses.cost,analyses.attempts,
+                            analyses.input_tokens,analyses.output_tokens,analyses.cached_input_tokens,
+                            analyses.cache_in,analyses.cache_read)
+                       IS NOT (excluded.kind,excluded.agent,excluded.model,excluded.time,excluded.tokens,
+                               excluded.partial,excluded.provisional,excluded.cost,excluded.attempts,
+                               excluded.input_tokens,excluded.output_tokens,excluded.cached_input_tokens,
+                               excluded.cache_in,excluded.cache_read)",
                     params![
                         format!("native-{}", call.id),
                         crate::agents::group(&call.agent_id, call.agent_product_id.as_deref()),
                         call.model,
                         call.timestamp.as_deref().and_then(timestamp),
-                        call.usage
-                            .as_ref()
-                            .and_then(|u| u.total_tokens)
-                            .map(|n| n.to_string()),
+                        usage.total_tokens.map(|n| n.to_string()),
                         partial
                             .get(call.session_id.as_str())
                             .copied()
@@ -127,7 +195,12 @@ impl History {
                         encode(&super::super::AnalysisCost {
                             unknown_attempts: 1,
                             ..Default::default()
-                        })?
+                        })?,
+                        usage.input_tokens.map(|n| n as f64),
+                        usage.output_tokens.map(|n| n as f64),
+                        usage.cached_input_tokens.map(|n| n as f64),
+                        cache_in as f64,
+                        cache_read as f64
                     ],
                 )
                 .map_err(fail)?;
@@ -155,18 +228,24 @@ impl History {
         self.analysis_cache.borrow_mut().clear();
         execute(&self.db, "DELETE FROM analyses WHERE kind='native'", []).map_err(fail)?;
         for (i, r) in rows.iter().enumerate() {
+            let (cache_in, cache_read) = r.usage.cache_sample().unwrap_or_default();
             execute(
                 &self.db,
-                "INSERT INTO analyses VALUES(?1,'native',?2,?3,?4,?5,?6,?7,?8,0)",
+                "INSERT INTO analyses VALUES(?1,'native',?2,?3,?4,?5,?6,?7,?8,0,?9,?10,?11,?12,?13)",
                 params![
                     format!("native-{i}"),
                     r.agent,
                     r.model,
                     r.time.as_deref().and_then(timestamp),
-                    r.tokens.map(|n| n.to_string()),
+                    r.usage.total_tokens.map(|n| n.to_string()),
                     r.partial,
                     r.provisional,
-                    encode(&r.cost)?
+                    encode(&r.cost)?,
+                    r.usage.input_tokens.map(|n| n as f64),
+                    r.usage.output_tokens.map(|n| n as f64),
+                    r.usage.cached_input_tokens.map(|n| n as f64),
+                    cache_in as f64,
+                    cache_read as f64
                 ],
             )
             .map_err(fail)?;
@@ -206,7 +285,7 @@ impl History {
         let (full, from, gateway_from) = if unified {
             let native_projection =
                 "id,'native' kind,agent,model,time,tokens,partial,0 provisional,
-                '{\"unknownAttempts\":1}' cost,0 attempts";
+                '{\"unknownAttempts\":1}' cost,0 attempts,input_tokens,output_tokens,cached_input_tokens,cache_in,cache_read";
             let native_matching = request_cells::overview_scope(&agent, start, end, true, false);
             let gateway = "SELECT * FROM analyses WHERE kind='gateway'";
             let scoped_gateway = format!("{gateway} AND {agent} AND {interval}");
@@ -264,12 +343,16 @@ impl History {
         // and chart summaries can share one compact pass. Money and large token
         // totals retain the original row order to preserve floating additions.
         let raw_from = from.clone();
-        let known_tokens: Option<f64> = self
+        // Keep the same filtered, deduplicated rows even when the chart shows calls or cost.
+        let known: [Option<f64>; 5] = self
             .db
             .query_row(
-                &format!("SELECT sum(CAST(tokens AS REAL)) FROM {raw_from}"),
+                &format!(
+                    "SELECT sum(CAST(tokens AS REAL)),sum(input_tokens),sum(output_tokens),
+                                 sum(cached_input_tokens),sum(cache_read)/nullif(sum(cache_in),0) FROM {raw_from}"
+                ),
                 [],
-                |r| r.get(0),
+                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]),
             )
             .map_err(fail)?;
         let compact_columns =
@@ -449,10 +532,41 @@ impl History {
         if unified {
             result["sourceCounts"] = json!({"gateway":gateway_count,"native":native_count});
         }
-        result["knownTokens"] = json!(known_tokens.or((total["samples"] == 0).then_some(0.0)));
+        let empty = (total["samples"] == 0).then_some(0.0);
+        result["knownTokens"] = json!(known[0].or(empty));
+        result["knownInputTokens"] = json!(known[1].or(empty));
+        result["knownOutputTokens"] = json!(known[2].or(empty));
+        result["knownCachedInputTokens"] = json!(known[3].or(empty));
+        result["cacheRatio"] = json!(known[4]);
+        result["modelTokens"] = self.model_tokens(&raw_from, None)?;
         result["providerOptions"] = json!(self.overview_providers(&q.source)?);
         self.remember_analysis(q, now, &full, seconds * 1000, &result)?;
         Ok(result)
+    }
+
+    /// Split a logical retry by routed model, using the same attempt fragments
+    /// as the request dashboard. Native rows have already been de-duplicated.
+    fn model_tokens(&self, from: &str, provider: Option<&str>) -> Result<Value, String> {
+        let dimension =
+            provider.map_or_else(|| "modelParts".into(), |id| format!("providerModel:{id}"));
+        let rows = aggregates::list(
+            &self.db,
+            &format!(
+                "WITH parts AS (
+                SELECT coalesce(f.key,r.model,'模型未知') model_id,
+                    CASE WHEN f.stats IS NULL THEN r.tokens
+                        ELSE json_extract(f.stats,'$.usage.totalTokens') END tokens
+                FROM {from} r
+                LEFT JOIN current c ON r.kind='gateway' AND c.kind='gateway' AND c.id=r.id
+                LEFT JOIN fragments f ON f.v=c.v AND f.dimension={}
+             )
+             SELECT json_object('id',model_id,'tokens',sum(CAST(tokens AS REAL)))
+             FROM parts WHERE CAST(tokens AS REAL)>0 GROUP BY model_id
+             ORDER BY sum(CAST(tokens AS REAL)) DESC,model_id",
+                quote(&dimension)
+            ),
+        )?;
+        Ok(Value::Array(rows))
     }
 
     fn overview_providers(&self, source: &str) -> Result<Vec<Value>, String> {
@@ -569,18 +683,27 @@ impl History {
                 scale(group);
             }
         }
+        let empty = (summary.requests == 0).then_some(0);
         let mut result = json!({"query":q,"asOf":end.to_rfc3339(),"windowStart":start.to_rfc3339(),
             "total":metric(summary.metric(&q.metric,"USD")),"missing":missed,"reported":summary.requests.saturating_sub(missed),
             "samples":summary.requests,"missingTime":missing_time,"provisional":summary.provisional,"coverage":"partial",
             "unit":match q.metric.as_str(){"tokens"=>"Token","cost"=>"USD",_ if q.source=="unified"=>"条",_=>"次"},
             "buckets":buckets,"agents":[],"models":[],"providers":[],"providerOptions":self.overview_providers(&q.source)?,
-            "knownTokens":summary.usage.total_tokens.or((summary.requests==0).then_some(0)),
+            "knownTokens":summary.usage.total_tokens.or(empty),
+            "knownInputTokens":summary.usage.input_tokens.or(empty),
+            "knownOutputTokens":summary.usage.output_tokens.or(empty),
+            "knownCachedInputTokens":summary.usage.cached_input_tokens.or(empty),
+            "cacheRatio":summary.cache_ratio,
             "cost":{"actualUsd":amounts(&summary.cost.actual),"estimatedUsd":amounts(&summary.cost.estimated),"unknownAttempts":summary.cost.unknown_calls}});
         result[match q.dimension.as_str() {
             "agent" => "agents",
             "model" => "models",
             _ => "providers",
         }] = groups;
+        result["modelTokens"] = self.model_tokens(
+            &format!("(SELECT kind,id,model,json_extract(stats,'$.usage.totalTokens') tokens FROM {from})"),
+            q.provider.as_deref(),
+        )?;
         if q.source == "unified" {
             result["sourceCounts"] =
                 json!({"gateway":summary.requests.saturating_sub(native),"native":native});

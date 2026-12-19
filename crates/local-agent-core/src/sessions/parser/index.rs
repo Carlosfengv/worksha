@@ -73,7 +73,56 @@ fn parse_inner(
     window: Option<Window<'_>>,
     snapshot_bytes: Option<u64>,
 ) -> NativeResult<Parsed> {
-    parse_indexed(home, path, agent, window, snapshot_bytes, None, None)
+    parse_indexed(
+        home,
+        path,
+        agent,
+        window.map(|w| Selection::Page(w.offset)),
+        snapshot_bytes,
+        None,
+        None,
+    )
+}
+
+enum Selection {
+    Page(usize),
+    MemoryTail(usize),
+    Journal(crate::sessions::journal::TimeWindow),
+}
+
+pub(in crate::sessions) fn parse_memory_tail(
+    home: &Path,
+    path: &Path,
+    offset: usize,
+    snapshot_bytes: u64,
+) -> NativeResult<Parsed> {
+    parse_indexed(
+        home,
+        path,
+        "codex",
+        Some(Selection::MemoryTail(offset)),
+        Some(snapshot_bytes),
+        None,
+        None,
+    )
+}
+
+pub(in crate::sessions) fn parse_journal(
+    home: &Path,
+    path: &Path,
+    agent: &str,
+    range: crate::sessions::journal::TimeWindow,
+    snapshot_bytes: u64,
+) -> NativeResult<Parsed> {
+    parse_indexed(
+        home,
+        path,
+        agent,
+        Some(Selection::Journal(range)),
+        Some(snapshot_bytes),
+        None,
+        None,
+    )
 }
 
 #[derive(Clone)]
@@ -203,7 +252,7 @@ fn parse_indexed(
     home: &Path,
     path: &Path,
     agent: &str,
-    window: Option<Window<'_>>,
+    read: Option<Selection>,
     snapshot_bytes: Option<u64>,
     mut continuation: Option<&mut Option<Continuation>>,
     projects: Option<&mut ProjectCache>,
@@ -214,7 +263,20 @@ fn parse_indexed(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let mut builder = Builder::new(agent, &fallback, window.as_ref().map(|w| w.offset));
+    let page = match &read {
+        Some(Selection::Page(offset) | Selection::MemoryTail(offset)) => Some(*offset),
+        _ => None,
+    };
+    let mut builder = Builder::new(agent, &fallback, page);
+    if matches!(read, Some(Selection::MemoryTail(_))) {
+        builder.page_size = PAGE * (crate::sessions::task_memory::MAX_PAGES - 1);
+    }
+    if let Some(Selection::Journal(range)) = read {
+        builder.journal = Some(super::JournalRead {
+            range,
+            recent: Default::default(),
+        });
+    }
     let snapshot_bytes = snapshot_bytes.unwrap_or(metadata.len());
     if snapshot_bytes > metadata.len() {
         return Err(NativeError::new(
@@ -364,7 +426,7 @@ fn parse_indexed(
         metadata.len(),
         allocated,
         warnings,
-        window.is_some(),
+        page.is_some(),
         projects,
     )?;
     parsed.snapshot_bytes = snapshot_bytes;

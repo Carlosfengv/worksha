@@ -27,6 +27,27 @@ struct Message {
     tool_name: Option<String>,
 }
 
+impl Reader {
+    pub(super) fn ranked_messages(&self, condition: &str) -> String {
+        let position = field(&self.messages, "m", "display_order");
+        let active = field(&self.messages, "m", "active");
+        let display_filter = if self.messages.contains("display_metadata") {
+            "AND CASE WHEN json_valid(m.display_metadata)
+         THEN COALESCE(json_extract(m.display_metadata, '$.model_only'), 0) = 0
+         ELSE 1 END"
+        } else {
+            ""
+        };
+        format!(
+            "SELECT m.id, COALESCE({position},m.id) AS position,
+          ROW_NUMBER() OVER (PARTITION BY m.session_id,COALESCE({position},m.id)
+              ORDER BY COALESCE({active},1) DESC,m.id DESC) AS copy
+          FROM messages AS m WHERE {condition} AND {} {display_filter}",
+            self.visible()
+        )
+    }
+}
+
 pub(super) fn conversation(
     context: &SourceContext<'_>,
     indexed: &IndexedFile,
@@ -52,36 +73,18 @@ pub(super) fn conversation(
     if !exists {
         return Err(NativeError::new("not_found", "Hermes 会话已删除"));
     }
-    let [call_id, calls, tool_name, position, active] = [
-        "tool_call_id",
-        "tool_calls",
-        "tool_name",
-        "display_order",
-        "active",
-    ]
-    .map(|name| field(&reader.messages, "m", name));
-    let display_filter = if reader.messages.contains("display_metadata") {
-        "AND CASE WHEN json_valid(m.display_metadata)
-         THEN COALESCE(json_extract(m.display_metadata, '$.model_only'), 0) = 0
-         ELSE 1 END"
-    } else {
-        ""
-    };
+    let [call_id, calls, tool_name] =
+        ["tool_call_id", "tool_calls", "tool_name"].map(|name| field(&reader.messages, "m", name));
     // Hermes can retain several generations of the same display position.
     // Choose the visible copy using metadata before fetching message bodies.
     let sql = format!(
-        "WITH ranked AS (
-             SELECT m.id, COALESCE({position}, m.id) AS position,
-                    ROW_NUMBER() OVER (PARTITION BY COALESCE({position}, m.id)
-                        ORDER BY COALESCE({active}, 1) DESC, m.id DESC) AS copy
-               FROM messages AS m WHERE m.session_id = ?1 AND {} {display_filter}
-         ), shown AS (
+        "WITH ranked AS ({}), shown AS (
              SELECT id, position FROM ranked WHERE copy = 1 ORDER BY position LIMIT ?2
          )
          SELECT m.id, substr(m.role, 1, 32), substr(CAST(m.content AS BLOB), 1, ?3), m.timestamp,
                 substr({call_id}, 1, 256), substr(CAST({calls} AS BLOB), 1, ?3), substr({tool_name}, 1, 200)
            FROM shown JOIN messages AS m ON m.id = shown.id ORDER BY shown.position",
-        reader.visible(),
+        reader.ranked_messages("m.session_id = ?1"),
     );
     let mut query = reader.db.prepare(&sql).map_err(|_| unavailable())?;
     let mut rows = query
@@ -130,6 +133,7 @@ pub(super) fn conversation(
         }
         hash.update(encoded);
         if record.role == "user" {
+            pending.clear();
             turn = format!("{}:turn:{}", session.id, record.id);
         }
         partial |= [record.content.as_deref(), record.calls.as_deref()]
@@ -195,6 +199,8 @@ fn append(
     let ts = timestamp(message.time);
     let event = |native_id: String, kind: &str, name: &str, role: Option<String>| Event {
         commentary: false,
+        runtime_check_at: None,
+        skill: None,
         id: format!("{}:{native_id}", session.id),
         native_id,
         turn_id: turn.into(),
@@ -230,7 +236,12 @@ fn append(
             let result = &mut events[index];
             result.output = Some(body);
             result.end_time = ts;
-            result.status = "returned".into();
+            result.status = if result.name == "skill_view" {
+                super::skills::status(message.content.as_deref().unwrap_or_default())
+            } else {
+                "returned"
+            }
+            .into();
             result.truncated |= clipped;
         } else {
             let mut result = event(

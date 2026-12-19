@@ -87,6 +87,7 @@ fn model_call(
     CallSummary {
         response_id: None,
         native_agent_product_id: product.map(str::to_owned),
+        skill: None,
         result_at: None,
         agent_attribution: product.map(|_| "native_record"),
         agent_product_id: product.map(str::to_owned),

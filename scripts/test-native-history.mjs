@@ -219,6 +219,31 @@ async function run(binary, name, baseline) {
     metrics[key] = (performance.now() - start) / 1000;
     return value;
   };
+  // The project summary below belongs to an opt-in built-in plugin.
+  const plugins = await api("/api/builtin-plugins");
+  if (
+    plugins.host.plugins.some((p) => p.id === "builtin.projects" && p.optIn)
+  ) {
+    await api(
+      "/api/builtin-plugins/changes",
+      {
+        operationId: randomUUID(),
+        storeId: plugins.storeId,
+        expectedRevision: plugins.revision,
+        expectedGeneration: plugins.host.generation,
+        composition: {
+          ...plugins.composition,
+          optedInPluginIds: ["builtin.projects"],
+        },
+      },
+      "POST",
+    );
+  }
+  // Built-in sources default to enabled. Establish the empty baseline
+  // explicitly so startup scan timing cannot change this assertion.
+  for (const agentId of ["claude", "codex"]) {
+    await api("/api/session-sources", { agentId, enabled: false });
+  }
   assert.equal((await api("/api/sessions")).total, 0);
   for (const agent of ["claude", "codex"]) {
     await timed(`scan-${agent}`, async () => {
@@ -237,6 +262,14 @@ async function run(binary, name, baseline) {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
     });
+  }
+  // Codex has no gateway evidence in this fixture. Both views must use the
+  // same counts, while the Claude query below also includes a confirmed cost.
+  for (const source of ["native", "unified"]) {
+    const usage = await api(`/api/agent-usage?source=${source}&agent=codex`);
+    assert.equal(usage.summary.attempts, files * calls);
+    assert.equal(usage.summary.usage.totalTokens, files * calls * 12);
+    assert.equal(usage.items[0].model, "fixture-model");
   }
   const model = await timed("model", () =>
     api("/api/agent-usage?source=native&agent=claude"),
@@ -437,6 +470,25 @@ async function run(binary, name, baseline) {
     409,
   );
   await stop(child);
+  if (name === "current") {
+    const usage = new DatabaseSync(
+      path.join(directory, "native-usage.sqlite3"),
+      {
+        readOnly: true,
+      },
+    );
+    const rows = usage
+      .prepare("SELECT agent, summary FROM session_usage_v1")
+      .all();
+    usage.close();
+    assert.equal(rows.length, files);
+    for (const row of rows) {
+      assert.equal(row.agent, "codex");
+      const { groups } = JSON.parse(row.summary);
+      assert.equal(groups.length, 1);
+      assert.equal(groups[0].totals.attempts, calls);
+    }
+  }
   const saved = new DatabaseSync(database, { readOnly: true });
   assert.deepEqual(
     saved
@@ -452,7 +504,9 @@ try {
   const previous = process.env.LOCAL_AGENT_NATIVE_BASELINE;
   const baseline = previous ? await run(previous, "baseline") : undefined;
   const current = await run(
-    process.env.LOCAL_AGENT_NATIVE_BINARY ?? "target/debug/local-agent-service",
+    process.env.LOCAL_AGENT_NATIVE_BINARY ??
+      process.env.LOCAL_AGENT_TEST_SERVICE_BINARY ??
+      "target/debug/local-agent-service",
     "current",
     baseline?.results,
   );

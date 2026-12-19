@@ -1,3 +1,4 @@
+mod approval_history;
 mod claude;
 mod claude_config;
 mod config;
@@ -265,6 +266,7 @@ struct Active {
 }
 struct Storage {
     db: Connection,
+    approvals: approval_history::History,
     active: Option<Active>,
     closing: bool,
 }
@@ -300,7 +302,13 @@ impl Storage {
         Ok(task)
     }
     fn save(&self, task: &mut Task) -> Result<(), Error> {
-        Self::save_task(&self.db, task)
+        Self::save_task(&self.db, task)?;
+        if self.active.as_ref().is_some_and(|active| {
+            active.task_id == task.summary.id && Some(&active.turn_id) == task.turn_id.as_ref()
+        }) {
+            self.approvals.observe(task);
+        }
+        Ok(())
     }
     fn save_task(db: &Connection, task: &mut Task) -> Result<(), Error> {
         if task.runtime_binding.is_none() {
@@ -367,6 +375,7 @@ impl Workbench {
         let (db, store_id) = operations::open(&root)?;
         let storage = Storage {
             db,
+            approvals: Default::default(),
             active: None,
             closing: false,
         };
@@ -428,6 +437,7 @@ impl Workbench {
                 task.approval = None;
                 let _ = storage.save(&mut task);
             }
+            storage.approvals.finish();
             storage.active = None;
         }
         self.drained.notify_one();

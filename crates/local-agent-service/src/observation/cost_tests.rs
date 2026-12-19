@@ -62,6 +62,16 @@ fn sql_overview_preserves_canonical_buckets_cost_missing_and_retry_timing() {
                         )
                         .unwrap();
                         let mut got = sql.analysis(&q, now).unwrap();
+                        // The canonical logical rows combine retries, whereas the
+                        // card attributes each attempt to its own routed model.
+                        let split = got.as_object_mut().unwrap().remove("modelTokens").unwrap();
+                        let tokens: f64 = split
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|m| m["tokens"].as_f64().unwrap())
+                            .sum();
+                        assert_eq!(tokens, expected["knownTokens"].as_f64().unwrap_or_default());
                         let options = got
                             .as_object_mut()
                             .unwrap()
@@ -115,6 +125,10 @@ fn sql_overview_preserves_canonical_buckets_cost_missing_and_retry_timing() {
         source: "native".into(),
     };
     let mut empty = sql.analysis(&q, now).unwrap();
+    assert_eq!(
+        empty.as_object_mut().unwrap().remove("modelTokens"),
+        Some(json!([]))
+    );
     assert_eq!(
         empty.as_object_mut().unwrap().remove("providerOptions"),
         Some(json!([]))

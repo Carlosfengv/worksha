@@ -253,6 +253,7 @@ pub(super) fn populate(
                         'time',json_object('start',coalesce(json_extract(payload,'$.time.ran'),json_extract(payload,'$.time.created')),
                             'end',json_extract(payload,'$.time.completed'))))
                  WHEN 'text' THEN json_object('type','text',
+                     '_replyChars',length(trim(json_extract(payload,'$.text'))),
                      'text',CASE WHEN ?3 THEN substr(json_extract(payload,'$.text'),1,65537) END)
                  WHEN 'reasoning' THEN json_object('type','reasoning',
                      'text',CASE WHEN ?3 THEN substr(json_extract(payload,'$.text'),1,65537) END,

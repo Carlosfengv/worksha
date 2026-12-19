@@ -148,7 +148,11 @@ pub fn deliverable_origin(directory: &std::fs::File) -> Option<String> {
         Some(directory),
     )
     .ok()?;
-    let raw = std::str::from_utf8(&bytes).ok()?.trim();
+    public_origin(std::str::from_utf8(&bytes).ok()?.trim())
+}
+
+/// Validate an origin already present in a receipt without accessing a repository.
+pub(crate) fn public_origin(raw: &str) -> Option<String> {
     let (host, project) = if let Some(scp) = raw.strip_prefix("git@") {
         scp.split_once(':')?
     } else {

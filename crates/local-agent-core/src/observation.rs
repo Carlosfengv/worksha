@@ -440,7 +440,7 @@ pub struct AnalysisRow {
     pub agent: String,
     pub model: Option<String>,
     pub time: Option<String>,
-    pub tokens: Option<u64>,
+    pub usage: Usage,
     pub provisional: bool,
     pub partial: bool,
 }
@@ -470,6 +470,10 @@ pub struct Analysis {
     pub query: OverviewQuery,
     pub total: Option<f64>,
     pub known_tokens: Option<f64>,
+    pub known_input_tokens: Option<f64>,
+    pub known_output_tokens: Option<f64>,
+    pub known_cached_input_tokens: Option<f64>,
+    pub cache_ratio: Option<f64>,
     pub samples: usize,
     pub reported: usize,
     pub missing: usize,
@@ -540,6 +544,10 @@ pub fn analyze(
     let mut missing_time = 0;
     let mut provisional = 0;
     let mut known_tokens = None;
+    let mut known_input_tokens = None;
+    let mut known_output_tokens = None;
+    let mut known_cached_input_tokens = None;
+    let (mut cache_in, mut cache_read) = (0u128, 0u128);
     for row in rows {
         if !crate::agents::matches_group(query.agent.as_deref(), &row.agent) {
             continue;
@@ -556,12 +564,26 @@ pub fn analyze(
         if time < start || time >= end {
             continue;
         }
-        if let Some(tokens) = row.tokens {
-            *known_tokens.get_or_insert(0.0) += tokens as f64;
+        if let Some((input, cached)) = row.usage.cache_sample() {
+            cache_in += u128::from(input);
+            cache_read += u128::from(cached);
+        }
+        for (sum, tokens) in [
+            (&mut known_tokens, row.usage.total_tokens),
+            (&mut known_input_tokens, row.usage.input_tokens),
+            (&mut known_output_tokens, row.usage.output_tokens),
+            (
+                &mut known_cached_input_tokens,
+                row.usage.cached_input_tokens,
+            ),
+        ] {
+            if let Some(n) = tokens {
+                *sum.get_or_insert(0.0) += n as f64;
+            }
         }
         let value = match query.metric.as_str() {
             "calls" => Some(1.0),
-            "tokens" => row.tokens.map(|n| n as f64),
+            "tokens" => row.usage.total_tokens.map(|n| n as f64),
             _ => row.cost.micro_usd(),
         };
         let model = row.model.clone().unwrap_or_else(|| "模型未知".into());
@@ -617,6 +639,7 @@ pub fn analyze(
             }
         })
         .collect();
+    let empty = (totals.samples == 0).then_some(0.0);
     Ok(Analysis {
         cost,
         as_of: as_of.to_rfc3339(),
@@ -630,7 +653,11 @@ pub fn analyze(
         },
         query,
         total: totals.value(),
-        known_tokens: known_tokens.or((totals.samples == 0).then_some(0.0)),
+        known_tokens: known_tokens.or(empty),
+        known_input_tokens: known_input_tokens.or(empty),
+        known_output_tokens: known_output_tokens.or(empty),
+        known_cached_input_tokens: known_cached_input_tokens.or(empty),
+        cache_ratio: (cache_in > 0).then(|| cache_read as f64 / cache_in as f64),
         samples: totals.samples,
         reported: totals.reported,
         missing: totals.missing,
@@ -753,7 +780,10 @@ mod tests {
                 agent: crate::agents::group(&r.agent_id, r.agent_product_id.as_deref()),
                 model: r.model.clone(),
                 time: Some(r.started_at.clone()),
-                tokens: Some(10),
+                usage: Usage {
+                    total_tokens: Some(10),
+                    ..Default::default()
+                },
                 provisional: false,
                 partial: false,
             })
@@ -905,7 +935,13 @@ mod tests {
                 agent: "claude".into(),
                 model: Some("m1".into()),
                 time: Some(start.to_rfc3339()),
-                tokens: Some(100),
+                usage: Usage {
+                    input_tokens: Some(80),
+                    output_tokens: Some(20),
+                    cached_input_tokens: Some(0),
+                    total_tokens: Some(100),
+                    ..Default::default()
+                },
                 provisional: false,
                 partial: false,
             },
@@ -917,7 +953,7 @@ mod tests {
                 agent: "codex".into(),
                 model: None,
                 time: Some((now - chrono::Duration::seconds(1)).to_rfc3339()),
-                tokens: None,
+                usage: Usage::default(),
                 provisional: true,
                 partial: false,
             },
@@ -929,7 +965,11 @@ mod tests {
                 agent: "claude".into(),
                 model: None,
                 time: Some(now.to_rfc3339()),
-                tokens: Some(900),
+                usage: Usage {
+                    input_tokens: Some(900),
+                    total_tokens: Some(900),
+                    ..Default::default()
+                },
                 provisional: false,
                 partial: false,
             },
@@ -943,6 +983,10 @@ mod tests {
             source: "native".into(),
         };
         let a = analyze(query.clone(), &rows, now).unwrap();
+        assert_eq!(a.known_input_tokens, Some(80.0));
+        assert_eq!(a.known_output_tokens, Some(20.0));
+        assert_eq!(a.known_cached_input_tokens, Some(0.0));
+        assert_eq!(a.cache_ratio, Some(0.0));
         assert_eq!(a.samples, 2);
         assert_eq!(a.total, Some(100.0));
         assert_eq!(a.missing, 1);

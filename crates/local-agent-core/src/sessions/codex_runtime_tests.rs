@@ -4,6 +4,7 @@ use std::fs;
 const RUN: &str = "pid:123:00000000-0000-4000-8000-000000000001";
 fn activity(session: &str, turn: &str, phase: &str) -> NativeActivity {
     NativeActivity {
+        spans: vec![],
         message_usage: None,
         turn_id: Some(turn.into()),
         call_id: Some("call-one".into()),

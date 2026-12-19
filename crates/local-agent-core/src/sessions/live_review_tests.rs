@@ -11,6 +11,67 @@ fn append(path: &Path, value: Value) {
 }
 
 #[test]
+fn quiet_tools_stay_live_through_partial_returns_and_the_next_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let root = home.join(".claude/projects/long-tools");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("session.jsonl");
+    fs::write(&path, "").unwrap();
+    let start = chrono::Utc::now() - chrono::Duration::minutes(6);
+    let at = |seconds| (start + chrono::Duration::seconds(seconds)).to_rfc3339();
+    let write = |seconds, mut entry: Value| {
+        entry["timestamp"] = at(seconds).into();
+        entry["sessionId"] = "quiet".into();
+        append(&path, entry);
+    };
+    let sessions = NativeSessions::new(home, &["claude".into()]);
+    let mut watch = live::NativeWatch::default();
+    write(
+        0,
+        json!({"type":"user","uuid":"one","message":{"content":"run"}}),
+    );
+    write(
+        5,
+        json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"a","name":"Bash"},
+            {"type":"tool_use","id":"b","name":"Bash"}
+        ]}}),
+    );
+    for _ in 0..2 {
+        let row = watch.poll(&sessions).remove(0);
+        assert!(!row.stale);
+        assert_eq!(row.event_at, at(5));
+        assert_eq!(row.spans.iter().filter(|s| s.end_ms.is_none()).count(), 2);
+    }
+    for (second, id, expected) in [(90, "a", "tool_requested"), (200, "b", "processing")] {
+        write(
+            second,
+            json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":id}
+            ]}}),
+        );
+        let row = watch.poll(&sessions).remove(0);
+        assert_eq!(row.phase, "tool_returned");
+        assert!(!row.stale);
+        let open: Vec<_> = row.spans.iter().filter(|s| s.end_ms.is_none()).collect();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].phase, expected);
+    }
+    write(
+        300,
+        json!({"type":"assistant","message":{"content":[{"type":"thinking"}]}}),
+    );
+    write(320, json!({"type":"system","subtype":"turn_duration"}));
+    let row = watch.poll(&sessions).remove(0);
+    assert_eq!(row.phase, "waiting_input");
+    assert!(row.spans.iter().all(|s| s.end_ms.is_some()));
+    assert!(row.spans.iter().any(|s| s.phase == "processing"
+        && s.start_ms == start.timestamp_millis() + 200_000
+        && s.end_ms == Some(start.timestamp_millis() + 300_000)));
+}
+
+#[test]
 fn native_messages_keep_their_own_rows_and_revocation_clears_all_previews() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -186,6 +247,7 @@ fn activity_input_and_tool_names_follow_the_turn_without_exposing_thinking_or_to
     let a = watch.poll(&sessions).remove(0);
     assert_eq!(a.phase, "tool_requested");
     assert_eq!(a.tool_names, vec!["Read", "Grep"]);
+    assert_eq!(a.spans.iter().filter(|s| s.end_ms.is_none()).count(), 2);
     append(
         &path,
         json!({"type":"user","sessionId":"input-preview","timestamp":now(),"message":{"content":[{"type":"tool_result","tool_use_id":"read-a","content":"private-results-sentinel"}]}}),
@@ -195,9 +257,20 @@ fn activity_input_and_tool_names_follow_the_turn_without_exposing_thinking_or_to
     assert_eq!(a.tool_names, vec!["Read"]);
     assert!(a.step.contains("Grep"));
     assert!(a.step.contains("仍待返回"));
+    assert!(
+        a.spans
+            .iter()
+            .any(|s| s.returned && s.end_ms.is_some() && s.tool.as_deref() == Some("Read"))
+    );
+    assert!(
+        a.spans
+            .iter()
+            .any(|s| !s.returned && s.end_ms.is_none() && s.tool.as_deref() == Some("Grep"))
+    );
     assert_eq!(a.user_input.as_ref().unwrap().text, "检查登录 [已隐藏凭据]");
     let output = serde_json::to_string(&a).unwrap();
     assert!(!output.contains("private-") && !output.contains("abcdefghijklmnop"));
+    assert!(!output.contains("grep-b") && !output.contains("read-a"));
     append(
         &path,
         json!({"type":"user","sessionId":"input-preview","timestamp":now(),"message":{"content":"改为检查退出按钮"}}),
@@ -205,6 +278,7 @@ fn activity_input_and_tool_names_follow_the_turn_without_exposing_thinking_or_to
     let a = watch.poll(&sessions).remove(0);
     assert_eq!(a.phase, "processing");
     assert_eq!(a.user_input.as_ref().unwrap().text, "改为检查退出按钮");
+    assert!(a.spans.iter().all(|span| span.tool.is_none()));
     assert!(a.tool_names.is_empty());
     sessions.set_enabled("claude", false).unwrap();
     assert!(watch.poll(&sessions).is_empty());

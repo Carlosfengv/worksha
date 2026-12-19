@@ -23,6 +23,7 @@ impl Builder {
     }
     pub(super) fn new(agent: &str, fallback: &str, window: Option<usize>) -> Self {
         Self {
+            reply_indices: Default::default(),
             output_images: Default::default(),
             activity_history: Default::default(),
             context: crate::sessions::context::Collector::new(window.is_some()),
@@ -47,6 +48,8 @@ impl Builder {
             lookup: HashMap::new(),
             seen_rows: HashSet::new(),
             window,
+            page_size: PAGE,
+            journal: None,
             total_usage: None,
             usage_priority: 0,
             foreign_records: 0,
@@ -57,7 +60,7 @@ impl Builder {
     }
     pub(super) fn content(&self, index: usize) -> bool {
         self.window
-            .is_some_and(|start| (start..start + PAGE).contains(&index))
+            .is_some_and(|start| (start..start + self.page_size).contains(&index))
     }
     pub(super) fn event(
         &mut self,
@@ -72,7 +75,9 @@ impl Builder {
         }
         let index = self.events.len();
         self.events.push(Event {
+            skill: None,
             commentary: false,
+            runtime_check_at: None,
             agent_attribution: self.product_evidence,
             agent_product_id: self.product.clone(),
             id: key.into(),
@@ -144,12 +149,47 @@ impl Builder {
     }
     pub(super) fn write_text(&mut self, index: usize, field: &str, text: &str) {
         if field == "text" && matches!(self.events[index].kind.as_str(), "message" | "model") {
+            if self.events[index].role.as_deref() == Some("assistant")
+                && !self.events[index].commentary
+                && !text.trim().is_empty()
+            {
+                *self.reply_indices.entry(index).or_default() += text.trim().chars().count();
+            }
             self.output_images
                 .message(&self.events[index], text, self.project.as_deref());
         }
-        if !self.content(index) || text.is_empty() {
+        if text.is_empty() {
             return;
         }
+        let limit = if let Some(read) = &mut self.journal {
+            // Keep only dated message text. Neither tool bodies nor later pages
+            // are needed to reconstruct an older hour from a long conversation.
+            let event = &self.events[index];
+            if field != "text"
+                || !matches!(event.kind.as_str(), "message" | "model")
+                || !event
+                    .timestamp
+                    .as_deref()
+                    .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                    .is_some_and(|t| read.range.contains(&t.to_utc()))
+            {
+                return;
+            }
+            if event.text.is_none() {
+                read.recent.push_back(index);
+                // Retain the first message and the most recent 159.
+                if read.recent.len() > 160
+                    && let Some(old) = read.recent.remove(1)
+                {
+                    self.events[old].text = None;
+                }
+            }
+            4096
+        } else if self.content(index) {
+            MAX_TEXT
+        } else {
+            return;
+        };
         let event = &mut self.events[index];
         let existing = match field {
             "input" => &mut event.input,
@@ -160,7 +200,7 @@ impl Builder {
         if !combined.is_empty() {
             combined.push('\n');
         }
-        let remaining = MAX_TEXT.saturating_sub(combined.chars().count());
+        let remaining = limit.saturating_sub(combined.chars().count());
         let (addition, truncated) = safe_text(text, remaining);
         combined.push_str(&addition);
         event.truncated |= truncated;
@@ -185,6 +225,7 @@ impl Builder {
             ("tool", None)
         };
         let index = self.event(&format!("call:{id}"), kind, name, ts, line);
+        self.output_images.deliveries.tool(id, name, input);
         self.output_images
             .screenshot_request(id, name, input, self.project.as_deref());
         if let Some(cwd) = self.project.as_deref() {
@@ -201,14 +242,32 @@ impl Builder {
         }
         let call = &mut self.events[index];
         call.call_id = Some(id.into());
+        if self.agent == "codex" && kind == "tool" && call.skill.is_none() {
+            call.skill = super::codex_skills::read(name, input);
+        }
         call.server = server;
         if call.output.is_none() && call.end_time.is_none() {
             call.status = "missing_result".into();
         }
-        if kind == "skill"
-            && let Some(skill) = str_at(input, "skill")
-        {
-            call.name = format!("Skill · {}", safe_text(skill, 200).0);
+        if kind == "skill" {
+            let keys: &[&str] = if self.agent == "opencode" {
+                &["skill", "id", "name"]
+            } else {
+                &["skill"]
+            };
+            let evidence = call.skill.get_or_insert_with(Default::default);
+            evidence.version = crate::sessions::skills::recorded_version(input);
+            if let Some(skill) = keys
+                .iter()
+                .find_map(|key| str_at(input, key).map(str::trim).filter(|s| !s.is_empty()))
+            {
+                let (label, clipped) = safe_text(skill, 200);
+                call.name = format!("Skill · {label}");
+                // Never group two truncated or redacted identifiers under one name.
+                evidence.name =
+                    (!clipped && label == skill && !skill.chars().any(char::is_control))
+                        .then(|| label.into_boxed_str());
+            }
         }
         if self.content(index) && !input.is_null() {
             let text = if let Some(s) = input.as_str() {
@@ -245,13 +304,65 @@ impl Builder {
                 line,
             )
         });
+        if let Some(read) = &self.journal
+            && !error
+            && !id.is_empty()
+            && self.events[index].kind == "tool"
+            && self.events[index].status == "missing_result"
+            && matches!(
+                self.events[index].name.as_str(),
+                "exec"
+                    | "functions.exec"
+                    | "exec_command"
+                    | "functions.exec_command"
+                    | "Bash"
+                    | "bash"
+            )
+            && let Some(time) = ts
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.to_utc())
+            && read.range.contains(&time)
+            && self.events[index]
+                .timestamp
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .is_some_and(|t| read.range.contains(&t.to_utc()) && t <= time)
+            && let Some(index) = super::super::journal::matching_runtime_reply(
+                &self.events,
+                &read.recent,
+                output,
+                time,
+            )
+        {
+            self.events[index].runtime_check_at = Some(time);
+        }
         self.events[index].status = if error { "error" } else { "returned" }.into();
         self.output_images
             .screenshot_result(id, ts, output, false, error);
+        self.output_images
+            .deliveries
+            .result(id, ts, output, error, envelope);
+        if !error
+            && matches!(self.events[index].kind.as_str(), "tool" | "mcp")
+            && (output.is_object() || output.is_string())
+            && !crate::projects::writes::explicit_failure(envelope)
+        {
+            self.output_images
+                .deliveries
+                .export(id, ts, output, self.project.as_deref());
+        }
         // Execution/result provenance can differ from the client that proposed a tool.
         self.events[index].agent_product_id = self.product.clone();
         self.events[index].agent_attribution = self.product_evidence;
         self.events[index].end_time = ts.and_then(normalize_time);
+        if self.agent == "codex" {
+            super::codex_skills::receipt(&mut self.events[index], envelope, line);
+        }
+        if self.agent == "claude"
+            && let Some(skill) = &mut self.events[index].skill
+        {
+            skill.result_line = Some(line);
+        }
         // A tool may return arbitrary text. Only inspect receipt evidence for a proposed write.
         if self.has_write_proposal(id) {
             if error || crate::projects::writes::explicit_failure(envelope) {
@@ -487,15 +598,35 @@ impl Builder {
             summary.partial = true;
         }
         let mut calls = vec![];
-        for event in &mut self.events {
+        let mut skill_index = super::super::skills::SkillIndex::default();
+        for (position, event) in self.events.iter_mut().enumerate() {
             event.id = format!("{id}:{}", event.id);
             event.model_response_id = event
                 .model_response_id
                 .take()
                 .map(|response| format!("{id}:{response}"));
             event.turn_id = format!("{id}:turn:{}", event.turn_id);
-            if ["model", "tool", "mcp", "skill", "diagnostic"].contains(&event.kind.as_str()) {
-                calls.push(CallSummary {
+            if let Some(&chars) = self.reply_indices.get(&position)
+                && event.failure.is_none()
+            {
+                skill_index.reply(event, chars);
+            } else if matches!(event.kind.as_str(), "tool" | "mcp" | "skill") {
+                skill_index.replies.remove(&event.turn_id);
+            }
+            let injection = event
+                .skill
+                .as_ref()
+                .is_some_and(|s| s.signal == crate::plugin::platform::SkillSignal::Injection);
+            if injection
+                || ["model", "tool", "mcp", "skill", "diagnostic"].contains(&event.kind.as_str())
+            {
+                let dest = if injection {
+                    &mut skill_index.injections
+                } else {
+                    &mut calls
+                };
+                dest.push(CallSummary {
+                    skill: event.skill.clone(),
                     // OpenCode message IDs are local transcript identities, not upstream response IDs.
                     response_id: (self.agent != "opencode")
                         .then(|| event.native_id.strip_prefix("model:").map(str::to_owned))
@@ -621,13 +752,41 @@ impl Builder {
                 && !["model", "tool", "mcp", "skill", "diagnostic"].contains(&e.kind.as_str())
         });
         let start = self.window.unwrap_or(0);
-        let end = (start + PAGE).min(total);
+        let end = (start + self.page_size).min(total);
         let events = if paged {
-            self.events.into_iter().skip(start).take(PAGE).collect()
+            self.events
+                .into_iter()
+                .skip(start)
+                .take(self.page_size)
+                .collect()
         } else {
             self.events
         };
+        let mut deliveries = self
+            .output_images
+            .deliveries
+            .finish(&deliverable_writes, summary.project_path.as_deref());
+        // Use the last successful response per turn. An intervening tool call
+        // invalidates an earlier narration, even on clients without phases.
+        if deliveries.iter().any(|d| d.reply.is_some()) {
+            let final_replies: std::collections::HashSet<_> = skill_index
+                .replies
+                .values()
+                .map(|r| r.native.as_str())
+                .collect();
+            for delivery in &mut deliveries {
+                delivery.final_reply = delivery
+                    .reply
+                    .as_deref()
+                    .is_some_and(|id| final_replies.contains(id));
+            }
+        }
+        if skill_index.injections.is_empty() && !calls.iter().any(|e| e.skill.is_some()) {
+            skill_index.replies.clear();
+        }
         Ok(Parsed {
+            skill_index,
+            deliveries,
             output_images: self.output_images.finish(&deliverable_writes),
             activity_messages: self.activity_history.finish(&summary),
             context: self.context.finish(),

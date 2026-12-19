@@ -663,6 +663,26 @@ pub async fn save_binding(
         json_value(state.observation.statuses())
     }).await
 }
+// Keep the price breakdown in request detail. Resolve the compact row after
+// filtering, outside the hub lock, with the same rules as the daily total.
+#[derive(Serialize)]
+struct PricedActivity<'a> {
+    #[serde(flatten)]
+    activity: &'a GatewayActivity,
+    cost: serde_json::Value,
+}
+
+fn priced_activity(activity: &GatewayActivity) -> PricedActivity<'_> {
+    let cost = local_agent_core::provider_cost::observed(&activity.request);
+    PricedActivity {
+        activity,
+        cost: serde_json::json!({
+            "kind": cost.kind, "amount": cost.amount,
+            "currency": cost.currency, "reason": cost.reason,
+        }),
+    }
+}
+
 pub async fn overview(
     State(state): State<AppState>,
     Query(query): Query<OverviewQuery>,
@@ -673,7 +693,7 @@ pub async fn overview(
         .map_err(error)?;
     crate::blocking::query(state.query_capacity.clone(), move ||{
         let native_authorization=if query.source=="native"{Some(crate::sessions::authorizations(&state)?)}else{None};
-        let (mut analysis,stats,now,source)=state.observation.hub.query(|history|{
+        let (mut analysis,stats,today_gateway_cost,now,source)=state.observation.hub.query(|history|{
             history.use_directory(state.sessions.directory())?;
             let source = if query.source != "gateway" {
                 Some(request_query::prepare_unified_sources_with_external(&state, history)?)
@@ -702,15 +722,19 @@ pub async fn overview(
                 }
             }
             let now=chrono::Utc::now();
-            Ok((history.analysis(&query,now)?,history.timing_stats(&query,now)?,now,source))
+            Ok((history.analysis(&query,now)?,history.timing_stats(&query,now)?,history.today_gateway_cost(now)?,now,source))
         }).map_err(error)?;
         let sources = if let Some(source) = &source {
             source.sources.clone()
         } else {
             state.sessions.sources().map_err(crate::native_error)?
         };
-        let native=state.observation.native.lock().map_err(|_|error("原生活动不可用".into()))?.rows.iter().filter(|a|state.sessions.directory().matches(query.agent.as_deref(),&a.agent_id,a.agent_product_id.as_deref())&&state.observation.native_collecting.load(std::sync::atomic::Ordering::Acquire)&&state.sessions.source_active(&a.agent_id)&&sources.iter().any(|s|s.agent_id==a.agent_id&&s.enabled)).cloned().collect::<Vec<_>>();
+        let mut native=state.observation.native.lock().map_err(|_|error("原生活动不可用".into()))?.rows.iter().filter(|a|state.sessions.directory().matches(query.agent.as_deref(),&a.agent_id,a.agent_product_id.as_deref())&&state.observation.native_collecting.load(std::sync::atomic::Ordering::Acquire)&&state.sessions.source_active(&a.agent_id)&&sources.iter().any(|s|s.agent_id==a.agent_id&&s.enabled)).cloned().collect::<Vec<_>>();
+        if let Some(bench) = &state.workbench {
+            bench.annotate_approvals(&mut native);
+        }
         let activities=state.observation.hub.activities().into_iter().filter(|a|state.sessions.directory().matches(query.agent.as_deref(),&a.request.agent_id,a.request.agent_product_id.as_deref())).collect::<Vec<_>>();
+        let priced = activities.iter().map(priced_activity).collect::<Vec<_>>();
         let watch=state.observation.native_watch.lock().map_err(|_|error("采集器状态不可用".into()))?;
         let context_ids = native.iter().filter(|a| !a.stale && ["processing", "thinking", "tool_requested", "tool_returned"].contains(&a.phase.as_str())).map(|a| a.session_id.clone()).chain(activities.iter().filter(|a| !a.stale && a.request.status == "in_progress").filter_map(|a| a.request.session_id.clone()));
         let contexts = if state.observation.native_collecting.load(std::sync::atomic::Ordering::Acquire) { watch.context_samples(&state.sessions, context_ids).map_err(crate::native_error)? } else { Vec::new() };
@@ -720,7 +744,7 @@ pub async fn overview(
             analysis["nativeSourceError"] = serde_json::json!(source.error);
             analysis["nativeSources"] = source.collectors();
         }
-        Ok(Json(serde_json::json!({"analysis":analysis,"timings":stats,"nativeActivities":native,"gatewayActivities":activities,"sessionContexts":contexts,"collector":{"checkedAt":watch.checked_at,"error":if state.observation.native_collecting.load(std::sync::atomic::Ordering::Acquire){watch.error.clone()}else{Some("原生活动采集器已停止".to_string())},"persistenceError":state.observation.hub.error(),"persistence":state.observation.hub.health()},"bindings":state.observation.statuses(),"asOf":now.to_rfc3339()})))
+        Ok(Json(serde_json::json!({"analysis":analysis,"todayGatewayCost":today_gateway_cost,"timings":stats,"nativeActivities":native,"gatewayActivities":priced,"sessionContexts":contexts,"collector":{"checkedAt":watch.checked_at,"error":if state.observation.native_collecting.load(std::sync::atomic::Ordering::Acquire){watch.error.clone()}else{Some("原生活动采集器已停止".to_string())},"persistenceError":state.observation.hub.error(),"persistence":state.observation.hub.health()},"bindings":state.observation.statuses(),"asOf":now.to_rfc3339()})))
     }).await
 }
 #[cfg(test)]
@@ -739,7 +763,7 @@ fn gateway_rows(records: &[ModelObservation]) -> Vec<local_agent_core::observati
                 agent: local_agent_core::agents::group(&r.agent_id, r.agent_product_id.as_deref()),
                 model: r.model.clone(),
                 time: Some(r.started_at.clone()),
-                tokens: None,
+                usage: Default::default(),
                 provisional: false,
                 partial: false,
             });
@@ -747,10 +771,7 @@ fn gateway_rows(records: &[ModelObservation]) -> Vec<local_agent_core::observati
             item.time = Some(r.started_at.clone());
             item.model = r.model.clone();
         }
-        item.tokens = match (item.tokens, r.usage.total_tokens) {
-            (None, None) => None,
-            (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
-        };
+        item.usage.add(&r.usage);
         item.cost.add(&local_agent_core::provider_cost::observed(r));
         item.partial |= r.usage.total_tokens.is_none() || r.status != "success";
         item.provisional |= r.status == "in_progress";

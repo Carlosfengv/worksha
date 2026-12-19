@@ -12,7 +12,14 @@ pub struct Usage {
     pub total_tokens: Option<u64>,
 }
 impl Usage {
-    pub(crate) fn add(&mut self, other: &Self) {
+    /// Only paired observations can contribute to either side of a cache hit rate.
+    pub(crate) fn cache_sample(&self) -> Option<(u64, u64)> {
+        self.input_tokens
+            .zip(self.cached_input_tokens)
+            .filter(|(input, cached)| cached <= input)
+    }
+
+    pub fn add(&mut self, other: &Self) {
         fn add(a: Option<u64>, b: Option<u64>) -> Option<u64> {
             match (a, b) {
                 (None, None) => None,

@@ -209,6 +209,9 @@ try {
     // reached its SQL lock. Never create more than eight in-flight data reads.
     if (activeReads.size < 8 && submittedReads < 32) submitRead();
     await pause(2);
+    // The calls query also reads hidden projects through the locked writer.
+    // Probing early would queue behind it and prevent submission of the other reads.
+    if (activeReads.size < 8) continue;
     const probe = await api("/api/calls");
     if (probe.body.code === "busy") {
       assert.equal(probe.status, 503);

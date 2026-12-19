@@ -53,6 +53,44 @@ impl Snapshot {
     }
 }
 impl History {
+    /// The native summary knows nothing about gateway charges or duplicate
+    /// responses. In either case keep the full correlation path authoritative.
+    pub fn indexed_model_usage(
+        &self,
+        sessions: &crate::sessions::NativeSessions,
+        query: &crate::model_usage::UsageQuery,
+        now: chrono::DateTime<chrono::Utc>,
+        gateway_partial: bool,
+    ) -> Result<Option<Value>, String> {
+        query.validate_with_directory(sessions.directory())?;
+        let family = sessions.directory().family(&query.agent);
+        // Keep family predicates indexable by attempts_response. Only the
+        // cross-family "unknown" selection needs a global lookup.
+        let needs_gateway: bool = match (query.source.as_str(), family) {
+            ("native", Some(family)) => self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE family=?1 AND response IS NOT NULL)",
+                [family], |r| r.get(0),
+            ),
+            ("native", None) => self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE response IS NOT NULL)",
+                [], |r| r.get(0),
+            ),
+            ("unified", Some(family)) => self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE family=?1 AND agent_matches(?2,family,product))",
+                [family, &query.agent], |r| r.get(0),
+            ),
+            ("unified", None) => self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE agent_matches(?1,family,product))",
+                [&query.agent], |r| r.get(0),
+            ),
+            _ => return Ok(None),
+        }.map_err(fail)?;
+        if needs_gateway {
+            return Ok(None);
+        }
+        sessions.indexed_usage(query, now, gateway_partial)
+    }
+
     pub(super) fn native_usage_tables(&self) -> Result<(), String> {
         self.db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS native_usage(id TEXT PRIMARY KEY,provider_record TEXT,model_record TEXT);
           CREATE TEMP TABLE IF NOT EXISTS native_provider_usage(id TEXT,provider_record TEXT NOT NULL);

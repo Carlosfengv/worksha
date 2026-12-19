@@ -5,6 +5,9 @@ use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 const PRICING: &str = "https://api-docs.deepseek.com/quick_start/pricing/";
+const REVIEWED_FROM: &str = "2026-11-18T00:00:00Z";
+const REVIEWED_UNTIL: &str = "2027-01-14T00:00:00Z";
+const REVIEWED_AT: &str = "2026-12-15";
 const OPENROUTER: &str = "https://openrouter.ai/docs/cookbook/administration/usage-accounting";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -159,8 +162,12 @@ pub fn for_provider(row: &crate::observation::ModelObservation) -> Cost {
         component.per_million = rate as f64 / 1_000.0;
         component.amount = value as f64 / 1e9;
     }
-    price.version = "deepseek-cny-2026-10-25";
-    price.checked_at = "2026-10-25";
+    if price.valid_from == REVIEWED_FROM {
+        price.version = "deepseek-cny-2026-12-15";
+    } else {
+        price.version = "deepseek-cny-2026-10-25";
+        price.checked_at = "2026-10-25";
+    }
     price.input_per_million = rates[0] as f64 / 1_000.0;
     price.cached_input_per_million = rates[1] as f64 / 1_000.0;
     price.output_per_million = rates[2] as f64 / 1_000.0;
@@ -251,20 +258,36 @@ pub fn calculate(
     else {
         return Cost::unknown("unknown_time");
     };
-    // Conservative historical boundary: the 10/17 official update explicitly
-    // left pricing unchanged. Never backfill an older request with today's rate.
-    // Expire after 30 days; further dates require a reviewed price snapshot.
-    let from = "2026-10-17T00:00:00Z";
-    let until = "2026-11-18T00:00:00Z";
+    // The December 14 change log confirms unchanged Flash pricing. Both
+    // published USD/CNY tables still match the October Flash and Pro rates.
+    // Preserve the original provenance and bound the renewed snapshot to
+    // 30 days after review. https://api-docs.deepseek.com/updates/
+    let (from, until, version, checked_at) =
+        if time < DateTime::parse_from_rfc3339(REVIEWED_FROM).unwrap() {
+            (
+                "2026-10-17T00:00:00Z",
+                REVIEWED_FROM,
+                "deepseek-usd-2026-10-19",
+                "2026-10-19",
+            )
+        } else {
+            (
+                REVIEWED_FROM,
+                REVIEWED_UNTIL,
+                "deepseek-usd-2026-12-15",
+                REVIEWED_AT,
+            )
+        };
     if time < DateTime::parse_from_rfc3339(from).unwrap()
         || time >= DateTime::parse_from_rfc3339(until).unwrap()
     {
         return Cost::unknown("price_outside_period");
     }
-    // There are no Chinese public holidays in this bounded price period (2026
-    // State Council calendar). Weekends are off-peak even on make-up work days.
+    // Both peak windows are within the same UTC and Beijing calendar day.
+    // The only holiday in these snapshots is Jan 1–3 (国办发明电〔2026〕10号).
     fn peak(time: DateTime<Utc>) -> bool {
         time.weekday().number_from_monday() <= 5
+            && !matches!((time.year(), time.month(), time.day()), (2027, 1, 1..=3))
             && ((1..4).contains(&time.hour()) || (6..10).contains(&time.hour()))
     }
     let Some(end) = ended_at
@@ -347,8 +370,8 @@ pub fn calculate(
         reason: None,
         source: Some(PRICING),
         price: Some(Price {
-            version: "deepseek-usd-2026-10-19",
-            checked_at: "2026-10-19",
+            version,
+            checked_at,
             valid_from: from,
             valid_until: until,
             model: model.into(),

@@ -173,7 +173,8 @@ impl History {
         }
         db.execute_batch("PRAGMA temp_store=FILE;
           PRAGMA temp.cache_size=-32768;
-          CREATE TEMP TABLE attempts(id TEXT PRIMARY KEY,logical TEXT NOT NULL,revision TEXT NOT NULL,raw TEXT NOT NULL,family TEXT,product TEXT,session TEXT,response TEXT,provider_record TEXT,model_record TEXT);
+          CREATE TEMP TABLE attempts(id TEXT PRIMARY KEY,logical TEXT NOT NULL,revision TEXT NOT NULL,raw TEXT NOT NULL,family TEXT,product TEXT,session TEXT,response TEXT,provider_record TEXT,model_record TEXT,
+            start_ms INTEGER,cost_basis TEXT NOT NULL,cost_usd REAL);
           CREATE TEMP TABLE route_traces(id TEXT PRIMARY KEY,logical TEXT NOT NULL UNIQUE,raw TEXT NOT NULL);
           CREATE TEMP TABLE attempt_clock(seq INTEGER NOT NULL);INSERT INTO attempt_clock VALUES(0);
           CREATE TEMP TRIGGER attempt_data_insert AFTER INSERT ON attempts BEGIN UPDATE attempt_clock SET seq=seq+1;END;
@@ -190,7 +191,8 @@ impl History {
           CREATE TEMP TRIGGER attempts_insert AFTER INSERT ON attempts BEGIN INSERT OR IGNORE INTO attempt_changes VALUES(new.id);UPDATE query_clock SET seq=seq+1;INSERT INTO usage_changes SELECT new.id,(SELECT seq FROM query_clock) WHERE EXISTS(SELECT 1 FROM usage_projection_clock WHERE kind IN ('provider_facts','model_facts')) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq;END;
           CREATE TEMP TRIGGER attempts_delete AFTER DELETE ON attempts BEGIN INSERT OR IGNORE INTO attempt_changes VALUES(old.id);UPDATE query_clock SET seq=seq+1;INSERT INTO usage_changes SELECT old.id,(SELECT seq FROM query_clock) WHERE EXISTS(SELECT 1 FROM usage_projection_clock WHERE kind IN ('provider_facts','model_facts')) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq;END;
           CREATE TEMP TRIGGER attempts_usage_update AFTER UPDATE OF provider_record,model_record ON attempts BEGIN UPDATE query_clock SET seq=seq+1;INSERT INTO usage_changes SELECT new.id,(SELECT seq FROM query_clock) WHERE EXISTS(SELECT 1 FROM usage_projection_clock WHERE kind IN ('provider_facts','model_facts')) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq;END;
-          CREATE TEMP TABLE analyses(id TEXT PRIMARY KEY,kind TEXT,agent TEXT,model TEXT,time INTEGER,tokens TEXT,partial INTEGER,provisional INTEGER,cost TEXT,attempts INTEGER);
+          CREATE TEMP TABLE analyses(id TEXT PRIMARY KEY,kind TEXT,agent TEXT,model TEXT,time INTEGER,tokens TEXT,partial INTEGER,provisional INTEGER,cost TEXT,attempts INTEGER,
+            input_tokens REAL,output_tokens REAL,cached_input_tokens REAL,cache_in REAL,cache_read REAL);
           CREATE TEMP TABLE native_analysis_clock(seq INTEGER NOT NULL);INSERT INTO native_analysis_clock VALUES(0);
           CREATE TEMP TRIGGER native_analysis_insert AFTER INSERT ON analyses WHEN new.kind='native' BEGIN UPDATE native_analysis_clock SET seq=seq+1;END;
           CREATE TEMP TRIGGER native_analysis_delete AFTER DELETE ON analyses WHEN old.kind='native' BEGIN UPDATE native_analysis_clock SET seq=seq+1;END;
@@ -387,6 +389,7 @@ impl History {
                 self.db.execute_batch("CREATE INDEX temp.attempts_response ON attempts(family,response);
                   CREATE INDEX temp.attempts_session ON attempts(session);
                   CREATE INDEX temp.attempts_time ON attempts(json_extract(raw,'$.startedAt'),id);
+                  CREATE INDEX temp.attempts_cost ON attempts(start_ms,cost_basis,cost_usd);
                   CREATE INDEX temp.analyses_time ON analyses(kind,time,agent);
                   CREATE INDEX temp.records_time ON record_meta(kind,time,id);
                   CREATE INDEX temp.records_agent ON record_meta(kind,agent,time);
@@ -584,7 +587,7 @@ impl History {
         let model = usage::model_record(row, &model_cost)?;
         execute(
             &self.db,
-            "INSERT OR REPLACE INTO attempts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT OR REPLACE INTO attempts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![
                 row.id,
                 key,
@@ -595,7 +598,12 @@ impl History {
                 row.session_id,
                 row.native_response_id(),
                 provider,
-                model
+                model,
+                timestamp(&row.started_at),
+                model_cost.reason.unwrap_or(model_cost.kind),
+                model_cost
+                    .amount
+                    .filter(|_| model_cost.currency == Some("USD"))
             ],
         )
         .map_err(fail)?;
@@ -681,11 +689,7 @@ impl History {
             .into_iter()
             .chain(row.attempts.iter().map(|a| &a.observation.usage))
         {
-            if let Some((i, c)) = u
-                .input_tokens
-                .zip(u.cached_input_tokens)
-                .filter(|(i, c)| c <= i)
-            {
+            if let Some((i, c)) = u.cache_sample() {
                 input += u128::from(i);
                 cached += u128::from(c);
             }

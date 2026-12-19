@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_SESSIONS: usize = 8;
-const MAX_PAGES: usize = 16;
+pub(super) const MAX_PAGES: usize = 16;
 const MAX_PER_SESSION: usize = 40;
 
 #[derive(Clone, Serialize)]
@@ -19,12 +19,18 @@ pub struct Source {
     pub title: String,
     pub project_id: String,
     pub project: String,
+    #[serde(skip)]
+    pub root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub updated_at: Option<String>,
     #[serde(skip)]
     pub identity: String,
     // Different Hermes profiles can reuse a native id. Ambiguity must never select a project.
     #[serde(skip)]
     pub route_session: Option<String>,
+    #[serde(skip)]
+    pub temporary: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,8 +70,66 @@ impl Candidate {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
+    #[serde(skip)]
+    pub activity: Vec<WorkEvidence>,
+    #[serde(skip)]
+    pub temporary: HashSet<String>,
     pub candidates: Vec<Candidate>,
     pub partial: bool,
+}
+
+// Local-only. Keep tool payloads, absolute paths and secrets out of both the
+// organization prompt and the persistent memory document.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkEvidence {
+    session_id: String,
+    event_id: String,
+    text: String,
+}
+
+fn verification(name: &str, input: &str, status: &str, output: &str) -> Option<String> {
+    if !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "bash" | "shell" | "exec_command" | "functions.exec_command"
+    ) {
+        return None;
+    }
+    let input: serde_json::Value = serde_json::from_str(input).ok()?;
+    let command = input
+        .get("command")
+        .or_else(|| input.get("cmd"))?
+        .as_str()?;
+    let mut words = command.split_whitespace();
+    let (runner, action) = (words.next()?, words.next()?);
+    if !matches!(runner, "cargo" | "pnpm" | "npm" | "go" | "yarn" | "bun")
+        || !matches!(action, "test" | "check" | "lint" | "typecheck" | "build")
+        || !command
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_:./ ".contains(c))
+    {
+        return None;
+    }
+    let result = match status {
+        "error" | "failed" | "cancelled" => "未成功",
+        "returned"
+            if output
+                .lines()
+                .any(|s| s.trim().starts_with("test result: FAILED.")) =>
+        {
+            "包含失败用例"
+        }
+        "returned"
+            if output
+                .lines()
+                .any(|s| s.trim().starts_with("test result: ok.")) =>
+        {
+            "有通过的测试，整体结果待复核"
+        }
+        "returned" => "已返回，结果待复核",
+        _ => return None,
+    };
+    Some(format!("{runner} {action} · {result}"))
 }
 
 pub fn clean(text: &str, max: usize) -> (String, bool) {
@@ -74,6 +138,17 @@ pub fn clean(text: &str, max: usize) -> (String, bool) {
         text.split_whitespace().collect::<Vec<_>>().join(" "),
         truncated,
     )
+}
+
+/// Only an explicit prefix on a native user turn puts the conversation outside memory.
+pub fn temporary_prompt(text: &str) -> bool {
+    // Some OpenCode transcripts serialize a text part as a quoted JSON string.
+    let text = text.trim_start().trim_start_matches('"').trim_start();
+    text.starts_with("临时会话：")
+        || text.starts_with("临时会话:")
+        || text
+            .get(..15)
+            .is_some_and(|p| p.eq_ignore_ascii_case("temporary chat:"))
 }
 
 fn intent(text: &str) -> Kind {
@@ -223,8 +298,11 @@ impl NativeSessions {
                     title: clean(&s.title, 120).0,
                     project_id: project_id.clone(),
                     project: clean(project, 100).0,
+                    root: s.project_root.clone(),
+                    branch: s.git_branch.as_deref().map(|v| clean(v, 100).0),
                     updated_at: s.updated_at.clone(),
                     identity,
+                    temporary: false,
                     route_session: (native_ids[&(&s.agent_id, &s.native_id)] == 1
                         && !s.native_id.is_empty())
                     .then(|| format!("{}:{}", s.agent_id, s.native_id)),
@@ -235,6 +313,29 @@ impl NativeSessions {
     }
 
     pub fn memory_preview(&self, sources: &[&Source]) -> NativeResult<Preview> {
+        self.memory_window(sources, true, None)
+    }
+
+    /// Local verification can use all events on the same bounded native pages.
+    /// Keep the smaller excerpt budget for selection and model organization.
+    pub fn memory_review(&self, source: &Source) -> NativeResult<Preview> {
+        self.memory_window(&[source], false, None)
+    }
+
+    pub fn memory_handoff(
+        &self,
+        sources: &[&Source],
+        keys: &HashSet<&str>,
+    ) -> NativeResult<Preview> {
+        self.memory_window(sources, true, Some(keys))
+    }
+
+    fn memory_window(
+        &self,
+        sources: &[&Source],
+        compact: bool,
+        evidence: Option<&HashSet<&str>>,
+    ) -> NativeResult<Preview> {
         if sources.is_empty()
             || sources.len() > MAX_SESSIONS
             || sources
@@ -246,14 +347,34 @@ impl NativeSessions {
                 "请选择同一项目的 1 至 8 个会话",
             ));
         }
+        let mut temporary = HashSet::new();
+        let mut activity = Vec::new();
         let mut candidates = Vec::new();
         let mut partial = false;
         let mut seen = HashSet::new();
         for source in sources {
+            if source.temporary {
+                temporary.insert(source.id.clone());
+                continue;
+            }
             let mut cursor = None;
             let mut entries = Vec::new();
+            let mut turns = HashSet::new();
+            let mut tools = Vec::new();
             for remaining in (0..MAX_PAGES).rev() {
-                let page = self.conversation(&source.id, cursor.as_deref(), None)?;
+                // The first page fixes the snapshot and the exact tail offset.
+                // Read the same remaining Codex events in one bounded pass.
+                let tail = source.agent == "codex" && cursor.is_some();
+                let page = if tail {
+                    self.read_conversation(
+                        &source.id,
+                        cursor.as_deref(),
+                        None,
+                        super::source_plugins::ConversationWindow::MemoryTail,
+                    )?
+                } else {
+                    self.conversation(&source.id, cursor.as_deref(), None)?
+                };
                 if page.session.project_id.as_ref() != Some(&source.project_id)
                     || page.session.agent_id != source.agent
                 {
@@ -265,20 +386,93 @@ impl NativeSessions {
                 partial |=
                     page.session.partial || !page.warnings.is_empty() || page.coverage == "partial";
                 for event in &page.items {
+                    if evidence.is_some() && event.kind == "tool" && !event.turn_id.is_empty() {
+                        let check = verification(
+                            &event.name,
+                            event.input.as_deref().unwrap_or_default(),
+                            &event.status,
+                            event.output.as_deref().unwrap_or_default(),
+                        );
+                        tools.push((
+                            event.turn_id.clone(),
+                            event.call_id.clone(),
+                            event.id.clone(),
+                            check,
+                        ));
+                    }
+                    if event.role.as_deref() == Some("user")
+                        && event.text.as_deref().is_some_and(temporary_prompt)
+                    {
+                        temporary.insert(source.id.clone());
+                        entries.clear();
+                        break;
+                    }
                     if let Some(c) = candidate(source, event)
                         && seen.insert(c.key.clone())
                     {
                         partial |= c.truncated;
+                        if c.author == "用户"
+                            && evidence.is_some_and(|keys| keys.contains(c.key.as_str()))
+                        {
+                            turns.insert(event.turn_id.clone());
+                        }
                         entries.push(c);
                     }
                 }
-                cursor = page.next_cursor_for_tail(remaining);
+                if temporary.contains(&source.id) {
+                    break;
+                }
+                cursor = page.next_cursor_for_tail(if tail { 0 } else { remaining });
                 partial |= cursor != page.next_cursor;
                 if cursor.is_none() {
                     break;
                 }
             }
-            if entries.len() > MAX_PER_SESSION {
+            if !turns.is_empty() && !temporary.contains(&source.id) {
+                let state = self.lock()?;
+                let indexed = unique_files(&state)
+                    .into_iter()
+                    .find(|f| f.summary.id == source.id);
+                for (turn, call, event_id, check) in
+                    tools.into_iter().rev().filter(|t| turns.contains(&t.0))
+                {
+                    let mut push = |text| {
+                        activity.push(WorkEvidence {
+                            session_id: source.id.clone(),
+                            event_id: event_id.clone(),
+                            text,
+                        })
+                    };
+                    if let Some(check) = check {
+                        push(check);
+                    }
+                    if let (Some(file), Some(call), Some(root)) = (indexed, call, &source.root) {
+                        for write in file.writes.iter().filter(|w| {
+                            w.project_id == source.project_id
+                                && w.session_id == source.id
+                                && w.turn_id == turn
+                                && w.call_id == call
+                        }) {
+                            for entry in write.files.iter().take(6) {
+                                if let Ok(path) =
+                                    std::path::Path::new(&entry.path).strip_prefix(root)
+                                    && let Some(name) = path.to_str()
+                                    && !name.starts_with('.')
+                                    && !name.contains("/.")
+                                    && clean(name, 160) == (name.to_owned(), false)
+                                {
+                                    push(format!("文件写入 · {name}"));
+                                }
+                            }
+                        }
+                    }
+                    if activity.len() >= 12 {
+                        partial = true;
+                        break;
+                    }
+                }
+            }
+            if compact && entries.len() > MAX_PER_SESSION {
                 partial = true;
                 // Preserve the opening request and most recent corrections.
                 entries.drain(1..=entries.len() - MAX_PER_SESSION);
@@ -287,6 +481,8 @@ impl NativeSessions {
         }
         candidates.sort_by(|a, b| a.at.cmp(&b.at));
         Ok(Preview {
+            activity,
+            temporary,
             candidates,
             partial,
         })
@@ -296,6 +492,40 @@ impl NativeSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tests_require_a_real_tool_event_and_do_not_expose_arguments() {
+        assert!(
+            verification(
+                "Bash",
+                r#"{"command":"cargo test && echo OK"}"#,
+                "returned",
+                ""
+            )
+            .is_none()
+        );
+        assert_eq!(
+            verification("Bash", r#"{"command":"cargo test --private"}"#, "error", "").as_deref(),
+            Some("cargo test · 未成功")
+        );
+        assert_eq!(
+            verification("bash", r#"{"command":"pnpm check"}"#, "returned", "done").as_deref(),
+            Some("pnpm check · 已返回，结果待复核")
+        );
+    }
+    #[test]
+    fn temporary_prefix_requires_a_user_command() {
+        for text in [
+            "临时会话：试试",
+            "  临时会话:hello",
+            "Temporary CHAT: hello",
+            "\"临时会话：模拟决策\"",
+        ] {
+            assert!(temporary_prompt(text));
+        }
+        for text in ["今天讨论临时会话：功能", "Temporary chat", "临时会话功能"] {
+            assert!(!temporary_prompt(text));
+        }
+    }
     #[test]
     fn distinctions_and_redaction() {
         assert_eq!(intent("改成 UTC 吗？"), Kind::FollowUp);

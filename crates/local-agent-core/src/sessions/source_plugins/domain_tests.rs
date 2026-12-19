@@ -374,8 +374,10 @@ fn pilot_does_not_return_native_artifacts_after_consent_changes_on_last_progress
     let authorized = || Ok(active.load(Ordering::SeqCst));
     let context = SourceContext {
         home: home.path(),
+        window: ConversationWindow::Page,
         directory: crate::agents::builtin_directory(),
         index_cache: &cache,
+        storage: None,
         lease: host.acquire(&capability("claude")).unwrap(),
         grant_revision: 1,
         authorized: &authorized,

@@ -135,13 +135,7 @@ fn insert_attempt_fragment(
 ) -> Result<(), String> {
     let (input, cached) = attempts
         .iter()
-        .filter_map(|attempt| {
-            let usage = &attempt.observation.usage;
-            usage
-                .input_tokens
-                .zip(usage.cached_input_tokens)
-                .filter(|(i, c)| c <= i)
-        })
+        .filter_map(|attempt| attempt.observation.usage.cache_sample())
         .fold((0u128, 0u128), |(total_i, total_c), (i, c)| {
             (total_i + u128::from(i), total_c + u128::from(c))
         });

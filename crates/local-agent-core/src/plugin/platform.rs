@@ -7,7 +7,11 @@ use std::collections::BTreeMap;
 
 use super::{contributions::NavigationGroup, external::Manifest};
 mod authoring;
+mod quality;
+mod skills;
 pub use authoring::compile_rules;
+pub use quality::*;
+pub use skills::*;
 
 pub const CAPABILITY: &str = "ui.platform@1";
 pub const STORAGE: &str = "storage.plugin-data@1";

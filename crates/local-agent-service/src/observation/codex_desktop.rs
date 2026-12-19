@@ -192,7 +192,8 @@ impl Observer {
                     if let Some(time) = chrono::DateTime::from_timestamp_millis(at) {
                         row.event_at = time.to_rfc3339();
                     }
-                    row.stale = now - at > 30_000;
+                    row.stale =
+                        now - at > 30_000 && !matches!(phase, "tool_requested" | "tool_returned");
                     row.step = match phase {
                         "streaming" => "正在输出正文",
                         "thinking" => "正在思考",

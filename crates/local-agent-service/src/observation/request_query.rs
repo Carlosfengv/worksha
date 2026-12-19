@@ -53,7 +53,7 @@ impl Sources {
         )
     }
 }
-fn effective_sources(sessions: &NativeSessions) -> Result<Vec<SourceStatus>, String> {
+pub(crate) fn effective_sources(sessions: &NativeSessions) -> Result<Vec<SourceStatus>, String> {
     let mut sources = sessions.sources().map_err(|e| e.message)?;
     for source in &mut sources {
         if source.enabled && source.runtime_active == Some(false) {

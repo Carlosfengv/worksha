@@ -20,10 +20,18 @@ pub(super) fn capability(agent: &'static str) -> CapabilityKey {
     }
 }
 
+pub(super) enum ConversationWindow {
+    Page,
+    Journal(super::journal::TimeWindow),
+    MemoryTail,
+}
+
 pub(super) struct SourceContext<'a> {
     pub home: &'a Path,
+    pub window: ConversationWindow,
     pub directory: &'a crate::agents::AgentDirectory,
     pub index_cache: &'a std::sync::Mutex<super::parser::IndexCache>,
+    pub storage: Option<&'a super::storage::Cache>,
     lease: PluginLease,
     grant_revision: u64,
     authorized: &'a dyn Fn() -> NativeResult<bool>,
@@ -522,8 +530,10 @@ impl NativeSessions {
         };
         let context = SourceContext {
             home: &self.home,
+            window: ConversationWindow::Page,
             directory: self.directory(),
             index_cache: &self.index_cache,
+            storage: self.storage.as_ref(),
             lease,
             grant_revision: revision,
             authorized: &authorized,
@@ -617,8 +627,10 @@ impl NativeSessions {
             };
             let context = SourceContext {
                 home: &self.home,
+                window: ConversationWindow::Page,
                 directory: self.directory(),
                 index_cache: &self.index_cache,
+                storage: self.storage.as_ref(),
                 lease,
                 grant_revision: authorization_revision,
                 authorized: &authorized,
@@ -629,6 +641,12 @@ impl NativeSessions {
                 .check()
                 .and_then(|()| plugin.scan(&context, &previous))
                 .map(|mut scan| {
+                    if let Some(store) = &self.usage_store {
+                        store.index(agent, &context, &mut scan);
+                    }
+                    if let Some(cache) = &self.storage {
+                        cache.publish(agent, &context, plugin.as_ref(), &scan, &previous);
+                    }
                     let mut projects = scan
                         .verified_route_projects
                         .take()
@@ -702,6 +720,11 @@ impl NativeSessions {
                 Err(error) => return Err(NativeError::new(error.code, &error.message)),
             }
         }
+        if only.is_none()
+            && let Some(cache) = &self.storage
+        {
+            cache.finish_scan();
+        }
         Ok(())
     }
 
@@ -711,6 +734,7 @@ impl NativeSessions {
         revision: u64,
         cursor: Option<&str>,
         anchor: Option<&str>,
+        window: ConversationWindow,
     ) -> NativeResult<Conversation> {
         let plugin = &self.source_plugins.sources[indexed.agent.as_str()];
         let lease = self
@@ -721,8 +745,10 @@ impl NativeSessions {
         let authorized = || self.source_authorized(&indexed.agent, revision);
         let context = SourceContext {
             home: &self.home,
+            window,
             directory: self.directory(),
             index_cache: &self.index_cache,
+            storage: self.storage.as_ref(),
             lease,
             grant_revision: revision,
             authorized: &authorized,

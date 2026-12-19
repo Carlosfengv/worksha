@@ -3,9 +3,10 @@ use crate::sessions::Usage;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageQuery {
     pub agent: String,
@@ -76,6 +77,24 @@ pub struct UsageTotals {
     reported: Reported,
 }
 impl UsageTotals {
+    pub(crate) fn attempts_and_usage(&self) -> (usize, &Usage) {
+        (self.attempts, &self.usage)
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        self.cost.merge(&other.cost);
+        self.attempts += other.attempts;
+        self.missing_usage += other.missing_usage;
+        self.usage.add(&other.usage);
+        let (a, b) = (&mut self.reported, &other.reported);
+        a.input_tokens += b.input_tokens;
+        a.output_tokens += b.output_tokens;
+        a.cached_input_tokens += b.cached_input_tokens;
+        a.cache_write_input_tokens += b.cache_write_input_tokens;
+        a.reasoning_output_tokens += b.reasoning_output_tokens;
+        a.total_tokens += b.total_tokens;
+    }
+
     pub(crate) fn add(&mut self, usage: &Usage, cost: &crate::provider_cost::Cost) {
         self.cost.add(cost);
         self.attempts += 1;
@@ -91,7 +110,7 @@ impl UsageTotals {
         self.reported.total_tokens += usize::from(usage.total_tokens.is_some());
     }
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageProvider {
     id: String,
@@ -99,9 +118,11 @@ pub struct UsageProvider {
     endpoint: Option<String>,
     route_revision: Option<u64>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
     provider_id: String,
     provider: Option<String>,
     endpoint: Option<String>,
@@ -140,6 +161,20 @@ pub(crate) fn provider_identity(
     hash(&serde_json::to_vec(&(provider, endpoint, revision)).unwrap_or_default())[..32].to_owned()
 }
 
+/// Borrow the grouping and drill-down fields from an authorized snapshot.
+/// Keep the cost and token counters together when folding a precomputed group.
+pub(crate) struct Contribution<'a> {
+    pub provider_id: Cow<'a, str>,
+    pub provider: Option<&'a str>,
+    pub endpoint: Option<&'a str>,
+    pub route_revision: Option<u64>,
+    pub model: Option<&'a str>,
+    pub time: Option<DateTime<Utc>>,
+    pub session_id: Option<&'a str>,
+    pub request_id: Option<&'a str>,
+    pub totals: Cow<'a, UsageTotals>,
+}
+
 pub fn aggregate(
     query: UsageQuery,
     rows: Vec<UsageRecord>,
@@ -148,77 +183,115 @@ pub fn aggregate(
     now: DateTime<Utc>,
 ) -> Result<UsageSnapshot, &'static str> {
     query.validate()?;
+    let mut seen = HashSet::new();
+    let rows = rows.iter().filter_map(|row| {
+        if !seen.insert(&row.id) {
+            return None;
+        }
+        let mut totals = UsageTotals::default();
+        totals.add(&row.usage, &row.cost);
+        Some(Contribution {
+            provider_id: provider_identity(
+                row.provider.as_deref(),
+                row.endpoint.as_deref(),
+                row.route_revision,
+            )
+            .into(),
+            provider: row.provider.as_deref(),
+            endpoint: row.endpoint.as_deref(),
+            route_revision: row.route_revision,
+            model: row.model.as_deref(),
+            time: row.time.as_deref().and_then(|t| t.parse().ok()),
+            session_id: row.session_id.as_deref(),
+            request_id: row.request_id.as_deref(),
+            totals: Cow::Owned(totals),
+        })
+    });
+    aggregate_groups(&query, rows, now).page(query, source_as_of, source_state, now)
+}
+
+pub(crate) struct UsageReport {
+    revision: String,
+    summary: UsageTotals,
+    providers: Vec<UsageProvider>,
+    items: Vec<ModelUsage>,
+    missing_time: usize,
+    pub cacheable: bool,
+}
+
+pub(crate) fn aggregate_groups<'a>(
+    query: &UsageQuery,
+    rows: impl IntoIterator<Item = Contribution<'a>>,
+    now: DateTime<Utc>,
+) -> UsageReport {
     let start = query.days.map(|days| now - Duration::days(days.into()));
-    let mut groups: BTreeMap<(String, Option<String>), ModelUsage> = BTreeMap::new();
+    let mut groups = BTreeMap::new();
     let mut providers = BTreeMap::new();
     let mut summary = UsageTotals::default();
     let mut missing_time = 0;
-    let mut seen = HashSet::new();
+    let needle = query.model.as_deref().map(str::to_lowercase);
     for row in rows {
-        if !seen.insert(row.id) {
-            continue;
-        }
-        let time = row
-            .time
-            .as_deref()
-            .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
-            .map(|time| time.with_timezone(&Utc));
+        let time = row.time;
         let in_range = time.is_none_or(|time| time < now)
             && start.is_none_or(|start| time.is_some_and(|time| time >= start));
-        let id = provider_identity(
-            row.provider.as_deref(),
-            row.endpoint.as_deref(),
-            row.route_revision,
-        );
-        if in_range {
-            providers
-                .entry(id.clone())
-                .or_insert_with(|| UsageProvider {
-                    id: id.clone(),
-                    name: row.provider.clone(),
-                    endpoint: row.endpoint.clone(),
+        let id = row.provider_id;
+        if in_range && !providers.contains_key(id.as_ref()) {
+            providers.insert(
+                id.clone(),
+                UsageProvider {
+                    id: id.to_string(),
+                    name: row.provider.map(str::to_owned),
+                    endpoint: row.endpoint.map(str::to_owned),
                     route_revision: row.route_revision,
-                });
+                },
+            );
         }
         if query
             .provider
             .as_ref()
-            .is_some_and(|provider| provider != &id)
-            || query.model.as_ref().is_some_and(|model| {
-                !row.model
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&model.to_lowercase())
-            })
+            .is_some_and(|provider| provider != id.as_ref())
+            || needle
+                .as_ref()
+                .is_some_and(|model| !row.model.unwrap_or("").to_lowercase().contains(model))
         {
             continue;
         }
         if time.is_none() {
-            missing_time += 1;
+            missing_time += row.totals.attempts;
         }
         if !in_range {
             continue;
         }
-        summary.add(&row.usage, &row.cost);
+        summary.merge(&row.totals);
         let group = groups
-            .entry((id.clone(), row.model.clone()))
+            .entry((id.clone(), row.model))
             .or_insert_with(|| ModelUsage {
-                provider_id: id,
-                provider: row.provider,
-                endpoint: row.endpoint,
+                source: (query.source == "unified").then_some(if row.request_id.is_some() {
+                    "gateway"
+                } else {
+                    "native"
+                }),
+                provider_id: id.into_owned(),
+                provider: row.provider.map(str::to_owned),
+                endpoint: row.endpoint.map(str::to_owned),
                 route_revision: row.route_revision,
-                model: row.model,
+                model: row.model.map(str::to_owned),
                 totals: UsageTotals::default(),
                 last_seen: None,
                 session_id: None,
                 request_id: None,
             });
-        group.totals.add(&row.usage, &row.cost);
-        if group.last_seen.is_none() || time.as_ref().map(DateTime::to_rfc3339) > group.last_seen {
+        group.totals.merge(&row.totals);
+        if group.last_seen.is_none()
+            || time
+                > group
+                    .last_seen
+                    .as_deref()
+                    .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+        {
             group.last_seen = time.map(|time| time.to_rfc3339());
-            group.session_id = row.session_id;
-            group.request_id = row.request_id;
+            group.session_id = row.session_id.map(str::to_owned);
+            group.request_id = row.request_id.map(str::to_owned);
         }
     }
     let mut items: Vec<_> = groups.into_values().collect();
@@ -230,45 +303,64 @@ pub fn aggregate(
             .then(a.provider_id.cmp(&b.provider_id))
             .then(a.model.cmp(&b.model))
     });
-    let total = items.len();
-    let revision = hash(
-        &serde_json::to_vec(&(
-            &items,
-            &source_state,
-            &query.agent,
-            &query.source,
-            query.days,
-            &query.provider,
-            &query.model,
-        ))
-        .unwrap_or_default(),
-    );
-    let offset = match query.cursor.as_deref() {
-        None => 0,
-        Some(cursor) => {
-            let (version, offset) = cursor.split_once(':').ok_or("模型用量分页无效")?;
-            if version != revision {
-                return Err("模型用量已更新，请从第一页重新读取");
-            }
-            let offset: usize = offset.parse().map_err(|_| "模型用量分页无效")?;
-            if offset > total || !offset.is_multiple_of(20) {
-                return Err("模型用量分页无效");
-            }
-            offset
-        }
-    };
-    Ok(UsageSnapshot {
-        query,
-        as_of: now.to_rfc3339(),
-        source_as_of,
-        source_state,
+    // Scan progress is live metadata. It must not invalidate an unchanged
+    // list between page requests.
+    let encoded = serde_json::to_vec(&(
+        &items,
+        &query.agent,
+        &query.source,
+        query.days,
+        &query.provider,
+        &query.model,
+    ))
+    .unwrap_or_default();
+    UsageReport {
+        revision: hash(&encoded),
+        cacheable: encoded.len() <= 1024 * 1024 && providers.len() <= 256,
         summary,
         providers: providers.into_values().collect(),
-        items: items.into_iter().skip(offset).take(20).collect(),
-        total,
-        next_cursor: (offset + 20 < total).then(|| format!("{revision}:{}", offset + 20)),
+        items,
         missing_time,
-    })
+    }
+}
+
+impl UsageReport {
+    pub(crate) fn page(
+        &self,
+        query: UsageQuery,
+        source_as_of: String,
+        source_state: String,
+        now: DateTime<Utc>,
+    ) -> Result<UsageSnapshot, &'static str> {
+        let revision = &self.revision;
+        let total = self.items.len();
+        let offset = match query.cursor.as_deref() {
+            None => 0,
+            Some(cursor) => {
+                let (version, offset) = cursor.split_once(':').ok_or("模型用量分页无效")?;
+                if version != revision {
+                    return Err("模型用量已更新，请从第一页重新读取");
+                }
+                let offset: usize = offset.parse().map_err(|_| "模型用量分页无效")?;
+                if offset > total || !offset.is_multiple_of(20) {
+                    return Err("模型用量分页无效");
+                }
+                offset
+            }
+        };
+        Ok(UsageSnapshot {
+            query,
+            as_of: now.to_rfc3339(),
+            source_as_of,
+            source_state,
+            summary: self.summary.clone(),
+            providers: self.providers.clone(),
+            items: self.items[offset..total.min(offset + 20)].to_vec(),
+            total,
+            next_cursor: (offset + 20 < total).then(|| format!("{revision}:{}", offset + 20)),
+            missing_time: self.missing_time,
+        })
+    }
 }
 
 #[cfg(test)]

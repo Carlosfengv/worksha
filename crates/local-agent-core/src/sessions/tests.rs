@@ -755,6 +755,54 @@ fn write_rows(home: &Path, agent: &str, name: &str, rows: &[Value]) -> PathBuf {
 }
 
 #[test]
+fn task_memory_codex_tail_matches_the_original_page_bound_and_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
+    let ts = now();
+    let mut rows = vec![json!({"type":"session_meta","timestamp":ts,
+        "payload":{"id":"tail","cwd":"/projects/example","source":"vscode"}})];
+    rows.extend((0..725).map(|i| {
+        json!({"type":"response_item","timestamp":ts,
+        "payload":{"type":"message","id":format!("m{i}"),"role":"user",
+            "content":[{"type":"input_text","text":format!("subject {i}")}]}})
+    }));
+    let path = write_rows(home.path(), "codex", "tail", &rows);
+    sessions.refresh().unwrap();
+    let sources = sessions.memory_sources(&[]).unwrap();
+    let source = sources.values().next().unwrap();
+    let first = sessions.conversation(&source.id, None, None).unwrap();
+    assert_eq!(first.items.len(), 40);
+    let cursor = first.next_cursor_for_tail(15).unwrap();
+    let full = sessions.memory_review(source).unwrap();
+    assert!(full.partial);
+    assert_eq!(full.candidates.len(), 640);
+    assert_eq!(full.candidates[39].text, "subject 39");
+    assert_eq!(full.candidates[40].text, "subject 125");
+    let compact = sessions.memory_preview(&[source]).unwrap();
+    assert_eq!(compact.candidates.len(), 40);
+    assert_eq!(compact.candidates[0].key, full.candidates[0].key);
+    assert_eq!(compact.candidates[39].text, "subject 724");
+    let last = sessions
+        .conversation(&source.id, Some(&cursor), None)
+        .unwrap();
+    assert_eq!(last.items.len(), 40);
+    assert_eq!(last.items[0].id, full.candidates[40].event_id);
+    let changed = fs::read_to_string(&path)
+        .unwrap()
+        .replace("subject 724", "subject 725");
+    fs::write(&path, changed).unwrap();
+    let stale = sessions.read_conversation(
+        &source.id,
+        Some(&cursor),
+        None,
+        source_plugins::ConversationWindow::MemoryTail,
+    );
+    assert!(matches!(stale, Err(e) if e.code=="stale_snapshot"));
+    sessions.set_enabled("codex", false).unwrap();
+    assert!(sessions.memory_preview(&[source]).is_err());
+}
+
+#[test]
 fn task_memory_first_turn_refresh_is_scoped_and_respects_revocation() {
     let home = tempfile::tempdir().unwrap();
     let sessions = NativeSessions::new(home.path().into(), &["claude".into(), "codex".into()]);

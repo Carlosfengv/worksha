@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 mod builder;
 mod claude;
 mod codex;
+mod codex_skills;
 mod index;
 mod opencode;
 mod text;
@@ -12,7 +13,7 @@ pub use crate::usage::Usage;
 #[cfg(test)]
 pub use index::parse;
 pub use index::parse_snapshot;
-pub(super) use index::{IndexCache, open_transcript};
+pub(super) use index::{IndexCache, open_transcript, parse_journal, parse_memory_tail};
 pub(super) use opencode::{opencode, opencode_index};
 pub(super) use text::{content_text, is_context, normalize_time, safe_text, str_at};
 const PAGE: usize = 40;
@@ -20,7 +21,7 @@ pub(super) const MAX_LINE: u64 = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 const MAX_TEXT: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
     pub project_hidden: bool,
@@ -40,11 +41,13 @@ pub struct SessionSummary {
     pub git_remote: Option<String>,
     pub git_branch: Option<String>,
     pub primary_model: Option<String>,
-    pub activity_status: Option<&'static str>,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::optional_label")]
+    pub activity_status: Option<crate::sessions::CachedLabel>,
     pub gateway_observed: bool,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
-    pub status: &'static str,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::label")]
+    pub status: crate::sessions::CachedLabel,
     pub message_count: usize,
     pub turn_count: Option<usize>,
     pub model_calls: usize,
@@ -54,12 +57,14 @@ pub struct SessionSummary {
     pub mcp_calls: usize,
     pub skill_calls: usize,
     pub usage: Usage,
-    pub usage_quality: &'static str,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::label")]
+    pub usage_quality: crate::sessions::CachedLabel,
     pub cache_ratio: Option<f64>,
     pub cache_samples: usize,
     pub disk_bytes: u64,
     pub disk_allocated_bytes: Option<u64>,
-    pub disk_scope: &'static str,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::label")]
+    pub disk_scope: crate::sessions::CachedLabel,
     pub source_path: String,
     pub partial: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,9 +74,14 @@ pub struct SessionSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
+    #[serde(skip)]
+    pub(super) skill: Option<Box<super::SkillEvidence>>,
     /// Keep intermediate progress distinct from a final reply for local excerpt selection.
     #[serde(skip)]
     pub commentary: bool,
+    /// Journal-only corroboration of versions already in this assistant message.
+    #[serde(skip)]
+    pub runtime_check_at: Option<chrono::DateTime<chrono::Utc>>,
     pub agent_attribution: Option<&'static str>,
     pub agent_product_id: Option<String>,
     pub id: String,
@@ -104,7 +114,9 @@ pub struct Window<'a> {
     pub anchor: Option<&'a str>,
 }
 pub struct Parsed {
+    pub(super) skill_index: super::skills::SkillIndex,
     pub(super) output_images: Vec<super::journal::OutputImage>,
+    pub(super) deliveries: Vec<super::journal::SessionDelivery>,
     pub(super) activity_messages: Vec<super::live::NativeActivity>,
     pub context: super::context::SessionContext,
     pub unknown_non_calls: bool,
@@ -138,7 +150,14 @@ impl ProjectCache {
 }
 
 #[derive(Clone)]
+struct JournalRead {
+    range: super::journal::TimeWindow,
+    recent: std::collections::VecDeque<usize>,
+}
+
+#[derive(Clone)]
 struct Builder {
+    reply_indices: HashMap<usize, usize>,
     output_images: super::journal::ImageIndex,
     activity_history: super::activity_history::Collector,
     context: super::context::Collector,
@@ -163,6 +182,9 @@ struct Builder {
     lookup: HashMap<String, usize>,
     seen_rows: HashSet<String>,
     window: Option<usize>,
+    page_size: usize,
+    // Only present during an authorized journal read, never in the index cache.
+    journal: Option<JournalRead>,
     total_usage: Option<Usage>,
     usage_priority: u8,
     foreign_records: usize,

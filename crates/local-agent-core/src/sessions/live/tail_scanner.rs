@@ -71,7 +71,9 @@ pub(super) fn scan_file_tails(
             #[cfg(not(unix))]
             let file_identity = (0, 0);
             // Old history belongs to the index, not the live activity surface.
-            if modified.elapsed().is_ok_and(|age| age.as_secs() > 86400) {
+            if modified.elapsed().is_ok_and(|age| age.as_secs() > 86400)
+                && !watch.tails.get(&path).is_some_and(Tail::tracks_tool)
+            {
                 continue;
             }
             seen.insert(path.clone());
@@ -200,6 +202,7 @@ pub(super) fn scan_file_tails(
                 tail.message_started_at = None;
                 tail.user_input = None;
                 tail.tool_calls.clear();
+                tail.activity = None;
                 tail.exec_turn_id = None;
                 offset = m.len().saturating_sub(2 * 1024 * 1024);
             }
@@ -241,6 +244,11 @@ pub(super) fn scan_file_tails(
                     tail.message_started_at = None;
                     tail.user_input = None;
                     tail.tool_calls.clear();
+                    // Keep the last known metadata for attribution, but a
+                    // broken record may have contained a tool result or stop.
+                    if let Some(activity) = &mut tail.activity {
+                        activity.stale = true;
+                    }
                     continue;
                 };
                 let native = if source.agent_id == "claude" {
@@ -360,66 +368,8 @@ pub(super) fn scan_file_tails(
                     });
                     tail.tool_calls.clear();
                 }
-                let mut tool_names = Vec::new();
-                let mut remember = |id: &str, name: &str| {
-                    let name = parser::safe_text(name, 100).0;
-                    if !name.is_empty() && !tool_names.contains(&name) {
-                        tool_names.push(name.clone());
-                    }
-                    if !id.is_empty() && id.len() <= 512 {
-                        if tail.tool_calls.len() >= 32 {
-                            tail.tool_calls.clear();
-                        }
-                        tail.tool_calls.insert(id.into(), name);
-                    }
-                };
-                if source.agent_id == "codex"
-                    && matches!(
-                        p["type"].as_str(),
-                        Some("function_call" | "custom_tool_call")
-                    )
-                {
-                    remember(
-                        p["call_id"].as_str().unwrap_or(""),
-                        p["name"].as_str().unwrap_or("工具"),
-                    );
-                } else if source.agent_id == "claude"
-                    && v["type"] == "assistant"
-                    && v["message"]["model"] != "<synthetic>"
-                    && let Some(parts) = v["message"]["content"].as_array()
-                {
-                    for part in parts.iter().filter(|p| p["type"] == "tool_use").take(8) {
-                        remember(
-                            part["id"].as_str().unwrap_or(""),
-                            part["name"].as_str().unwrap_or("工具"),
-                        );
-                    }
-                }
-                if tool_names.is_empty() {
-                    let ids = if source.agent_id == "claude" {
-                        v["message"]["content"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|p| p["tool_use_id"].as_str())
-                            .take(8)
-                            .collect::<Vec<_>>()
-                    } else {
-                        vec![
-                            p["call_id"]
-                                .as_str()
-                                .or_else(|| p["item"]["id"].as_str())
-                                .unwrap_or(""),
-                        ]
-                    };
-                    for id in ids {
-                        if let Some(name) = tail.tool_calls.remove(id)
-                            && !tool_names.contains(&name)
-                        {
-                            tool_names.push(name);
-                        }
-                    }
-                }
+                let (mut tool_names, returned_ids) =
+                    super::timeline::observe_tools(&source.agent_id, &v, &mut tail.tool_calls);
                 let exec_evidence = if source.agent_id == "codex" {
                     events_codex::update_exec_evidence(tail, &v, p, ts, &declared_client)
                 } else {
@@ -518,7 +468,22 @@ pub(super) fn scan_file_tails(
                         .as_str()
                         .or_else(|| p["item"]["id"].as_str())
                         .map(str::to_owned);
+                    let mut spans = previous
+                        .filter(|a| {
+                            a.turn_id == tail.turn_id
+                                && a.message_started_at == tail.message_started_at
+                        })
+                        .map(|a| a.spans.clone())
+                        .unwrap_or_default();
+                    super::timeline::advance(
+                        &mut spans,
+                        ts.timestamp_millis(),
+                        phase,
+                        &tail.tool_calls,
+                        &returned_ids,
+                    );
                     tail.activity = Some(NativeActivity {
+                        spans,
                         message_usage: tail
                             .turn_id
                             .as_ref()

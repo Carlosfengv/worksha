@@ -8,11 +8,15 @@ const BLOCK: i64 = 4096;
 const MAX_CELLS: usize = 65_536;
 
 pub(super) fn init(db: &Connection) -> Result<(), String> {
-    db.execute_batch("CREATE TEMP TABLE native_overview_facts(v INTEGER PRIMARY KEY,id TEXT,agent TEXT,model TEXT,time INTEGER,instant TEXT,tokens REAL,partial INTEGER,gateway_match TEXT);
+    db.execute_batch("CREATE TEMP TABLE native_overview_facts(v INTEGER PRIMARY KEY,id TEXT,agent TEXT,model TEXT,time INTEGER,instant TEXT,tokens REAL,partial INTEGER,gateway_match TEXT,
+        input_tokens REAL,output_tokens REAL,cached_input_tokens REAL,cache_in REAL,cache_read REAL);
       CREATE INDEX temp.native_overview_time ON native_overview_facts(time);
       CREATE TEMP VIEW native_overview_input AS
         SELECT v,id,agent,model,time,instant,CAST(json_extract(stats,'$.usage.totalTokens') AS REAL) tokens,
-          json_extract(stats,'$.usageMissing')>0 partial,CASE WHEN association='response_id' THEN gateway_match END gateway_match
+          json_extract(stats,'$.usageMissing')>0 partial,CASE WHEN association='response_id' THEN gateway_match END gateway_match,
+          json_extract(stats,'$.usage.inputTokens') input_tokens,
+          json_extract(stats,'$.usage.outputTokens') output_tokens,
+          json_extract(stats,'$.usage.cachedInputTokens') cached_input_tokens,cache_in,cache_read
         FROM record_meta;
       CREATE TEMP TRIGGER native_overview_insert AFTER INSERT ON current WHEN new.kind='native' BEGIN
         INSERT INTO native_overview_facts SELECT * FROM native_overview_input WHERE v=new.v;

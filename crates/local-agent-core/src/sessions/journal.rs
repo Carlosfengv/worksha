@@ -1,7 +1,11 @@
 //! A bounded view of activity already in the read-only session index.
-//! No transcript, project file, command arguments or diagnostic body is opened here.
+//! Index queries never open a transcript. Explicit message reads use the
+//! authorized conversation adapter and retain only text in the requested range.
+mod deliveries;
+use super::source_plugins::ConversationWindow;
 use super::{NativeResult, NativeSessions, SessionSummary, unique_files};
 use chrono::{DateTime, Utc};
+pub use deliveries::{DeliveryTarget, SessionDelivery, is_commit_url};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -15,6 +19,13 @@ pub enum JournalEvent {
     ToolCall,
     ToolError,
     WriteConfirmed,
+    ImageGenerated,
+    ImageShared,
+    Screenshot,
+    ModelFile,
+    FileShared,
+    HtmlShared,
+    CommitShared,
     Interrupted,
     Activity,
 }
@@ -24,6 +35,21 @@ pub enum JournalEvent {
 pub struct JournalEvents(BTreeMap<JournalEvent, DateTime<Utc>>);
 
 impl JournalEvents {
+    pub fn has_output(&self) -> bool {
+        self.kinds().any(|kind| {
+            matches!(
+                kind,
+                JournalEvent::ImageGenerated
+                    | JournalEvent::ImageShared
+                    | JournalEvent::Screenshot
+                    | JournalEvent::ModelFile
+                    | JournalEvent::FileShared
+                    | JournalEvent::HtmlShared
+                    | JournalEvent::CommitShared
+            )
+        })
+    }
+
     pub fn record(&mut self, kind: JournalEvent, at: DateTime<Utc>) {
         let latest = self.0.entry(kind).or_insert(at);
         *latest = (*latest).max(at);
@@ -42,6 +68,29 @@ impl JournalEvents {
 /// journal excerpt. The local image index never becomes part of a model prompt.
 pub fn journal_text(text: &str) -> String {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let answers;
+    let text = if let Some(body) = text
+        .trim()
+        .strip_prefix("<send_user_message_question_reply>")
+    {
+        // A pasted form includes the entire previous question and internal IDs.
+        // Keep only what the person actually answered.
+        let Some(rows) = body
+            .trim()
+            .strip_suffix("</send_user_message_question_reply>")
+            .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(s).ok())
+        else {
+            return String::new();
+        };
+        answers = rows
+            .iter()
+            .filter_map(|v| v["answer"].as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        &answers
+    } else {
+        text
+    };
     let text = match text.split_once("## My request:") {
         Some((_, body)) => body,
         // A shortened session title may contain only the attachment header.
@@ -54,7 +103,16 @@ pub fn journal_text(text: &str) -> String {
         None => text,
     }
     .replace("[图片内容，当前只读视图不加载二进制附件]", "");
-    if !text.contains("](") && !text.contains("![") && !text.contains("data:image/") {
+    // Plain, autolinked and captioned URLs must not enter model excerpts.
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)(?:https?|file)://[^\s<>"'，。；、）\x60]+"#).unwrap()
+    });
+    if !text.contains("](")
+        && !text.contains("![")
+        && !text.contains("data:image/")
+        && !text.contains("://")
+        && !text.contains('/')
+    {
         return text.trim().to_owned();
     }
     let mut plain = String::new();
@@ -66,25 +124,40 @@ pub fn journal_text(text: &str) -> String {
             Event::Text(t) | Event::Code(t) if !image && !t.contains("data:image/") => {
                 plain.push_str(&t)
             }
-            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph) => plain.push(' '),
+            // Keep row boundaries for the journal's before/after comparisons.
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => plain.push('\n'),
             _ => {}
         }
     }
-    plain.trim().to_owned()
+    let plain = URL.replace_all(plain.trim(), "");
+    static LOCAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?:~?/)(?:Users|home|private|tmp|var|Volumes|\.codex)/[^\s<>"'，。；、）\x60]+"#,
+        )
+        .unwrap()
+    });
+    LOCAL.replace_all(&plain, "").trim().to_owned()
 }
 
 /// Rank deliberate previews above incidental image writes.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub enum OutputKind {
     Write,
+    Progress,
     Image,
+    Generated,
     Model,
     Preview,
     Screenshot,
+    Design,
 }
 
 /// Indexed output references stay local. A path alone grants no file access.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct OutputImage {
     pub path: std::path::PathBuf,
     pub at: DateTime<Utc>,
@@ -93,6 +166,7 @@ pub struct OutputImage {
 
 #[derive(Clone, Default)]
 pub(super) struct ImageIndex {
+    pub(super) deliveries: deliveries::Deliveries,
     candidates: Vec<OutputImage>,
     inputs: BTreeSet<std::path::PathBuf>,
     screenshots: BTreeMap<String, std::path::PathBuf>,
@@ -149,6 +223,7 @@ impl ImageIndex {
     }
 
     pub(super) fn input(&mut self, raw: &str, cwd: Option<&str>) {
+        self.deliveries.link(None, raw, cwd, true, "");
         if self.inputs.len() < 64
             && let Some(path) = Self::path(raw, cwd)
         {
@@ -223,8 +298,13 @@ impl ImageIndex {
     }
 
     pub(super) fn message(&mut self, event: &super::Event, text: &str, cwd: Option<&str>) {
+        self.deliveries.reply = Some(event.id.clone());
+        self.collect_message(event, text, cwd);
+        self.deliveries.reply = None;
+    }
+    fn collect_message(&mut self, event: &super::Event, text: &str, cwd: Option<&str>) {
         use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
-        if event.commentary || text.len() > 64 * 1024 {
+        if text.len() > 64 * 1024 {
             return;
         }
         let user = event.role.as_deref() == Some("user");
@@ -236,13 +316,62 @@ impl ImageIndex {
                 self.input(path.trim(), cwd);
             }
         }
-        if !text.contains("](") {
+        if !text.contains("](") && !text.contains("https://") && !text.contains('`') {
             return;
         }
         // Keep only the output type. Captions and filenames stay out of the report payload.
         let mut links = Vec::new();
-        for item in Parser::new(text) {
+        let output = event.role.as_deref() == Some("assistant") && !event.commentary;
+        let mut code_block = false;
+        let line_at = |offset: usize| {
+            let start = text[..offset].rfind('\n').map_or(0, |p| p + 1);
+            text[start..].lines().next().unwrap_or("")
+        };
+        for (item, range) in Parser::new(text).into_offset_iter() {
             match item {
+                Event::Start(Tag::CodeBlock(_)) => code_block = true,
+                Event::End(TagEnd::CodeBlock) => code_block = false,
+                Event::Text(ref t)
+                    if !code_block
+                        && links.is_empty()
+                        && (user || output)
+                        && t.contains("https://") =>
+                {
+                    for (at, _) in t.match_indices("https://").take(16) {
+                        let url = t[at..]
+                            .split(|c: char| c.is_whitespace() || "，。；、）)<>\"".contains(c))
+                            .next()
+                            .unwrap_or("")
+                            .trim_end_matches(['.', ',', ';']);
+                        self.deliveries.link(
+                            event.timestamp.as_deref(),
+                            url,
+                            cwd,
+                            user,
+                            line_at(range.start),
+                        );
+                    }
+                }
+                Event::Code(ref t) if links.is_empty() && (user || output) => {
+                    let line = line_at(range.start);
+                    if user
+                        || t.starts_with("https://")
+                        || [
+                            "已生成",
+                            "已导出",
+                            "已保存",
+                            "交付",
+                            "生成了",
+                            "导出了",
+                            "打包完成",
+                        ]
+                        .iter()
+                        .any(|s| line.contains(s))
+                    {
+                        self.deliveries
+                            .link(event.timestamp.as_deref(), t, cwd, user, line);
+                    }
+                }
                 Event::Start(tag @ (Tag::Image { .. } | Tag::Link { .. })) => {
                     let embedded = matches!(tag, Tag::Image { .. });
                     let (Tag::Image {
@@ -268,7 +397,9 @@ impl ImageIndex {
                     }
                 }
                 Event::End(TagEnd::Image | TagEnd::Link) => {
-                    let Some((url, LinkType::Inline, embedded, caption)) = links.pop() else {
+                    let Some((url, LinkType::Inline | LinkType::Autolink, embedded, caption)) =
+                        links.pop()
+                    else {
                         continue;
                     };
                     if user {
@@ -277,6 +408,15 @@ impl ImageIndex {
                     }
                     if event.role.as_deref() != Some("assistant") {
                         continue;
+                    }
+                    if output && !embedded {
+                        self.deliveries.link(
+                            event.timestamp.as_deref(),
+                            &url,
+                            cwd,
+                            false,
+                            line_at(range.start),
+                        );
                     }
                     let Some(path) = Self::path(&url, cwd) else {
                         continue;
@@ -290,27 +430,51 @@ impl ImageIndex {
                         "旧版",
                         "输入图",
                         "原始截图",
+                        "过程图",
+                        "待生成",
+                        "草稿",
+                        "draft",
                         "before",
                         "reference",
                     ]) {
                         continue;
                     }
-                    let kind = if contains(&["截图", "截屏", "screenshot", "screen shot"]) {
+                    let kind = if event.commentary {
+                        // Deliberately shown interim pictures are a fallback only.
+                        // Do not collect plans, ordinary links or intermediate model files.
+                        if !embedded || Self::model(&path) {
+                            continue;
+                        }
+                        OutputKind::Progress
+                    } else if contains(&["截图", "截屏", "screenshot", "screen shot"]) {
                         OutputKind::Screenshot
+                    } else if contains(&[
+                        "设计方案",
+                        "设计稿",
+                        "对比图",
+                        "对比稿",
+                        "概念稿",
+                        "图标方案",
+                        "概念图",
+                        "concept sheet",
+                        "design options",
+                    ]) {
+                        OutputKind::Design
                     } else if contains(&[
                         "预览",
                         "效果图",
                         "渲染图",
                         "正视图",
                         "成品图",
+                        "正式版",
+                        "最终稿",
+                        "定稿",
                         "preview",
                         "render",
                     ]) {
                         OutputKind::Preview
-                    } else if embedded || Self::model(&path) {
-                        OutputKind::Image
                     } else {
-                        continue;
+                        OutputKind::Image
                     };
                     self.record(event.timestamp.as_deref(), &url, cwd, kind);
                 }
@@ -350,6 +514,7 @@ impl ImageIndex {
 
 pub struct JournalSession {
     pub output_images: Vec<OutputImage>,
+    pub deliveries: Vec<SessionDelivery>,
     pub summary: SessionSummary,
     pub updated_at: DateTime<Utc>,
     pub events: JournalEvents,
@@ -361,7 +526,154 @@ fn time(value: Option<&str>) -> Option<DateTime<Utc>> {
         .map(|at| at.to_utc())
 }
 
+// An install may finish after the last assistant update. Use only a
+// successful, unambiguous runtime status line, not a command or build log.
+// Return a message index, never output text, paths, IDs or version strings.
+pub(super) fn matching_runtime_reply(
+    events: &[super::Event],
+    recent: &std::collections::VecDeque<usize>,
+    output: &serde_json::Value,
+    at: DateTime<Utc>,
+) -> Option<usize> {
+    use regex::Regex;
+    use serde_json::Value;
+    use std::sync::LazyLock;
+    static STATUS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?im)^(?:confirmed|verified) (?:local )?(?:desktop|app) v?(\d+(?:\.\d+){2,3}) ",
+            r"(?:plugin )?[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+ v?(\d+(?:\.\d+){2,3}) active\r?$"
+        ))
+        .unwrap()
+    });
+    static VERSION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[0-9]+(?:\.[0-9]+){2,}").unwrap());
+
+    // Some session adapters wrap a subprocess result in a text content block.
+    let decoded;
+    let receipt = if let Some(parts) = output.as_array() {
+        if parts.len() > 12 {
+            return None;
+        }
+        let mut chunks = parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .filter(|s| s.len() <= 16384 && s.starts_with('{') && s.contains("\"exit_code\""));
+        decoded = serde_json::from_str::<Value>(chunks.next()?).ok()?;
+        if chunks.next().is_some() {
+            return None;
+        }
+        &decoded
+    } else {
+        output
+    };
+    if receipt["exit_code"] != 0 || !receipt["error"].is_null() {
+        return None;
+    }
+    let text = receipt["output"].as_str().filter(|s| s.len() <= 16384)?;
+    let mut rows = STATUS.captures_iter(text);
+    let status = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+
+    recent.iter().rev().copied().find(|&i| {
+        let reply = &events[i];
+        if reply.role.as_deref() != Some("assistant")
+            || reply.truncated
+            || time(reply.timestamp.as_deref()).is_none_or(|t| t >= at)
+        {
+            return false;
+        }
+        let text = journal_text(reply.text.as_deref().unwrap_or_default());
+        let lower = text.to_ascii_lowercase();
+        if text.chars().count() > 180
+            || !(text.contains("插件") || lower.contains("plugin"))
+            || !(text.contains("应用")
+                || text.contains("桌面")
+                || lower.contains("app")
+                || lower.contains("desktop"))
+        {
+            return false;
+        }
+        let mut versions = VERSION.find_iter(&text);
+        [&status[1], &status[2]].into_iter().all(|expected| {
+            versions
+                .next()
+                .is_some_and(|v| v.as_str() == expected && !text[v.end()..].starts_with(['-', '+']))
+        }) && versions.next().is_none()
+    })
+}
+
+pub(super) type TimeWindow = Range<DateTime<Utc>>;
+
 impl NativeSessions {
+    /// Same source lease, redaction and snapshot rules as the conversation view.
+    /// JSONL adapters filter messages during one pass. For paged databases find
+    /// the last relevant page before collecting a bounded tail of that window.
+    pub fn journal_messages(
+        &self,
+        id: &str,
+        window: TimeWindow,
+    ) -> NativeResult<Vec<super::Event>> {
+        let mut page =
+            self.read_conversation(id, None, None, ConversationWindow::Journal(window.clone()))?;
+        let mut messages = Vec::new();
+        let width = page.items.len();
+        let mut pages = page.total.div_ceil(width.max(1));
+        let mut offset = 0;
+        if pages > 4
+            && let Some((revision, _)) =
+                page.next_cursor.as_deref().and_then(|c| c.rsplit_once(':'))
+        {
+            let mut lower = 1;
+            let mut upper = pages;
+            while lower < upper {
+                let mid = (lower + upper) / 2;
+                let cursor = format!("{revision}:{}", mid * width);
+                let probe = self.read_conversation(
+                    id,
+                    Some(&cursor),
+                    None,
+                    ConversationWindow::Journal(window.clone()),
+                )?;
+                if probe
+                    .items
+                    .iter()
+                    .find_map(|e| time(e.timestamp.as_deref()))
+                    .is_some_and(|t| t >= window.end)
+                {
+                    upper = mid;
+                } else {
+                    lower = mid + 1;
+                }
+            }
+            pages = lower;
+        }
+        loop {
+            messages.extend(page.items.into_iter().filter(|event| {
+                matches!(event.kind.as_str(), "message" | "model")
+                    && matches!(event.role.as_deref(), Some("user" | "assistant"))
+                    && time(event.timestamp.as_deref()).is_some_and(|t| window.contains(&t))
+            }));
+            offset = (offset + 1).max(pages.saturating_sub(3));
+            if offset >= pages {
+                break;
+            }
+            let Some((revision, _)) = page.next_cursor.as_deref().and_then(|c| c.rsplit_once(':'))
+            else {
+                break;
+            };
+            let cursor = format!("{revision}:{}", offset * width);
+            page = self.read_conversation(
+                id,
+                Some(&cursor),
+                None,
+                ConversationWindow::Journal(window.clone()),
+            )?;
+        }
+        Ok(messages)
+    }
+
     pub fn journal_window(
         &self,
         sources: &BTreeSet<String>,
@@ -429,6 +741,15 @@ impl NativeSessions {
                             events.record(JournalEvent::WriteConfirmed, at);
                         }
                     }
+                    let deliveries: Vec<_> = file
+                        .deliveries
+                        .iter()
+                        .filter(|entry| entry.export_call.is_none() && window.contains(&entry.at))
+                        .cloned()
+                        .collect();
+                    for entry in &deliveries {
+                        events.record(JournalEvent::Activity, entry.at);
+                    }
                     let images: Vec<_> = file
                         .output_images
                         .iter()
@@ -444,12 +765,13 @@ impl NativeSessions {
                         file.calls.clone(),
                         events,
                         images,
+                        deliveries,
                     )
                 })
                 .collect::<Vec<_>>()
         };
         let mut sessions = Vec::new();
-        for (last, summary, calls, mut events, output_images) in candidates {
+        for (last, summary, calls, mut events, output_images, deliveries) in candidates {
             for call in calls.iter() {
                 let (request, failure) = match call.kind.as_str() {
                     "diagnostic" if call.failure.is_some() => {
@@ -483,6 +805,7 @@ impl NativeSessions {
             {
                 sessions.push(JournalSession {
                     output_images,
+                    deliveries,
                     summary,
                     updated_at,
                     events,

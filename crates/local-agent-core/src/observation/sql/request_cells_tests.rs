@@ -160,8 +160,31 @@ fn provider_filter_measures_its_attempts_and_freezes_the_complete_retry_chain() 
     };
     let overview = history.analysis(&overview_query, now()).unwrap();
     assert_eq!(overview["knownTokens"], 100);
+    assert_eq!(overview["knownInputTokens"], 88);
+    assert_eq!(overview["knownOutputTokens"], 12);
+    assert_eq!(overview["knownCachedInputTokens"], 42);
+    assert_eq!(overview["cacheRatio"], 42.0 / 88.0);
     assert_eq!(overview["buckets"].as_array().unwrap().len(), 30);
     assert_eq!(overview["providers"][1]["value"], 10.0);
+    let split = json!([{"id":"model-b","tokens":90.0},{"id":"model-a","tokens":10.0}]);
+    assert_eq!(overview["modelTokens"], split);
+    for source in ["gateway", "unified"] {
+        for metric in ["calls", "tokens", "cost"] {
+            let result = history
+                .analysis(
+                    &crate::observation::OverviewQuery {
+                        dimension: "agent".into(),
+                        metric: metric.into(),
+                        source: source.into(),
+                        ..overview_query.clone()
+                    },
+                    now(),
+                )
+                .unwrap();
+            assert_eq!(result["samples"], 1);
+            assert_eq!(result["modelTokens"], split);
+        }
+    }
     let filtered_overview = history
         .analysis(
             &crate::observation::OverviewQuery {
@@ -172,6 +195,14 @@ fn provider_filter_measures_its_attempts_and_freezes_the_complete_retry_chain() 
         )
         .unwrap();
     assert_eq!(filtered_overview["knownTokens"], 10);
+    assert_eq!(
+        filtered_overview["modelTokens"],
+        json!([{"id":"model-a","tokens":10.0}])
+    );
+    assert_eq!(filtered_overview["knownInputTokens"], 8);
+    assert_eq!(filtered_overview["knownOutputTokens"], 2);
+    assert_eq!(filtered_overview["knownCachedInputTokens"], 2);
+    assert_eq!(filtered_overview["cacheRatio"], 0.25);
     for (provider, tokens, cache) in [(&a, 10, 0.25), (&b, 90, 0.5)] {
         q.provider = Some(requests::provider_key(provider));
         let report = history.source_report(&q, now(), vec![], None).unwrap();
@@ -500,6 +531,7 @@ fn unified_requests_filter_each_side_before_folding_and_freeze_the_result() {
     let after = "2026-10-02T00:01:00Z";
     calls[0].timestamp = Some(after.into());
     calls[0].model = Some("native-model".into());
+    calls[0].usage.as_mut().unwrap().cached_input_tokens = Some(6);
     calls[1].timestamp = Some(after.into());
     calls[1].model = Some("other-model".into());
     calls[1].response_id = None;
@@ -619,11 +651,28 @@ fn unified_requests_filter_each_side_before_folding_and_freeze_the_result() {
     };
     let overview = history.analysis(&analysis, at).unwrap();
     assert_eq!(overview["total"], 22.0);
+    assert_eq!(
+        overview["modelTokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["tokens"].as_f64().unwrap())
+            .sum::<f64>(),
+        22.0
+    );
+    assert_eq!(overview["knownInputTokens"], 18.0);
+    assert_eq!(overview["knownOutputTokens"], 4.0);
+    assert!(overview["knownCachedInputTokens"].is_null());
+    assert!(overview["cacheRatio"].is_null());
     assert_eq!(overview["sourceCounts"], json!({"gateway": 1, "native": 1}));
     let overview = history
         .analysis(&analysis, at + chrono::Duration::hours(3))
         .unwrap();
     assert_eq!(overview["total"], 24.0);
+    assert_eq!(overview["knownInputTokens"], 20.0);
+    assert_eq!(overview["knownOutputTokens"], 4.0);
+    assert_eq!(overview["knownCachedInputTokens"], 6.0);
+    assert_eq!(overview["cacheRatio"], 0.6);
     assert_eq!(overview["sourceCounts"], json!({"gateway": 0, "native": 2}));
 
     history

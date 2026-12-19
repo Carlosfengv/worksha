@@ -122,6 +122,7 @@ pub(super) fn messages(
                 let at = message.at.to_rfc3339();
                 turn = Some((
                     NativeActivity {
+                        spans: vec![],
                         message_usage: None,
                         turn_id: Some(message.id.clone()),
                         #[cfg(any(target_os = "macos", test))]
@@ -281,7 +282,9 @@ fn apply_parts(
                 (false, _) if assistant_open && !ended => ("thinking", timestamp(&meta["created"])),
                 _ => continue,
             };
-            let Some(at) = at.filter(|at| *at >= assistant.at && fresh(*at, now)) else {
+            let Some(at) = at.filter(|at| {
+                *at >= assistant.at && *at <= now && ((tool && assistant_open) || fresh(*at, now))
+            }) else {
                 continue;
             };
             let name = meta["name"]
@@ -289,6 +292,20 @@ fn apply_parts(
                 .filter(|name| !name.is_empty())
                 .map(|name| safe_text(name, 100).0)
                 .unwrap_or_else(|| "未知工具".into());
+            if phase != "tool_returned" {
+                let observed = if tool && status == "running" {
+                    "tool_running"
+                } else {
+                    phase
+                };
+                limited |= activity.spans.len() == 32;
+                super::ActivitySpan::new(
+                    at.timestamp_millis(),
+                    observed,
+                    tool.then(|| name.clone()),
+                )
+                .push(&mut activity.spans);
+            }
             if phase == "tool_requested" && names.len() < 8 && !names.contains(&name) {
                 names.push(name.clone());
             }

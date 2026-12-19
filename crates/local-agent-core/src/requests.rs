@@ -528,12 +528,7 @@ impl Summary {
             if r.native.is_some() {
                 s.cost
                     .add(&provider_cost::Cost::unknown("native_price_unconfirmed"));
-                if let Some((i, c)) = r
-                    .usage
-                    .input_tokens
-                    .zip(r.usage.cached_input_tokens)
-                    .filter(|(i, c)| c <= i)
-                {
+                if let Some((i, c)) = r.usage.cache_sample() {
                     cache_in += u128::from(i);
                     cache_read += u128::from(c);
                     s.cache_samples += 1;
@@ -548,13 +543,7 @@ impl Summary {
                 if let Some(i) = &a.issue {
                     *s.issues.entry(i.clone()).or_default() += 1;
                 }
-                if let Some((input, cached)) = a
-                    .observation
-                    .usage
-                    .input_tokens
-                    .zip(a.observation.usage.cached_input_tokens)
-                    .filter(|(i, c)| c <= i)
-                {
+                if let Some((input, cached)) = a.observation.usage.cache_sample() {
                     cache_in += u128::from(input);
                     cache_read += u128::from(cached);
                     s.cache_samples += 1;

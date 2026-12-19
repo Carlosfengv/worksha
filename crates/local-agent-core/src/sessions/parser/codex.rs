@@ -44,17 +44,24 @@ impl Builder {
                         if text.is_empty() {
                             return;
                         }
-                        if role == "user" {
+                        let injection = if role == "user" {
+                            super::codex_skills::injection(&text, line)
+                        } else {
+                            None
+                        };
+                        if role == "user" && injection.is_none() {
                             self.title_from(&text);
                         }
                         let index = self.event(
                             &format!("message:{id}"),
-                            if is_context(&text) {
+                            if injection.is_some() || is_context(&text) {
                                 "event"
                             } else {
                                 "message"
                             },
-                            if is_context(&text) {
+                            if injection.is_some() {
+                                "Skill 指令注入"
+                            } else if is_context(&text) {
                                 "会话上下文"
                             } else if role == "user" {
                                 "用户"
@@ -65,6 +72,10 @@ impl Builder {
                             line,
                         );
                         self.events[index].role = Some(role.into());
+                        if injection.is_some() {
+                            self.events[index].skill = injection;
+                            self.events[index].end_time = self.events[index].timestamp.clone();
+                        }
                         self.events[index].commentary = str_at(p, "phase") == Some("commentary");
                         self.write_text(index, "text", &text);
                     }
@@ -88,6 +99,10 @@ impl Builder {
                             );
                             if let Some(server) = server {
                                 self.events[index].server = Some(safe_text(server, 200).0);
+                            }
+                            if let Some(response) = str_at(p, "response_id") {
+                                self.events[index].model_response_id =
+                                    Some(format!("model:{response}"));
                             }
                         }
                     }
@@ -120,10 +135,14 @@ impl Builder {
                         self.events[index].turn_id = turn.into();
                     }
                     let usage = Usage::parse(&p["usage"], false);
-                    self.events[index]
-                        .usage
-                        .get_or_insert_with(Usage::default)
-                        .merge_max(&usage);
+                    let recorded = self.events[index].usage.get_or_insert_with(Usage::default);
+                    // Some responses include only an explicit total. A replay can add
+                    // a breakdown later. Never substitute thread_token_usage here.
+                    let explicit = recorded
+                        .total_tokens
+                        .max(p["usage"]["total_tokens"].as_u64());
+                    recorded.merge_max(&usage);
+                    recorded.total_tokens = recorded.total_tokens.or(explicit);
                     if self.content(index) {
                         self.events[index].raw_usage =
                             Some(safe_text(&p["usage"].to_string(), MAX_TEXT).0);
@@ -152,7 +171,7 @@ impl Builder {
                         ts,
                         path,
                         self.project.as_deref(),
-                        super::super::OutputKind::Image,
+                        super::super::OutputKind::Generated,
                     );
                 }
             }
@@ -205,6 +224,11 @@ impl Builder {
                 // Typed item completion carries execution status. It enriches the same call ID.
                 let key = format!("call:{id}");
                 let index = if let Some(index) = self.lookup.get(&key) {
+                    // A wrapper may have introduced this ID with opaque input.
+                    // The typed command supplies the operand on the same event.
+                    if item_kind == "CommandExecution" && self.events[*index].skill.is_none() {
+                        self.events[*index].skill = super::codex_skills::read("命令执行", item);
+                    }
                     Some(*index)
                 } else if item_kind == "McpToolCall" {
                     let name = format!(
@@ -257,6 +281,7 @@ impl Builder {
                     }
                     .into();
                     self.events[index].end_time = ts.and_then(normalize_time);
+                    super::codex_skills::receipt(&mut self.events[index], item, line);
                     self.events[index].duration_ms = duration(&item["duration"]);
                     if item_kind == "McpToolCall" {
                         self.output_images.screenshot_result(

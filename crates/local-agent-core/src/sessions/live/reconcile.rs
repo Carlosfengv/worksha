@@ -1,4 +1,4 @@
-use super::{NativeActivity, NativeWatch, message_key, prune};
+use super::{ActivitySpan, NativeActivity, NativeWatch, Tail, message_key, prune};
 use crate::sessions::{
     NativeSessions, SessionSummary, SourceStatus,
     activity_input_cache::{CachedInput, CachedNative},
@@ -14,11 +14,26 @@ use std::{
 pub(super) type AttributionMap = HashMap<String, (Option<String>, Option<&'static str>)>;
 pub(super) type FileStamp = (u64, u128, u64, u64, u128);
 
+impl Tail {
+    fn matches_stamp(&self, mark: FileStamp) -> bool {
+        mark.0 == self.offset
+            && Some(mark.1)
+                == self
+                    .modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|age| age.as_nanos())
+            && (mark.2, mark.3) == self.file_identity
+            && mark.4 == self.changed_at
+    }
+}
+
 pub(super) struct CatalogSnapshot {
     pub indexed_paths: HashSet<PathBuf>,
     pub indexed_source_paths: HashMap<String, PathBuf>,
     pub indexed_last: HashMap<String, (NativeActivity, FileStamp)>,
     pub indexed_history: Vec<NativeActivity>,
+    completed_tools: HashMap<String, Vec<ActivitySpan>>,
     pub meta: HashMap<PathBuf, (SessionSummary, Option<String>, AttributionMap)>,
 }
 
@@ -45,8 +60,48 @@ pub(super) fn build_catalog_snapshot(sessions: &NativeSessions) -> Option<Catalo
     let mut indexed_source_paths = HashMap::new();
     let mut indexed_last = HashMap::new();
     let mut history = Vec::new();
+    let mut completed_tools = HashMap::<String, Vec<ActivitySpan>>::new();
     let now = Utc::now();
     for (path, summary, calls, messages, file_stamp) in files {
+        // The native index records OpenCode execution start/end independently
+        // of live polling. Only include measured intervals with exact turn IDs.
+        if summary.agent_id == "opencode" {
+            for call in calls.iter().rev().take(256) {
+                if !matches!(call.kind.as_str(), "tool" | "mcp" | "skill") {
+                    continue;
+                }
+                let (Some(end), Some(ms)) = (call.result_at, call.duration_ms) else {
+                    continue;
+                };
+                if !(0..=10800).contains(&now.signed_duration_since(end).num_seconds()) {
+                    continue;
+                }
+                let Some(start) = call
+                    .timestamp
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                else {
+                    continue;
+                };
+                if u64::try_from(end.signed_duration_since(start).num_milliseconds()) != Ok(ms)
+                    || ms == 0
+                {
+                    continue;
+                }
+                let spans = completed_tools.entry(call.turn_id.clone()).or_default();
+                if spans.len() < 32 {
+                    let name = call.tool_name.as_deref().unwrap_or(&call.name);
+                    let mut span = ActivitySpan::new(
+                        start.timestamp_millis(),
+                        "tool_running",
+                        Some(crate::sessions::sanitize_label(name, 100)),
+                    );
+                    span.end_ms = Some(end.timestamp_millis());
+                    span.returned = true;
+                    spans.push(span);
+                }
+            }
+        }
         indexed_source_paths.insert(summary.id.clone(), path.clone());
         let model = calls.iter().rev().find_map(|c| c.model.clone());
         let attribution = calls
@@ -111,6 +166,7 @@ pub(super) fn build_catalog_snapshot(sessions: &NativeSessions) -> Option<Catalo
         .collect::<Vec<_>>();
 
     Some(CatalogSnapshot {
+        completed_tools,
         indexed_paths,
         indexed_source_paths,
         indexed_last,
@@ -150,18 +206,7 @@ pub(super) fn reconcile_activities(
         if let Some(indexed) = snapshot
             .indexed_last
             .get(&a.session_id)
-            .filter(|(history, stamp)| {
-                history.event_at == a.event_at
-                    && stamp.0 == tail.offset
-                    && Some(stamp.1)
-                        == tail
-                            .modified
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .ok()
-                            .map(|age| age.as_nanos())
-                    && (stamp.2, stamp.3) == tail.file_identity
-                    && stamp.4 == tail.changed_at
-            })
+            .filter(|(history, mark)| history.event_at == a.event_at && tail.matches_stamp(*mark))
             .map(|(history, _)| history)
             && ((a.turn_id.is_none() && a.message_started_at.is_none())
                 || (a.turn_id.is_some() && a.turn_id == indexed.turn_id))
@@ -189,9 +234,13 @@ pub(super) fn reconcile_activities(
                 attribution.map(str::to_owned)
             };
         }
-        a.stale = DateTime::parse_from_rfc3339(&a.event_at)
-            .is_ok_and(|t| Utc::now().signed_duration_since(t).num_seconds() > 30)
-            && !["waiting_input", "cancelled"].contains(&a.phase.as_str());
+        // Silence is expected while a tool runs or hands control back to the
+        // agent. Only the current, fully read tail can keep that turn live.
+        let quiet = DateTime::parse_from_rfc3339(&a.event_at)
+            .is_ok_and(|t| Utc::now().signed_duration_since(t).num_seconds() > 30);
+        a.stale |= quiet
+            && !matches!(a.phase.as_str(), "waiting_input" | "cancelled" | "error")
+            && !(tail.tracks_tool() && stamp(path).is_some_and(|mark| tail.matches_stamp(mark)));
         a.id = message_key(&a);
         if activities
             .get(&a.id)
@@ -314,6 +363,17 @@ pub(super) fn reconcile_activities(
     for row in &rows {
         watch.database_recent.insert(row.id.clone(), row.clone());
     }
+    for row in &mut rows {
+        if row.agent_id == "opencode"
+            && let Some(turn) = &row.turn_id
+            && let Some(spans) = snapshot
+                .completed_tools
+                .get(&format!("{}:turn:{turn}", row.session_id))
+        {
+            row.spans
+                .extend(spans.iter().take(32 - row.spans.len()).cloned());
+        }
+    }
     let latest_sources = prune::recheck_published_sources(watch, sessions, &mut rows);
     let input_stamps: HashMap<_, _> = watch
         .canonical_tails()
@@ -407,6 +467,7 @@ pub(super) fn reconcile_activities(
             continue;
         }
         row.turn_id = native.message_id.clone();
+        row.spans.clear();
         row.message_usage = None;
         row.message_started_at = saved.started_at.clone();
         row.id = message_key(&row);

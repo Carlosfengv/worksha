@@ -4,15 +4,17 @@ use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteFile {
     pub path: String,
+    #[serde(skip)]
+    pub previous_path: Option<String>,
     pub operation: String,
     pub added: Option<usize>,
     pub removed: Option<usize>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileWrite {
     pub id: String,
@@ -65,6 +67,7 @@ fn resolve_file(
     }
     Some(WriteFile {
         path: sanitize_label(&path.to_string_lossy(), 2048),
+        previous_path: None,
         operation: operation.into(),
         added,
         removed,
@@ -95,6 +98,7 @@ fn parse_apply_patch(v: &Value, cwd: Option<&str>, restrict_to_project: bool) ->
         .or_else(|| v["diff"].as_str())
         .unwrap_or("");
     let mut files = Vec::<WriteFile>::new();
+    let mut updated = None;
     for line in text.lines() {
         let header = [
             ("*** Add File: ", "add"),
@@ -105,7 +109,8 @@ fn parse_apply_patch(v: &Value, cwd: Option<&str>, restrict_to_project: bool) ->
         .into_iter()
         .find_map(|(prefix, operation)| line.strip_prefix(prefix).map(|p| (p, operation)));
         if let Some((path, operation)) = header {
-            if let Some(f) = resolve_file(
+            let from = updated.take();
+            if let Some(mut f) = resolve_file(
                 cwd,
                 path.trim(),
                 operation,
@@ -113,9 +118,16 @@ fn parse_apply_patch(v: &Value, cwd: Option<&str>, restrict_to_project: bool) ->
                 if operation == "delete" { None } else { Some(0) },
                 restrict_to_project,
             ) {
+                if !restrict_to_project && operation == "rename" && from.is_some() {
+                    f.previous_path = files.pop().map(|file| file.path);
+                }
+                if operation == "edit" {
+                    updated = Some(());
+                }
                 files.push(f);
             }
         } else if let Some(f) = files.last_mut() {
+            updated = None;
             if line.starts_with('+') {
                 f.added = f.added.map(|n| n + 1);
             }
@@ -197,14 +209,19 @@ fn parse_file_changes(v: &Value, cwd: Option<&str>, restrict_to_project: bool) -
                 } else {
                     (None, None)
                 };
-                resolve_file(
+                let mut target = resolve_file(
                     cwd,
                     target_path,
                     operation,
                     added,
                     removed,
                     restrict_to_project,
-                )
+                )?;
+                if move_path.is_some() && !restrict_to_project {
+                    target.previous_path =
+                        resolve_file(cwd, path, "edit", None, None, false).map(|f| f.path);
+                }
+                Some(target)
             })
             .take(1000)
             .collect();
@@ -308,6 +325,16 @@ pub fn proposed_any(name: &str, input: &Value, cwd: Option<&str>) -> Vec<WriteFi
         _ => vec![],
     }
 }
+#[test]
+fn deliverable_patch_move_keeps_only_the_destination_and_a_valid_origin() {
+    let patch = Value::String("*** Update File: a.ts\n*** Move to: b.ts\n@@\n-old\n+new".into());
+    let files = proposed_any("apply_patch", &patch, Some("/work"));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].operation, "rename");
+    assert_eq!(files[0].previous_path.as_deref(), Some("/work/a.ts"));
+    assert_eq!(files[0].path, "/work/b.ts");
+}
+
 fn edit_count(text: &str) -> Option<u64> {
     let mut words = text.split_whitespace();
     match (words.next()?, words.next()?, words.next()?) {

@@ -1,5 +1,5 @@
 //! Claude and Codex retain their original bounded JSONL parser and index cache.
-use super::source_plugins::{ReadOnlySessionSource, SourceContext, SourceScan};
+use super::source_plugins::{ConversationWindow, ReadOnlySessionSource, SourceContext, SourceScan};
 use super::*;
 use crate::plugin::{BuiltinPlugin, PluginDescriptor, PluginError, PluginResources};
 mod subagents;
@@ -95,8 +95,10 @@ impl ReadOnlySessionSource for JsonlSource {
         }
         read_error |= found_roots == 0;
         paths.sort();
-        let (titles, title_error) = native_titles(context.home, agent, &paths);
-        read_error |= title_error;
+        // Each project shares a small title index. Consult it lazily when
+        // a new transcript or a changed title file needs the mapping.
+        let mut title_files = HashMap::new();
+        let mut title_stamps = HashMap::new();
         context.progress(paths.len(), 0)?;
         let retain: Option<HashSet<_>> = previous.is_empty().then(|| {
             let mut newest: Vec<_> = paths
@@ -124,9 +126,56 @@ impl ReadOnlySessionSource for JsonlSource {
             } else {
                 SubagentFiles::default()
             };
-            let unchanged = files
-                .get(path)
-                .is_some_and(|f| f.stamp == stamp && f.subagents == subagents);
+            if !files.contains_key(path)
+                && let Some(cache) = context.storage
+            {
+                match cache.lookup(agent, path, path, stamp, &subagents, None) {
+                    storage::Lookup::Hit(old)
+                        if parser::open_transcript(context.home, path).is_ok()
+                            && subagents.readable(context.home) =>
+                    {
+                        files.insert(path.clone(), *old);
+                        revision_delta += 1;
+                    }
+                    storage::Lookup::Evicted => {
+                        skipped += 1;
+                        scanned += 1;
+                        context.progress(paths.len(), scanned)?;
+                        continue;
+                    }
+                    _ => (),
+                }
+            }
+            let title_path = if agent == "codex" {
+                context.home.join(".codex/session_index.jsonl")
+            } else {
+                path.with_file_name("sessions-index.json")
+            };
+            let title_stamp = *title_stamps.entry(title_path.clone()).or_insert_with(|| {
+                let stamp = super::stamp(&title_path);
+                if stamp.is_none() && !matches!(fs::symlink_metadata(&title_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+                    read_error = true;
+                }
+                stamp
+            });
+            let old = files.get(path);
+            let unchanged = old.is_some_and(|f| f.stamp == stamp && f.subagents == subagents);
+            let renamed = old.is_some_and(|f| f.title_stamp != title_stamp);
+            let titles = (title_stamp.is_some() && (!unchanged || renamed)).then(|| {
+                let (titles, error) = title_files.entry(title_path).or_insert_with(|| {
+                    native_titles(context.home, agent, std::slice::from_ref(path))
+                });
+                read_error |= *error;
+                &*titles
+            });
+            // A removed override needs the original title from the transcript.
+            let unchanged = unchanged
+                && !(renamed
+                    && old.is_some_and(|f| {
+                        f.title_stamp.is_some()
+                            && f.summary.title_source == "native_title"
+                            && titles.and_then(|t| t.get(&f.summary.native_id)).is_none()
+                    }));
             if !unchanged {
                 let parsed = context
                     .index_cache
@@ -154,7 +203,7 @@ impl ReadOnlySessionSource for JsonlSource {
                                 }
                             }
                         }
-                        if let Some(title) = titles.get(&parsed.summary.native_id) {
+                        if let Some(title) = titles.and_then(|t| t.get(&parsed.summary.native_id)) {
                             parsed.summary.title = title.clone();
                             parsed.summary.title_source = "native_title".into();
                             for call in &mut parsed.calls {
@@ -164,6 +213,7 @@ impl ReadOnlySessionSource for JsonlSource {
                         files.insert(
                             path.clone(),
                             IndexedFile {
+                                model_usage: None,
                                 fact_calls: super::domain_facts::CallIndex::new(&parsed.calls),
                                 activity_messages: parsed.activity_messages.into(),
                                 context: parsed.context.usage_summary(),
@@ -172,12 +222,15 @@ impl ReadOnlySessionSource for JsonlSource {
                                 agent: agent.into(),
                                 path: path.clone(),
                                 stamp,
+                                title_stamp,
                                 subagents,
                                 database_revision: None,
                                 summary: parsed.summary,
                                 calls: Arc::new(parsed.calls),
                                 writes: parsed.writes,
                                 output_images: parsed.output_images,
+                                skill_index: parsed.skill_index.into(),
+                                deliveries: parsed.deliveries,
                                 deliverable_writes: parsed.deliverable_writes,
                             },
                         );
@@ -210,14 +263,16 @@ impl ReadOnlySessionSource for JsonlSource {
                         read_error = true;
                     }
                 }
-            } else if let Some(file) = files.get_mut(path)
-                && let Some(title) = titles.get(&file.summary.native_id)
-                && file.summary.title != *title
-            {
-                file.summary.title = title.clone();
-                file.summary.title_source = "native_title".into();
-                for call in Arc::make_mut(&mut file.calls) {
-                    call.session_title = title.clone();
+            } else if renamed && let Some(file) = files.get_mut(path) {
+                file.title_stamp = title_stamp;
+                if let Some(title) = titles.and_then(|t| t.get(&file.summary.native_id))
+                    && file.summary.title != *title
+                {
+                    file.summary.title = title.clone();
+                    file.summary.title_source = "native_title".into();
+                    for call in Arc::make_mut(&mut file.calls) {
+                        call.session_title = title.clone();
+                    }
                 }
                 revision_delta += 1;
             }
@@ -305,23 +360,45 @@ fn read_conversation(
     } else {
         (current_stamp.0, None, 0)
     };
-    let mut parsed = parser::parse_snapshot(
-        context.home,
-        &indexed.path,
-        &indexed.agent,
-        Some(parser::Window {
-            offset,
-            anchor: anchor.filter(|id| !subagents::is_response_id(&indexed.summary.id, id)),
-        }),
-        snapshot_bytes,
-    )?;
+    let mut parsed = if let ConversationWindow::Journal(range) = &context.window {
+        let mut parsed = parser::parse_journal(
+            context.home,
+            &indexed.path,
+            &indexed.agent,
+            range.clone(),
+            snapshot_bytes,
+        )?;
+        if parsed.summary.id != indexed.summary.id {
+            return Err(NativeError::new("stale_snapshot", "会话身份已变化"));
+        }
+        parsed.events.retain(|event| event.text.is_some());
+        parsed.total = parsed.events.len();
+        parsed.end = parsed.total;
+        parsed
+    } else if matches!(context.window, ConversationWindow::MemoryTail)
+        && indexed.agent == "codex"
+        && expected_hash.is_some()
+    {
+        parser::parse_memory_tail(context.home, &indexed.path, offset, snapshot_bytes)?
+    } else {
+        parser::parse_snapshot(
+            context.home,
+            &indexed.path,
+            &indexed.agent,
+            Some(parser::Window {
+                offset,
+                anchor: anchor.filter(|id| !subagents::is_response_id(&indexed.summary.id, id)),
+            }),
+            snapshot_bytes,
+        )?
+    };
     if expected_hash.is_some_and(|hash| hash != parsed.fingerprint) {
         return Err(NativeError::new(
             "stale_snapshot",
             "会话历史内容已改写，请刷新后继续阅读",
         ));
     }
-    if indexed.agent == "codex" {
+    if indexed.agent == "codex" && !matches!(context.window, ConversationWindow::Journal(_)) {
         codex_attribution::conversation(&mut parsed, indexed);
     }
     if !indexed.subagents.is_empty()

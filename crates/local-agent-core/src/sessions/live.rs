@@ -18,10 +18,14 @@ mod events_codex;
 mod prune;
 mod reconcile;
 mod tail_scanner;
+pub(super) mod timeline;
+pub(super) use timeline::ActivitySpan;
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeActivity {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<ActivitySpan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_usage: Option<MessageUsage>,
     #[serde(rename = "messageId", serialize_with = "serialize_message_id")]
@@ -45,8 +49,10 @@ pub struct NativeActivity {
     pub event_at: String,
     pub turn_ttft_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_deserializing)]
     pub realtime: Option<NativeRealtime>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_deserializing)]
     pub telemetry: Option<NativeTelemetryMetrics>,
     pub stale: bool,
 }
@@ -100,6 +106,16 @@ struct Tail {
     modified: std::time::SystemTime,
     changed_at: u128,
     file_identity: (u64, u64),
+}
+
+impl Tail {
+    fn tracks_tool(&self) -> bool {
+        !self.tool_calls.is_empty()
+            || self
+                .activity
+                .as_ref()
+                .is_some_and(|row| matches!(row.phase.as_str(), "tool_requested" | "tool_returned"))
+    }
 }
 
 fn public_message_id(value: &Option<String>) -> Option<&str> {
@@ -352,6 +368,7 @@ mod retention_tests {
 
     fn activity(agent: &str, id: &str, event_at: String) -> NativeActivity {
         NativeActivity {
+            spans: vec![],
             message_usage: None,
             turn_id: None,
             call_id: None,

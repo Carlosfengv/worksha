@@ -1,6 +1,11 @@
 //! Fresh, bounded SQLite metadata for tools executing between model requests.
 //! Selects tool metadata and a bounded redacted excerpt of the latest user input.
-use super::{NativeError, NativeResult, live::NativeActivity, opencode, parser::safe_text};
+use super::{
+    NativeError, NativeResult,
+    live::{ActivitySpan, NativeActivity},
+    opencode,
+    parser::safe_text,
+};
 use chrono::{DateTime, Utc};
 use rusqlite::params;
 use serde_json::Value;
@@ -128,14 +133,15 @@ fn live(
         {
             continue;
         }
-        let mut q = db.prepare("SELECT id,message_id,time_created,CASE WHEN length(CAST(data AS BLOB))<=8388608 AND json_valid(data) THEN json_object('type',json_extract(data,'$.type'),'tool',json_extract(data,'$.tool'),'status',json_extract(data,'$.state.status'),'start',json_extract(data,'$.state.time.start'),'end',json_extract(data,'$.state.time.end'),'reasoningStart',json_extract(data,'$.time.start'),'reasoningEnd',json_extract(data,'$.time.end')) END FROM part WHERE session_id=?1 AND time_updated>=?2 ORDER BY time_updated DESC,id DESC LIMIT 129").map_err(|_| unavailable())?;
+        // Read only the current assistant's parts. A running tool need not
+        // update its database row while it waits for a result.
+        let mut q = db.prepare("SELECT id,time_created,CASE WHEN length(CAST(data AS BLOB))<=8388608 AND json_valid(data) THEN json_object('type',json_extract(data,'$.type'),'tool',json_extract(data,'$.tool'),'status',json_extract(data,'$.state.status'),'start',json_extract(data,'$.state.time.start'),'end',json_extract(data,'$.state.time.end'),'reasoningStart',json_extract(data,'$.time.start'),'reasoningEnd',json_extract(data,'$.time.end')) END FROM part WHERE session_id=?1 AND message_id=?2 ORDER BY time_updated DESC,id DESC LIMIT 129").map_err(|_| unavailable())?;
         let parts = q
-            .query_map(params![session, now.timestamp_millis() - 30_000], |r| {
+            .query_map(params![session, assistant_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
                 ))
             })
             .map_err(|_| unavailable())?
@@ -144,36 +150,39 @@ fn live(
         limited |= parts.len() > 128;
         let mut latest: Option<NativeActivity> = None;
         let mut active_names = Vec::new();
-        for (id, message, created, raw) in parts.into_iter().take(128) {
-            if &message != assistant_id {
-                continue;
-            }
+        let mut spans = Vec::new();
+        for (id, created, raw) in parts.into_iter().take(128) {
             let Some(v) = raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
                 limited = true;
                 continue;
             };
-            let tool = v["type"] == "tool";
-            if !opencode::valid_id(&id)
-                || !matches!(v["type"].as_str(), Some("tool" | "reasoning"))
-                || (tool
-                    && (!v["end"].is_null()
-                        || !matches!(v["status"].as_str(), Some("pending" | "running"))))
-                || (!tool && !v["reasoningEnd"].is_null())
-            {
+            if !opencode::valid_id(&id) {
                 continue;
             }
-            let start = if !tool {
-                v["reasoningStart"].as_i64()
-            } else {
-                match v["status"].as_str() {
-                    Some("running") => v["start"].as_i64(),
-                    _ => Some(created),
+            let (phase, time) = match (v["type"].as_str(), v["status"].as_str()) {
+                (Some("reasoning"), _) if v["reasoningEnd"].is_null() => {
+                    ("thinking", v["reasoningStart"].as_i64())
                 }
+                (Some("tool"), Some("running")) if v["end"].is_null() => {
+                    ("tool_running", v["start"].as_i64())
+                }
+                (Some("tool"), Some("pending")) if v["end"].is_null() => {
+                    ("tool_requested", Some(created))
+                }
+                (Some("tool"), Some("completed" | "error")) => ("tool_returned", v["end"].as_i64()),
+                _ => continue,
             };
-            let Some(at) = start
+            let tool = phase != "thinking";
+            let Some(at) = time
+                .filter(|at| {
+                    assistant["createdAt"]
+                        .as_i64()
+                        .is_some_and(|start| *at >= start)
+                })
                 .and_then(DateTime::<Utc>::from_timestamp_millis)
                 .filter(|at| {
-                    (0..=30_000).contains(&now.signed_duration_since(*at).num_milliseconds())
+                    *at <= now
+                        && (tool || now.signed_duration_since(*at).num_milliseconds() <= 30_000)
                 })
             else {
                 continue;
@@ -182,10 +191,26 @@ fn live(
                 .as_str()
                 .map(|n| safe_text(n, 100).0)
                 .unwrap_or_else(|| "未知工具".into());
-            if tool && !active_names.contains(&name) && active_names.len() < 8 {
+            let returned = phase == "tool_returned";
+            if tool && !returned && !active_names.contains(&name) && active_names.len() < 8 {
                 active_names.push(name.clone());
             }
+            if returned {
+                // Measured completed intervals are supplied by the native index.
+                if latest
+                    .as_ref()
+                    .is_some_and(|row| row.phase != "tool_returned")
+                {
+                    continue;
+                }
+            } else if spans.len() < 32 {
+                ActivitySpan::new(at.timestamp_millis(), phase, tool.then(|| name.clone()))
+                    .push(&mut spans);
+            } else {
+                limited = true;
+            }
             let a = NativeActivity {
+                spans: vec![],
                 message_usage: None,
                 turn_id: Some(user.clone()),
                 #[cfg(any(target_os = "macos", test))]
@@ -201,18 +226,17 @@ fn live(
                     .and_then(|p| p.to_str())
                     .map(|p| safe_text(p, 100).0),
                 model: assistant["model"].as_str().map(|m| safe_text(m, 300).0),
-                phase: if tool { "tool_requested" } else { "thinking" }.into(),
-                step: if tool {
-                    format!(
-                        "{}：{name}",
-                        if v["status"] == "running" {
-                            "正在执行工具"
-                        } else {
-                            "已提出工具调用"
-                        }
-                    )
+                phase: if phase == "tool_running" {
+                    "tool_requested"
                 } else {
-                    "收到原生思考进度".into()
+                    phase
+                }
+                .into(),
+                step: match phase {
+                    "tool_running" => format!("正在执行工具：{name}"),
+                    "tool_requested" => format!("已提出工具调用：{name}"),
+                    "tool_returned" => format!("工具已返回：{name}"),
+                    _ => "收到原生思考进度".into(),
                 },
                 user_input: None,
                 tool_names: if tool { vec![name] } else { vec![] },
@@ -223,11 +247,14 @@ fn live(
                 telemetry: None,
                 stale: false,
             };
-            if latest.as_ref().is_none_or(|old| old.event_at < a.event_at) {
+            if latest.as_ref().is_none_or(|old| {
+                (!returned && old.phase == "tool_returned") || old.event_at < a.event_at
+            }) {
                 latest = Some(a);
             }
         }
         if let Some(activity) = latest.as_mut() {
+            activity.spans = spans;
             if activity.phase == "tool_requested" {
                 activity.tool_names = active_names;
                 if activity.tool_names.len() > 1 {

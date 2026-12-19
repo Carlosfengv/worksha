@@ -32,11 +32,21 @@ struct Live {
     start: Instant,
     last: Instant,
     phase: String,
+    phases: VecDeque<PhaseMark>,
     window: VecDeque<(Instant, f64)>,
     window_since: Option<Instant>,
     output_window: VecDeque<(Instant, f64)>,
     output_window_since: Option<Instant>,
     checkpoint: Instant,
+}
+
+// Keep transitions, never token deltas or request bodies. Short tool-argument
+// bursts often start and finish between two desktop snapshot reads.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhaseMark {
+    offset_ms: u64,
+    phase: String,
 }
 
 #[cfg(test)]
@@ -136,6 +146,14 @@ mod tests {
             assert_eq!(json["outputTokensPerSecond"], rate);
         }
         assert_eq!(snapshot(1800).output_tokens_per_second, Some(0.0));
+        assert_eq!(
+            serde_json::to_value(snapshot(1800)).unwrap()["phases"],
+            serde_json::json!([
+                {"offsetMs":0,"phase":"waiting_first"},
+                {"offsetMs":500,"phase":"public_reasoning"},
+                {"offsetMs":700,"phase":"tool_arguments"}
+            ])
+        );
         hub.update_at(
             "live-output",
             Update {
@@ -670,6 +688,8 @@ impl History {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayActivity {
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    phases: VecDeque<PhaseMark>,
     pub sampling: ActivitySampling,
     pub user_input: Option<UserInput>,
     pub tool_names: Vec<String>,
@@ -943,6 +963,7 @@ impl Hub {
                     start: now,
                     last: now,
                     phase: "ended".into(),
+                    phases: VecDeque::new(),
                     window: VecDeque::new(),
                     window_since: None,
                     output_window: VecDeque::new(),
@@ -1037,6 +1058,10 @@ impl Hub {
                     start: clock,
                     last: now,
                     phase: "waiting_first".into(),
+                    phases: VecDeque::from([PhaseMark {
+                        offset_ms: 0,
+                        phase: "waiting_first".into(),
+                    }]),
                     window: VecDeque::new(),
                     window_since: None,
                     output_window: VecDeque::new(),
@@ -1254,6 +1279,15 @@ impl Hub {
                 l.output_window.clear();
                 l.output_window_since = None;
             }
+            if l.row.status == "in_progress" && l.phases.back().is_none_or(|p| p.phase != l.phase) {
+                if l.phases.len() == 64 {
+                    l.phases.pop_front();
+                }
+                l.phases.push_back(PhaseMark {
+                    offset_ms: now.saturating_duration_since(l.start).as_millis() as u64,
+                    phase: l.phase.clone(),
+                });
+            }
             if let Some(status) = u.terminal {
                 l.phase = status.into();
             }
@@ -1370,6 +1404,7 @@ impl Hub {
                                 .sum()
                         });
                         GatewayActivity {
+                            phases: l.phases.clone(),
                             sampling: ActivitySampling {
                                 at: chrono::DateTime::parse_from_rfc3339(&l.row.started_at)
                                     .ok()

@@ -7,7 +7,7 @@ use std::{
     io::{BufRead, BufReader, Read},
 };
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(in crate::sessions) struct SubagentFiles {
     files: Vec<(PathBuf, FileStamp)>,
     partial: bool,
@@ -19,6 +19,13 @@ pub(super) fn is_response_id(session: &str, id: &str) -> bool {
 }
 
 impl SubagentFiles {
+    pub(super) fn readable(&self, home: &Path) -> bool {
+        !self.partial
+            && self
+                .files
+                .iter()
+                .all(|(path, _)| open_transcript(home, path).is_ok())
+    }
     pub(super) fn discover(home: &Path, parent: &Path, budget: &mut usize) -> Self {
         let root = parent.with_extension("").join("subagents");
         let mut sources = Self::default();
@@ -205,6 +212,7 @@ fn read_responses(
                 id: format!("{}:subagent-model:{response}", session.id),
                 response_id: Some(response.into()),
                 native_agent_product_id: product.clone(),
+                skill: None,
                 result_at: None,
                 agent_attribution: crate::agents::claude_client_evidence(&row),
                 agent_product_id: product,

@@ -5,10 +5,11 @@ use super::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone)]
 struct Message {
+    spans: Vec<super::live::ActivitySpan>,
     usage: Option<MessageUsage>,
     id: String,
     started_at: String,
@@ -21,6 +22,7 @@ struct Message {
 
 #[derive(Clone, Default)]
 pub(super) struct Collector {
+    pending: HashMap<String, String>,
     session: Option<String>,
     rows: VecDeque<Message>,
     current: Option<String>,
@@ -38,7 +40,9 @@ impl Collector {
         if self.rows.len() >= 128 {
             self.rows.pop_front();
         }
+        self.pending.clear();
         self.rows.push_back(Message {
+            spans: vec![],
             usage: None,
             id: id.into(),
             started_at: at.into(),
@@ -60,6 +64,7 @@ impl Collector {
         if at > Utc::now() + chrono::Duration::minutes(5) {
             return;
         }
+        let millis = at.timestamp_millis();
         let at = at.with_timezone(&Utc).to_rfc3339();
         let kind = value["type"].as_str().unwrap_or("");
         let p = &value["payload"];
@@ -196,6 +201,16 @@ impl Collector {
             matches!(kind, "user" | "assistant") || terminal.is_some()
         };
         if business_event {
+            if millis >= Utc::now().timestamp_millis() - 10_800_000 {
+                super::live::timeline::index_event(
+                    agent,
+                    value,
+                    millis,
+                    has_input,
+                    &mut self.pending,
+                    &mut row.spans,
+                );
+            }
             row.event_at = at;
         }
     }
@@ -212,6 +227,7 @@ impl Collector {
                 })
             })
             .map(|row| NativeActivity {
+                spans: row.spans,
                 message_usage: row.usage,
                 turn_id: Some(row.id),
                 #[cfg(any(target_os = "macos", test))]

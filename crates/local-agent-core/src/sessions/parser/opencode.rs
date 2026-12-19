@@ -129,6 +129,12 @@ fn opencode_inner(
                     b.events[index].model = b.model.clone();
                     if let Some(text) = v["text"].as_str() {
                         b.write_text(index, "text", text);
+                    } else if !context
+                        && !inherited
+                        && role == "assistant"
+                        && let Some(chars) = v["_replyChars"].as_u64().filter(|&n| n > 0)
+                    {
+                        b.reply_indices.insert(index, chars as usize);
                     }
                 }
                 "tool" if inherited => {
@@ -147,14 +153,11 @@ fn opencode_inner(
                     let name = v["tool"].as_str().unwrap_or("未知工具");
                     let call_id = part.id.as_str();
                     let state = &v["state"];
-                    let mut input = state["input"].clone();
-                    if name == "skill" && input.is_object() && input["skill"].is_null() {
-                        input["skill"] = input["name"].clone();
-                    }
+                    let input = &state["input"];
                     let index = b.tool(
                         call_id,
                         if name == "skill" { "Skill" } else { name },
-                        &input,
+                        input,
                         ts.as_deref(),
                         line,
                     );

@@ -288,6 +288,7 @@ pub(super) fn recent(
             ("processing", "消息已记录，后续状态待更新")
         };
         rows.push(NativeActivity {
+            spans: vec![],
             message_usage: None,
             turn_id: Some(user),
             #[cfg(any(target_os = "macos", test))]

@@ -245,7 +245,8 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
             source_home.clone(),
             &store.native_sources()?,
             source_plugins,
-        ),
+        )
+        .with_usage_cache(&directory),
     );
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let address = listener.local_addr()?;

@@ -340,7 +340,7 @@ fn history(
         } else if table == "message" {
             "CASE WHEN json_valid(data) THEN json_remove(data,'$.error.data.responseHeaders','$.error.data.responseBody','$.error.data.metadata','$.summary') ELSE NULL END"
         } else {
-            "CASE WHEN json_valid(data) THEN json_remove(data,'$.text','$.state.output','$.state.error','$.state.metadata') ELSE NULL END"
+            "CASE WHEN json_valid(data) THEN json_set(json_remove(data,'$.text','$.state.output','$.state.error','$.state.metadata'),'$._replyChars', CASE WHEN json_extract(data,'$.type')='text' THEN length(trim(json_extract(data,'$.text'))) END) ELSE NULL END"
         };
         let parent = if table == "part" {
             "message_id"
@@ -526,9 +526,14 @@ impl super::source_plugins::ReadOnlySessionSource for OpenCodeSource {
                 Err(error) => v2_error = Some(error.message),
             }
         }
-        let result = scan_checked(context.home, &connection, &by_id, infos, &|| {
-            context.check()
-        })?;
+        let result = scan_checked(
+            context.home,
+            &connection,
+            &by_id,
+            infos,
+            context.storage,
+            &|| context.check(),
+        )?;
         let mut scan = super::source_plugins::SourceScan::database(
             result.files,
             result.total,
@@ -640,6 +645,7 @@ fn scan_checked(
     connection: &Connection,
     previous: &HashMap<String, IndexedFile>,
     infos: Vec<(Format, Value)>,
+    storage: Option<&super::storage::Cache>,
     check: &dyn Fn() -> NativeResult<()>,
 ) -> NativeResult<Scan> {
     check()?;
@@ -680,12 +686,33 @@ fn scan_checked(
             super::opencode_log::fingerprint(&diagnostics),
             logs.warnings
         );
+        let index_path = path(home).with_file_name(format!("opencode-session-{id}"));
         let indexed = if let Some(old) = previous
             .get(&id)
             .filter(|old| old.database_revision.as_deref() == Some(&revision))
         {
             old.clone()
         } else {
+            if let Some(cache) = storage {
+                match cache.lookup(
+                    "opencode",
+                    &index_path,
+                    &path(home),
+                    (bytes, 0, 0, 0, 0),
+                    &Default::default(),
+                    Some(&revision),
+                ) {
+                    super::storage::Lookup::Hit(old) if old.summary.native_id == id => {
+                        result.files.insert(index_path, *old);
+                        continue;
+                    }
+                    super::storage::Lookup::Evicted => {
+                        result.skip(format);
+                        continue;
+                    }
+                    _ => (),
+                }
+            }
             let Ok(mut parsed) = history(
                 connection,
                 info,
@@ -717,6 +744,7 @@ fn scan_checked(
                 }
             }
             IndexedFile {
+                model_usage: None,
                 subagents: Default::default(),
                 fact_calls: super::domain_facts::CallIndex::new(&parsed.calls),
                 activity_messages: Default::default(),
@@ -726,21 +754,21 @@ fn scan_checked(
                 agent: "opencode".into(),
                 path: path(home),
                 stamp: (bytes, 0, 0, 0, 0),
+                title_stamp: None,
                 database_revision: Some(revision),
                 summary: parsed.summary,
                 calls: std::sync::Arc::new(parsed.calls),
                 writes: parsed.writes,
                 output_images: parsed.output_images,
+                skill_index: parsed.skill_index.into(),
+                deliveries: parsed.deliveries,
                 deliverable_writes: parsed.deliverable_writes,
             }
         };
         if indexed.summary.partial {
             result.skip(format);
         }
-        result.files.insert(
-            path(home).with_file_name(format!("opencode-session-{id}")),
-            indexed,
-        );
+        result.files.insert(index_path, indexed);
     }
     Ok(result)
 }
@@ -752,7 +780,7 @@ pub(super) fn scan(home: &Path, previous: &HashMap<String, IndexedFile>) -> Nati
         .into_iter()
         .map(|info| (Format::Legacy, info))
         .collect();
-    scan_checked(home, &connection, previous, infos, &|| Ok(()))
+    scan_checked(home, &connection, previous, infos, None, &|| Ok(()))
 }
 
 pub(super) fn conversation(

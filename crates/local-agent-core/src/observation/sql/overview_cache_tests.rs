@@ -17,6 +17,68 @@ fn at() -> DateTime<Utc> {
         .unwrap()
         .with_timezone(&Utc)
 }
+
+#[test]
+fn today_cost_uses_beijing_attempt_dates_and_separates_unknowns_from_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    let now = DateTime::parse_from_rfc3339("2026-12-15T15:26:17+08:00")
+        .unwrap()
+        .to_utc();
+    let attempt = |n, at: &str| ModelObservation {
+        started_at: at.into(),
+        ended_at: Some(at.into()),
+        agent_product_id: None,
+        logical_id: Some("retry".into()),
+        ..row(n)
+    };
+    let previous = attempt(0, "2026-12-14T15:59:59.999Z");
+    let midnight = attempt(1, "2026-12-15T00:00:00+08:00");
+    let mut zero = attempt(2, "2026-12-15T01:00:00Z");
+    zero.endpoint = "https://openrouter.ai/api/v1".into();
+    zero.reported_cost = Some(crate::provider_cost::ReportedCost {
+        source: "openrouter.usage.cost".into(),
+        currency: "USD".into(),
+        amount: 0.0,
+    });
+    let mut missing = attempt(3, "2026-12-15T02:00:00Z");
+    missing.usage.cached_input_tokens = None;
+    let mut subscription = attempt(4, "2026-12-15T03:00:00Z");
+    subscription.subscription_usage_scope = Some("quota".into());
+    let later = attempt(5, "2026-12-15T07:26:17Z");
+    store
+        .save_batch(&[
+            previous,
+            midnight,
+            zero,
+            missing.clone(),
+            subscription,
+            later,
+        ])
+        .unwrap();
+    history.refresh(&[]).unwrap();
+    let cost = history.today_gateway_cost(now).unwrap();
+    assert_eq!(
+        cost,
+        json!({
+            "windowStart":"2026-12-14T16:00:00+00:00", "actualUsd":0.0,
+            "estimatedUsd":0.00001806, "unknownAttempts":1,
+            "unknownReasons":{"missing_cache_usage":1}, "subscriptionAttempts":1,
+        })
+    );
+    missing.usage.cached_input_tokens = Some(20);
+    missing.revision += 1;
+    store.save(&missing).unwrap();
+    history.refresh(&[]).unwrap();
+    let updated = history.today_gateway_cost(now).unwrap();
+    assert_eq!(updated["unknownAttempts"], 0);
+    assert!((updated["estimatedUsd"].as_f64().unwrap() - 0.00005418).abs() < 1e-12);
+    let tomorrow = history.today_gateway_cost(now + Duration::days(1)).unwrap();
+    assert_eq!(tomorrow["unknownAttempts"], 0);
+    assert!(tomorrow["actualUsd"].is_null() && tomorrow["estimatedUsd"].is_null());
+}
+
 fn native(time: Option<DateTime<Utc>>, i: usize) -> AnalysisRow {
     AnalysisRow {
         cost: AnalysisCost {
@@ -32,10 +94,83 @@ fn native(time: Option<DateTime<Utc>>, i: usize) -> AnalysisRow {
         .into(),
         model: (i % 3 != 2).then(|| format!("model-{}", i % 2)),
         time: time.map(|t| t.to_rfc3339()),
-        tokens: (i % 3 != 2).then_some(12),
+        usage: Usage {
+            total_tokens: (i % 3 != 2).then_some(12),
+            ..Default::default()
+        },
         provisional: i % 2 == 1,
         partial: i % 3 == 2,
     }
+}
+
+#[test]
+fn overview_tracks_native_cache_corrections_without_a_change_in_total_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(dir.path()).unwrap();
+    h.refresh(&[]).unwrap();
+    let mut catalog = super::request_cells_tests::catalog(1, 1);
+    let q = OverviewQuery {
+        metric: "calls".into(),
+        ..query()
+    };
+    let empty = h.analysis(&q, now()).unwrap();
+    assert_eq!(empty["knownCachedInputTokens"], 0.0);
+    assert!(empty["cacheRatio"].is_null());
+    for (input, cached, ratio) in [
+        (10, None, None),
+        (10, Some(0), Some(0.0)),
+        (10, Some(7), Some(0.7)),
+        (10, None, None),
+        (0, Some(0), None),
+    ] {
+        let call = &mut std::sync::Arc::make_mut(&mut catalog.calls.chunks[0])[0];
+        call.usage.as_mut().unwrap().input_tokens = Some(input);
+        call.usage.as_mut().unwrap().cached_input_tokens = cached;
+        catalog.revision += 1;
+        assert_eq!(h.sync_native_analysis(&catalog).unwrap(), 1);
+        let result = h.analysis(&q, now()).unwrap();
+        assert_eq!(result["knownTokens"], 12.0);
+        assert_eq!(result["knownInputTokens"], input as f64);
+        assert_eq!(result["knownOutputTokens"], 2.0);
+        assert_eq!(
+            result["knownCachedInputTokens"],
+            json!(cached.map(|v| v as f64))
+        );
+        assert_eq!(result["cacheRatio"], json!(ratio));
+    }
+}
+
+#[test]
+fn overview_cache_ratio_only_counts_paired_tokens_before_combining_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = row(0);
+    first.logical_id = Some("retry".into());
+    let mut missing = first.clone();
+    missing.id = "missing".into();
+    missing.usage.cached_input_tokens = None;
+    let mut invalid = first.clone();
+    invalid.id = "invalid".into();
+    invalid.usage.cached_input_tokens = Some(101);
+    let mut miss = first.clone();
+    miss.id = "miss".into();
+    miss.usage.input_tokens = Some(300);
+    miss.usage.cached_input_tokens = Some(0);
+    miss.usage.total_tokens = Some(310);
+    ObservationStore::open(dir.path())
+        .unwrap()
+        .save_batch(&[first, missing, invalid, miss])
+        .unwrap();
+    let mut h = History::open(dir.path()).unwrap();
+    h.refresh(&[]).unwrap();
+    let q = OverviewQuery {
+        source: "gateway".into(),
+        metric: "calls".into(),
+        ..query()
+    };
+    let result = h.analysis(&q, now()).unwrap();
+    assert_eq!(result["samples"], 1);
+    assert_eq!(result["knownInputTokens"], 600.0);
+    assert_eq!(result["cacheRatio"], 0.05);
 }
 
 #[test]
@@ -46,7 +181,7 @@ fn compact_native_overview_matches_raw_queries_for_unknowns_large_integers_and_m
     let original: Vec<_> = (0..250)
         .map(|i| {
             let mut row = native(Some(at() - Duration::minutes((i * 23 + 1) as i64)), i);
-            row.tokens = (!i.is_multiple_of(5)).then_some((i * 31) as u64);
+            row.usage.total_tokens = (!i.is_multiple_of(5)).then_some((i * 31) as u64);
             row.cost.actual_usd = Some(if i == 0 { 1e16 } else { 1.0 });
             row
         })
@@ -55,18 +190,20 @@ fn compact_native_overview_matches_raw_queries_for_unknowns_large_integers_and_m
         let mut rows = original.clone();
         match phase {
             "large" => {
-                rows[1].tokens = Some(9_007_199_254_740_993);
+                rows[1].usage.total_tokens = Some(9_007_199_254_740_993);
             }
             "unknown" => {
                 for row in &mut rows {
-                    row.tokens = None;
+                    row.usage.total_tokens = None;
                 }
             }
             "empty" => rows.clear(),
             _ => {}
         }
         h.set_native_analysis(1, &rows).unwrap();
-        h.db.execute_batch("DELETE FROM analyses WHERE kind='gateway';INSERT INTO analyses SELECT id||'-reference','gateway',agent,model,time,tokens,partial,provisional,cost,attempts FROM analyses WHERE kind='native';").unwrap();
+        h.db.execute_batch("DELETE FROM analyses WHERE kind='gateway';
+            INSERT INTO analyses SELECT id||'-reference','gateway',agent,model,time,tokens,partial,
+            provisional,cost,attempts,input_tokens,output_tokens,cached_input_tokens,cache_in,cache_read FROM analyses WHERE kind='native';").unwrap();
         for range in [6, 12, 24, 168] {
             for metric in ["calls", "tokens", "cost"] {
                 for dimension in ["agent", "model"] {
@@ -236,7 +373,7 @@ fn unchanged_overview_reuses_aggregates_and_mutations_invalidate_bounded_cache()
         "bucket changes must rebuild even when source data is unchanged"
     );
     aggregates::register_directory(&h.db, h.directory.clone()).unwrap();
-    r.tokens = Some(24);
+    r.usage.total_tokens = Some(24);
     h.set_native_analysis(1, &[r]).unwrap();
     assert_eq!(h.analysis(&q, next).unwrap()["total"], 24.0);
     let mut gateway = q.clone();

@@ -10,6 +10,7 @@ const EVENT: &str = "2026-10-31T02:00:00Z";
 const OBSERVED: &str = "2026-10-31T02:00:02Z";
 fn activity(agent: &str) -> NativeActivity {
     NativeActivity {
+        spans: vec![],
         message_usage: Some(MessageUsage {
             output_tokens: 900,
             reasoning_tokens: Some(700),

@@ -158,7 +158,7 @@ pub(super) fn refresh(state: &AppState) -> Result<(), (StatusCode, Json<serde_js
     schedule(state, None, false)
 }
 
-pub(super) fn after_source_change(
+pub(crate) fn after_source_change(
     state: &AppState,
     revoked: Option<String>,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {

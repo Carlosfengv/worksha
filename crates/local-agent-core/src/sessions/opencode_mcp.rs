@@ -107,20 +107,24 @@ fn worker_read(exe: &Path, path: &Path) -> Result<Option<(String, Option<String>
     serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigSource {
     pub path: String,
-    pub scope: &'static str,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::label")]
+    pub scope: crate::sessions::CachedLabel,
     pub modified_at: Option<String>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSource {
-    pub status: &'static str,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::label")]
+    pub status: crate::sessions::CachedLabel,
     pub tool_name: Option<String>,
-    pub tool_name_quality: &'static str,
-    pub transport: Option<&'static str>,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::label")]
+    pub tool_name_quality: crate::sessions::CachedLabel,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::optional_label")]
+    pub transport: Option<crate::sessions::CachedLabel>,
     pub configured_enabled: Option<bool>,
     pub sources: Vec<ConfigSource>,
     pub reason: String,

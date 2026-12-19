@@ -1,6 +1,7 @@
 //! Hermes persists each local profile in its own SQLite session database.
 //! Only index fields are read during scans. A conversation is read on demand.
 mod history;
+pub(super) mod skills;
 mod writes;
 pub(super) use writes::{Progress, collect};
 #[cfg(test)]
@@ -24,6 +25,7 @@ use std::{
 
 const AGENT: &str = "hermes";
 const DATABASE: &str = "state.db";
+pub(super) const MISSING_DATABASE: &str = "未找到 Hermes Agent 会话库，后台会继续检查已授权目录";
 const MAX_DATABASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_SESSIONS: usize = 5000;
 const MAX_PROFILES: usize = 64;
@@ -78,10 +80,7 @@ impl ReadOnlySessionSource for HermesSource {
         context.check()?;
         let (paths, incomplete) = databases(context.home)?;
         if paths.is_empty() && !incomplete {
-            return Err(NativeError::new(
-                "unavailable",
-                "未找到 Hermes Agent 会话库，后台会继续检查已授权目录",
-            ));
+            return Err(NativeError::new("unavailable", MISSING_DATABASE));
         }
         let total = paths.len();
         let mut skipped = usize::from(incomplete);
@@ -121,8 +120,33 @@ impl ReadOnlySessionSource for HermesSource {
                     skipped += 1;
                     continue;
                 }
-                let indexed = record.indexed(path, context.home, identity, &mut projects)?;
+                let mut indexed = record.indexed(path, context.home, identity, &mut projects)?;
                 let key = path.with_file_name(&indexed.summary.id);
+                if let Some(old) = previous.get(&key)
+                    && old.database_revision == indexed.database_revision
+                {
+                    indexed.model_usage = old.model_usage.clone();
+                } else if let Some(cache) = context.storage {
+                    match cache.lookup(
+                        AGENT,
+                        &key,
+                        path,
+                        indexed.stamp,
+                        &indexed.subagents,
+                        indexed.database_revision.as_deref(),
+                    ) {
+                        super::storage::Lookup::Hit(saved)
+                            if saved.summary.id == indexed.summary.id =>
+                        {
+                            indexed = *saved
+                        }
+                        super::storage::Lookup::Evicted => {
+                            skipped += 1;
+                            continue;
+                        }
+                        _ => (),
+                    }
+                }
                 files.insert(key, indexed);
             }
         }
@@ -479,7 +503,10 @@ impl SessionRow {
         };
         let revision = serde_json::to_vec(&(identity, &summary)).map_err(|_| unavailable())?;
         Ok(IndexedFile {
+            model_usage: None,
+            skill_index: Default::default(),
             subagents: Default::default(),
+            title_stamp: None,
             database_revision: Some(format!("{:x}", Sha256::digest(revision))),
             fact_calls: super::domain_facts::CallIndex::new(&[]),
             activity_messages: Default::default(),
@@ -493,6 +520,7 @@ impl SessionRow {
             calls: Default::default(),
             writes: Vec::new(),
             output_images: Vec::new(),
+            deliveries: Vec::new(),
             deliverable_writes: Vec::new(),
         })
     }

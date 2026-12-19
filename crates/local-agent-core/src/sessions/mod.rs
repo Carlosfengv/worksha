@@ -47,10 +47,13 @@ mod opencode_tests;
 mod parser;
 #[cfg(test)]
 mod scan_bench_tests;
+mod skills;
 mod source_plugins;
+pub mod storage;
 pub mod task_memory;
 #[cfg(test)]
 mod tests;
+mod usage_index;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -69,7 +72,8 @@ pub use context::{ContextUsage, SessionContext};
 pub use domain_activity::Scope as ActivityAuthorization;
 pub use failure::ModelFailure;
 pub use journal::{
-    JournalEvent, JournalEvents, JournalSession, OutputImage, OutputKind, journal_text,
+    DeliveryTarget, JournalEvent, JournalEvents, JournalSession, OutputImage, OutputKind,
+    SessionDelivery, is_commit_url, journal_text,
 };
 pub use mcp::{McpQuery, McpSnapshot};
 pub use memory::MemorySnapshot;
@@ -77,6 +81,7 @@ pub use opencode_mcp::{install_reader_worker, read_config_worker};
 pub use opencode_messages::RoutingBoundaries;
 pub use parser::{Event, SessionSummary, Usage};
 pub use parser::{Window as TranscriptWindow, parse_snapshot as read_transcript_snapshot};
+pub use skills::SkillQuery;
 pub use source_plugins::{NativeSourceDefinitions, NativeSourcePlugins};
 
 pub fn now() -> String {
@@ -101,6 +106,7 @@ impl NativeError {
     }
 }
 pub type NativeResult<T> = Result<T, NativeError>;
+type CachedLabel = &'static str;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,16 +180,29 @@ pub struct CallQuery {
     pub exclude_models: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub(crate) struct SkillEvidence {
+    name: Option<Box<str>>,
+    version: Option<crate::plugin::platform::SkillVersion>,
+    signal: crate::plugin::platform::SkillSignal,
+    document: Option<String>, // only a digest, never the local SKILL.md path
+    // Resolve equal timestamps only when we have ordered records.
+    result_line: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallSummary {
+    #[serde(skip)]
+    pub(crate) skill: Option<Box<SkillEvidence>>,
     pub response_id: Option<String>,
     #[serde(skip)]
     pub(crate) native_agent_product_id: Option<String>,
     // The result may arrive in a later journal window than the call itself.
     #[serde(skip)]
     pub(crate) result_at: Option<DateTime<Utc>>,
-    pub agent_attribution: Option<&'static str>,
+    #[serde(deserialize_with = "crate::sessions::storage::snapshot::optional_label")]
+    pub agent_attribution: Option<crate::sessions::CachedLabel>,
     pub agent_product_id: Option<String>,
     pub id: String,
     pub session_id: String,
@@ -232,6 +251,7 @@ impl CallSummary {
         Self {
             response_id: None,
             native_agent_product_id: agent_product_id.clone(),
+            skill: None,
             result_at: None,
             agent_attribution: agent_product_id.as_ref().map(|_| "native_record"),
             agent_product_id,
@@ -318,6 +338,7 @@ impl Conversation {
 #[derive(Clone)]
 pub struct DeliverableWritesSnapshot {
     pub sessions: Vec<SessionSummary>,
+    pub deliveries: Vec<(String, SessionDelivery)>,
     pub writes: Vec<crate::projects::writes::FileWrite>,
     pub revision: u64,
     pub as_of: String,
@@ -326,7 +347,10 @@ pub struct DeliverableWritesSnapshot {
 
 #[derive(Clone)]
 struct IndexedFile {
+    model_usage: Option<Arc<usage_index::SessionUsage>>,
+    skill_index: Arc<skills::SkillIndex>,
     output_images: Vec<journal::OutputImage>,
+    deliveries: Vec<journal::SessionDelivery>,
     fact_calls: domain_facts::CallIndex,
     activity_messages: Arc<[live::NativeActivity]>,
     context: ContextUsage,
@@ -335,6 +359,7 @@ struct IndexedFile {
     agent: String,
     path: PathBuf,
     stamp: FileStamp,
+    title_stamp: Option<FileStamp>,
     subagents: jsonl::SubagentFiles,
     database_revision: Option<String>,
     summary: SessionSummary,
@@ -366,6 +391,8 @@ impl Catalog {
 
 pub struct NativeSessions {
     source_plugins: NativeSourcePlugins,
+    usage_store: Option<usage_index::Store>,
+    storage: Option<storage::Cache>,
     hermes_writes: Mutex<hermes::Progress>,
     index_cache: Mutex<parser::IndexCache>,
     codex_evidence: Mutex<codex_attribution::EvidenceCache>,
@@ -388,6 +415,9 @@ impl NativeSessions {
     pub fn usage_status(&self, agent: &str) -> NativeResult<(String, String)> {
         self.validate_agent(Some(agent))?;
         let state = self.lock()?;
+        Ok(self.usage_status_locked(agent, &state))
+    }
+    fn usage_status_locked(&self, agent: &str, state: &Catalog) -> (String, String) {
         let family = self.directory().family(agent);
         let status = if agent == "unknown" && state.sources.iter().any(|s| s.enabled) {
             "partial"
@@ -405,7 +435,7 @@ impl NativeSessions {
                 })
                 .unwrap_or("disabled")
         };
-        Ok((state.as_of.clone(), status.into()))
+        (state.as_of.clone(), status.into())
     }
     pub fn usage_records(
         &self,
@@ -414,24 +444,7 @@ impl NativeSessions {
         self.validate_agent(Some(agent))?;
         let state = self.lock()?;
         let family = self.directory().family(agent);
-        let source = state
-            .sources
-            .iter()
-            .find(|source| Some(source.agent_id.as_str()) == family);
-        let status = source
-            .map(|source| {
-                if source.enabled {
-                    source.status.as_str()
-                } else {
-                    "disabled"
-                }
-            })
-            .unwrap_or("disabled");
-        let status = if agent == "unknown" && state.sources.iter().any(|s| s.enabled) {
-            "partial"
-        } else {
-            status
-        };
+        let (as_of, status) = self.usage_status_locked(agent, &state);
         let rows = unique_files(&state)
             .into_iter()
             .filter(|file| {
@@ -455,7 +468,7 @@ impl NativeSessions {
                     .map(usage_record)
             })
             .collect();
-        Ok((rows, state.as_of.clone(), status.into()))
+        Ok((rows, as_of, status))
     }
     pub fn project_catalog(&self) -> NativeResult<crate::projects::ProjectCatalog> {
         let state = self.lock()?;
@@ -474,6 +487,7 @@ impl NativeSessions {
             let mut profiles = std::collections::BTreeMap::new();
             let mut result = DeliverableWritesSnapshot {
                 sessions: vec![],
+                deliveries: vec![],
                 writes: vec![],
                 revision: state.revision,
                 as_of: state.as_of.clone(),
@@ -496,6 +510,15 @@ impl NativeSessions {
                         .push(session.clone());
                 }
                 result.sessions.push(session.clone());
+                result.deliveries.extend(
+                    file.deliveries
+                        .iter()
+                        .filter(|item| {
+                            matches!(item.target, DeliveryTarget::File(_))
+                                && (item.final_reply || item.export_call.is_some())
+                        })
+                        .map(|entry| (session.id.clone(), entry.clone())),
+                );
                 result
                     .writes
                     .extend(file.deliverable_writes.iter().cloned());
@@ -606,7 +629,7 @@ impl NativeSessions {
                             .group(&c.agent_id, c.agent_product_id.as_deref()),
                         model: c.model.clone(),
                         time: c.timestamp.clone(),
-                        tokens: c.usage.as_ref().and_then(|u| u.total_tokens),
+                        usage: c.usage.clone().unwrap_or_default(),
                         provisional: false,
                         partial: f.summary.partial,
                     }
@@ -667,6 +690,8 @@ impl NativeSessions {
             .collect();
         Self {
             source_plugins: plugins,
+            usage_store: None,
+            storage: None,
             hermes_writes: Default::default(),
             index_cache: Mutex::new(parser::IndexCache::default()),
             codex_evidence: Mutex::new(codex_attribution::EvidenceCache::default()),
@@ -732,6 +757,12 @@ impl NativeSessions {
         // the authorization revision before publishing or retaining its result.
         if !enabled && let Ok(mut cache) = self.index_cache.try_lock() {
             cache.revoke(agent);
+        }
+        if !enabled && let Some(store) = &self.usage_store {
+            store.forget(agent);
+        }
+        if !enabled && let Some(store) = &self.storage {
+            store.forget(agent);
         }
         Ok(())
     }
@@ -914,6 +945,10 @@ impl NativeSessions {
                 Utc::now().timestamp() - i64::from(d) * 86400
             }
         });
+        let matches_index = self
+            .storage
+            .as_ref()
+            .and_then(|cache| cache.search(&needle));
         let indexed = unique_files(state);
         let by_id: HashMap<_, _> = indexed
             .iter()
@@ -926,20 +961,19 @@ impl NativeSessions {
                     && matches_status(&f.summary.id)
                     && matches_project(&f.summary)
                     && (model_needle.is_empty()
-                        || f.calls
-                            .iter()
-                            .any(|c| c.kind == "model" && matches_model(c.model.as_deref())))
+                        || f.model_usage.as_ref().map_or_else(
+                            || {
+                                f.calls
+                                    .iter()
+                                    .any(|c| c.kind == "model" && matches_model(c.model.as_deref()))
+                            },
+                            |usage| usage.matches_model(matches_model),
+                        ))
                     && (needle.is_empty()
-                        || format!(
-                            "{} {} {} {} {}",
-                            f.summary.title,
-                            f.summary.project_path.as_deref().unwrap_or(""),
-                            f.summary.git_remote.as_deref().unwrap_or(""),
-                            f.summary.native_id,
-                            f.summary.git_branch.as_deref().unwrap_or("")
-                        )
-                        .to_lowercase()
-                        .contains(&needle))
+                        || matches_index
+                            .as_ref()
+                            .and_then(|hits| hits.matches(f))
+                            .unwrap_or_else(|| storage::search_text(&f.summary).contains(&needle)))
                     && start.is_none_or(|s| {
                         f.summary
                             .updated_at
@@ -970,7 +1004,13 @@ impl NativeSessions {
             usage: Usage::default(),
             usage_unknown_sessions: 0,
         };
-        for s in &items {
+        // Gateway-inclusive pages get their totals from the reconciled history.
+        let native_items = if gateway.is_none() {
+            items.as_slice()
+        } else {
+            &[]
+        };
+        for s in native_items {
             if summary.usage_scope == "matched_calls" {
                 let mut missing = false;
                 // Shared session cumulative usage cannot be allocated to participating clients.
@@ -1388,6 +1428,21 @@ impl NativeSessions {
         page_cursor: Option<&str>,
         anchor: Option<&str>,
     ) -> NativeResult<Conversation> {
+        self.read_conversation(
+            id,
+            page_cursor,
+            anchor,
+            source_plugins::ConversationWindow::Page,
+        )
+    }
+
+    fn read_conversation(
+        &self,
+        id: &str,
+        page_cursor: Option<&str>,
+        anchor: Option<&str>,
+        window: source_plugins::ConversationWindow,
+    ) -> NativeResult<Conversation> {
         let (indexed, authorization_revision) = {
             let state = self.lock()?;
             let indexed = unique_files(&state)
@@ -1405,8 +1460,13 @@ impl NativeSessions {
                 .ok_or_else(|| NativeError::new("unauthorized", "此会话来源已断开"))?;
             (indexed, revision)
         };
-        let mut result =
-            self.plugin_conversation(&indexed, authorization_revision, page_cursor, anchor)?;
+        let mut result = self.plugin_conversation(
+            &indexed,
+            authorization_revision,
+            page_cursor,
+            anchor,
+            window,
+        )?;
         result.session.project_id = indexed.summary.project_id;
         result.session.project_root = indexed.summary.project_root;
         Ok(result)

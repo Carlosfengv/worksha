@@ -74,7 +74,7 @@ fn missing_prices_usage_bad_subsets_and_time_boundaries_never_become_zero() {
         ),
         (
             "deepseek-flash",
-            "2026-11-18T00:00:00Z",
+            "2027-01-14T00:00:00Z",
             "price_outside_period",
         ),
     ] {
@@ -263,6 +263,42 @@ fn provider_row() -> ModelObservation {
         "model":"deepseek-flash", "usage":usage()
     }))
     .unwrap()
+}
+
+#[test]
+fn renewed_deepseek_snapshot_preserves_old_evidence_and_observes_new_year() {
+    let mut row = provider_row();
+    for (at, peak) in [
+        ("2026-11-18T00:00:00Z", false),
+        ("2026-12-15T15:26:17+08:00", true),
+        ("2026-12-15T18:00:00+08:00", false),
+        ("2026-12-19T10:00:00+08:00", false),
+        ("2027-01-01T10:00:00+08:00", false),
+        ("2027-01-04T10:00:00+08:00", true),
+    ] {
+        row.started_at = at.into();
+        row.ended_at = Some(at.into());
+        for (cost, expected, version) in [
+            (observed(&row), 0.1848, "deepseek-usd-2026-12-15"),
+            (for_provider(&row), 1.232, "deepseek-cny-2026-12-15"),
+        ] {
+            let price = cost.price.unwrap();
+            assert_eq!(price.version, version);
+            assert_eq!(price.checked_at, "2026-12-15");
+            assert_eq!(price.valid_from, "2026-11-18T00:00:00Z");
+            assert_eq!(price.valid_until, "2027-01-14T00:00:00Z");
+            assert_eq!(
+                cost.amount,
+                Some(if peak { expected } else { expected / 2.0 })
+            );
+        }
+    }
+    let old = observed(&provider_row()).price.unwrap();
+    assert_eq!(old.version, "deepseek-usd-2026-10-19");
+    assert_eq!(old.valid_until, "2026-11-18T00:00:00Z");
+    row.started_at = "2027-01-13T23:59:59Z".into();
+    row.ended_at = Some("2027-01-14T00:00:00Z".into());
+    assert_eq!(observed(&row).reason, Some("rate_boundary"));
 }
 
 #[test]

@@ -99,6 +99,121 @@ fn opencode_keeps_completed_tool_output_and_checks_write_failures_separately() {
 }
 
 #[test]
+fn skill_observation_v2_counts_explicit_loads_and_only_later_same_turn_receipts() {
+    use crate::plugin::platform::{SkillFilter, SkillResult};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let db = fixture(home);
+    create_v2(&db, home, None);
+    let write = |id: &str, start: i64, end: i64| {
+        json!({
+            "type":"tool","name":"write","id":id,
+            "time":{"created":start,"ran":start,"completed":end},
+            "state":{"status":"completed","input":{"filePath":home.join(id)},
+                "content":[{"type":"text","text":"written"}]}
+        })
+    };
+    let skill = |id: &str, input: Value, start: i64| {
+        json!({
+            "type":"tool","name":"skill","id":id,
+            "time":{"created":start,"ran":start,"completed":start+10},
+            "state":{"status":"completed","input":input,
+                "content":[{"type":"text","text":"never-send-this-body"}]}
+        })
+    };
+    v2_message(&db, "u", "user", 1, 2000, json!({"text":"read SKILL.md"}));
+    v2_message(
+        &db,
+        "a",
+        "assistant",
+        2,
+        2100,
+        json!({"time":{"completed":2600},"tokens":{"input":7,"output":3},"content":[
+            write("overlap",2100,2500),
+            skill("s1",json!({"id":"deploy","name":"ignored"}),2200),
+            skill("s2",json!({"name":"docs"}),2300),
+            write("out",2400,2550)
+        ]}),
+    );
+    v2_message(&db, "u2", "user", 3, 2700, json!({"text":"next"}));
+    v2_message(
+        &db,
+        "a2",
+        "assistant",
+        4,
+        2800,
+        json!({"time":{"completed":3100},"content":[
+            write("unrelated",2800,2850), skill("s3",json!({}),2900)
+        ]}),
+    );
+    v2_message(
+        &db,
+        "reply",
+        "assistant",
+        5,
+        3200,
+        json!({"time":{"completed":3300},"tokens":{"input":0,"output":0},"content":[{"type":"text","text":"never-send-this-body"}]}),
+    );
+    let sessions = NativeSessions::new(home.into(), &["opencode".into()]);
+    sessions.refresh().unwrap();
+    let run = |filter: &SkillFilter, include_writes: bool, visible: bool| {
+        sessions
+            .skill_observation(SkillQuery {
+                insights: true,
+                quality: None,
+                feedback: &Default::default(),
+                filter,
+                today: chrono::Local::now().date_naive(),
+                offset: 0,
+                include_writes,
+                authorized: &["opencode".into()].into(),
+                hidden: &[],
+                visible: &|_| visible,
+            })
+            .unwrap()
+    };
+    let all = run(&SkillFilter::default(), true, true);
+    assert_eq!(all.totals.attempts, 3, "{all:?}");
+    assert_eq!(all.totals.returned, 3);
+    assert_eq!(all.totals.unnamed, 1);
+    let metrics = all.totals.insights.as_ref().unwrap();
+    assert_eq!(metrics.replies, 1);
+    assert_eq!(metrics.shared_files, 1);
+    assert_eq!(metrics.covered_calls, 2);
+    assert_eq!(metrics.response_tokens.as_deref(), Some("10"));
+    assert_eq!(metrics.turn_tokens.as_deref(), Some("10"));
+    assert_eq!(metrics.covered_turns, 2);
+    assert_eq!(all.totals.turns, 2);
+    assert_eq!(all.totals.writes, Some(1), "{all:?}");
+    assert_eq!(all.totals.files, Some(1));
+    let filter = SkillFilter {
+        calls: true,
+        query: Some("DEP".into()),
+        ..Default::default()
+    };
+    let page = run(&filter, true, true);
+    assert_eq!(page.total, 1);
+    assert_eq!(page.calls[0].name.as_deref(), Some("deploy"));
+    assert_eq!(page.calls[0].result, SkillResult::Returned);
+    assert!(page.calls[0].file_events[0].shared);
+    assert!(page.calls[0].file_events[0].path.ends_with("/out"));
+    assert!(
+        !serde_json::to_string(&page)
+            .unwrap()
+            .contains("never-send-this-body")
+    );
+    let no_permission = run(&filter, false, true);
+    assert_eq!(no_permission.totals.files, None);
+    assert!(no_permission.calls[0].file_events.is_empty());
+    assert_eq!(run(&filter, true, false).total, 0);
+    let recent = SkillFilter {
+        days: Some(7),
+        ..Default::default()
+    };
+    assert_eq!(run(&recent, true, true).total, 0);
+}
+
+#[test]
 fn opencode_v2_indexes_only_writes_without_conflicting_results() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -197,6 +312,13 @@ fn opencode_v2_activity_tracks_tools_and_idle_without_reactivating_old_turns() {
     assert_eq!(running.call_id.as_deref(), Some("msg_assistant_part_1"));
     assert_eq!(running.phase, "tool_requested");
     assert_eq!(running.tool_names, ["read", "shell"]);
+    assert_eq!(running.spans.len(), 2);
+    assert!(running.spans.iter().any(|s| s.phase == "tool_running"
+        && s.tool.as_deref() == Some("shell")
+        && s.start_ms == at - 2300));
+    assert!(running.spans.iter().any(|s| s.phase == "tool_requested"
+        && s.tool.as_deref() == Some("read")
+        && s.start_ms == at - 2600));
     assert!(!running.stale);
     assert_eq!(running.title, "hello [已隐藏凭据]");
     let json = serde_json::to_string(running).unwrap();
@@ -208,9 +330,12 @@ fn opencode_v2_activity_tracks_tools_and_idle_without_reactivating_old_turns() {
     ] {
         assert!(!json.contains(private));
     }
-    let (expired, _) = opencode_live::messages(home, now + chrono::Duration::seconds(31)).unwrap();
-    assert_eq!(expired[0].phase, "processing");
-    assert!(expired[0].stale);
+    let later = now + chrono::Duration::minutes(5);
+    let (waiting, _) = opencode_live::messages(home, later).unwrap();
+    assert_eq!(waiting[0].phase, "tool_requested");
+    assert_eq!(waiting[0].spans.len(), 2);
+    assert_eq!(waiting[0].event_at, running.event_at);
+    assert!(!waiting[0].stale);
 
     db.execute("DELETE FROM session_part", []).unwrap();
     db.execute(
@@ -218,9 +343,10 @@ fn opencode_v2_activity_tracks_tools_and_idle_without_reactivating_old_turns() {
         [assistant("completed", Some(at - 1600)).to_string()],
     )
     .unwrap();
-    let (returned, _) = opencode_live::messages(home, now).unwrap();
+    let (returned, _) = opencode_live::messages(home, later).unwrap();
     assert_eq!(returned[0].phase, "tool_returned");
     assert_eq!(returned[0].tool_names, ["shell"]);
+    assert!(!returned[0].stale);
     db.execute(
         "UPDATE session_message SET data=?1 WHERE id='msg_assistant'",
         [assistant("running", None).to_string()],
@@ -657,9 +783,9 @@ fn live_opencode_tool_uses_fresh_wal_metadata_without_index_or_bodies() {
     .unwrap();
     let retained = watch.poll(&sessions);
     assert_eq!(retained.len(), 1);
-    assert!(retained[0].stale);
-    assert_eq!(retained[0].event_at, a.event_at);
-    assert_eq!(retained[0].phase, "tool_requested");
+    assert!(!retained[0].stale);
+    assert_eq!(retained[0].phase, "tool_returned");
+    assert!(retained[0].spans.iter().all(|s| s.end_ms.is_some()));
     assert!(
         !serde_json::to_string(&retained)
             .unwrap()
@@ -677,9 +803,8 @@ fn live_opencode_tool_uses_fresh_wal_metadata_without_index_or_bodies() {
     // Authorized history is reread, while the old running-tool claim is cleared.
     let reread = watch.poll(&sessions);
     assert_eq!(reread.len(), 1);
-    assert!(reread[0].stale);
-    assert_ne!(reread[0].phase, "tool_requested");
-    assert!(reread[0].tool_names.is_empty());
+    assert_eq!(reread[0].phase, "tool_returned");
+    assert!(reread[0].spans.iter().all(|s| s.end_ms.is_some()));
     db.execute("UPDATE part SET data=json_remove(json_set(data,'$.state.status','running'),'$.state.time.end')", []).unwrap();
     assert_eq!(watch.poll(&sessions).len(), 1);
 }
@@ -823,7 +948,7 @@ fn live_opencode_malformed_or_oversized_metadata_stays_unknown() {
 }
 
 #[test]
-fn live_opencode_rejects_closed_old_future_and_unknown_tool_states() {
+fn live_opencode_keeps_quiet_tools_but_rejects_closed_future_and_unknown_states() {
     for state in [
         json!({"status":"running"}),
         json!({"status":"future-state","time":{"start":1000}}),
@@ -845,15 +970,14 @@ fn live_opencode_rejects_closed_old_future_and_unknown_tool_states() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
     live_tool(&db, 2000, json!({"status":"running","time":{"start":2000}}));
-    assert!(
-        opencode_live::activities(
-            dir.path(),
-            chrono::DateTime::from_timestamp_millis(32001).unwrap()
-        )
-        .unwrap()
-        .0
-        .is_empty()
-    );
+    let (waiting, _) = opencode_live::activities(
+        dir.path(),
+        chrono::DateTime::from_timestamp_millis(122_000).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(waiting[0].spans[0].start_ms, 2000);
+    assert_eq!(waiting[0].spans[0].phase, "tool_running");
+    assert!(!waiting[0].stale);
     for terminal in [
         json!({"completed":2100}),
         json!({"error":{"name":"Aborted"}}),
@@ -1122,6 +1246,31 @@ fn log_only_errors_refresh_without_database_changes_anchor_and_never_count_as_re
     service.set_enabled("opencode", false).unwrap();
     assert_eq!(service.calls(CallQuery::default()).unwrap().total, 0);
     assert!(service.conversation(&summary.id, None, None).is_err());
+}
+
+#[test]
+fn diagnostic_prefilter_preserves_escaped_values_and_rejects_quoted_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = opencode_log::path(dir.path());
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let error = log_error("session1", "2026-10-18T15:00:00Z", "Cannot connect");
+    let escaped = error.replace("level=ERROR", r#"level="E\u0052ROR""#);
+    let fake = error
+        .replace("error.error=", "detail=")
+        .replace("Cannot connect", "error.error=failed");
+    fs::write(
+        &log,
+        format!(
+            "{}{}{}",
+            "level=INFO message=ok\n".repeat(2000),
+            fake,
+            escaped
+        ),
+    )
+    .unwrap();
+    let logs = opencode_log::load(dir.path());
+    assert!(logs.warnings.is_empty());
+    assert_eq!(logs.sessions["session1"].len(), 1);
 }
 
 #[test]

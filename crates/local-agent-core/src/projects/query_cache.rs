@@ -249,6 +249,7 @@ mod tests {
             evidence: "structured".into(),
             files: vec![writes::WriteFile {
                 path: "/fixture/file".into(),
+                previous_path: None,
                 operation: "write".into(),
                 added: Some(1),
                 removed: Some(0),

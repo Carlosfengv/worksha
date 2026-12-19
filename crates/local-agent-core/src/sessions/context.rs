@@ -20,7 +20,7 @@ pub struct SessionContext {
     pub limited: bool,
 }
 /// Bounded metadata for live cards. Never includes conversation or loaded text.
-#[derive(Debug, Default, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
     pub input_tokens: Option<u64>,

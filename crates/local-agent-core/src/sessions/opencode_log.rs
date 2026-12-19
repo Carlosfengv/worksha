@@ -140,6 +140,13 @@ pub(super) fn load(home: &Path) -> Logs {
         let Ok(line) = std::str::from_utf8(&bytes) else {
             continue;
         };
+        // A diagnostic always needs this literal key. Session refresh and
+        // evidence checks read the same log tail frequently. Avoid building
+        // a regex capture map for every ordinary progress line. Values can
+        // be quoted or escaped, so leave all value checks to the parser.
+        if !line.contains("error.error=") {
+            continue;
+        }
         let fields = fields(line);
         if fields.get("level").map(String::as_str) != Some("ERROR")
             || fields.get("message").map(String::as_str) != Some("stream error")
