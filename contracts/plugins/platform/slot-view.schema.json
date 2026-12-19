@@ -41,7 +41,9 @@
     "DeliverableAttribution": {
       "enum": [
         "confirmed-write",
-        "unconfirmed-git"
+        "unconfirmed-git",
+        "reply-link",
+        "export-receipt"
       ],
       "type": "string"
     },
@@ -78,6 +80,126 @@
         "sessionId",
         "sessionTitle",
         "operation"
+      ],
+      "type": "object"
+    },
+    "DeliverableChoice": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deliver",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "process",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "separate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "currentId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "superseded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "currentId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "automatic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DeliverableClassification": {
+      "additionalProperties": false,
+      "properties": {
+        "choice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverableChoice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "previousPaths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "purpose": {
+          "$ref": "#/$defs/DeliverablePurpose"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sharedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "updatedSinceShare": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "targetId",
+        "purpose",
+        "reason",
+        "updatedSinceShare",
+        "previousPaths"
       ],
       "type": "object"
     },
@@ -128,6 +250,16 @@
         },
         "attribution": {
           "$ref": "#/$defs/DeliverableAttribution"
+        },
+        "classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverableClassification"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "diskState": {
           "$ref": "#/$defs/DeliverableDiskState"
@@ -280,6 +412,59 @@
       },
       "required": [
         "reviews"
+      ],
+      "type": "object"
+    },
+    "DeliverableInventory": {
+      "additionalProperties": false,
+      "description": "All visible paths before selecting a purpose or paging.",
+      "properties": {
+        "pathCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "purposes": {
+          "additionalProperties": false,
+          "properties": {
+            "delivery": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "history": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pending": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "process": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "writeCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "purposes",
+        "writeCount",
+        "pathCount"
       ],
       "type": "object"
     },
@@ -455,6 +640,46 @@
         "operation": {
           "type": "string"
         },
+        "primaryFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purposes": {
+          "additionalProperties": false,
+          "properties": {
+            "delivery": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "history": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pending": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "process": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "sessionTitle": {
           "type": [
             "string",
@@ -468,6 +693,16 @@
         "operation"
       ],
       "type": "object"
+    },
+    "DeliverablePurpose": {
+      "enum": [
+        "delivery",
+        "project",
+        "process",
+        "pending",
+        "history"
+      ],
+      "type": "string"
     },
     "DeliverableReview": {
       "additionalProperties": false,
@@ -639,6 +874,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "inventory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverableInventory"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "missingFiles": {
           "format": "uint64",
           "minimum": 0,
@@ -671,6 +916,15 @@
         "gitCommitCount"
       ],
       "type": "object"
+    },
+    "ExpectedOutput": {
+      "enum": [
+        "any",
+        "reply",
+        "file",
+        "both"
+      ],
+      "type": "string"
     },
     "Freshness": {
       "enum": [
@@ -900,6 +1154,34 @@
       ],
       "type": "string"
     },
+    "JournalDelivery": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "timeLabel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "kind",
+        "label",
+        "timeLabel"
+      ],
+      "type": "object"
+    },
     "JournalImage": {
       "additionalProperties": false,
       "properties": {
@@ -1013,6 +1295,13 @@
         "noteId": {
           "type": "string"
         },
+        "sessionDeliveries": {
+          "description": "Available on explicit document queries. Paths are resolved again on click.",
+          "items": {
+            "$ref": "#/$defs/JournalDelivery"
+          },
+          "type": "array"
+        },
         "sessionImages": {
           "description": "Local JPEG previews, only on explicit document queries. Never passed to the guest.",
           "items": {
@@ -1110,6 +1399,12 @@
     "JournalStatus": {
       "additionalProperties": false,
       "properties": {
+        "additionalImageDirectories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "cadence": {
           "$ref": "#/$defs/JournalCadence"
         },
@@ -1179,6 +1474,12 @@
           "type": "boolean"
         },
         "sendReview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionAccess": {
           "type": [
             "string",
             "null"
@@ -1451,6 +1752,1351 @@
       ],
       "type": "object"
     },
+    "SkillAcceptance": {
+      "enum": [
+        "adopted",
+        "direct",
+        "evidence"
+      ],
+      "type": "string"
+    },
+    "SkillAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/SkillCheck"
+          },
+          "type": "array"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "sample": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillCase"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "skillId": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/SkillVerdict"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "skillId",
+        "verdict",
+        "checks",
+        "fingerprint"
+      ],
+      "type": "object"
+    },
+    "SkillBenchmark": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline": {
+          "$ref": "#/$defs/SkillVersion"
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/SkillPoint"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "$ref": "#/$defs/SkillRules"
+        },
+        "skillId": {
+          "type": "string"
+        },
+        "stale": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "skillId",
+        "createdAt",
+        "baseline",
+        "rules",
+        "points",
+        "stale"
+      ],
+      "type": "object"
+    },
+    "SkillCase": {
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "scenario": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "scenario",
+        "environment"
+      ],
+      "type": "object"
+    },
+    "SkillCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SkillCheckKind"
+        },
+        "verdict": {
+          "$ref": "#/$defs/SkillVerdict"
+        }
+      },
+      "required": [
+        "kind",
+        "verdict",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "SkillCheckKind": {
+      "enum": [
+        "execution",
+        "output",
+        "filename",
+        "reply-length",
+        "feedback",
+        "turn-tokens",
+        "duration"
+      ],
+      "type": "string"
+    },
+    "SkillCohort": {
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/SkillCounts"
+        },
+        "selected": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "counts",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "SkillCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "fail": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pass": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pass",
+        "fail",
+        "unknown"
+      ],
+      "type": "object"
+    },
+    "SkillDetails": {
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {
+          "$ref": "#/$defs/SkillEvaluation"
+        },
+        "measuredResponses": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "participantCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "participants": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reply": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillReply"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "responseTokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signal": {
+          "$ref": "#/$defs/SkillSignal"
+        },
+        "turnResponses": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turnTokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "signal",
+        "measuredResponses",
+        "turnResponses",
+        "participants",
+        "participantCount",
+        "contribution"
+      ],
+      "type": "object"
+    },
+    "SkillEvaluation": {
+      "additionalProperties": false,
+      "properties": {
+        "feedback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillFeedback"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "targetId"
+      ],
+      "type": "object"
+    },
+    "SkillFeedback": {
+      "additionalProperties": false,
+      "properties": {
+        "rating": {
+          "$ref": "#/$defs/SkillRating"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rating",
+        "version"
+      ],
+      "type": "object"
+    },
+    "SkillFile": {
+      "properties": {
+        "evaluation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillEvaluation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "shared": {
+          "type": "boolean"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "writeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "writeId",
+        "tool",
+        "operation",
+        "path",
+        "shared"
+      ],
+      "type": "object"
+    },
+    "SkillInvocation": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "assessment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillAssessment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "details": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillDetails"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fileCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fileEvents": {
+          "items": {
+            "$ref": "#/$defs/SkillFile"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "productId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "responseId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/SkillResult"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sessionTitle": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "turnId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "sessionId",
+        "sessionTitle",
+        "result",
+        "fileEvents",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "SkillLab": {
+      "additionalProperties": false,
+      "properties": {
+        "cohorts": {
+          "items": {
+            "$ref": "#/$defs/SkillCohort"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "$ref": "#/$defs/SkillRules"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/SkillBenchmark"
+          },
+          "type": "array"
+        },
+        "samples": {
+          "items": {
+            "$ref": "#/$defs/SkillSample"
+          },
+          "type": "array"
+        },
+        "skillId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "skillId",
+        "rules",
+        "cohorts",
+        "samples",
+        "runs"
+      ],
+      "type": "object"
+    },
+    "SkillMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "contributions": {
+          "$ref": "#/$defs/SkillRatingCounts"
+        },
+        "coveredCalls": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "coveredTurns": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "measuredResponses": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "observed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcomes": {
+          "$ref": "#/$defs/SkillRatingCounts"
+        },
+        "replies": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "responseCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "responseTokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedFiles": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tasks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillTaskCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "turnResponses": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turnTokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "observed",
+        "responseCount",
+        "coveredCalls",
+        "coveredTurns",
+        "measuredResponses",
+        "turnResponses",
+        "replies",
+        "sharedFiles",
+        "contributions",
+        "outcomes"
+      ],
+      "type": "object"
+    },
+    "SkillObservation": {
+      "properties": {
+        "asOf": {
+          "type": "string"
+        },
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/SkillInvocation"
+          },
+          "type": "array"
+        },
+        "lab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillLab"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "qualityRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/SkillRow"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SkillSource"
+          },
+          "type": "array"
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/SkillTask"
+          },
+          "type": "array"
+        },
+        "total": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totals": {
+          "$ref": "#/$defs/SkillTotals"
+        },
+        "undated": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "asOf",
+        "sources",
+        "totals",
+        "undated",
+        "rows",
+        "calls",
+        "total",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "SkillPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "type": "boolean"
+        },
+        "comparable": {
+          "type": "boolean"
+        },
+        "durationMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/SkillCheckKind"
+          },
+          "type": "array"
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "tokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/SkillVerdict"
+        }
+      },
+      "required": [
+        "targetId",
+        "group",
+        "fingerprint",
+        "verdict",
+        "issues",
+        "candidate",
+        "comparable"
+      ],
+      "type": "object"
+    },
+    "SkillProcess": {
+      "properties": {
+        "errors": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "observed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recovered": {
+          "type": "boolean"
+        },
+        "returned": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subsequentFiles": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subsequentReply": {
+          "type": "boolean"
+        },
+        "unknown": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "eventId",
+        "observed",
+        "returned",
+        "errors",
+        "unknown",
+        "recovered",
+        "subsequentReply"
+      ],
+      "type": "object"
+    },
+    "SkillRating": {
+      "enum": [
+        "direct",
+        "modified",
+        "rejected",
+        "unsure"
+      ],
+      "type": "string"
+    },
+    "SkillRatingCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "direct": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eligible": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modified": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rejected": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unsure": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "eligible",
+        "direct",
+        "modified",
+        "rejected",
+        "unsure"
+      ],
+      "type": "object"
+    },
+    "SkillReply": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "evaluation": {
+          "$ref": "#/$defs/SkillEvaluation"
+        },
+        "id": {
+          "type": "string"
+        },
+        "references": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "shared": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "shared",
+        "references",
+        "evaluation"
+      ],
+      "type": "object"
+    },
+    "SkillResult": {
+      "enum": [
+        "observed",
+        "returned",
+        "error",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "SkillRow": {
+      "properties": {
+        "agents": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "totals": {
+          "$ref": "#/$defs/SkillTotals"
+        }
+      },
+      "required": [
+        "id",
+        "agents",
+        "totals"
+      ],
+      "type": "object"
+    },
+    "SkillRules": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "$ref": "#/$defs/SkillAcceptance"
+        },
+        "fileSuffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxDurationMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxTurnTokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "minReplyChars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output": {
+          "$ref": "#/$defs/ExpectedOutput"
+        }
+      },
+      "required": [
+        "output",
+        "acceptance"
+      ],
+      "type": "object"
+    },
+    "SkillSample": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "contribution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillRating"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "environment": {
+          "type": "string"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "point": {
+          "$ref": "#/$defs/SkillPoint"
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scenario": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "$ref": "#/$defs/SkillVersion"
+        }
+      },
+      "required": [
+        "targetId",
+        "sessionId",
+        "eventId",
+        "agent",
+        "scenario",
+        "environment",
+        "version",
+        "point"
+      ],
+      "type": "object"
+    },
+    "SkillSignal": {
+      "enum": [
+        "tool",
+        "skill-view",
+        "injection",
+        "document-read",
+        "injection-and-read"
+      ],
+      "type": "string"
+    },
+    "SkillSource": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "readable": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "status",
+        "readable"
+      ],
+      "type": "object"
+    },
+    "SkillTask": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "feedback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillTaskFeedback"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fileCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/SkillTaskFile"
+          },
+          "type": "array"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "processes": {
+          "items": {
+            "$ref": "#/$defs/SkillProcess"
+          },
+          "type": "array"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replyId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rewrittenFiles": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sessionTitle": {
+          "type": "string"
+        },
+        "skillCount": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "targetId",
+        "sessionId",
+        "sessionTitle",
+        "agent",
+        "occurredAt",
+        "files",
+        "processes",
+        "skillCount"
+      ],
+      "type": "object"
+    },
+    "SkillTaskCounts": {
+      "properties": {
+        "dissatisfied": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "satisfied": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shared": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "shared",
+        "satisfied",
+        "dissatisfied"
+      ],
+      "type": "object"
+    },
+    "SkillTaskFeedback": {
+      "additionalProperties": false,
+      "properties": {
+        "satisfied": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "satisfied",
+        "version"
+      ],
+      "type": "object"
+    },
+    "SkillTaskFile": {
+      "properties": {
+        "changes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "writeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "writeId",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "SkillTotals": {
+      "properties": {
+        "attempts": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "insights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillMetrics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "returned": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turns": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknownTurns": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unnamed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "writes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attempts",
+        "returned",
+        "errors",
+        "unknown",
+        "sessions",
+        "turns",
+        "unknownTurns",
+        "unnamed"
+      ],
+      "type": "object"
+    },
+    "SkillVerdict": {
+      "enum": [
+        "pass",
+        "fail",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "SkillVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/SkillVersionOrigin"
+        }
+      },
+      "required": [
+        "label",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "SkillVersionOrigin": {
+      "enum": [
+        "recorded",
+        "fingerprint",
+        "manual"
+      ],
+      "type": "string"
+    },
     "SourceWriteReport": {
       "additionalProperties": false,
       "properties": {
@@ -1498,7 +3144,8 @@
         "detail-list",
         "action-bar",
         "markdown-tree",
-        "deliverables-explorer"
+        "deliverables-explorer",
+        "skill-explorer"
       ],
       "type": "string"
     },
@@ -1693,6 +3340,16 @@
       "anyOf": [
         {
           "$ref": "#/$defs/SinkStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "skills": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SkillObservation"
         },
         {
           "type": "null"

@@ -33,7 +33,8 @@ let exit;
 let stderr = "";
 
 function sql(file, run) {
-  const db = new DatabaseSync(file);
+  // Background refresh may still hold the fixture's SQLite write lock briefly.
+  const db = new DatabaseSync(file, { timeout: 2000 });
   try {
     return run(db);
   } finally {
@@ -128,12 +129,12 @@ async function record(
     status,
   );
 }
-async function directory(plugin, purpose, path, status = 200, saveSnapshots = false) {
+async function directory(plugin, purpose, path, status = 200, saveSnapshots = false, appendImages = false) {
   const current = await catalog(plugin);
   return platform(
     "directory",
     {
-      request: { ...plugin, purpose, saveSnapshots },
+      request: { ...plugin, purpose, saveSnapshots, appendImages },
       path,
       expectedGrantRevision: current.grantRevision,
     },
@@ -153,7 +154,12 @@ try {
   fs.mkdirSync(source, { recursive: true });
   const album = path.join(root, "相册");
   fs.mkdirSync(album);
+  // Keep the fixture's project root stable when TMPDIR is under a Git checkout.
+  fs.mkdirSync(path.join(album, ".git"));
   const imagePath = path.join(album, "result.png");
+  const reportPath = path.join(album,"排序 预览.html");
+  const commitUrl = "https://github.com/team/album/commit/6a1b2c3";
+  fs.writeFileSync(reportPath,"<p>private-file-content</p>");
   const photo = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     "base64",
@@ -180,7 +186,7 @@ try {
       message: {
         id: "platform-reply",
         model: "fixture",
-        content: [{ type: "text", text: "离线测试\n\n![图标](" + otherImage + ")\n[排序后的截图](" + imagePath + ")" }],
+        content: [{ type: "text", text: "离线测试\n\n![图标](" + otherImage + ")\n[排序后的截图](" + imagePath + ")\n[预览](排序%20预览.html) [重复](排序%20预览.html) [表格](导出.xlsx) [代码](src/album.ts)\n[提交](" + commitUrl + ")\n[仓库](https://github.com/team/album)" }],
         usage: { input_tokens: 10, output_tokens: 3 },
       },
     },
@@ -366,7 +372,7 @@ schemaVersion = 1
   await query(board, "board", undefined, 400);
   await change(board, "enable");
   assert.equal((await query(board)).records[0].recordId, recordId);
-  assert.equal(version(store), 7);
+  assert.equal(version(store), 8);
   assert.equal(fs.statSync(store).mode & 0o777, 0o600);
   sql(store, (db) => {
     assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
@@ -1311,6 +1317,19 @@ schemaVersion = 1
   const illustrated = async (document = "note") =>
     (await documentQuery({ noteId, document })).journal.selectedNote;
   assert.equal((await illustrated()).sessionImages, undefined);
+  for (const mode of ["note","report"]) {
+    const detail = await illustrated(mode);
+    assert.deepEqual(detail.sessionDeliveries.map(d=>d.label).sort(),[commitUrl,"排序 预览.html","导出.xlsx"].sort());
+    assert.equal(detail.document.html.match(/data-session-delivery=/g).length,3);
+    assert(!detail.document.html.includes(commitUrl) && !detail.document.html.includes("排序 预览.html"));
+    assert(!JSON.stringify(detail).includes(album) && !JSON.stringify(detail).includes("private-file-content"));
+    const lookup=async (deliveryId,status) => documentQuery({document:"note",noteId,deliveryId},status);
+    assert.equal((await lookup(detail.sessionDeliveries.find(d=>d.kind==="html").id)).target,reportPath);
+    assert.equal((await lookup(detail.sessionDeliveries.find(d=>d.kind==="commit").id)).target,commitUrl);
+    await lookup("0".repeat(64),404);
+    await lookup(reportPath,400);
+  }
+  assert.equal((await query(renderedNotes, "journal-notes")).journal.selectedNote.sessionDeliveries, undefined);
   await directory(renderedNotes, "journal-images", album);
   assert.equal((await query(renderedNotes, "journal-notes")).journal.selectedNote.sessionImages, undefined);
   for (const mode of ["note", "report"]) {
@@ -1341,13 +1360,26 @@ schemaVersion = 1
   assert.equal((await illustrated()).sessionImages?.length, 1);
   assert(!((await query(renderedNotes, "journal-notes")).journal.snapshotEnabled));
   const original = (await illustrated()).sessionImages[0];
-  await directory(renderedNotes, "journal-images", album, 200, true);
+  const primary = path.join(root, "primary");
+  fs.mkdirSync(primary);
+  await directory(renderedNotes, "journal-images", primary, 403, true, true);
+  await directory(renderedNotes, "journal-images", primary, 200, true);
+  const missing = await illustrated();
+  assert.equal(missing.sessionImages, undefined);
+  assert(missing.document.html.includes("添加图片目录"));
+  assert(!missing.document.html.includes(imagePath));
+  await directory(renderedNotes, "journal-images", album, 200, true, true);
+  await directory(renderedNotes, "journal-images", album, 400, true, true);
+  assert.deepEqual((await illustrated()).sessionImages, [original]);
+  assert.deepEqual((await illustrated("report")).sessionImages, [original]);
   const setJournal = async (operation) => manage(await catalog(renderedNotes), operation);
   await setJournal({
     kind: "configure-journal", cadence: "manual", targetKind: "provider", targetId: saved.id,
   });
   const settings = (await query(renderedNotes, "journal-notes")).journal;
   assert(settings.snapshotEnabled);
+  assert.equal(settings.imageDirectory, primary);
+  assert.deepEqual(settings.additionalImageDirectories, [album]);
   await setJournal({kind:"authorize-journal", reviewRef:settings.sendReview, excerpts:true, diagnostics:false});
   journalTest = true;
   const fresh = await setJournal({kind:"run-journal", cadence:"1h"});
@@ -1365,6 +1397,28 @@ schemaVersion = 1
   }
   const stored = () => sql(store, db => db.prepare("SELECT COUNT(*) AS n FROM ext_journal_snapshots").get().n);
   assert.equal(stored(),1);
+  // The live preview is gone. Only a replay of its owner may reuse this
+  // snapshot. The model still gets text alone and no other note gains it.
+  journalPrompt = undefined;
+  const rebuilt = await setJournal({kind:"regenerate-journal",noteId:snapshotId});
+  assert(journalPrompt && !journalPrompt.includes(imagePath) && !journalPrompt.includes(original.jpeg));
+  const rebuiltId = rebuilt.selectedNote.noteId;
+  assert.notEqual(rebuiltId,snapshotId);
+  assert.equal(stored(),2);
+  for(const document of ["note","report"]) {
+    const detail = (await documentQuery({noteId:rebuiltId,document})).journal.selectedNote;
+    assert.deepEqual(detail.sessionImages,[original]);
+  }
+  assert.equal((await illustrated()).sessionImages, undefined);
+  await setJournal({kind:"delete-journal-note",noteId:rebuiltId});
+  assert.equal(stored(),1);
+  assert.deepEqual((await retainedStage("note")).sessionImages, [original]);
+  console.log("通过：重整只保留本篇可见的原始快照，图片未发给模型，删除新稿不影响原稿");
+  const third = path.join(root, "another-project");
+  fs.mkdirSync(third);
+  await directory(renderedNotes, "journal-images", third, 200, true, true);
+  assert.equal(stored(),1);
+  assert.deepEqual((await retainedStage("note")).sessionImages, [original]);
   fs.writeFileSync(imagePath,photo);
   fs.utimesSync(imagePath,new Date(timestamp),new Date(timestamp));
   const daily = await setJournal({kind:"run-journal",cadence:"daily"});
@@ -1376,12 +1430,36 @@ schemaVersion = 1
   await setJournal({kind:"delete-journal-note",noteId:dailyId});
   assert.equal(stored(),1);
   await setJournal({kind:"revoke-directory",purpose:"journal-images"});
+  assert.equal(sql(store, db => db.prepare("SELECT COUNT(*) AS n FROM ext_journal_image_folders").get().n),0);
   assert.equal(stored(),0);
   assert.equal((await retainedStage("note")).sessionImages,undefined);
   console.log("通过：优先选择成果截图、生成时保留原版、旧笔记隔离、撤权清除快照");
   assert.equal((await illustrated()).sessionImages, undefined);
   assert.equal((await illustrated()).markdown, markdown);
   console.log("已验证声明式日报升级、目录授权继承、历史笔记隔离、会话配图及单独撤权");
+
+  const beforeReplay = (await query(renderedNotes, "journal-notes")).journal;
+  const originalWindow = beforeReplay.notes.find(n => n.noteId === noteId);
+  journalPrompt = undefined;
+  const replay = await setJournal({kind:"regenerate-journal", noteId});
+  const copy = replay.notes.find(n => n.noteId === replay.selectedNote.noteId);
+  assert.notEqual(copy.noteId, noteId);
+  assert.notEqual(copy.relativePath, originalWindow.relativePath);
+  // The fixture uses Z and the service serializes UTC as +00:00. Compare
+  // the same instant without rounding away any submillisecond digits.
+  const utc = value => value.replace(/Z$/, "+00:00");
+  assert.equal(utc(copy.windowStart), utc(originalWindow.windowStart));
+  assert.equal(utc(copy.windowEnd), utc(originalWindow.windowEnd));
+  assert.equal(copy.cadence, originalWindow.cadence);
+  assert(copy.timeLabel.endsWith(" · 重整"));
+  assert.equal(replay.lastRunAt, beforeReplay.lastRunAt);
+  assert.equal(replay.noteCount, beforeReplay.noteCount + 1);
+  assert.equal((await illustrated()).markdown, markdown);
+  assert(journalPrompt && !journalPrompt.includes("invalid.example") && !journalPrompt.includes(imagePath));
+  const copyNote = (await documentQuery({noteId:copy.noteId, document:"note"})).journal.selectedNote;
+  assert.deepEqual(copyNote.sessionDeliveries.map(d=>d.label).sort(),[commitUrl,"排序 预览.html","导出.xlsx"].sort());
+  assert.equal(copyNote.sessionImages, undefined);
+  console.log("通过：重整保留原文和定时进度，沿用原时段并遵守当前配图授权");
 
   const matches = sql(
     store,
@@ -1436,7 +1514,7 @@ schemaVersion = 1
       (item) => item.digest === board.digest && item.diagnostic === null,
     ),
   );
-  assert.equal(version(store), 7);
+  assert.equal(version(store), 8);
   console.log(
     "通过：签名、隔离、授权、CRUD、配额、引用索引、两种日志格式、目录项目与活动、正文分页与撤权、复合 Provider 目录与协议往返、主库身份校验",
   );

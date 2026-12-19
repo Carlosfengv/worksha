@@ -570,13 +570,14 @@ async fn bounded_response_bytes(
 }
 
 fn plugin_request_timeout(path: &str, body: Option<&serde_json::Value>) -> Duration {
-    // Allow the service's 90 s provider / 120 s local agent deadline plus
-    // time to collect the activity window and publish the note.
+    // Both current and historical windows need time to read sessions and
+    // publish the note in addition to the 120 s generation deadline.
     if path == "/api/plugins/platform/manage"
-        && body
-            .and_then(|v| v.pointer("/operation/kind"))
-            .and_then(|v| v.as_str())
-            == Some("run-journal")
+        && matches!(
+            body.and_then(|v| v.pointer("/operation/kind"))
+                .and_then(|v| v.as_str()),
+            Some("run-journal" | "regenerate-journal")
+        )
     {
         Duration::from_secs(150)
     } else {

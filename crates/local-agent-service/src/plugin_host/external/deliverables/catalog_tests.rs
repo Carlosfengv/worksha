@@ -2,6 +2,7 @@ use super::*;
 
 fn event(path: &str, root: &str, sid: &str) -> RawWriteEvent {
     RawWriteEvent {
+        previous_path: None,
         path: path.into(),
         source_id: None,
         agent_id: sid.into(),
@@ -24,6 +25,14 @@ fn read(
     allowed: Option<&ProjectDir<'_>>,
 ) -> DeliverablesSnapshot {
     let filter = parse_filter(&serde_json::from_value(filter).unwrap()).unwrap();
+    with_filter(events, &filter, allowed)
+}
+
+fn with_filter(
+    events: &[RawWriteEvent],
+    filter: &QueryFilter,
+    allowed: Option<&ProjectDir<'_>>,
+) -> DeliverablesSnapshot {
     build_snapshot(
         events,
         allowed,
@@ -34,7 +43,7 @@ fn read(
             include_uncommitted_git: false,
             separate_non_code_files: true,
         },
-        &filter,
+        filter,
         parse_rfc3339_utc(Some("2026-12-12T15:00:00Z")).unwrap(),
         false,
         &|| Ok(()),
@@ -42,7 +51,310 @@ fn read(
     .unwrap()
 }
 
+use DeliverablePurpose as Role;
 use serde_json::json;
+
+#[test]
+fn manual_links_are_scoped_to_the_file_generation_and_can_be_undone() {
+    let old = "/Users/demo/output/报价单-v1.xlsx";
+    let next = "/Users/demo/output/报价单-v2.xlsx";
+    let mut events = vec![
+        timed(old, "a", "exported", 1),
+        timed(next, "a", "exported", 2),
+    ];
+    let mut filter =
+        parse_filter(&serde_json::from_value(json!({"arrangement":"outcome"})).unwrap()).unwrap();
+    let initial = with_filter(&events, &filter, None);
+    assert_eq!(initial.stats.total_deliverables, 1);
+    assert_eq!(
+        initial.stats.inventory.unwrap().purposes[&Role::Delivery],
+        2
+    );
+    let rows = initial.nodes.unwrap();
+    let id = |path: &str| {
+        rows.iter()
+            .find(|n| n.path == path)
+            .unwrap()
+            .file
+            .as_ref()
+            .unwrap()
+            .classification
+            .as_ref()
+            .unwrap()
+            .target_id
+            .clone()
+    };
+    filter.choices.insert(id(old), DeliverableChoice::Separate);
+    assert_eq!(
+        with_filter(&events, &filter, None).stats.total_deliverables,
+        2
+    );
+    filter.choices.insert(
+        id(old),
+        DeliverableChoice::Superseded {
+            current_id: id(next),
+        },
+    );
+    let after = with_filter(&events, &filter, None);
+    assert_eq!(
+        after.stats.inventory.unwrap().purposes,
+        BTreeMap::from([(Role::Delivery, 1), (Role::History, 1)])
+    );
+    filter.query = Some("v1".into());
+    let scoped = with_filter(&events, &filter, None);
+    assert_eq!(
+        scoped.stats.inventory.unwrap().purposes,
+        BTreeMap::from([(Role::History, 1)])
+    );
+    assert!(
+        !serde_json::to_string(&scoped.nodes)
+            .unwrap()
+            .contains("报价单-v2")
+    );
+    filter.choices.clear();
+    assert_eq!(
+        with_filter(&events, &filter, None)
+            .stats
+            .inventory
+            .unwrap()
+            .purposes[&Role::Delivery],
+        1
+    );
+    filter.choices.insert(id(old), DeliverableChoice::Deliver);
+    events.push(timed(old, "a", "delete", 3));
+    assert_eq!(
+        with_filter(&events, &filter, None)
+            .stats
+            .inventory
+            .unwrap()
+            .purposes[&Role::History],
+        1
+    );
+    events.push(timed(old, "b", "add", 4));
+    assert_eq!(
+        with_filter(&events, &filter, None)
+            .stats
+            .inventory
+            .unwrap()
+            .purposes[&Role::Pending],
+        1
+    );
+}
+
+#[test]
+fn duplicate_projects_use_shortest_unique_suffixes_before_pagination() {
+    let events = ["甲", "乙"].map(|client| {
+        let root = format!("/Users/demo/{client}/产品/atlas");
+        event(&format!("{root}/src/main.rs"), &root, client)
+    });
+    let result = read(&events, json!({"arrangement":"outcome"}), None);
+    let roots: BTreeSet<_> = result
+        .nodes
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.parent_id.is_none())
+        .map(|n| n.name)
+        .collect();
+    assert_eq!(
+        roots,
+        BTreeSet::from(["甲/产品/atlas".into(), "乙/产品/atlas".into()])
+    );
+}
+
+fn timed(path: &str, session: &str, op: &str, minute: u8) -> RawWriteEvent {
+    let mut ev = event(path, "/Users/demo/login", session);
+    ev.operation = op.into();
+    ev.call_id = format!("call-{minute}");
+    ev.occurred_at = Some(format!("2026-12-12T12:{minute:02}:00Z"));
+    ev
+}
+
+#[test]
+fn reports_need_delivery_evidence_and_links_never_count_as_writes() {
+    let src = "/Users/demo/login/src/login.ts";
+    let report = "/Users/demo/login/test-results/验收报告.xlsx";
+    let mut events = vec![
+        timed(src, "a", "write", 1),
+        timed(src, "a", "edit", 2),
+        timed("/Users/demo/login/tests/login.test.ts", "a", "write", 3),
+        timed(report, "a", "write", 4),
+        timed("/Users/demo/login/test-results/trace.zip", "a", "write", 5),
+        timed(src, "b", "edit", 6),
+        timed(src, "b", "edit", 7),
+    ];
+    let main = json!({"arrangement":"outcome","purpose":"main"});
+    let before = read(&events, main.clone(), None);
+    assert_eq!(before.stats.inventory.unwrap().purposes[&Role::Process], 2);
+    events.push(timed(report, "a", "shared", 8));
+    let result = read(&events, main, None);
+    let inventory = result.stats.inventory.unwrap();
+    assert_eq!((inventory.path_count, inventory.write_count), (4, 7));
+    assert_eq!(
+        inventory.purposes,
+        BTreeMap::from([(Role::Project, 2), (Role::Process, 1), (Role::Delivery, 1)])
+    );
+    assert_eq!(
+        (
+            result.stats.total_deliverables,
+            result.stats.total_files_touched
+        ),
+        (1, 3)
+    );
+    let nodes = result.nodes.unwrap();
+    assert_eq!(
+        nodes[0].overview.as_ref().unwrap().primary_file.as_deref(),
+        Some("验收报告.xlsx")
+    );
+    let trace = read(
+        &events,
+        json!({"arrangement":"outcome","query":"trace.zip"}),
+        None,
+    );
+    assert_eq!(
+        trace.stats.inventory.unwrap().purposes,
+        BTreeMap::from([(Role::Process, 1)])
+    );
+}
+
+#[test]
+fn office_delivery_stays_together_after_an_edit_and_collapses_previews() {
+    let mut events = vec![];
+    for (i, name) in ["报告.docx", "数据.xlsx", "演示.pptx"].iter().enumerate() {
+        let path = format!("/Users/demo/Desktop/调研/{name}");
+        events.push(timed(&path, "a", "write", i as u8));
+        events.push(timed(&path, "a", "shared", 9));
+    }
+    for i in 0..4 {
+        events.push(timed(
+            &format!("/Users/demo/Desktop/调研/previews/{i}.png"),
+            "a",
+            "write",
+            i + 3,
+        ));
+    }
+    events.push(timed("/Users/demo/Desktop/调研/数据.xlsx", "b", "edit", 11));
+    let result = read(
+        &events,
+        json!({"arrangement":"outcome","purpose":"main"}),
+        None,
+    );
+    assert_eq!(result.stats.total_deliverables, 1);
+    assert_eq!(
+        result.stats.inventory.unwrap().purposes,
+        BTreeMap::from([(Role::Process, 4), (Role::Delivery, 3)])
+    );
+    let nodes = result.nodes.unwrap();
+    assert_eq!(nodes[0].kind, Kind::Task);
+    let sheet = nodes.iter().find(|n| n.name == "数据.xlsx").unwrap();
+    assert_eq!(sheet.changes.len(), 2);
+    assert!(
+        sheet
+            .file
+            .as_ref()
+            .unwrap()
+            .classification
+            .as_ref()
+            .unwrap()
+            .updated_since_share
+    );
+}
+
+#[test]
+fn package_link_is_pending_until_verified_and_missing_is_historical() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let permit = ProjectDir {
+        root: &root,
+        handle: File::open(&root).unwrap(),
+    };
+    let path = root.join("Worksha.dmg");
+    let mut events = [timed(path.to_str().unwrap(), "a", "shared", 1)];
+    let filter = json!({"arrangement":"file"});
+    let check = |events: &[RawWriteEvent], allowed: Option<&ProjectDir<'_>>, expected| {
+        let result = read(events, filter.clone(), allowed);
+        assert_eq!(result.write_count, 0);
+        assert_eq!(
+            result.stats.inventory.unwrap().purposes,
+            BTreeMap::from([(expected, 1)])
+        );
+    };
+    check(&events, None, Role::Pending);
+    std::fs::write(&path, "fixture").unwrap();
+    check(&events, Some(&permit), Role::Delivery);
+    std::fs::remove_file(&path).unwrap();
+    check(&events, Some(&permit), Role::History);
+    events[0].operation = "exported".into();
+    check(&events, None, Role::Delivery);
+    check(&events, Some(&permit), Role::History);
+}
+
+#[test]
+fn rename_keeps_original_searchable_without_merging_a_recreated_file() {
+    let old = "/Users/demo/login/old.ts";
+    let new = "/Users/demo/login/current.ts";
+    let mut events: Vec<_> = (0..34)
+        .map(|i| timed(old, if i % 2 == 0 { "a" } else { "b" }, "edit", i))
+        .collect();
+    let mut moved = timed(new, "a", "rename", 35);
+    moved.previous_path = Some(old.into());
+    events.push(moved);
+    let result = read(
+        &events,
+        json!({"arrangement":"file","query":"old.ts"}),
+        None,
+    );
+    assert_eq!(
+        (result.stats.total_files_touched, result.write_count),
+        (1, 35)
+    );
+    let files = result.nodes.unwrap();
+    assert_eq!(files[0].name, "current.ts");
+    assert_eq!(files[0].changes.len(), 30);
+    assert_eq!(
+        files[0]
+            .file
+            .as_ref()
+            .unwrap()
+            .classification
+            .as_ref()
+            .unwrap()
+            .previous_paths,
+        vec![old]
+    );
+    events.push(timed(old, "a", "add", 37));
+    let result = read(&events, json!({"arrangement":"file"}), None);
+    assert_eq!(
+        (result.stats.total_files_touched, result.write_count),
+        (2, 36)
+    );
+}
+
+#[test]
+fn nested_temporary_comparison_does_not_hide_sibling_checkout() {
+    let events = [
+        "trial/base-1/tests/x.ts",
+        "trial/repeat/tests/x.ts",
+        "trial/src/x.ts",
+        "real/src/x.ts",
+    ]
+    .map(|p| {
+        event(
+            &format!("/private/tmp/job/{p}"),
+            "/private/tmp/job",
+            "session",
+        )
+    });
+    let result = read(
+        &events,
+        json!({"arrangement":"file","purpose":"main"}),
+        None,
+    );
+    assert_eq!(result.stats.total_files_touched, 1);
+    assert_eq!(
+        result.nodes.unwrap()[0].path,
+        "/private/tmp/job/real/src/x.ts"
+    );
+}
 
 #[test]
 fn out_of_tree_review_has_one_root_and_keeps_the_real_subdirectories() {
@@ -75,6 +387,15 @@ fn out_of_tree_review_has_one_root_and_keeps_the_real_subdirectories() {
     })
     .collect();
     events.last_mut().unwrap().occurred_at = Some("2026-12-12T14:35:00Z".into());
+    let main = json!({"arrangement":"outcome","purpose":"main"});
+    let hidden = read(&events, main.clone(), None);
+    assert_eq!(hidden.stats.total_deliverables, 0);
+    assert_eq!(
+        hidden.stats.inventory.unwrap().purposes,
+        BTreeMap::from([(Role::Process, 16)])
+    );
+    let regular = read(&events[4..], main, None);
+    assert_eq!(regular.stats.total_files_touched, 12);
     for mode in ["outcome", "directory"] {
         let result = read(&events, json!({"arrangement":mode}), None);
         assert_eq!(result.stats.total_deliverables, 1);
@@ -243,6 +564,32 @@ fn separate_office_outputs_do_not_repeat_the_conversation_title() {
         .map(|n| n.name.as_str())
         .collect();
     assert_eq!(names, BTreeSet::from(["客户甲/资料", "客户乙/资料"]));
+}
+
+#[test]
+fn generic_desktop_requires_a_shared_final_response_not_just_a_session() {
+    let mut events = vec![];
+    for (n, name) in ["报告.docx", "数据.xlsx", "演示.pptx", "另一份.xlsx"]
+        .iter()
+        .enumerate()
+    {
+        let path = format!("/Users/demo/Desktop/{name}");
+        events.push(timed(&path, "a", "write", n as u8));
+        events.push(timed(&path, "a", "shared", if n == 3 { 9 } else { 8 }));
+    }
+    let view = read(
+        &events,
+        json!({"arrangement":"outcome","purpose":"delivery"}),
+        None,
+    );
+    assert_eq!(view.stats.total_deliverables, 2);
+    assert_eq!(view.stats.total_files_touched, 4);
+    assert!(
+        view.nodes
+            .unwrap()
+            .iter()
+            .any(|n| n.kind == Kind::Task && n.file_count == 3)
+    );
 }
 
 #[test]

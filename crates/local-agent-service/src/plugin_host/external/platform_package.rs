@@ -26,6 +26,7 @@ pub(super) fn parse(
                 PROVIDER_ADAPTER,
                 ACTIVITY_JOURNAL,
                 DELIVERABLES,
+                SKILLS,
             ]
             .contains(&capability.as_str())
         }) {
@@ -66,6 +67,45 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
         .capabilities
         .iter()
         .any(|capability| capability == DELIVERABLES);
+    let skills = manifest
+        .capabilities
+        .iter()
+        .any(|capability| capability == SKILLS);
+    if skills != definition.skills.is_some() {
+        return Err(fail("permission_denied"));
+    }
+    if let Some(def) = &definition.skills {
+        if def.quality != manifest.requires.iter().any(|r| r == SKILL_QUALITY)
+            || def.task_outcomes != manifest.requires.iter().any(|r| r == SKILL_OUTCOMES)
+            || def.insights != manifest.requires.iter().any(|r| r == SKILL_INSIGHTS)
+        {
+            return Err(fail("permission_denied"));
+        }
+        if def.include_writes
+            != manifest
+                .permissions
+                .contains(&local_agent_core::plugin::external::Permission::DeliverablesRead)
+        {
+            return Err(fail("permission_denied"));
+        }
+        if ![0, 1, 7, 30].contains(&def.default_days)
+            || definition.views.is_empty()
+            || definition
+                .views
+                .values()
+                .any(|v| v.kind != ViewKind::SkillExplorer)
+            || definition.slots.is_empty()
+            || definition
+                .slots
+                .iter()
+                .any(|s| s.point != SlotPoint::NavHomeSidebar)
+            || definition.log_sink.is_some()
+            || !definition.collections.is_empty()
+            || definition.wasm.is_some()
+        {
+            return Err(fail("invalid_input"));
+        }
+    }
     if directory != matches!(definition.adapter, Some(AdapterDef::AgentAdapter { .. }))
         || provider != matches!(definition.adapter, Some(AdapterDef::ProviderAdapter))
         || journal != definition.journal.is_some()
@@ -172,6 +212,8 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
                 && (definition.deliverables.is_none()
                     || view.collection.is_some()
                     || !view.actions.is_empty()))
+            || (view.kind == ViewKind::SkillExplorer
+                && (!skills || view.collection.is_some() || !view.actions.is_empty()))
             || view
                 .primary_field
                 .as_ref()

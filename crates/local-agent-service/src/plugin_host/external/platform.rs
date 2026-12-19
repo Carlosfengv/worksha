@@ -25,6 +25,8 @@ mod authorization_tests;
 mod directory;
 mod entity;
 pub(super) mod guest;
+mod quality;
+mod skills;
 mod source_adapter;
 pub(crate) use source_adapter::refresh_if_directory;
 pub(crate) use source_adapter::{DirectoryView, run_sources, source_views};
@@ -165,6 +167,8 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
     let plugin = request.plugin_id.clone();
     let selector = request.slot_or_view_id.clone();
     let document = request.filter.get("document").cloned();
+    // A desktop click re-resolves one opaque ID under the current grants.
+    let delivery = request.filter.get("deliveryId").cloned();
     let snapshot = state.clone();
     let (selection, definition, mut view, grants, signature, git_job) = run_sync(move || {
         let state = snapshot;
@@ -245,7 +249,12 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
                 || request
                     .filter
                     .keys()
-                    .any(|key| !matches!(key.as_str(), "noteId" | "document"))
+                    .any(|key| !matches!(key.as_str(), "noteId" | "document" | "deliveryId"))
+                || request.filter.get("deliveryId").is_some_and(|id| {
+                    !id.as_str()
+                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                        || request.filter.get("document").and_then(|v| v.as_str()) != Some("note")
+                })
                 || request.filter.get("document").is_some_and(|mode| {
                     !matches!(mode.as_str(), Some("note" | "report"))
                         || !definition.wasm.as_ref().is_some_and(|w| w.journal_document)
@@ -257,6 +266,8 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             (vec![], None)
         } else if view.kind == ViewKind::DeliverablesExplorer {
             let _ = deliverables::parse_filter(&request.filter)?;
+            (vec![], None)
+        } else if view.kind == ViewKind::SkillExplorer {
             (vec![], None)
         } else {
             if request.cursor.is_some() || !request.filter.is_empty() {
@@ -298,11 +309,44 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
         };
         transaction.commit().checked("unavailable")?;
         let mut data_signature = None;
+        let skills = if view.kind == ViewKind::SkillExplorer {
+            let def = definition
+                .skills
+                .as_ref()
+                .ok_or(fail("permission_denied"))?;
+            let (snapshot, signature, next) =
+                skills::query(&state, &request, def, &selection, &revision, &store.0)?;
+            next_cursor = next;
+            data_signature = Some(signature);
+            Some(snapshot)
+        } else {
+            None
+        };
         if request.filter.contains_key("document")
             && let Some(status) = &mut journal_status
         {
-            data_signature =
-                journal::images::attach(&state, &store.0, &request.plugin_id, &selection, status);
+            let scope = crate::domain::consumer::Scope::capture(&state)?;
+            if status.session_access.as_ref() != Some(&scope.journal_access) {
+                return Err(fail("grant_revoked"));
+            }
+            journal::deliveries::attach(&state, status, &scope);
+            if !request.filter.contains_key("deliveryId") {
+                journal::images::attach(
+                    &state,
+                    &store.0,
+                    &request.plugin_id,
+                    &selection,
+                    status,
+                    &scope,
+                );
+            }
+            if status.selected_note.as_ref().is_some_and(|n| {
+                !n.session_deliveries.is_empty()
+                    || !n.session_images.is_empty()
+                    || n.image_status.is_some()
+            }) {
+                data_signature = Some(scope.signature);
+            }
         }
         let deliverables_snapshot = if let Some(def) = &definition.deliverables {
             if view.kind == ViewKind::DeliverablesExplorer {
@@ -353,8 +397,10 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             return Err(fail("grant_revoked"));
         }
         let summaries = || records.iter().flat_map(|record| record.hydrated.values());
-        let authorization = if summaries()
-            .any(|entity| matches!(entity.authorization, Authorization::Unauthorized))
+        let authorization = if skills
+            .as_ref()
+            .is_some_and(|s| s.sources.iter().all(|a| a.status == "disabled"))
+            || summaries().any(|entity| matches!(entity.authorization, Authorization::Unauthorized))
         {
             Authorization::Unauthorized
         } else if summaries().any(|entity| matches!(entity.authorization, Authorization::Unknown)) {
@@ -363,6 +409,9 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             Authorization::Authorized
         };
         let coverage = if next_cursor.is_some()
+            || skills.as_ref().is_some_and(|s| {
+                s.undated > 0 || s.sources.iter().any(|a| !a.readable || a.status != "ready")
+            })
             || deliverables_snapshot
                 .as_ref()
                 .is_some_and(|s| s.coverage == "partial")
@@ -384,6 +433,7 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
             sink: sink_status,
             journal: journal_status,
             deliverables: deliverables_snapshot,
+            skills,
         };
         Ok((
             selection,
@@ -396,41 +446,67 @@ async fn query_slot(state: AppState, request: PlatformSlotQuery) -> Result<serde
     })
     .await?;
     let (summary_grants, data_signature) = (grants, signature);
-    if let Some(job) = git_job {
-        // Host details are never forwarded to a guest renderer.
-        view.deliverables
-            .as_mut()
-            .ok_or(fail("invalid_input"))?
-            .git_detail = Some(job.execute().await);
-    } else if let Some(mode) = document.as_ref().and_then(|v| v.as_str())
-        && view
-            .blocks
+    let resolved = if let Some(id) = delivery.filter(|_| {
+        view.blocks
             .first()
             .is_some_and(|v| v.kind == ViewKind::MarkdownTree)
-    {
-        guest::journal_document(
-            &state,
-            &plugin,
-            selection.clone(),
-            definition,
-            &mut view,
-            mode,
+    }) {
+        let item = view
+            .journal
+            .as_ref()
+            .and_then(|s| s.selected_note.as_ref())
+            .and_then(|n| {
+                n.session_deliveries
+                    .iter()
+                    .find(|item| Some(item.id.as_str()) == id.as_str())
+            })
+            .ok_or(fail("not_found"))?;
+        Some(
+            serde_json::json!({"epoch":view.epoch,"grantRevision":view.grant_revision,"kind":item.kind,"target":item.target}),
         )
-        .await?;
-    } else if definition.wasm.as_ref().is_some_and(|wasm| wasm.render) {
-        guest::render(
-            &state,
-            &plugin,
-            selection.clone(),
-            definition,
-            &selector,
-            &mut view,
-            summary_grants.clone(),
-        )
-        .await?;
+    } else {
+        None
+    };
+    if resolved.is_none() {
+        if let Some(job) = git_job {
+            // Host details are never forwarded to a guest renderer.
+            view.deliverables
+                .as_mut()
+                .ok_or(fail("invalid_input"))?
+                .git_detail = Some(job.execute().await);
+        } else if let Some(mode) = document.as_ref().and_then(|v| v.as_str())
+            && view
+                .blocks
+                .first()
+                .is_some_and(|v| v.kind == ViewKind::MarkdownTree)
+        {
+            guest::journal_document(
+                &state,
+                &plugin,
+                selection.clone(),
+                definition,
+                &mut view,
+                mode,
+            )
+            .await?;
+        } else if definition.wasm.as_ref().is_some_and(|wasm| wasm.render) {
+            guest::render(
+                &state,
+                &plugin,
+                selection.clone(),
+                definition,
+                &selector,
+                &mut view,
+                summary_grants.clone(),
+            )
+            .await?;
+        }
     }
     let revision = view.grant_revision.clone();
-    let reply = serde_json::to_value(view).checked("invalid_record")?;
+    let reply = match resolved {
+        Some(reply) => reply,
+        None => serde_json::to_value(view).checked("invalid_record")?,
+    };
     run_sync(move || {
         let store = open_store(&state)?;
         let _commit = state
@@ -610,6 +686,19 @@ async fn manage(
             .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
         );
     }
+    if let PlatformManagement::RegenerateJournal { note_id } = request.operation {
+        return response(
+            journal::run_period(
+                state,
+                request.plugin_id,
+                request.digest,
+                Some(request.expected_grant_revision),
+                journal::Period::FromNote(note_id),
+            )
+            .await
+            .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
+        );
+    }
     if let PlatformManagement::RunJournal { cadence } = request.operation {
         return response(
             journal::run_now(
@@ -622,6 +711,48 @@ async fn manage(
             )
             .await
             .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
+        );
+    }
+    if let PlatformManagement::SetSkillTaskFeedback { change } = request.operation {
+        return response(
+            run_sync(move || {
+                skills::edit(
+                    &state,
+                    request.plugin_id,
+                    request.digest,
+                    request.expected_grant_revision,
+                    skills::Edit::Task(*change),
+                )
+            })
+            .await,
+        );
+    }
+    if let PlatformManagement::SkillQuality { change } = request.operation {
+        return response(
+            run_sync(move || {
+                skills::edit(
+                    &state,
+                    request.plugin_id,
+                    request.digest,
+                    request.expected_grant_revision,
+                    skills::Edit::Quality(*change),
+                )
+            })
+            .await,
+        );
+    }
+    if let PlatformManagement::SetSkillFeedback { change } = request.operation {
+        return response(
+            run_sync(move || {
+                skills::save(
+                    &state,
+                    request.plugin_id,
+                    request.digest,
+                    request.expected_grant_revision,
+                    *change,
+                )
+            })
+            .await,
         );
     }
     if matches!(request.operation, PlatformManagement::RefreshDeliverables) {
@@ -663,6 +794,15 @@ async fn manage(
             return Err(fail("grant_revoked"));
         }
         match request.operation {
+            PlatformManagement::SetDeliverable { target_id, choice, filter, expected_epoch } => {
+                let def=definition.deliverables.as_ref().ok_or(fail("permission_denied"))?;
+                if selection.epoch.to_string() != expected_epoch || definition.wasm.is_some()
+                    || !definition.views.values().any(|v| v.kind==ViewKind::DeliverablesExplorer) {
+                    return Err(fail("permission_denied"));
+                }
+                let reader=deliverables::Reader::new(&state,&tx,plugin,&selection,&request.expected_grant_revision);
+                reader.save_choice(def,&filter,&target_id,choice)?;
+            }
             PlatformManagement::GrantEntity { target } => {
                 if !definition.collections.values().flat_map(|c| c.fields.values()).any(|field| field.kind.reference() == Some(target)) {
                     return Err(fail("permission_denied"));
@@ -712,6 +852,10 @@ async fn manage(
             }
             PlatformManagement::FlushSink
             | PlatformManagement::RunJournal { .. }
+            | PlatformManagement::RegenerateJournal { .. }
+            | PlatformManagement::SetSkillFeedback { .. }
+            | PlatformManagement::SetSkillTaskFeedback { .. }
+            | PlatformManagement::SkillQuality { .. }
             | PlatformManagement::RefreshDeliverables => {
                 return Err(fail("invalid_input"));
             }

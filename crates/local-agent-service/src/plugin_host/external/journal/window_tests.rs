@@ -107,6 +107,36 @@ async fn failed_requests_keep_authorization_and_only_the_successful_retry_is_pub
             .starts_with("整理成功")
     );
     assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    let original = &saved.notes[0];
+    let reissue = |id: String| {
+        run_period(
+            state.clone(),
+            pid.clone(),
+            plugin.digest.clone(),
+            None,
+            Period::FromNote(id),
+        )
+    };
+    assert_eq!(
+        reissue("unknown".into()).await.unwrap_err().code,
+        "not_found"
+    );
+    let watermark = || {
+        load_config(&db.0, pid, &selection, &def)
+            .unwrap()
+            .last_window_end
+    };
+    let before = watermark();
+    let copy = reissue(original.note_id.clone()).await.unwrap();
+    assert_eq!(copy.notes.len(), 2);
+    assert_eq!(copy.notes[0].window_start, original.window_start);
+    assert_eq!(copy.notes[0].window_end, original.window_end);
+    assert!(copy.notes[0].time_label.ends_with("重整"));
+    assert_ne!(copy.notes[0].relative_path, original.relative_path);
+    assert_eq!(copy.notes[1].note_id, original.note_id);
+    assert_eq!(copy.last_run_at, saved.last_run_at);
+    assert_eq!(before, watermark());
+    assert_eq!(attempts.load(Ordering::SeqCst), 5);
     assert_eq!(
         db.0.query_row(
             "SELECT count(*) FROM ext_journal_runs WHERE stage='failed'",
@@ -138,10 +168,12 @@ fn document_only_exposes_selected_text_and_comparable_aggregate_windows() {
     notes[3].window_end = "2026-12-12T09:30:00Z".into();
     notes[4].session_count = None;
     let mut detail = JournalNoteDetail {
+        image_status: None,
         note_id: notes[2].note_id.clone(),
         markdown: "selected text".into(),
         document: None,
         session_images: vec![],
+        session_deliveries: vec![],
         insights: Some(JournalInsights::default()),
     };
     let plain = document_input("note", &notes[2], &detail, &notes);
@@ -157,8 +189,23 @@ fn document_only_exposes_selected_text_and_comparable_aggregate_windows() {
             kind: Some("screenshot".into()),
             time_label: Some("10:03".into()),
         });
+    detail
+        .session_deliveries
+        .push(local_agent_core::plugin::platform::JournalDelivery {
+            project: "排风模型".into(),
+            kind: "html".into(),
+            time_label: "10:05".into(),
+            id: "private-id".into(),
+            label: "private-name.html".into(),
+            target: "/private-dir/private-name.html".into(),
+        });
     for mode in ["note", "report"] {
         let input = document_input(mode, &notes[2], &detail, &notes);
+        assert_eq!(
+            input["deliveryInfo"],
+            json!([{"project":"排风模型","kind":"html","timeLabel":"10:05"}])
+        );
+        assert!(!input.to_string().contains("private-"));
         assert_eq!(input["imageProjects"], json!(["排风模型"]));
         assert_eq!(
             input["imageInfo"],
@@ -302,6 +349,17 @@ async fn metadata_only_notes_retain_project_links_in_the_saved_note_and_file() {
     assert!(journal_project(sample, &scope).is_some());
     scope.hidden.push(sample.project_id.clone().unwrap());
     assert!(journal_project(sample, &scope).is_none());
+    let visible = collect_observed_sessions(
+        state,
+        now - chrono::Duration::hours(1),
+        now,
+        &scope,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(visible.len(), 1);
+    assert!(!visible.iter().any(|s| s.id == sample.id));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = register_receiver(state, format!("http://{}", listener.local_addr().unwrap()));

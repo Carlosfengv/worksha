@@ -1,5 +1,78 @@
 {
   "$defs": {
+    "DeliverableChoice": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deliver",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "process",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "separate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "currentId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "superseded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "currentId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "automatic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "DirectoryPurpose": {
       "enum": [
         "source-read",
@@ -18,6 +91,15 @@
         "provider",
         "request",
         "account"
+      ],
+      "type": "string"
+    },
+    "ExpectedOutput": {
+      "enum": [
+        "any",
+        "reply",
+        "file",
+        "both"
       ],
       "type": "string"
     },
@@ -72,6 +154,87 @@
     },
     "PlatformManagement": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "choice": {
+              "$ref": "#/$defs/DeliverableChoice"
+            },
+            "expectedEpoch": {
+              "type": "string"
+            },
+            "filter": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "kind": {
+              "const": "set-deliverable",
+              "type": "string"
+            },
+            "targetId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "targetId",
+            "choice",
+            "filter",
+            "expectedEpoch"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/SkillQualityChange"
+            },
+            "kind": {
+              "const": "skill-quality",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/SkillFeedbackChange"
+            },
+            "kind": {
+              "const": "set-skill-feedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/SkillTaskChange"
+            },
+            "kind": {
+              "const": "set-skill-task-feedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "change"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -255,6 +418,23 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
+              "const": "regenerate-journal",
+              "type": "string"
+            },
+            "noteId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "noteId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
               "const": "reset-journal-directory",
               "type": "string"
             }
@@ -313,6 +493,349 @@
       "enum": [
         "daily",
         "hourly"
+      ],
+      "type": "string"
+    },
+    "SkillAcceptance": {
+      "enum": [
+        "adopted",
+        "direct",
+        "evidence"
+      ],
+      "type": "string"
+    },
+    "SkillCase": {
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "scenario": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "scenario",
+        "environment"
+      ],
+      "type": "object"
+    },
+    "SkillFeedbackChange": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedEpoch": {
+          "type": "string"
+        },
+        "expectedVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "rating": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillRating"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "viewId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedEpoch",
+        "targetId",
+        "viewId",
+        "filter"
+      ],
+      "type": "object"
+    },
+    "SkillQualityAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fingerprint": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "set-case",
+              "type": "string"
+            },
+            "sample": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SkillCase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "targetId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "targetId",
+            "fingerprint"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "set-rules",
+              "type": "string"
+            },
+            "rules": {
+              "$ref": "#/$defs/SkillRules"
+            }
+          },
+          "required": [
+            "kind",
+            "rules"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseline": {
+              "$ref": "#/$defs/SkillVersion"
+            },
+            "candidate": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SkillVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "run",
+              "type": "string"
+            },
+            "targets": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "baseline",
+            "targets"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "delete-run",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SkillQualityChange": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/SkillQualityAction"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedEpoch": {
+          "type": "string"
+        },
+        "filter": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "viewId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedEpoch",
+        "revision",
+        "viewId",
+        "filter",
+        "action"
+      ],
+      "type": "object"
+    },
+    "SkillRating": {
+      "enum": [
+        "direct",
+        "modified",
+        "rejected",
+        "unsure"
+      ],
+      "type": "string"
+    },
+    "SkillRules": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "$ref": "#/$defs/SkillAcceptance"
+        },
+        "fileSuffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxDurationMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxTurnTokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "minReplyChars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output": {
+          "$ref": "#/$defs/ExpectedOutput"
+        }
+      },
+      "required": [
+        "output",
+        "acceptance"
+      ],
+      "type": "object"
+    },
+    "SkillTaskChange": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedEpoch": {
+          "type": "string"
+        },
+        "expectedVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "satisfied": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "viewId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedEpoch",
+        "targetId",
+        "viewId",
+        "filter"
+      ],
+      "type": "object"
+    },
+    "SkillVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/SkillVersionOrigin"
+        }
+      },
+      "required": [
+        "label",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "SkillVersionOrigin": {
+      "enum": [
+        "recorded",
+        "fingerprint",
+        "manual"
       ],
       "type": "string"
     }

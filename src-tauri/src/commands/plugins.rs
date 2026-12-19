@@ -452,6 +452,10 @@ fn journal_document(date: &str, body: &str) -> Result<String, String> {
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum DesktopPlatformRequest {
     Manage(local_agent_core::plugin::platform::PlatformManageRequest),
+    Open {
+        #[serde(rename = "openJournalDelivery")]
+        delivery: JournalDeliveryRequest,
+    },
     Export {
         #[serde(rename = "exportJournalReport")]
         report: JournalExport,
@@ -463,6 +467,67 @@ pub(crate) enum DesktopPlatformRequest {
 pub(crate) struct JournalExport {
     date_key: String,
     body: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct JournalDeliveryRequest {
+    plugin_id: String,
+    digest: String,
+    slot_or_view_id: String,
+    note_id: String,
+    id: String,
+    epoch: String,
+    grant_revision: String,
+}
+
+// Only the service can resolve a delivery. The renderer cannot pass an
+// arbitrary filesystem path, URL, executable or application to the opener.
+async fn open_journal_delivery(
+    app: tauri::AppHandle,
+    backend: &Backend,
+    item: JournalDeliveryRequest,
+) -> Result<serde_json::Value, String> {
+    let context = backend.context()?;
+    let result = context
+        .request(
+            reqwest::Method::POST,
+            "/api/plugins/platform/slot",
+            Some(serde_json::json!({
+                "pluginId":item.plugin_id,"digest":item.digest,"slotOrViewId":item.slot_or_view_id,
+                "filter":{"document":"note","noteId":item.note_id,"deliveryId":item.id}
+            })),
+        )
+        .await
+        .map_err(|_| "交付记录已变化或来源不可用，请重新打开这篇笔记。")?;
+    if result["epoch"] != item.epoch || result["grantRevision"] != item.grant_revision {
+        return Err("授权已变化，请重新打开这篇笔记。".into());
+    }
+    let target = result["target"].as_str().ok_or("交付记录不可用")?;
+    context.ensure_current()?;
+    match result["kind"].as_str() {
+        Some("commit") if local_agent_core::sessions::is_commit_url(target) => {
+            app.opener()
+                .open_url(target, None::<&str>)
+                .map_err(|_| "无法打开提交链接。")?;
+        }
+        Some("html" | "file") => {
+            // Reveal only. A referenced HTML document, package or script
+            // must never run as part of opening or exporting a journal.
+            let path = std::path::Path::new(target);
+            if !path.is_absolute()
+                || path.canonicalize().as_deref().ok() != Some(path)
+                || !path.symlink_metadata().is_ok_and(|m| m.is_file())
+            {
+                return Err("文件可能已移动、删除或无法访问，仍可按文件名查找。".into());
+            }
+            app.opener()
+                .reveal_item_in_dir(path)
+                .map_err(|_| "无法在访达中显示文件。")?;
+        }
+        _ => return Err("不支持这个交付记录。".into()),
+    }
+    Ok(serde_json::Value::Null)
 }
 
 async fn export_journal_report(
@@ -541,6 +606,10 @@ pub(crate) async fn query_platform_slot(
     backend: tauri::State<'_, Backend>,
     request: local_agent_core::plugin::platform::PlatformSlotQuery,
 ) -> Result<serde_json::Value, String> {
+    // The private resolution response contains a path and must never reach JS.
+    if request.filter.contains_key("deliveryId") {
+        return Err("交付物只能通过笔记中的操作访问。".into());
+    }
     // Keep a one-time review approval bound to the backend that opened the dialog.
     let origin = backend.context()?;
     if let Some(detail) = request.filter.get("gitDetail")
@@ -647,7 +716,9 @@ pub(crate) async fn choose_plugin_directory_grant(
         DirectoryPurpose::JournalImages
             if plugin["definition"]["wasm"]["journalDocument"] == true =>
         {
-            if request.save_snapshots {
+            if request.append_images {
+                "添加目录，允许在本机保存会话已交付图片的预览，保留原有目录"
+            } else if request.save_snapshots {
                 "允许读取此目录内会话产出的图片、STL 和 3MF，随笔记在本机保存预览"
             } else {
                 "仅在本机读取此目录内会话产出的图片，用于活动笔记和离线报告"
@@ -694,6 +765,9 @@ pub(crate) async fn manage_plugin_platform(
 ) -> Result<serde_json::Value, String> {
     let request = match request {
         DesktopPlatformRequest::Manage(request) => request,
+        DesktopPlatformRequest::Open { delivery } => {
+            return open_journal_delivery(app, &backend, delivery).await;
+        }
         DesktopPlatformRequest::Export { report } => {
             return export_journal_report(app, &backend, report)
                 .await

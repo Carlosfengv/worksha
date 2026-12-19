@@ -49,6 +49,8 @@ pub struct PlatformDefinition {
     pub journal: Option<JournalDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliverables: Option<DeliverablesDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<SkillObservationDef>,
     pub adapter: Option<AdapterDef>,
     pub wasm: Option<PlatformWasmDef>,
 }
@@ -161,6 +163,7 @@ pub enum ViewKind {
     ActionBar,
     MarkdownTree,
     DeliverablesExplorer,
+    SkillExplorer,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -399,6 +402,8 @@ pub struct JournalNoteSummary {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JournalNoteDetail {
+    #[serde(skip)]
+    pub image_status: Option<&'static str>,
     pub note_id: String,
     pub markdown: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,6 +413,21 @@ pub struct JournalNoteDetail {
     /// Local JPEG previews, only on explicit document queries. Never passed to the guest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_images: Vec<JournalImage>,
+    /// Available on explicit document queries. Paths are resolved again on click.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_deliveries: Vec<JournalDelivery>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalDelivery {
+    pub id: String,
+    pub project: String,
+    pub kind: String,
+    pub label: String,
+    pub time_label: String,
+    #[serde(skip)]
+    pub target: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -453,12 +473,16 @@ pub struct JournalProjectCount {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JournalStatus {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_image_directories: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapshot_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_access: Option<String>,
     #[serde(default)]
     pub needs_directory: bool,
     #[serde(default)]
@@ -564,6 +588,8 @@ pub enum DeliverableDiskState {
 pub enum DeliverableAttribution {
     ConfirmedWrite,
     UnconfirmedGit,
+    ReplyLink,
+    ExportReceipt,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -577,6 +603,8 @@ pub struct DeliverableAgentOption {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliverableFileItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<DeliverableClassification>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
@@ -706,6 +734,8 @@ pub struct WorkspaceDeliverable {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliverablesStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<DeliverableInventory>,
     pub total_deliverables: u64,
     pub git_repo_count: u64,
     pub workspace_count: u64,
@@ -783,10 +813,62 @@ pub struct DeliverableGitDetail {
     pub notice: Option<String>,
 }
 
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, Ord, PartialEq, PartialOrd,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeliverablePurpose {
+    Delivery,
+    Project,
+    Process,
+    Pending,
+    History,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum DeliverableChoice {
+    Deliver,
+    Process,
+    Separate,
+    Superseded { current_id: String },
+    Automatic,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableClassification {
+    pub target_id: String,
+    pub purpose: DeliverablePurpose,
+    pub reason: String,
+    pub shared_at: Option<String>,
+    pub updated_since_share: bool,
+    pub previous_paths: Vec<String>,
+    pub choice: Option<DeliverableChoice>,
+}
+
+/// All visible paths before selecting a purpose or paging.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliverableInventory {
+    pub purposes: BTreeMap<DeliverablePurpose, u64>,
+    pub write_count: u64,
+    pub path_count: u64,
+}
+
 /// Computed from all matching files before pagination, including collapsed branches.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliverableOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purposes: Option<BTreeMap<DeliverablePurpose, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_file: Option<String>,
     pub category_counts: BTreeMap<DeliverableFileCategory, u64>,
     pub latest_path: String,
     pub operation: String,
@@ -961,6 +1043,8 @@ pub enum DirectoryPurpose {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DirectoryGrantRequest {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub append_images: bool,
     pub plugin_id: String,
     pub digest: String,
     pub purpose: DirectoryPurpose,
@@ -986,6 +1070,21 @@ pub struct PlatformManageRequest {
     deny_unknown_fields
 )]
 pub enum PlatformManagement {
+    SetDeliverable {
+        target_id: String,
+        choice: DeliverableChoice,
+        filter: Fields,
+        expected_epoch: String,
+    },
+    SkillQuality {
+        change: Box<SkillQualityChange>,
+    },
+    SetSkillFeedback {
+        change: Box<SkillFeedbackChange>,
+    },
+    SetSkillTaskFeedback {
+        change: Box<SkillTaskChange>,
+    },
     GrantEntity {
         target: EntityKind,
     },
@@ -1013,6 +1112,9 @@ pub enum PlatformManagement {
     RevokeJournal,
     RunJournal {
         cadence: Option<JournalCadence>,
+    },
+    RegenerateJournal {
+        note_id: String,
     },
     ResetJournalDirectory,
     DeleteJournalNote {
@@ -1081,6 +1183,8 @@ pub struct PlatformSlotView {
     pub journal: Option<JournalStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliverables: Option<DeliverablesSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<SkillObservation>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]

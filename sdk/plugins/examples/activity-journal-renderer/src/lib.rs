@@ -4,6 +4,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
 use serde::Deserialize;
 use serde_json::json;
 
+mod figures;
 mod report;
 
 #[derive(Deserialize)]
@@ -21,7 +22,20 @@ struct Document {
     #[serde(default)]
     image_projects: Vec<String>,
     #[serde(default)]
+    project_names: Vec<String>,
+    #[serde(default)]
     image_info: Vec<ImageInfo>,
+    image_status: Option<String>,
+    #[serde(default)]
+    delivery_info: Vec<DeliveryInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeliveryInfo {
+    project: String,
+    kind: String,
+    time_label: String,
 }
 
 #[derive(Deserialize)]
@@ -34,7 +48,14 @@ struct ImageInfo {
 // The host verifies which project owns a picture. Older notes can have
 // several topics for that project, and the first one may be unrelated.
 struct Section {
+    start: usize,
     project: String,
+    topic: String,
+    after: usize,
+    paragraphs: Vec<Paragraph>,
+}
+
+struct Paragraph {
     text: String,
     after: usize,
 }
@@ -43,8 +64,8 @@ fn sections(events: &[Event<'_>]) -> Vec<Section> {
     let mut sections = Vec::<Section>::new();
     let mut depth = 0;
     let mut title = None;
-    let mut in_paragraph = false;
-    let mut first_paragraph = false;
+    let mut start = 0;
+    let mut paragraph = None;
     for (i, event) in events.iter().enumerate() {
         if matches!(event, Event::End(_)) {
             depth -= 1;
@@ -54,31 +75,34 @@ fn sections(events: &[Event<'_>]) -> Vec<Section> {
                 level: HeadingLevel::H2,
                 ..
             }) if depth == 0 => {
+                start = i;
                 title = Some(String::new());
             }
             Event::End(TagEnd::Heading(HeadingLevel::H2)) if depth == 0 => {
                 let Some(title) = title.take() else { continue };
                 let (project, topic) = title.split_once('·').unwrap_or((&title, ""));
                 sections.push(Section {
+                    start,
                     project: project.trim().to_owned(),
-                    text: topic.to_owned(),
+                    topic: topic.to_ascii_lowercase(),
                     after: i + 1,
+                    paragraphs: Vec::new(),
                 });
-                first_paragraph = true;
             }
-            Event::Start(Tag::Paragraph) if depth == 0 => in_paragraph = true,
+            Event::Start(Tag::Paragraph) if depth == 0 => paragraph = Some(String::new()),
             Event::End(TagEnd::Paragraph) if depth == 0 => {
-                if first_paragraph && let Some(section) = sections.last_mut() {
-                    section.after = i + 1;
-                    first_paragraph = false;
+                if let (Some(section), Some(text)) = (sections.last_mut(), paragraph.take()) {
+                    if section.paragraphs.is_empty() {
+                        section.after = i + 1;
+                    }
+                    section.paragraphs.push(Paragraph { text, after: i + 1 });
                 }
-                in_paragraph = false;
             }
             Event::Text(text) | Event::Code(text) => {
                 if let Some(heading) = &mut title {
                     heading.push_str(text);
-                } else if in_paragraph && let Some(section) = sections.last_mut() {
-                    section.text.push_str(text);
+                } else if let Some(text_so_far) = &mut paragraph {
+                    text_so_far.push_str(text);
                 }
             }
             _ => {}
@@ -90,18 +114,103 @@ fn sections(events: &[Event<'_>]) -> Vec<Section> {
     sections
 }
 
-fn image_position(sections: &[Section], project: &str, info: Option<&ImageInfo>) -> Option<usize> {
+// Keep the result of the work next to its explanation. The host owns the
+// actual filename or commit URL and replaces only a numbered slot.
+fn delivery_rows(
+    items: &[DeliveryInfo],
+    sections: &[Section],
+    end: usize,
+) -> Vec<(usize, Event<'static>)> {
+    let mut groups = Vec::<(&str, String)>::new();
+    for (i, item) in items.iter().take(16).enumerate() {
+        let kind = match item.kind.as_str() {
+            "html" => "HTML",
+            "file" => "文件",
+            "commit" => "Git",
+            _ => continue,
+        };
+        if !groups.iter().any(|(project, _)| *project == item.project) {
+            groups.push((&item.project, String::new()));
+        }
+        let Some((_, rows)) = groups.iter_mut().find(|(name, _)| *name == item.project) else {
+            continue;
+        };
+        rows.push_str(&format!(r#"<div class="jr-delivery"><small>{kind} · {}</small><span data-session-delivery="{i}"></span></div>"#,report::text(&item.time_label)));
+    }
+    groups
+        .into_iter()
+        .map(|(project, rows)| {
+            let mut matching = sections
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.project == project);
+            let (at, heading) = match (matching.next(), matching.next()) {
+                (Some((index, _)), None) => (
+                    sections.get(index + 1).map_or(end, |s| s.start),
+                    String::new(),
+                ),
+                _ => (
+                    end,
+                    format!("<strong>{} · 本时段交付</strong>", report::text(project)),
+                ),
+            };
+            (
+                at,
+                Event::Html(
+                    format!(r#"<section class="jr-deliveries">{heading}{rows}</section>"#).into(),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn image_position(
+    sections: &[Section],
+    project: &str,
+    info: Option<&ImageInfo>,
+    multiple: bool,
+) -> Option<usize> {
     let mut matches = sections.iter().filter(|s| s.project == project);
     let first = matches.next()?;
     // Legacy hosts supplied project names only.
-    if info.is_none() || matches.next().is_none() {
+    if info.is_none() {
         return Some(first.after);
     }
     let cues: &[&str] = match info.and_then(|i| i.kind.as_deref()) {
         Some("stl" | "3mf") => &["stl", "3mf", "建模", "切片", "模型预览", "3d 打印"],
         Some("screenshot") => &["截图", "截屏", "screenshot"],
-        Some("preview") => &["效果图", "预览", "渲染图", "正视图"],
+        Some("design") => &[
+            "设计稿",
+            "设计方案",
+            "概念稿",
+            "对比图",
+            "对比稿",
+            "图标",
+            "封面",
+            "logo",
+            "插画",
+            "海报",
+        ],
+        Some("preview") => &[
+            "效果图",
+            "预览",
+            "渲染图",
+            "正视图",
+            "正式版",
+            "定稿",
+            "logo",
+            "图标",
+            "标志",
+        ],
         _ => &[
+            "图标",
+            "logo",
+            "封面",
+            "海报",
+            "设计稿",
+            "概念稿",
+            "对比图",
+            "对比稿",
             "截图",
             "截屏",
             "效果图",
@@ -112,15 +221,44 @@ fn image_position(sections: &[Section], project: &str, info: Option<&ImageInfo>)
             "screenshot",
         ],
     };
-    let mut related = sections.iter().filter(|s| {
-        if s.project != project {
-            return false;
+    // The same project often has several independent changes under one
+    // heading. Place an image beside the only matching paragraph. If two
+    // topics could be the subject, keep the figure in the output gallery.
+    let related = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        cues.iter().any(|term| lower.contains(term))
+    };
+    let paragraphs = sections
+        .iter()
+        .filter(|s| s.project == project)
+        .flat_map(|s| &s.paragraphs);
+    // A comparison and a finished preview can both mention the same icon.
+    // A unique stage marker is stronger than a shared subject in that case.
+    if multiple {
+        let stage: &[&str] = match info.and_then(|i| i.kind.as_deref()) {
+            Some("design") => &["对比稿", "对比图", "概念稿", "候选稿", "备选稿"],
+            Some("preview") => &["正式版", "最终稿", "最终版", "成品图"],
+            _ => &[],
+        };
+        let mut candidates = paragraphs
+            .clone()
+            .filter(|p| stage.iter().any(|marker| p.text.contains(marker)));
+        if let Some(p) = candidates.next() {
+            return candidates.next().is_none().then_some(p.after);
         }
-        let text = s.text.to_ascii_lowercase();
-        cues.iter().any(|term| text.contains(term))
-    });
-    let only = related.next()?;
-    related.next().is_none().then_some(only.after)
+    }
+    let mut paragraphs = paragraphs.filter(|p| related(&p.text));
+    if let Some(paragraph) = paragraphs.next() {
+        return paragraphs.next().is_none().then_some(paragraph.after);
+    }
+    if matches.next().is_none() {
+        return Some(first.after);
+    }
+    let mut headings = sections
+        .iter()
+        .filter(|s| s.project == project && related(&s.topic));
+    let only = headings.next()?;
+    headings.next().is_none().then_some(only.after)
 }
 
 // The document has no inline styles. Only literal colors may be used in
@@ -186,16 +324,36 @@ fn prose(input: &Document, css: &mut String) -> String {
     // Only the plugin chooses layout. Image slots contain numeric indexes into
     // the current note, never URLs or HTML taken from a conversation.
     let mut body = String::new();
-    if images.is_empty() {
-        html::push_html(&mut body, events);
-        return body;
-    }
     let mut layout: Vec<_> = events.collect();
-    let sections = sections(&layout);
+    let mut sections = sections(&layout);
+    // Historical notes may use brand spelling instead of the project directory
+    // name. Only attach on a unique full-name match. Prefixes are not aliases.
+    let names: std::collections::BTreeSet<_> = input
+        .project_names
+        .iter()
+        .chain(images)
+        .chain(input.delivery_info.iter().map(|d| &d.project))
+        .collect();
+    let key = |name: &str| name.to_lowercase().replace(['-', '_', ' '], "");
+    for section in &mut sections {
+        let alias = key(&section.project);
+        if alias.is_empty() || names.contains(&section.project) {
+            continue;
+        }
+        let mut matches = names.iter().filter(|name| key(name) == alias);
+        if let Some(name) = matches.next()
+            && matches.next().is_none()
+        {
+            section.project.clone_from(name);
+        }
+    }
     let figure = |index: usize| {
         let info = input.image_info.get(index);
         let kind = match info.and_then(|item| item.kind.as_deref()) {
             Some("screenshot") => "产物截图",
+            Some("design") => "设计图",
+            Some("generated") => "生成图片",
+            Some("progress") => "过程预览",
             Some("preview") => "效果预览",
             Some("3mf") => "3MF 文件内的预览图",
             Some("stl") => "STL 模型预览",
@@ -214,22 +372,86 @@ fn prose(input: &Document, css: &mut String) -> String {
     let mut extra = Vec::new();
     for (index, name) in images.iter().take(4).enumerate() {
         let info = input.image_info.get(index);
-        if let Some(at) = image_position(&sections, name, info) {
-            inline.push((at, index));
+        let multiple = images.iter().take(4).filter(|n| *n == name).count() > 1;
+        if let Some(at) = image_position(&sections, name, info, multiple) {
+            inline.push((at, figure(index)));
         } else if info.is_some() {
             extra.push(index);
         }
     }
-    // Insert backwards so earlier Markdown positions remain valid.
-    inline.sort_unstable();
-    for (at, index) in inline.into_iter().rev() {
-        layout.insert(at, figure(index));
+    for paragraph in sections.iter().flat_map(|s| &s.paragraphs) {
+        if inline.len() >= 8 {
+            break;
+        }
+        if !inline.iter().any(|(at, _)| *at == paragraph.after)
+            && let Some(html) = figures::comparison(&paragraph.text)
+        {
+            inline.push((paragraph.after, Event::Html(html.into())));
+        }
+    }
+    // Add bars only to complete fraction cells. Preserve the exact original
+    // Markdown, including code formatting and accessibility text.
+    for (i, cell) in layout.windows(3).enumerate() {
+        if inline.len() >= 40 {
+            break;
+        }
+        if let [
+            Event::Start(Tag::TableCell),
+            Event::Text(v) | Event::Code(v),
+            Event::End(TagEnd::TableCell),
+        ] = cell
+            && let Some(html) = figures::fraction(v)
+        {
+            inline.push((i + 2, Event::Html(html.into())));
+        }
+    }
+    inline.extend(delivery_rows(&input.delivery_info, &sections, layout.len()));
+    if input.delivery_info.len() >= 16 {
+        inline.push((
+            layout.len(),
+            Event::Html(
+                r#"<p class="jr-hint">本篇最多显示 16 项交付物，其他文件可在原会话里查看。</p>"#
+                    .into(),
+            ),
+        ));
+    }
+    inline.sort_by_key(|(at, _)| *at);
+    for (at, event) in inline.into_iter().rev() {
+        layout.insert(at, event);
     }
     if !extra.is_empty() {
         layout.push(Event::Html("<h2>本阶段产物</h2>".into()));
         layout.extend(extra.into_iter().map(figure));
     }
+    // Expand only plain paragraphs after all project/attachment positions are
+    // resolved. Links, code, emphasis and existing Markdown tables stay intact.
+    let tables = layout
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, events)| {
+            if let [
+                Event::Start(Tag::Paragraph),
+                Event::Text(s),
+                Event::End(TagEnd::Paragraph),
+            ] = events
+            {
+                return figures::comparison_table(s).map(|html| (i, html));
+            }
+            None
+        })
+        .take(4)
+        .collect::<Vec<_>>();
+    for (i, html) in tables.into_iter().rev() {
+        layout.splice(i..i + 3, [Event::Html(html.into())]);
+    }
     html::push_html(&mut body, layout.into_iter());
+    if images.is_empty() {
+        match input.image_status.as_deref() {
+            Some("outside") => body.push_str(r#"<p class="jr-hint">有些配图在已授权目录之外。可在插件设置的「产物快照」中添加图片目录。若已添加，请检查系统是否允许 Worksha 访问该文件夹。</p>"#),
+            Some("unavailable") => body.push_str(r#"<p class="jr-hint">找到了配图记录，但未能读取当时的版本。请检查文件是否已被移动或覆盖，以及系统是否允许 Worksha 访问该文件夹。</p>"#),
+            _ => {}
+        }
+    }
     body
 }
 

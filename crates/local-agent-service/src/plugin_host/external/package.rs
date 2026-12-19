@@ -73,6 +73,7 @@ const ALLOWED_CAPABILITIES: &[&str] = &[
     local_agent_core::plugin::platform::PROVIDER_ADAPTER,
     local_agent_core::plugin::platform::ACTIVITY_JOURNAL,
     local_agent_core::plugin::platform::DELIVERABLES,
+    local_agent_core::plugin::platform::SKILLS,
     "gateway.protocol@1",
 ];
 
@@ -87,6 +88,10 @@ const ALLOWED_HOST_REQUIRES: &[&str] = &[
     local_agent_core::plugin::object_contributions::FEATURE,
     local_agent_core::plugin::platform::JOURNAL_FEATURE,
     local_agent_core::plugin::platform::DELIVERABLES_FEATURE,
+    local_agent_core::plugin::platform::SKILLS_FEATURE,
+    local_agent_core::plugin::platform::SKILL_INSIGHTS,
+    local_agent_core::plugin::platform::SKILL_QUALITY,
+    local_agent_core::plugin::platform::SKILL_OUTCOMES,
 ];
 
 struct CapabilityProfile {
@@ -99,6 +104,7 @@ struct CapabilityProfile {
     composite_provider: bool,
     journal: bool,
     deliverables: bool,
+    skills: bool,
     objects: bool,
 }
 
@@ -137,6 +143,38 @@ impl CapabilityProfile {
             caps.contains(local_agent_core::plugin::platform::PROVIDER_ADAPTER);
         let journal = caps.contains(local_agent_core::plugin::platform::ACTIVITY_JOURNAL);
         let deliverables = caps.contains(local_agent_core::plugin::platform::DELIVERABLES);
+        let skills = caps.contains(local_agent_core::plugin::platform::SKILLS);
+        let insights = manifest
+            .requires
+            .iter()
+            .any(|r| r == local_agent_core::plugin::platform::SKILL_INSIGHTS);
+        let quality = manifest
+            .requires
+            .iter()
+            .any(|r| r == local_agent_core::plugin::platform::SKILL_QUALITY);
+        if (manifest
+            .requires
+            .iter()
+            .any(|r| r == local_agent_core::plugin::platform::SKILL_OUTCOMES)
+            && !quality)
+            || (quality && !insights)
+            || (insights && !skills)
+            || (skills && insights != caps.contains(local_agent_core::plugin::platform::STORAGE))
+        {
+            return Err(fail("permission_denied"));
+        }
+        if skills
+            != manifest
+                .requires
+                .iter()
+                .any(|r| r == local_agent_core::plugin::platform::SKILLS_FEATURE)
+            || (skills
+                && (caps.len() != 2 + usize::from(insights)
+                    || !caps.contains(local_agent_core::plugin::platform::CAPABILITY)
+                    || !matches!(manifest.runtime, Runtime::Declarative)))
+        {
+            return Err(fail("permission_denied"));
+        }
         if catalog
             != required.contains(&local_agent_core::domain::provider_access::BROKER.to_string())
         {
@@ -163,6 +201,7 @@ impl CapabilityProfile {
             composite_provider,
             journal,
             deliverables,
+            skills,
             objects,
         })
     }
@@ -174,6 +213,7 @@ impl CapabilityProfile {
         let mut domain = 0;
         let mut gateway_logs = 0;
         let mut deliverables_read = 0;
+        let mut skill_read = 0;
         for p in &manifest.permissions {
             match p {
                 Permission::SourceContentRead { resource } => {
@@ -195,6 +235,11 @@ impl CapabilityProfile {
                     }
                 }
                 Permission::UiContribute => ui += 1,
+                Permission::DomainQuery { query }
+                    if query == local_agent_core::plugin::platform::SKILLS =>
+                {
+                    skill_read += 1;
+                }
                 Permission::DomainQuery { query } => {
                     domain += 1;
                     if query != "gateway.summary"
@@ -233,7 +278,9 @@ impl CapabilityProfile {
             || self.report != (domain == 1 && !self.objects)
             || (self.report && !matches!(manifest.runtime, Runtime::Declarative))
             || self.journal != (gateway_logs == 1)
-            || self.deliverables != (deliverables_read == 1)
+            || skill_read != usize::from(self.skills)
+            || (self.skills && ui != 0)
+            || (!self.skills && self.deliverables != (deliverables_read == 1))
         {
             return Err(fail("permission_denied"));
         }
@@ -502,7 +549,14 @@ pub(crate) fn inspect(bytes: &[u8], development: bool) -> Result<Package> {
         )
         .checked("signature_invalid")?;
         Some(sig.public_key)
-    } else if development && manifest.source.is_none() && manifest.kind.is_none() {
+    } else if development
+        && manifest.source.is_none()
+        && manifest.kind.is_none()
+        && !manifest
+            .capabilities
+            .iter()
+            .any(|cap| cap == local_agent_core::plugin::platform::SKILLS)
+    {
         None
     } else {
         return Err(fail("publisher_untrusted"));

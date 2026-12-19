@@ -96,6 +96,23 @@ pub(super) fn load(
         .optional().checked("invalid_record")
 }
 
+// Callers first verify the parent journal grant against the active selection.
+pub(super) fn additional_images(db: &Connection, plugin: &str) -> Result<Vec<Grant>> {
+    let mut query = db.prepare("SELECT dir_path, device, inode FROM ext_journal_image_folders WHERE plugin_id=?1 ORDER BY dir_path")
+        .checked("unavailable")?;
+    query
+        .query_map([plugin], |r| {
+            Ok(Grant {
+                path: r.get(0)?,
+                device: r.get(1)?,
+                inode: r.get(2)?,
+            })
+        })
+        .checked("unavailable")?
+        .collect::<rusqlite::Result<_>>()
+        .checked("invalid_record")
+}
+
 fn table(purpose: DirectoryPurpose) -> &'static str {
     match purpose {
         DirectoryPurpose::SourceRead => "ext_source_directory_grants",
@@ -179,6 +196,9 @@ pub(super) fn revoke(db: &Connection, plugin: &str, purpose: DirectoryPurpose) -
 
 pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<serde_json::Value> {
     let request = selection.request;
+    if request.append_images && !request.save_snapshots {
+        return Err(fail("invalid_input"));
+    }
     if request.save_snapshots && !matches!(request.purpose, DirectoryPurpose::JournalImages) {
         return Err(fail("invalid_input"));
     }
@@ -262,6 +282,27 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
             tx.execute(
                 "INSERT OR REPLACE INTO ext_deliverable_directories VALUES (?1,?2,?3,?4,?5,?6)",
                 identity,
+            )
+            .checked("unavailable")?;
+        }
+        DirectoryPurpose::JournalImages if request.append_images => {
+            let parent = load(&tx, plugin, &active, DirectoryPurpose::JournalImages)?
+                .filter(|_| super::journal::images::enabled(&tx, plugin, &active))
+                .ok_or(fail("permission_denied"))?;
+            parent.open()?;
+            let folders = additional_images(&tx, plugin)?;
+            if folders.len() >= 7 {
+                return Err(fail("resource_limit"));
+            }
+            if std::iter::once(&parent).chain(&folders).any(|existing| {
+                selection.path.starts_with(&existing.path)
+                    || Path::new(&existing.path).starts_with(&selection.path)
+            }) {
+                return Err(fail("invalid_input"));
+            }
+            tx.execute(
+                "INSERT INTO ext_journal_image_folders VALUES (?1,?2,?3,?4)",
+                params![plugin, path, meta.dev() as i64, meta.ino() as i64],
             )
             .checked("unavailable")?;
         }

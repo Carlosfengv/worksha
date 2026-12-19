@@ -1,0 +1,34 @@
+manifest:
+  manifestVersion: 1
+  id: dev.local.skills.observation
+  publisher: dev.local.skills
+  version: 1.3.0
+  displayName: Skill 观测
+  hostApi: "^1.0.0"
+  runtime:
+    kind: declarative
+  capabilities: [ui.platform@1, skills.observation@1, storage.plugin-data@1]
+  requires: [host.skill-observation@1, host.skill-insights@1, host.skill-quality@1, host.skill-outcomes@1]
+  permissions:
+    - kind: domain.query
+      query: skills.observation@1
+    - kind: deliverables.read
+
+platform:
+  schemaVersion: 1
+  skills:
+    defaultDays: 30
+    includeWrites: true
+    insights: true
+    quality: true
+    taskOutcomes: true
+  views:
+    skill_usage:
+      title: Skill 观测
+      kind: skill-explorer
+  slots:
+    - id: nav_skill_usage
+      point: nav.home-sidebar
+      viewId: skill_usage
+      group: observation
+      icon: rocket

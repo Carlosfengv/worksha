@@ -339,6 +339,34 @@
       ],
       "type": "string"
     },
+    "SkillObservationDef": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultDays": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "includeWrites": {
+          "default": false,
+          "type": "boolean"
+        },
+        "insights": {
+          "type": "boolean"
+        },
+        "quality": {
+          "type": "boolean"
+        },
+        "taskOutcomes": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "defaultDays"
+      ],
+      "type": "object"
+    },
     "SlotPoint": {
       "enum": [
         "nav.home-sidebar",
@@ -511,7 +539,8 @@
         "detail-list",
         "action-bar",
         "markdown-tree",
-        "deliverables-explorer"
+        "deliverables-explorer",
+        "skill-explorer"
       ],
       "type": "string"
     }
@@ -570,6 +599,16 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "skills": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SkillObservationDef"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "slots": {
       "default": [],

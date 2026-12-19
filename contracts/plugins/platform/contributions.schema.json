@@ -55,6 +55,59 @@
       ],
       "type": "object"
     },
+    "DeliverableInventory": {
+      "additionalProperties": false,
+      "description": "All visible paths before selecting a purpose or paging.",
+      "properties": {
+        "pathCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "purposes": {
+          "additionalProperties": false,
+          "properties": {
+            "delivery": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "history": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pending": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "process": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "project": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "writeCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "purposes",
+        "writeCount",
+        "pathCount"
+      ],
+      "type": "object"
+    },
     "DeliverablesDef": {
       "additionalProperties": false,
       "properties": {
@@ -102,6 +155,16 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "inventory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliverableInventory"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "missingFiles": {
           "format": "uint64",
@@ -254,6 +317,34 @@
       ],
       "type": "object"
     },
+    "JournalDelivery": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "timeLabel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "kind",
+        "label",
+        "timeLabel"
+      ],
+      "type": "object"
+    },
     "JournalImage": {
       "additionalProperties": false,
       "properties": {
@@ -367,6 +458,13 @@
         "noteId": {
           "type": "string"
         },
+        "sessionDeliveries": {
+          "description": "Available on explicit document queries. Paths are resolved again on click.",
+          "items": {
+            "$ref": "#/$defs/JournalDelivery"
+          },
+          "type": "array"
+        },
         "sessionImages": {
           "description": "Local JPEG previews, only on explicit document queries. Never passed to the guest.",
           "items": {
@@ -464,6 +562,12 @@
     "JournalStatus": {
       "additionalProperties": false,
       "properties": {
+        "additionalImageDirectories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "cadence": {
           "$ref": "#/$defs/JournalCadence"
         },
@@ -533,6 +637,12 @@
           "type": "boolean"
         },
         "sendReview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionAccess": {
           "type": [
             "string",
             "null"
@@ -867,6 +977,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "skills": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillObservationDef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "slots": {
           "default": [],
           "items": {
@@ -1066,6 +1186,34 @@
       ],
       "type": "object"
     },
+    "SkillObservationDef": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultDays": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "includeWrites": {
+          "default": false,
+          "type": "boolean"
+        },
+        "insights": {
+          "type": "boolean"
+        },
+        "quality": {
+          "type": "boolean"
+        },
+        "taskOutcomes": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "defaultDays"
+      ],
+      "type": "object"
+    },
     "SlotPoint": {
       "enum": [
         "nav.home-sidebar",
@@ -1238,7 +1386,8 @@
         "detail-list",
         "action-bar",
         "markdown-tree",
-        "deliverables-explorer"
+        "deliverables-explorer",
+        "skill-explorer"
       ],
       "type": "string"
     }

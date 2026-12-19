@@ -12,6 +12,11 @@ use std::{
 fn only_journal_runs_wait_for_the_full_generation_deadline() {
     let manage = "/api/plugins/platform/manage";
     let run = serde_json::json!({"operation":{"kind":"run-journal","cadence":"1h"}});
+    let replay = serde_json::json!({"operation":{"kind":"regenerate-journal","noteId":"a"}});
+    assert_eq!(
+        super::plugin_request_timeout(manage, Some(&replay)).as_secs(),
+        150
+    );
     let authorize = serde_json::json!({"operation":{"kind":"authorize-journal"}});
     assert_eq!(
         super::plugin_request_timeout(manage, Some(&run)).as_secs(),

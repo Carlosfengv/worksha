@@ -18,11 +18,12 @@ use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use local_agent_core::{
     domain::facts::FactCandidate,
     plugin::platform::{
-        DeliverableAgentOption, DeliverableAttribution, DeliverableDiskState,
-        DeliverableFileCategory, DeliverableFileItem, DeliverableScenario, DeliverablesDef,
-        DeliverablesSnapshot, DeliverablesStats, DeliverablesSummary, DirectoryPurpose, Fields,
-        GitCommitDeliverable, GitRepoDeliverable, SourceWriteReport, WorkspaceDeliverable,
-        WorkspaceSessionBatch,
+        DeliverableAgentOption, DeliverableAttribution, DeliverableChoice,
+        DeliverableClassification, DeliverableDiskState, DeliverableFileCategory,
+        DeliverableFileItem, DeliverableInventory, DeliverablePurpose, DeliverableScenario,
+        DeliverablesDef, DeliverablesSnapshot, DeliverablesStats, DeliverablesSummary,
+        DirectoryPurpose, Fields, GitCommitDeliverable, GitRepoDeliverable, SourceWriteReport,
+        WorkspaceDeliverable, WorkspaceSessionBatch,
     },
     projects::{self, writes::FileWrite},
     sessions::SessionSummary,
@@ -38,6 +39,8 @@ use crate::domain::consumer::Scope;
 mod catalog;
 #[path = "deliverables/git_detail.rs"]
 pub(super) mod git_detail;
+#[path = "deliverables/purpose.rs"]
+mod purpose;
 
 const CACHE_TTL: Duration = Duration::from_secs(15);
 const MAX_ANCESTOR_DEPTH: usize = 16;
@@ -88,6 +91,8 @@ pub(in crate::plugin_host::external) struct CachedSnapshot {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct QueryFilter {
     arrangement: Option<catalog::Arrangement>,
+    purpose: Option<String>,
+    choices: BTreeMap<String, DeliverableChoice>,
     pub days: Option<u16>,
     pub agent: Option<String>,
     pub scenario: Option<String>,
@@ -100,6 +105,16 @@ pub(super) fn parse_filter(raw: &Fields) -> Result<QueryFilter> {
     let mut out = QueryFilter::default();
     for (key, value) in raw {
         match key.as_str() {
+            "purpose" => {
+                let purpose = value.as_str().ok_or(fail("invalid_input"))?;
+                if !matches!(
+                    purpose,
+                    "all" | "main" | "delivery" | "process" | "project" | "history" | "pending"
+                ) {
+                    return Err(fail("invalid_input"));
+                }
+                out.purpose = Some(purpose.into());
+            }
             "arrangement" => {
                 out.arrangement = Some(match value.as_str() {
                     Some("outcome") => catalog::Arrangement::Outcome,
@@ -189,7 +204,8 @@ pub(super) fn parse_filter(raw: &Fields) -> Result<QueryFilter> {
             _ => return Err(fail("invalid_input")),
         }
     }
-    if (out.arrangement.is_some() && out.scenario.is_some())
+    if (out.arrangement.is_none() && out.purpose.is_some())
+        || (out.arrangement.is_some() && out.scenario.is_some())
         || (out.arrangement.is_none()
             && matches!(
                 out.category.as_deref(),
@@ -357,7 +373,18 @@ impl<'a> Reader<'a> {
                 })
             })
             .transpose()?;
-        let snapshot = collect(self.state, def, filter, &scope, project.as_ref(), &check)?;
+        let mut effective = filter.clone();
+        if effective.arrangement.is_some() {
+            effective.choices = purpose::load(self.db, self.plugin)?;
+        }
+        let snapshot = collect(
+            self.state,
+            def,
+            &effective,
+            &scope,
+            project.as_ref(),
+            &check,
+        )?;
         let token = page_token(&key, &snapshot)?;
         let _commit = self
             .state
@@ -406,6 +433,7 @@ fn page_token(key: &CacheKey, snapshot: &DeliverablesSnapshot) -> Result<String>
 
 #[derive(Clone, Debug)]
 struct RawWriteEvent {
+    previous_path: Option<String>,
     source_id: Option<String>,
     call_id: String,
     path: String,
@@ -908,6 +936,50 @@ fn collect(
         native_sessions.iter().map(|s| (s.id.as_str(), s)).collect();
 
     collect_native_write_events(&native_writes, &session_map, &mut raw_events);
+    if filter.arrangement.is_some() {
+        for (sid, delivery) in native.deliveries {
+            let Some(session) = session_map.get(sid.as_str()) else {
+                continue;
+            };
+            let local_agent_core::sessions::DeliveryTarget::File(path) = delivery.target else {
+                continue;
+            };
+            if !scope.visible_path(&path) {
+                continue;
+            }
+            let (operation, call_id) = match (delivery.reply, delivery.export_call) {
+                (Some(id), _) => ("shared", id),
+                (_, Some(id)) => ("exported", id),
+                _ => continue,
+            };
+            let pid = session.agent_product_id.as_deref();
+            raw_events.push(RawWriteEvent {
+                previous_path: None,
+                source_id: None,
+                call_id,
+                path: path.to_string_lossy().into_owned(),
+                operation: operation.into(),
+                added: None,
+                removed: None,
+                agent_id: pid.unwrap_or(&session.agent_id).to_owned(),
+                agent_label: agent_display_label(&session.agent_id, pid),
+                session_id: sid,
+                session_title: session.title.clone(),
+                session_project_path: session
+                    .project_root
+                    .clone()
+                    .or_else(|| session.project_path.clone()),
+                tool: operation.into(),
+                occurred_at: Some(delivery.at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            });
+        }
+        for event in &mut raw_events {
+            event.previous_path = event
+                .previous_path
+                .take()
+                .filter(|old| scope.visible_path(Path::new(old)));
+        }
+    }
 
     let now = Utc::now();
     let mut options: BTreeMap<String, (String, u64)> = BTreeMap::new();
@@ -995,6 +1067,7 @@ fn collect(
                     _ => view.source().id.clone(),
                 };
                 raw_events.push(RawWriteEvent {
+                    previous_path: None,
                     call_id: record.id.clone(),
                     source_id: Some(view.source().id.clone()),
                     path: path.to_string_lossy().into_owned(),
@@ -1167,9 +1240,13 @@ fn collect_native_write_events(
         let agent_label = agent_display_label(&write.agent_id, product);
         for file in &write.files {
             out.push(RawWriteEvent {
+                previous_path: file.previous_path.clone(),
                 source_id: None,
                 path: file.path.clone(),
-                operation: file.operation.clone(),
+                operation: match file.operation.as_str() {
+                    "shared" | "exported" => "write".into(),
+                    _ => file.operation.clone(),
+                },
                 added: file.added.map(|n| n as u64),
                 removed: file.removed.map(|n| n as u64),
                 agent_id: product.unwrap_or(&write.agent_id).to_owned(),
@@ -1222,6 +1299,17 @@ fn build_snapshot(
     }
     let days = filter.days.unwrap_or(def.default_days);
     let search = filter.query.as_ref().map(|v| v.to_lowercase());
+    let moved = filter.arrangement.and_then(|_| purpose::moved(raw_events));
+    let raw_events = moved.as_deref().unwrap_or(raw_events);
+    let mut identities = BTreeMap::<&str, purpose::Identity>::new();
+    if filter.arrangement.is_some() {
+        for event in raw_events
+            .iter()
+            .filter(|e| in_days_window(e.occurred_at.as_deref(), days, now))
+        {
+            identities.entry(&event.path).or_default().add(event);
+        }
+    }
     // Classify paths using the authorized time window, but filter contributors
     // before aggregating counts or choosing the displayed session.
     let mut grouping = BTreeMap::new();
@@ -1242,6 +1330,11 @@ fn build_snapshot(
                 [&ev.path, &ev.session_title, &ev.agent_label]
                     .iter()
                     .any(|s| s.to_lowercase().contains(q))
+                    || identities.get(ev.path.as_str()).is_some_and(|i| {
+                        i.old_names
+                            .iter()
+                            .any(|name| name.to_lowercase().contains(q))
+                    })
             });
         if filter.arrangement.is_some()
             || matches
@@ -1352,9 +1445,38 @@ fn build_snapshot(
     };
 
     let catalog = filter.arrangement;
+    let projection = catalog
+        .map(|mode| {
+            catalog::project(
+                mode,
+                filter,
+                &by_path,
+                &filtered_events,
+                raw_events,
+                &identities,
+                days,
+                now,
+                home,
+                &path_containers,
+                &mut disk_info,
+                check,
+            )
+        })
+        .transpose()?;
+    let written: BTreeSet<_> = filtered_events
+        .iter()
+        .filter(|e| e.is_write())
+        .map(|e| e.path.as_str())
+        .collect();
     let scenario = filter.scenario.as_deref();
     let show_files = scenario.is_none_or(|s| s == "file");
     for (path, agg) in &by_path {
+        if projection
+            .as_ref()
+            .is_some_and(|view| !view.contains(path) || !written.contains(path.as_str()))
+        {
+            continue;
+        }
         if catalog.is_some() && !matches!(path_containers.get(path), Some(ContainerHit::GitRepo(_)))
         {
             continue;
@@ -1426,7 +1548,9 @@ fn build_snapshot(
     let mut first_writes = HashMap::new();
     if catalog == Some(catalog::Arrangement::Outcome) {
         for event in &filtered_events {
-            if let Some(at) = parse_rfc3339_utc(event.occurred_at.as_deref()) {
+            if event.is_write()
+                && let Some(at) = parse_rfc3339_utc(event.occurred_at.as_deref())
+            {
                 let first = first_writes
                     .entry(event.path.as_str())
                     .or_insert(at.timestamp());
@@ -1586,17 +1710,14 @@ fn build_snapshot(
     });
 
     // 5. Build WorkspaceDeliverable list (non-Git coding workspaces grouped by session batch)
-    if let Some(arrangement) = catalog {
+    if let (Some(arrangement), Some(projection)) = (catalog, projection) {
         let mut result = catalog::build(
             arrangement,
-            filter,
+            projection,
             &by_path,
             &filtered_events,
-            raw_events,
             days,
             now,
-            home,
-            &path_containers,
             &git_repos,
             &mut disk_info,
             check,
@@ -1756,7 +1877,14 @@ fn update_agg<K: Ord>(
 ) {
     map.entry(key)
         .and_modify(|existing| {
-            existing.write_count += 1;
+            if !ev.is_write() && existing.write_count > 0 {
+                existing.sessions.insert(ev.session_id.clone());
+                return;
+            }
+            if ev.is_write() && existing.write_count == 0 {
+                existing.occurred_at = None;
+            }
+            existing.write_count += u64::from(ev.is_write());
             existing.agents.insert(ev.agent_label.clone());
             existing.sessions.insert(ev.session_id.clone());
             if let Some(a) = ev.added {
@@ -1796,7 +1924,7 @@ fn update_agg<K: Ord>(
                 occurred_at: ev.occurred_at.clone(),
                 added: ev.added,
                 removed: ev.removed,
-                write_count: 1,
+                write_count: u64::from(ev.is_write()),
                 agents,
                 sessions,
             }
@@ -1829,6 +1957,7 @@ fn to_file_item(
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase());
     DeliverableFileItem {
+        classification: None,
         source_id: agg.source_id.clone(),
         id: format!(
             "file:{}",
@@ -1844,7 +1973,11 @@ fn to_file_item(
         repo_name,
         repo_root,
         operation: agg.operation.clone(),
-        attribution: DeliverableAttribution::ConfirmedWrite,
+        attribution: match agg.operation.as_str() {
+            "shared" => DeliverableAttribution::ReplyLink,
+            "exported" => DeliverableAttribution::ExportReceipt,
+            _ => DeliverableAttribution::ConfirmedWrite,
+        },
         git_status,
         agent_id: Some(agg.agent_id.clone()),
         agent_label: Some(agg.agent_label.clone()),
@@ -1901,6 +2034,7 @@ fn compute_stats(
     let workspace_count = workspaces.len() as u64;
     let file_count = files.len() as u64;
     DeliverablesStats {
+        inventory: None,
         total_deliverables: git_repo_count + workspace_count + file_count,
         git_repo_count,
         workspace_count,
@@ -1975,6 +2109,7 @@ mod tests {
     fn each_contributor_is_filterable_before_file_dedup_and_paging() {
         let now = Utc::now();
         let event = |agent: &str, path: String| RawWriteEvent {
+            previous_path: None,
             source_id: None,
             call_id: format!("{agent}:{path}"),
             path,
@@ -2166,6 +2301,7 @@ mod tests {
         let ts = now.to_rfc3339();
         let events = vec![
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: desktop_doc.to_string_lossy().into(),
@@ -2181,6 +2317,7 @@ mod tests {
                 occurred_at: Some(ts.clone()),
             },
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: git_code.to_string_lossy().into(),
@@ -2196,6 +2333,7 @@ mod tests {
                 occurred_at: Some(ts.clone()),
             },
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: git_doc.to_string_lossy().into(),
@@ -2211,6 +2349,7 @@ mod tests {
                 occurred_at: Some(ts.clone()),
             },
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: ws_code.to_string_lossy().into(),
@@ -2226,6 +2365,7 @@ mod tests {
                 occurred_at: Some(ts.clone()),
             },
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: batch_a.to_string_lossy().into(),
@@ -2241,6 +2381,7 @@ mod tests {
                 occurred_at: Some(ts.clone()),
             },
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: batch_b.to_string_lossy().into(),
@@ -2373,6 +2514,7 @@ mod tests {
         let canonical_repo = projects::canonical(&repo).unwrap();
         let events = vec![
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: canonical_repo.join("src.rs").to_string_lossy().into(),
@@ -2388,6 +2530,7 @@ mod tests {
                 occurred_at: Some(ts.clone()),
             },
             RawWriteEvent {
+                previous_path: None,
                 source_id: None,
                 call_id: line!().to_string(),
                 path: canonical_repo.join("agent_new.rs").to_string_lossy().into(),

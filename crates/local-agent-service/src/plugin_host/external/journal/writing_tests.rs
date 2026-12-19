@@ -72,7 +72,9 @@ async fn notes_use_the_end_of_long_conversations_only_with_excerpt_consent() {
 
     let with_body = collect(true, None).prompt.unwrap().text;
     assert!(with_body.contains("再看看没有拍摄时间的照片怎么排"));
-    assert_eq!(with_body.matches("用户：").count(), 6);
+    // Preserve the latest actual reply even when the tail is all questions.
+    assert_eq!(with_body.matches("用户：").count(), 5);
+    assert_eq!(with_body.matches("助手：中间步骤").count(), 1);
     assert!(with_body.contains(decision));
     let compact_with_body = collect(
         true,
@@ -88,6 +90,8 @@ async fn notes_use_the_end_of_long_conversations_only_with_excerpt_consent() {
         id,
         start() + chrono::Duration::seconds(213),
         start() + chrono::Duration::seconds(214),
+        &[],
+        false,
     );
     assert_eq!(excerpt, ["用户：再看看没有拍摄时间的照片怎么排"]);
     let updates = extract_conversation_highlights(
@@ -95,6 +99,8 @@ async fn notes_use_the_end_of_long_conversations_only_with_excerpt_consent() {
         id,
         start() + chrono::Duration::seconds(197),
         start() + chrono::Duration::seconds(206),
+        &[],
+        false,
     );
     assert_eq!(updates.len(), 6);
     assert_eq!(updates[0], "用户：没有日期的放最后");
@@ -174,6 +180,68 @@ fn short_or_unrelated_excerpts_keep_their_text_and_long_changes_do_not_overlap()
             assert_eq!(body.matches(change).count(), 1, "{body}");
         }
     }
+}
+
+#[test]
+fn short_closing_proposals_do_not_lose_their_qualifier() {
+    let proposal = "下一步建议增加移动端离线编辑，这样在地铁里也能改完所有照片，等到网络恢复时再自动上传，并且可以在电脑上继续调整分类，不用重新打开网页。还可以考虑缩略图和原图分开保存，减少弱网下使用的流量。具体做法需要先确认。";
+    assert!(proposal.chars().count() > 90);
+    let text = format!("已完成网页端相册。{}{proposal}", "检查".repeat(90));
+    let summary = excerpts::select(vec![excerpts::Excerpt::new("助手", false, &text)]);
+    assert!(summary[0].contains(proposal));
+    assert!(summary[0].starts_with("助手：已完成网页端相册。"));
+    assert!(summary[0].chars().count() <= 183);
+}
+
+#[test]
+fn long_replies_keep_change_rows_and_commit_subjects_inside_the_existing_budget() {
+    let render = |raw: &str| {
+        let text = local_agent_core::sessions::journal_text(raw);
+        let excerpt =
+            excerpts::select(vec![excerpts::Excerpt::new("助手", false, &text)]).remove(0);
+        assert!(excerpt.chars().count() <= 183, "{excerpt}");
+        excerpt
+    };
+    let table = format!(
+        "已交付[新旧对比](file:///private/index.html)。{}\n\n\
+         | 模式 | 得分 |\n|---|---|\n| 列表 | 2/2 |\n\n\
+         ## 两轮对比\n\n| 验收项 | 上轮 | 本轮 |\n|---|---:|---:|\n\
+         | 组件正文 | 5/8 | **8/8** |\n| 整页可用 | 1/8 | **8/8** |\n\n{}只在本机更新，尚未部署。",
+        "核对".repeat(80),
+        "检查".repeat(80)
+    );
+    let summary = render(&table);
+    for value in [
+        "新旧对比",
+        "验收项|上轮|本轮",
+        "组件正文|5/8|8/8",
+        "整页可用|1/8|8/8",
+        "尚未部署",
+    ] {
+        assert!(summary.contains(value), "{summary}");
+    }
+    assert!(!summary.contains("private"));
+    let mut commits = format!(
+        "已将 7 个提交合入主线，保留了原来的拆分。{}\n\n| Commit | 内容 |\n|---|---|\n",
+        "过程".repeat(90)
+    );
+    for i in 0..7 {
+        commits.push_str(&format!(
+            "| [abcdef{i}](https://github.com/a/b/commit/abcdef{i}) | 第{i}项功能 |\n"
+        ));
+    }
+    commits.push_str(&format!("\n{}合入后的检查刚触发。", "检查".repeat(60)));
+    let summary = render(&commits);
+    assert_eq!(summary.matches("项功能").count(), 7, "{summary}");
+    assert!(summary.contains("合入后的检查刚触发") && !summary.contains("abcdef"));
+    let limits = format!(
+        "已修改。{}\n|项目|之前|之后|\n|---|---|---|\n|延时|50 ms|15%（10 到 50 ms）|\n|说明|超长字段{}|不能拼接|\n\n还未启用。",
+        "核对".repeat(80),
+        "字".repeat(180)
+    );
+    let summary = render(&limits);
+    assert!(summary.contains("延时|50 ms|15%（10 到 50 ms）") && summary.ends_with("还未启用。"));
+    assert!(!summary.contains("超长字段"));
 }
 
 #[test]
@@ -464,7 +532,29 @@ async fn codex_excerpts_keep_the_actual_request_and_final_result_without_the_att
         )
         .unwrap();
     assert!(before_output[0].output_images.is_empty());
-    let highlights = extract_conversation_highlights(state, &session.summary.id, start(), end);
+    let scope = Scope::capture(state).unwrap();
+    let records = |until| {
+        let result =
+            collect_observed_sessions(state, start(), until, &scope, false, false).unwrap();
+        assert!(result[0].highlights.is_empty());
+        writing::event_labels(&result[0])
+    };
+    let failed = records(start() + chrono::Duration::seconds(6));
+    assert!(!failed.iter().any(|item| item.contains("图")));
+    assert!(records(end).contains(&"有图片生成成功记录"));
+    assert!(records(end).contains(&"回复附有图片或预览链接"));
+    let highlights = extract_conversation_highlights(
+        state,
+        &session.summary.id,
+        start(),
+        end,
+        &session
+            .output_images
+            .iter()
+            .map(|item| item.at)
+            .collect::<Vec<_>>(),
+        false,
+    );
     assert_eq!(highlights.len(), 3);
     assert_eq!(highlights[0], "用户：把抽屉上的斜槽往下移，留出一块白面");
     assert_eq!(highlights[1], "用户：把手别动");
@@ -501,8 +591,10 @@ async fn screenshot_tools_require_completed_calls_and_skip_reference_inputs() {
     rows.extend([
         json!({"type":"response_item","payload":{"type":"function_call","name":"take_screenshot","call_id":"no-receipt","arguments":"{\"filePath\":\"missing.png\"}"}}),
         json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"no-receipt","output":"unverified"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary",
+            "content":[{"text":"![处理中](stage.png) [计划查看](planned.png) ![参考图](reference.png)"}]}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer",
-            "content":[{"text":"[旧版截图](old.png) [新版截图](new.png) [下载模型](drawer.stl) [切片](drawer.3mf) ![输入图](input.png) ![图标](icon.png)"}]}}),
+            "content":[{"text":"[旧版截图](old.png) [新版截图](new.png) [下载模型](drawer.stl) [切片](drawer.3mf) ![输入图](input.png) ![图标](icon.png) ![四款设计方案](options.png) ![正式版](final.png)"}]}}),
     ]);
     let mut data = String::new();
     for (n, mut row) in rows.into_iter().enumerate() {
@@ -527,11 +619,417 @@ async fn screenshot_tools_require_completed_calls_and_skip_reference_inputs() {
     assert_eq!(
         files,
         [
+            ("options.png", OutputKind::Design),
             ("new.png", OutputKind::Screenshot),
             ("screen.png", OutputKind::Screenshot),
+            ("final.png", OutputKind::Preview),
             ("drawer.stl", OutputKind::Model),
             ("drawer.3mf", OutputKind::Model),
-            ("icon.png", OutputKind::Image)
+            ("icon.png", OutputKind::Image),
+            ("stage.png", OutputKind::Progress)
         ]
     );
+}
+
+#[tokio::test]
+async fn busy_window_retains_a_design_and_the_next_choice_without_disclosing_attachments() {
+    let mut fixture = crate::domain::Fixture::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("画册");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    let folder = home.path().join(".codex/sessions/2026/10/01");
+    std::fs::create_dir_all(&folder).unwrap();
+    let transcript = |id: &str, offset: i64, messages: Vec<(&str, &str)>| {
+        let mut rows = vec![json!({"type":"session_meta","payload":{"cwd":project,"id":id}})];
+        for (role, text) in messages {
+            rows.push(
+                json!({"type":"response_item","payload":{"type":"message","role":role,
+                "content":[{"type":"text","text":text}]}}),
+            );
+        }
+        let mut data = String::new();
+        for (i, mut row) in rows.into_iter().enumerate() {
+            row["timestamp"] =
+                json!((start() + chrono::Duration::seconds(offset + i as i64)).to_rfc3339());
+            data.push_str(&format!("{row}\n"));
+        }
+        std::fs::write(folder.join(format!("rollout-{id}.jsonl")), data).unwrap();
+    };
+    let board = format!(
+        "这里是四款封面。\n\n![私密图注 设计方案](private-board.png)\n\n\
+         | 方案 | 外观 |\n|---|---|\n| 01 海边 | {} |\n| **04 夜车** | 夜空上留白，标题能看清 |\n\n{}还没换上书架。",
+        "蓝色渐变".repeat(45),
+        "后续说明".repeat(40)
+    );
+    let mut conversation = vec![
+        ("user", "试几款封面"),
+        ("assistant", board.as_str()),
+        ("user", "用 **04 夜车** 这版"),
+    ];
+    for _ in 0..8 {
+        conversation.extend([("user", "页码呢？"), ("assistant", "还在核对。")]);
+    }
+    transcript("cover", 0, conversation);
+    transcript(
+        "publish",
+        24,
+        vec![
+            ("user", "导出封面"),
+            (
+                "assistant",
+                "排版文件已导出，还没印刷。\n\n![正式版](private-final.png)",
+            ),
+        ],
+    );
+    // Both deliveries are older than the twelve most recent sessions, and
+    // the newer one must not displace the design in the same project.
+    for i in 0..26 {
+        transcript(
+            &format!("later-{i}"),
+            30 + i,
+            vec![("user", "校对文字"), ("assistant", "校对中。")],
+        );
+    }
+    let state = &mut fixture.state;
+    state.sessions = std::sync::Arc::new(local_agent_core::sessions::NativeSessions::new(
+        home.path().into(),
+        &["codex".into()],
+    ));
+    state.sessions.refresh().unwrap();
+    let end = start() + chrono::Duration::minutes(1);
+    let mut scope = Scope::capture(state).unwrap();
+    let collect = |scope: &Scope, excerpts| {
+        let sessions =
+            collect_observed_sessions(state, start(), end, scope, excerpts, false).unwrap();
+        assert_eq!(sessions.len(), 28);
+        assert_eq!(
+            sessions.iter().filter(|s| !s.highlights.is_empty()).count(),
+            if excerpts { 12 } else { 0 }
+        );
+        writing::prompt(
+            &writing::instructions(JournalCadence::Hourly1, None).unwrap(),
+            start()..end,
+            false,
+            &sessions,
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .text
+    };
+    let short = collect(&scope, false);
+    assert!(short.contains("回复附有图片或预览链接"));
+    assert!(!short.contains("夜车") && !short.contains("对话摘录"));
+    let full = collect(&scope, true);
+    assert!(full.contains("排版文件已导出，还没印刷"));
+    assert!(!short.contains("排版文件") && !full.contains("private-final"));
+    for text in [&short, &full] {
+        for excluded in ["私密图注", "private-board", "有图片生成成功记录", "/Users/"]
+        {
+            assert!(!text.contains(excluded), "{excluded}");
+        }
+    }
+    let row: Value = serde_json::from_str(
+        full.split_once("\n---\n")
+            .unwrap()
+            .1
+            .lines()
+            .find(|line| line.contains("试几款封面"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row["项目"], "画册");
+    let excerpts = row["对话摘录"].as_array().unwrap();
+    assert_eq!(excerpts.len(), 6);
+    let output = excerpts[1].as_str().unwrap();
+    assert!(
+        output.contains("四款封面")
+            && output.contains("夜空上留白")
+            && output.ends_with("还没换上书架。"),
+        "{output}"
+    );
+    assert!(output.chars().count() <= 183);
+    assert_eq!(excerpts[2], "用户：用 **04 夜车** 这版");
+    let id = state.sessions.query(SessionQuery::default()).unwrap().items[0]
+        .project_id
+        .clone()
+        .unwrap();
+    scope.hidden.push(id);
+    for excerpts in [false, true] {
+        // A hidden project has no material in the journal, including the
+        // title, the presence of images, and any previously visible text.
+        assert!(
+            collect_observed_sessions(state, start(), end, &scope, excerpts, false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_non_visual_delivery_keeps_its_qualification_despite_later_messages() {
+    use excerpts::Excerpt;
+    let mut items = vec![
+        Excerpt::new("用户", false, "月底需要对账"),
+        Excerpt::new("助手", false, "已导出差异表，还没对账。"),
+        Excerpt::new("用户", false, "等财务核对后再发"),
+    ];
+    for _ in 0..10 {
+        items.push(Excerpt::new("用户", false, "还有其他问题吗？"));
+    }
+    let selected = excerpts::select(items);
+    assert_eq!(selected.len(), 6);
+    assert_eq!(selected[1], "助手：已导出差异表，还没对账。");
+    assert_eq!(selected[2], "用户：等财务核对后再发");
+}
+
+#[test]
+fn a_late_review_request_does_not_replace_what_was_delivered() {
+    use excerpts::Excerpt;
+    let selected = excerpts::select(vec![
+        Excerpt::new("用户", false, "让旧手机也能打开相册"),
+        Excerpt::new(
+            "助手",
+            false,
+            "已更新到 2.1，原来整屏白着，现在先显示缩略图。",
+        ),
+        Excerpt::new("助手", true, "2.2 安装包已经生成，还没有安装。"),
+        Excerpt::new("助手", true, "窗口验收通过了，接下来更新应用。"),
+        Excerpt::new("用户", false, "完成后请评审一下"),
+        Excerpt::new("助手", true, "我会从读者角度评审。"),
+    ]);
+    let text = selected.join(" ");
+    assert!(
+        text.contains("已更新到 2.1") && text.contains("还没有安装") && text.contains("验收通过了")
+    );
+    assert!(text.contains("完成后请评审") && !text.contains("我会从读者"));
+    assert_eq!(
+        local_agent_core::sessions::journal_text(
+            r#"<send_user_message_question_reply>[{"questionItemId":"internal-id","answer":"选夜车版"}]</send_user_message_question_reply>"#
+        ),
+        "选夜车版"
+    );
+}
+
+#[tokio::test]
+async fn a_historical_window_gets_only_the_requested_middle_of_a_long_session() {
+    let fixture = crate::domain::Fixture::new().await;
+    let state = &fixture.state;
+    let log = state
+        .sessions
+        .home()
+        .join(".claude/projects/fixture/fixture.jsonl");
+    let lines:String=(0..450).map(|n| {
+        let message=if n==211 {"只在目标时段，改用本地预览。"} else {"outside-window"};
+        let row=json!({"type":"assistant","sessionId":"activity-fixture","uuid":format!("m{n}"),"timestamp":(start()+chrono::Duration::seconds(n)).to_rfc3339(),"message":{"id":format!("r{n}"),"role":"assistant","content":message}});
+        format!("{row}\n")
+    }).collect();
+    std::fs::write(log, lines).unwrap();
+    state.sessions.refresh().unwrap();
+    let id = &state.sessions.query(SessionQuery::default()).unwrap().items[0].id;
+    let middle = extract_conversation_highlights(
+        state,
+        id,
+        start() + chrono::Duration::seconds(211),
+        start() + chrono::Duration::seconds(212),
+        &[],
+        false,
+    );
+    assert_eq!(middle, ["助手：只在目标时段，改用本地预览。"]);
+    let all = state
+        .sessions
+        .journal_messages(id, start()..start() + chrono::Duration::seconds(500))
+        .unwrap();
+    assert_eq!(all.len(), 160);
+    assert_eq!(
+        parse_rfc3339_utc(all[0].timestamp.as_deref()),
+        Some(start())
+    );
+    assert_eq!(
+        state
+            .sessions
+            .conversation(id, None, None)
+            .unwrap()
+            .items
+            .len(),
+        40
+    );
+}
+
+#[tokio::test]
+async fn timeline_confirms_only_matching_local_runtime_checks_in_the_same_window() {
+    let mut fixture = crate::domain::Fixture::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("album");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    let dir = home.path().join(".codex/sessions/2026/10/01");
+    std::fs::create_dir_all(&dir).unwrap();
+    let status = "Confirmed local desktop 1.2.3 private.album.plugin 2.3.4 active";
+    let returned = |id: &str, code, text: &str| {
+        let result = json!({"exit_code":code,"output":format!("private-output\n{text}\n")});
+        json!({"type":"custom_tool_call_output","call_id":id,"output":[{"type":"text","text":result.to_string()}]})
+    };
+    let call = |id: &str| json!({"type":"custom_tool_call","call_id":id,"name":"exec","input":"private-command"});
+    let mut rows = vec![
+        json!({"type":"session_meta","timestamp":start().to_rfc3339(),"payload":{"cwd":project,"id":"album"}})
+            .to_string(),
+    ];
+    for (i, payload) in [
+        json!({"type":"message","role":"user","content":[{"text":"检查相册"}]}),
+        json!({"type":"message","role":"assistant","phase":"commentary","content":[{"text":"应用 1.2.3 和插件 2.3.4 已打包，还没安装。"}]}),
+        returned("orphan", 0, status),
+        call("failed"),
+        returned("failed", 1, status),
+        call("old"),
+        returned("old", 0, &status.replace("2.3.4", "2.3.3")),
+        call("ambiguous"),
+        returned("ambiguous", 0, &format!("{status}\n{status}")),
+        call("latest"),
+        returned("latest", 0, status),
+    ].into_iter().enumerate() {
+        rows.push(json!({"timestamp":(start()+chrono::Duration::seconds(i as i64)).to_rfc3339(),"type":"response_item","payload":payload}).to_string());
+    }
+    std::fs::write(dir.join("rollout-album.jsonl"), rows.join("\n") + "\n").unwrap();
+    let state = &mut fixture.state;
+    state.sessions = std::sync::Arc::new(local_agent_core::sessions::NativeSessions::new(
+        home.path().into(),
+        &["codex".into()],
+    ));
+    state.sessions.refresh().unwrap();
+    let end = start() + chrono::Duration::minutes(1);
+    let sessions = state
+        .sessions
+        .journal_window(&BTreeSet::from(["codex".to_string()]), start()..end, 10)
+        .unwrap();
+    let highlights = |until, timeline| {
+        extract_conversation_highlights(
+            state,
+            &sessions[0].summary.id,
+            start(),
+            until,
+            &[],
+            timeline,
+        )
+        .join("\n")
+    };
+    assert!(!highlights(end, false).contains("本机核对"));
+    assert!(!highlights(start() + chrono::Duration::seconds(10), true).contains("本机核对"));
+    let verified = highlights(end, true);
+    assert!(verified.contains("本机核对：["), "{verified}");
+    assert!(verified.contains(":00:10]") && verified.contains(":00:01]"));
+    assert!(verified.contains("2.3.4") && !verified.contains("private"));
+    let scope = Scope::capture(state).unwrap();
+    assert!(
+        collect_observed_sessions(state, start(), end, &scope, false, true).unwrap()[0]
+            .highlights
+            .is_empty()
+    );
+}
+
+#[test]
+fn timeline_keeps_comparable_results_caveats_and_a_late_correction() {
+    let template =
+        "<!-- journal:compact -->\n<!-- journal:projects -->\n<!-- journal:timeline -->\n写交接";
+    assert!(
+        writing::instructions(JournalCadence::Hourly1, Some(template))
+            .unwrap()
+            .timeline
+    );
+    assert!(
+        !writing::instructions(
+            JournalCadence::Hourly1,
+            Some("<!-- journal:compact -->旧模板")
+        )
+        .unwrap()
+        .timeline
+    );
+    let summary = format!(
+        "{}。\n| 指标 | 旧版 | 新版 |\n|---|---|---|\n| 整页通过 | 1/8 | 8/8 |\n| 相同样本 | 0/4 | 4/4 |\n{}。\n组件同时变化，不能把提升都归给模板。",
+        "整理相册".repeat(15),
+        "验收过程".repeat(30)
+    );
+    let mut entries = Vec::new();
+    for (i, (progress, text)) in [
+        (false, summary.as_str()),
+        (true, "已经完成第一轮检查。"),
+        (true, "检查通过，但更新后仍有两台设备未同步。"),
+        (true, "接下来我会继续查看。"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut entry = excerpts::Excerpt::new("助手", progress, text);
+        entry.stamp(format!("12-01 11:05:0{i}"));
+        entries.push(entry);
+    }
+    let items = excerpts::select(entries);
+    let text = items.join("\n");
+    assert!(items.len() <= 6);
+    for expected in [
+        "0/4",
+        "4/4",
+        "不能把提升都归给模板",
+        "两台设备未同步",
+        "11:05:02",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
+fn timeline_keeps_a_change_and_its_check_after_a_short_go_ahead() {
+    let entries = |reply: &str| {
+        let mut rows = Vec::new();
+        for (i, (role, progress, message)) in [
+            ("用户", false, "相册的离线预览怎么做？"),
+            ("助手", false, "为了避免重复传输，选择按需下载。"),
+            ("用户", false, "出门没网就看不到照片了。"),
+            ("助手", false, "已确认缓存过期会让预览失效。"),
+            ("用户", false, reply),
+            ("助手", true, "预览已经改用本机副本，原图仍然按需下载。"),
+            ("助手", true, "断网测试已经通过，清理缓存的情况仍需验证。"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut entry = excerpts::Excerpt::new(role, progress, message);
+            entry.stamp(format!("12-01 11:05:0{i}"));
+            rows.push(entry);
+        }
+        let selected = excerpts::select(rows);
+        assert!(selected.len() <= 6);
+        selected.join("\n")
+    };
+    let text = entries("同意,开始修复");
+    assert!(text.contains("已确认缓存过期"));
+    assert!(text.contains("改用本机副本"));
+    assert!(text.contains("仍需验证"));
+    for constraint in ["不同意，开始修复", "继续，保留旧版", "开始修复？"] {
+        assert!(entries(constraint).contains(constraint));
+    }
+}
+
+#[test]
+fn timeline_keeps_a_late_interface_check_without_directives_or_paths() {
+    let verified = excerpts::interface_result(
+        r#"::browser-complete{title="Verified native playback controls"}"#,
+    )
+    .unwrap();
+    let progress = vec![
+        excerpts::Excerpt::new("助手", true, "接下来我会验证原生窗口的播放按钮。"),
+        excerpts::Excerpt::new("助手", true, &verified),
+        excerpts::Excerpt::new("助手", true, "我会清理测试副本。"),
+    ];
+    let text = excerpts::select(progress).join("");
+    assert!(text.contains("Verified native playback controls"));
+    assert!(!text.contains("::browser-complete"));
+    for invalid in [
+        r#"::browser-complete{title="Stopped browser work"}"#,
+        r#"::browser-complete{title="Verified /private/receipt"}"#,
+        r#"::browser-complete{title="Verified UI"} extra"#,
+        r#"::browser-complete{title="Checked <img>"}"#,
+    ] {
+        assert!(excerpts::interface_result(invalid).is_none());
+    }
 }

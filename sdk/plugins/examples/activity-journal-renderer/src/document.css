@@ -257,3 +257,80 @@ body {
   text-align: center;
   margin-top: 0.5rem;
 }
+.journal-report .jr-change {
+  padding: 1rem clamp(0.625rem, 3cqi, 1.5rem);
+  border: 1px solid var(--border, #d2dbe6);
+  border-radius: 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.journal-report .jr-change figcaption {
+  padding: 0;
+  border: 0;
+}
+.journal-report .jr-change div {
+  display: grid;
+  grid-template-columns: 3.5em minmax(0, 1fr) 6em;
+  align-items: center;
+  gap: 0.625rem;
+  color: var(--fg-muted, #546376);
+}
+.journal-report .jr-change > * + div {
+  margin-top: 0.75rem;
+}
+.journal-report .jr-change b {
+  text-align: end;
+  font-weight: 600;
+}
+.journal-report .jr-change div:last-child {
+  color: var(--brand, #185bb8);
+}
+.journal-report .jr-change div .jr-track span {
+  height: 0.875rem;
+  background-color: var(--fg-muted, #546376);
+}
+.journal-report .jr-change div:last-child .jr-track span {
+  background-color: var(--brand, #185bb8);
+}
+.journal-report td .jr-track {
+  margin-top: 0.375rem;
+}
+.journal-report td .jr-track span {
+  height: 0.375rem;
+}
+.journal-report .jr-deliveries {
+  display: grid;
+  gap: 0.5rem;
+  padding-top: 0.875rem;
+  margin-top: 1rem;
+  border-top: 1px solid var(--border-default, #dde2e8);
+  break-inside: avoid;
+}
+.journal-report .jr-delivery {
+  display: flex;
+  gap: 0.25rem 0.875rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  line-height: 1.5;
+}
+.journal-report .jr-delivery small {
+  color: var(--fg-muted, #546376);
+  min-width: 7rem;
+  font-size: 0.8125rem;
+}
+.journal-report .jr-delivery span {
+  flex: 1 1 16rem;
+  min-width: 0;
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+.journal-report .jr-delivery button {
+  color: var(--brand, #185bb8);
+  font: inherit;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}

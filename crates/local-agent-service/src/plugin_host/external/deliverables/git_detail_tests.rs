@@ -12,7 +12,13 @@ fn review_responses_are_scoped_and_ambiguous_links_stay_unfolded() {
         vec![
             ("first".into(), Some(vec![pr.clone()])),
             ("second".into(), Some(vec![pr.clone()])),
-            ("third".into(), Some(vec![pr.clone(), pr.clone()])),
+            (
+                "third".into(),
+                Some(vec![
+                    pr.clone(),
+                    json!({"number":18,"title":"修复","state":"open","html_url":"https://github.com/team/repo/pull/18"}),
+                ]),
+            ),
             ("fourth".into(), None),
         ],
         4,
@@ -22,7 +28,12 @@ fn review_responses_are_scoped_and_ambiguous_links_stay_unfolded() {
     assert_eq!(m.commits, ["first", "second"]);
     assert_eq!(m.state, "merged");
     assert_eq!(m.source_branch, "topic");
-    assert!(result.notice.is_some());
+    assert!(
+        result
+            .notice
+            .unwrap()
+            .contains("third 的候选关联为 PR #17、PR #18")
+    );
     assert!(review("github.com/other/repo", &pr).is_none());
     let gitlab = "gitlab.com/my/group/project";
     let mr = json!({"iid":24,"title":"修复", "draft":true, "state":"opened",
@@ -88,6 +99,7 @@ fn git_projection_deduplicates_outcomes_and_allows_only_scoped_patches() {
     };
     let now = Utc::now();
     let create = |name: &str| RawWriteEvent {
+        previous_path: None,
         path: root.join(name).to_string_lossy().into_owned(),
         source_id: None,
         call_id: name.into(),

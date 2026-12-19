@@ -108,6 +108,7 @@ const UPGRADES: &[&str] = &[
     include_str!("platform_v5.sql"),
     include_str!("platform_v6.sql"),
     include_str!("platform_v7.sql"),
+    include_str!("platform_v8.sql"),
 ];
 const CURRENT_VERSION: u32 = 1 + UPGRADES.len() as u32;
 
@@ -266,6 +267,7 @@ impl PlatformStore {
                     AND EXISTS (SELECT 1 FROM platform_meta WHERE id = 1 AND schema_version = ?2 AND main_store_id = ?1)
                     AND (?2 = 1 OR (SELECT COUNT(*) FROM sqlite_schema WHERE type='table'
                         AND name IN ('ext_action_receipts','ext_sink_progress','ext_sink_pending')) = 3)
+                    AND (?2 < 8 OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ext_journal_image_folders'))
                     AND (?2 < 7 OR (EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ext_journal_snapshots')
                         AND EXISTS(SELECT 1 FROM pragma_table_info('ext_journal_image_directories') WHERE name='save_snapshots')))
                     AND (?2 < 6 OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ext_journal_image_directories'))
@@ -570,6 +572,10 @@ impl PlatformStore {
             .filter(|_| request.values.len() == 1 && request.collection.is_none())
             .ok_or(fail("invalid_input"))?;
         let json = serde_json::to_string(value).checked("invalid_input")?;
+        Self::put_value(db, plugin, key, &json)
+    }
+
+    pub(super) fn put_value(db: &Connection, plugin: &str, key: &str, json: &str) -> Result<()> {
         if json.len() > MAX_RECORD_BYTES {
             return Err(fail("resource_limit"));
         }
@@ -651,6 +657,7 @@ mod repair_tests {
             (4, false),
             (5, false),
             (6, false),
+            (7, false),
         ] {
             let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             let path = root.path().join("platform.sqlite3");
@@ -685,9 +692,17 @@ mod repair_tests {
             if version >= 5 {
                 db.execute_batch(include_str!("platform_v5.sql")).unwrap();
             }
-            if version == 6 {
+            if version >= 6 {
                 db.execute_batch(include_str!("platform_v6.sql")).unwrap();
                 db.execute_batch("INSERT INTO ext_journal_image_directories VALUES('example','digest','1','/old',1,2)").unwrap();
+            }
+            if version == 7 {
+                db.execute_batch(include_str!("platform_v7.sql")).unwrap();
+                db.execute_batch(
+                    "UPDATE ext_journal_image_directories SET save_snapshots=1;
+                    INSERT INTO ext_journal_snapshots VALUES('example','note','scope',X'5B5D')",
+                )
+                .unwrap();
             }
             if interrupt {
                 db.execute_batch("CREATE TABLE ext_journal_runs(invalid INTEGER);")
@@ -736,8 +751,23 @@ mod repair_tests {
                         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
                     )
                     .unwrap(),
-                (i64::from(version == 6), 0),
+                (i64::from(version >= 6), i64::from(version == 7)),
                 "v6 image permissions must survive as read-only grants"
+            );
+            assert_eq!(
+                current
+                    .query_row("SELECT COUNT(*) FROM ext_journal_image_folders", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                current
+                    .query_row("SELECT COUNT(*) FROM ext_journal_snapshots", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                i64::from(version == 7)
             );
             for table in [
                 "ext_data_records",
@@ -811,7 +841,10 @@ mod repair_tests {
         assert_eq!(PlatformStore::validate(&db, "owned").unwrap(), 1);
         drop(db);
         let store = PlatformStore::open(root.path(), "owned").unwrap();
-        assert_eq!(PlatformStore::validate(&store.0, "owned").unwrap(), 7);
+        assert_eq!(
+            PlatformStore::validate(&store.0, "owned").unwrap(),
+            CURRENT_VERSION
+        );
         let cursor:(String,String,i64)=store.0.query_row("SELECT legacy_time,legacy_id,exported_rows FROM ext_sink_progress JOIN ext_sink_cursors USING(plugin_id)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(cursor, ("old-time".into(), "old-id".into(), 8));
         let request:PlatformActionRequest=serde_json::from_value(serde_json::json!({"pluginId":"test","digest":"package","expectedEpoch":"1","expectedGrantRevision":"1.0","actionId":"records.create","operationId":uuid::Uuid::new_v4().to_string(),"storeId":"owned"})).unwrap();

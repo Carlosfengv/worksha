@@ -907,6 +907,12 @@ impl Manager {
     pub(crate) fn list(&self) -> Result<Vec<Status>> {
         let rows: Vec<(String, String)> = {
             let db = self.db.lock().checked("unavailable")?;
+            // Unselected rollback candidates are still part of the installed inventory.
+            // The selection join alone would hide corruption and report a clean list.
+            let corrupt:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM ext_host_packages WHERE removed=0 AND NOT json_valid(manifest))",[],|row|row.get(0)).checked("unavailable")?;
+            if corrupt {
+                return Err(fail("unavailable"));
+            }
             let mut stmt=db.prepare("SELECT s.plugin_id,s.digest FROM ext_host_selections s JOIN ext_host_packages p ON s.plugin_id=p.plugin_id AND s.digest=p.digest WHERE p.removed=0 ORDER BY s.plugin_id").checked("unavailable")?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .checked("unavailable")?

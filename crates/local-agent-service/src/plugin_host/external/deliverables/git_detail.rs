@@ -277,6 +277,7 @@ fn review(remote: &str, item: &Value) -> Option<Review> {
 fn combine(remote: &str, results: Vec<(String, Option<Vec<Value>>)>, total: usize) -> Detail {
     let mut groups = BTreeMap::<u64, Review>::new();
     let mut verified = 0;
+    let mut candidates = Vec::new();
     for (hash, result) in results {
         let Some(items) = result else {
             continue;
@@ -286,17 +287,41 @@ fn combine(remote: &str, results: Vec<(String, Option<Vec<Value>>)>, total: usiz
             continue;
         }
         // Ambiguous many-to-many associations stay as individual commits.
-        let [item] = items.as_slice() else {
+        let mut valid = BTreeMap::new();
+        for item in &items {
+            if let Some(r) = review(remote, item) {
+                valid.entry(r.number).or_insert(r);
+            }
+        }
+        if valid.len() > 1 && candidates.len() < 5 {
+            let prefix = if remote.starts_with("github.com/") {
+                "PR #"
+            } else {
+                "MR !"
+            };
+            let links = valid
+                .keys()
+                .take(5)
+                .map(|n| format!("{prefix}{n}"))
+                .collect::<Vec<_>>()
+                .join("、");
+            candidates.push(format!(
+                "{} 的候选关联为 {links}",
+                hash.chars().take(8).collect::<String>()
+            ));
+        }
+        if valid.len() != 1 || items.len() != 1 {
             continue;
-        };
-        if let Some(r) = review(remote, item) {
+        }
+        if let Some((_, r)) = valid.pop_first() {
             verified += 1;
             groups.entry(r.number).or_insert(r).commits.push(hash);
         }
     }
     let notice = if verified < total {
         Some(format!(
-            "已核对 {verified}/{total} 个提交。其余提交查询失败或关联不唯一，保留单独展示。"
+            "已核对 {verified}/{total} 个提交。其余提交查询失败或关联不唯一，保留单独展示。{}",
+            candidates.join("。")
         ))
     } else if groups.is_empty() {
         Some("本次查询没有找到关联的合并请求。".into())
@@ -312,7 +337,7 @@ fn combine(remote: &str, results: Vec<(String, Option<Vec<Value>>)>, total: usiz
 
 async fn reviews(remote: &str, hashes: &[String]) -> Detail {
     let Ok(client) = reqwest::Client::builder()
-        .user_agent("Local-Agent")
+        .user_agent("Worksha")
         .redirect(reqwest::redirect::Policy::none())
         .build()
     else {

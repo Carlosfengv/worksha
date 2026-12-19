@@ -64,7 +64,8 @@ struct Evidence<'a> {
     verified: bool,
     roots: BTreeSet<&'a Path>,
     sessions: BTreeSet<Session<'a>>,
-    title: &'a str,
+    titles: BTreeMap<Session<'a>, &'a str>,
+    handoffs: BTreeSet<(Session<'a>, &'a str)>,
 }
 
 #[derive(Default)]
@@ -115,8 +116,8 @@ impl<'a> DirectoryEvidence<'a> {
 }
 
 // Resolve the boundary before applying category, text and contributor filters.
-// Only a matching project path can group cross-session writes. A task needs
-// both a single source/session and a shared, non-generic output directory.
+// A shared session alone is insufficient. Require a concrete output folder
+// or multiple links together in one final response in a generic folder.
 struct Index<'a> {
     evidence: BTreeMap<&'a Path, Evidence<'a>>,
     projects: BTreeSet<&'a Path>,
@@ -134,6 +135,7 @@ impl<'a> Index<'a> {
         let mut evidence = BTreeMap::<&Path, Evidence>::new();
         let mut projects = BTreeSet::new();
         let mut directories = BTreeMap::<_, DirectoryEvidence>::new();
+        let mut handoffs = BTreeMap::<_, BTreeSet<&Path>>::new();
         for ev in events {
             if !in_days_window(ev.occurred_at.as_deref(), days, now) {
                 continue;
@@ -145,7 +147,17 @@ impl<'a> Index<'a> {
                 Some(ContainerHit::GitRepo(_) | ContainerHit::CodeWorkspace { .. })
             );
             entry.sessions.insert(session(ev));
-            entry.title = &ev.session_title;
+            entry.titles.insert(session(ev), &ev.session_title);
+            if ev.operation == "shared"
+                && !ev.call_id.is_empty()
+                && let Some(parent) = path.parent()
+                && is_generic_user_dir(parent, home)
+            {
+                handoffs
+                    .entry((parent, session(ev), ev.call_id.as_str()))
+                    .or_default()
+                    .insert(path);
+            }
             if let Some(root) = ev.session_project_path.as_deref().map(Path::new)
                 && specific(root, home)
                 && path != root
@@ -158,6 +170,17 @@ impl<'a> Index<'a> {
                 ) && !entry.verified
                 {
                     projects.insert(root);
+                }
+            }
+        }
+        for ((_, sid, reply), paths) in handoffs {
+            if paths.len() > 1 {
+                for path in paths {
+                    evidence
+                        .entry(path)
+                        .or_default()
+                        .handoffs
+                        .insert((sid, reply));
                 }
             }
         }
@@ -255,27 +278,45 @@ impl<'a> Index<'a> {
                 .or_else(|| specific(parent, home).then_some(parent))
                 .map(|p| group(p, Kind::Folder));
         }
-        if item.sessions.len() != 1 || item.roots.len() > 1 {
+        if item.roots.len() > 1 {
             return None;
         }
-        let sid = *item.sessions.first()?;
-        // Avoid joining unrelated sibling output folders just because a
-        // session also touched their common workspace. Require a direct file.
-        let mut task = None;
-        for p in parent.ancestors().take(MAX_ANCESTOR_DEPTH) {
-            if !specific(p, home) || hint.is_some_and(|root| !p.starts_with(root)) {
-                break;
-            }
-            if self
-                .directories
-                .get(&(sid, p))
-                .is_some_and(|dir| dir.files >= 2 && dir.direct)
-            {
-                task = Some(p);
-            }
+        if item.handoffs.len() == 1
+            && let Some((sid, reply)) = item.handoffs.first()
+        {
+            let title = item.titles[sid].trim();
+            let title = if title.is_empty() || title == "未命名会话" {
+                "同次交付".into()
+            } else {
+                title.to_owned()
+            };
+            return Some((
+                parent.to_owned(),
+                Kind::Task,
+                title,
+                format!("{sid:?}|{reply}"),
+            ));
         }
-        if let Some(p) = task {
-            let title = item.title.trim();
+        // A later single-file edit should not break up the original office
+        // delivery. Two independent task groups are ambiguous, so don't guess.
+        let mut groups = item.sessions.iter().filter_map(|sid| {
+            parent
+                .ancestors()
+                .take(MAX_ANCESTOR_DEPTH)
+                .take_while(|p| specific(p, home) && hint.is_none_or(|root| p.starts_with(root)))
+                .filter(|p| {
+                    self.directories
+                        .get(&(*sid, *p))
+                        .is_some_and(|dir| dir.files >= 2 && dir.direct)
+                })
+                .last()
+                .map(|p| (*sid, p))
+        });
+        if let Some((sid, p)) = groups.next() {
+            if groups.next().is_some() {
+                return None;
+            }
+            let title = item.titles[&sid].trim();
             let title = if title.is_empty() || title == "未命名会话" {
                 name(p)
             } else {
@@ -307,22 +348,216 @@ fn node(path: &Path, kind: Kind, parent: Option<String>, title: String, salt: &s
     }
 }
 
+type Boundary = (PathBuf, Kind, String, String);
+
+// Compute distinguishing suffixes before pagination, including projects
+// with the same basename in different clients' checkouts.
+fn disambiguate(rows: &mut [Node], home: Option<&Path>) {
+    let mut titles = HashMap::new();
+    for n in rows
+        .iter()
+        .filter(|n| n.parent_id.is_none() && n.kind != Kind::File)
+    {
+        *titles.entry(n.name.clone()).or_insert(0usize) += 1;
+    }
+    let mut counts = HashMap::new();
+    let mut renamed = vec![];
+    for (index, n) in rows.iter().enumerate() {
+        if n.parent_id.is_some() || n.kind == Kind::File || titles[&n.name] < 2 {
+            continue;
+        }
+        let path = Path::new(&n.path);
+        let mut suffixes = vec![];
+        for dir in path.ancestors().skip(1).take_while(|p| specific(p, home)) {
+            let Some(parent) = dir.parent() else { break };
+            let Ok(suffix) = path.strip_prefix(parent) else {
+                break;
+            };
+            let key = suffix.to_string_lossy().into_owned();
+            *counts.entry(key.clone()).or_insert(0usize) += 1;
+            suffixes.push(key);
+        }
+        renamed.push((index, suffixes));
+    }
+    for (i, parts) in renamed {
+        rows[i].name = parts
+            .iter()
+            .find(|p| counts[*p] == 1)
+            .or_else(|| parts.last())
+            .cloned()
+            .unwrap_or_else(|| name(Path::new(&rows[i].path)));
+    }
+}
+
+pub(super) struct Projection {
+    items: BTreeMap<String, (Option<Boundary>, DeliverableClassification)>,
+    inventory: DeliverableInventory,
+    home: Option<PathBuf>,
+}
+
+impl Projection {
+    pub(super) fn contains(&self, key: &str) -> bool {
+        self.items
+            .get(key)
+            .is_some_and(|(root, _)| root.as_ref().is_some_and(|g| g.1 == Kind::Repository))
+    }
+}
+
+// Use the parent of both validation copies, never the entire temporary
+// directory. A session may also contain a separate real project next to it.
+fn comparison_signal(path: &Path) -> Option<(&Path, u8)> {
+    let tests = path
+        .parent()?
+        .ancestors()
+        .take(MAX_ANCESTOR_DEPTH)
+        .find(|p| {
+            matches!(
+                p.file_name().and_then(|s| s.to_str()),
+                Some("tests" | "test" | "spec" | "__tests__")
+            )
+        })?;
+    let copy = tests.parent()?;
+    let signal = match copy.file_name()?.to_str()? {
+        "repeat" | "recheck" | "replay" | "verify" => 2,
+        s if s.starts_with("base-") || matches!(s, "baseline" | "original") => 1,
+        _ => return None,
+    };
+    let root = copy.parent()?;
+    let temporary = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]
+        .iter()
+        .any(|p| root.starts_with(p) && root != Path::new(p))
+        || root.ancestors().skip(1).any(|p| {
+            p.ends_with(".work") || (p.starts_with("/private/var/folders") && p.ends_with("T"))
+        });
+    temporary.then_some((root, signal))
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build(
+pub(super) fn project(
     mode: Arrangement,
     filter: &QueryFilter,
     files: &BTreeMap<String, AggregatedFile>,
     filtered: &[&RawWriteEvent],
     events: &[RawWriteEvent],
+    identities: &BTreeMap<&str, purpose::Identity<'_>>,
     days: u16,
     now: DateTime<Utc>,
     home: Option<&Path>,
     containers: &HashMap<String, ContainerHit>,
+    disk_info: &mut impl FnMut(&str) -> (DeliverableDiskState, Option<u64>, Option<String>),
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Projection> {
+    let index = Index::new(events, days, now, home, containers);
+    let mut comparisons = BTreeMap::<_, u8>::new();
+    for event in events {
+        let path = Path::new(&event.path);
+        if in_days_window(event.occurred_at.as_deref(), days, now)
+            && let Some((dir, signal)) = comparison_signal(path)
+        {
+            *comparisons.entry((dir, session(event))).or_default() |= signal;
+        }
+    }
+    let mut by_path = BTreeMap::<&str, Vec<_>>::new();
+    for e in filtered {
+        by_path.entry(&e.path).or_default().push(*e);
+    }
+    let mut items = BTreeMap::new();
+    let mut calls = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    let mut delivered = BTreeMap::new();
+    for (i, (key, agg)) in files.iter().enumerate() {
+        if i % 128 == 0 {
+            check()?;
+        }
+        let path = Path::new(key);
+        let mut boundary = index.boundary(path, containers.get(key), home, mode);
+        let is_project = matches!(
+            boundary.as_ref().map(|g| g.1),
+            Some(Kind::Project | Kind::Repository | Kind::Workspace)
+        );
+        if filter.category.as_deref() == Some("project") && !is_project {
+            continue;
+        }
+        let disk = disk_info(key).0;
+        if filter.only_existing && disk != DeliverableDiskState::Exists {
+            continue;
+        }
+        let mut records = by_path.remove(key.as_str()).unwrap_or_default();
+        records.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
+        calls.extend(
+            records
+                .iter()
+                .filter(|e| e.is_write())
+                .map(|e| (session(e), e.agent_id.as_str(), e.call_id.as_str())),
+        );
+        paths.insert(key.as_str());
+        paths.extend(records.iter().filter_map(|e| e.previous_path.as_deref()));
+        let comparison = !comparisons.is_empty()
+            && path
+                .ancestors()
+                .skip(1)
+                .take(MAX_ANCESTOR_DEPTH)
+                .any(|dir| {
+                    records
+                        .iter()
+                        .all(|e| comparisons.get(&(dir, session(e))) == Some(&3))
+                });
+        let info = purpose::classify(
+            agg,
+            &records,
+            &identities[key.as_str()],
+            filter,
+            disk,
+            is_project,
+            comparison,
+        );
+        if info.purpose == DeliverablePurpose::Delivery
+            && !matches!(info.choice, Some(DeliverableChoice::Superseded { .. }))
+        {
+            delivered.insert(info.target_id.clone(), name(path));
+        }
+        if mode == Arrangement::Outcome && info.choice == Some(DeliverableChoice::Separate) {
+            boundary = None;
+        }
+        items.insert(key.clone(), (boundary, info));
+    }
+    let mut inventory = DeliverableInventory {
+        write_count: calls.len() as u64,
+        path_count: paths.len() as u64,
+        ..Default::default()
+    };
+    items.retain(|_, (_, info)| {
+        if let Some(DeliverableChoice::Superseded { current_id }) = &info.choice {
+            info.purpose = DeliverablePurpose::History;
+            info.updated_since_share = false;
+            info.reason = delivered.get(current_id).map_or_else(
+                || "已手动归入旧版".into(),
+                |current| format!("已确认后续版本 · {current}"),
+            );
+        }
+        *inventory.purposes.entry(info.purpose).or_default() += 1;
+        purpose::matches(filter, info.purpose)
+    });
+    Ok(Projection {
+        items,
+        inventory,
+        home: home.map(Path::to_owned),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build(
+    mode: Arrangement,
+    mut view: Projection,
+    files: &BTreeMap<String, AggregatedFile>,
+    filtered: &[&RawWriteEvent],
+    days: u16,
+    now: DateTime<Utc>,
     repositories: &[GitRepoDeliverable],
     disk_info: &mut impl FnMut(&str) -> (DeliverableDiskState, Option<u64>, Option<String>),
     check: &dyn Fn() -> Result<()>,
 ) -> Result<DeliverablesSnapshot> {
-    let index = Index::new(events, days, now, home, containers);
+    let home = view.home.as_deref();
     let repos: HashMap<_, _> = repositories
         .iter()
         .filter(|r| {
@@ -347,32 +582,24 @@ pub(super) fn build(
         dirty.extend(repo.uncommitted_files.iter().map(|f| f.path.as_str()));
     }
     let mut history = BTreeMap::<&str, Vec<_>>::new();
-    for ev in filtered {
+    for ev in filtered.iter().filter(|e| e.is_write()) {
         history.entry(&ev.path).or_default().push(*ev);
     }
     let mut nodes = BTreeMap::<String, Node>::new();
     let mut calls = HashMap::<String, BTreeSet<_>>::new();
     let mut all_calls = BTreeSet::new();
     let mut stats = compute_stats(&[], &[], &[]);
+    stats.inventory = Some(view.inventory);
     for (i, (key, agg)) in files.iter().enumerate() {
         if i % 128 == 0 {
             check()?;
         }
         let path = Path::new(key);
-        let boundary = index.boundary(path, containers.get(key), home, mode);
+        let Some((boundary, classification)) = view.items.remove(key) else {
+            continue;
+        };
         let kind = boundary.as_ref().map(|g| g.1);
-        if filter.category.as_deref() == Some("project")
-            && !matches!(
-                kind,
-                Some(Kind::Project | Kind::Repository | Kind::Workspace)
-            )
-        {
-            continue;
-        }
         let (disk, size, modified) = disk_info(key);
-        if filter.only_existing && disk != DeliverableDiskState::Exists {
-            continue;
-        }
         stats.total_files_touched += 1;
         stats.existing_files += u64::from(disk == DeliverableDiskState::Exists);
         stats.missing_files += u64::from(disk == DeliverableDiskState::Missing);
@@ -393,6 +620,16 @@ pub(super) fn build(
                 .overview
                 .get_or_insert_with(DeliverableOverview::default);
             *overview.category_counts.entry(agg.category).or_default() += 1;
+            *overview
+                .purposes
+                .get_or_insert_with(BTreeMap::new)
+                .entry(classification.purpose)
+                .or_default() += 1;
+            if classification.purpose == DeliverablePurpose::Delivery
+                && overview.primary_file.is_none()
+            {
+                overview.primary_file = Some(name(path));
+            }
             if bucket.kind != Kind::Commit
                 && (bucket.file_count == 1 || bucket.occurred_at < agg.occurred_at)
             {
@@ -504,6 +741,7 @@ pub(super) fn build(
             modified,
         );
         file.write_count = changes.len() as u64;
+        file.classification = Some(classification);
         let changes: Vec<_> = changes
             .into_iter()
             .take(30)
@@ -529,20 +767,8 @@ pub(super) fn build(
         }
     }
     let mut rows: Vec<_> = nodes.into_values().collect();
-    // A single conversation can produce independent folders. Keep them
-    // separate, but disambiguate their names across the entire result set.
-    let mut task_titles = HashMap::new();
-    for row in rows.iter().filter(|r| r.kind == Kind::Task) {
-        *task_titles.entry(row.name.clone()).or_insert(0) += 1;
-    }
+    disambiguate(&mut rows, home);
     for row in rows.iter_mut().filter(|r| r.parent_id.is_none()) {
-        if row.kind == Kind::Task && task_titles[&row.name] > 1 {
-            let path = Path::new(&row.path);
-            row.name = match path.parent().filter(|parent| specific(parent, home)) {
-                Some(parent) => format!("{}/{}", name(parent), name(path)),
-                None => name(path),
-            };
-        }
         stats.total_deliverables += 1;
         if let Some(repo) = repos.get(Path::new(&row.path))
             && let Some(latest) = repo.commits.iter().map(|c| &c.occurred_at).max()

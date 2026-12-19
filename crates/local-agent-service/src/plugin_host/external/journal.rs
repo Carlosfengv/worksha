@@ -26,7 +26,7 @@ use local_agent_core::{
         JournalProjectCount, JournalStatus, JournalStorageMode, JournalTargetKind,
         JournalTargetOption,
     },
-    sessions::{JournalEvent, JournalEvents, SessionSummary},
+    sessions::{JournalEvent, JournalEvents, OutputKind, SessionSummary},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ use super::{Checked, PlatformStore, Result, Selection, directory, fail, open_sto
 const MAX_CONTEXT_BYTES: usize = 20 * 1024;
 const MAX_NOTE_BYTES: usize = 256 * 1024;
 const MAX_NOTES_LIST: usize = 200;
-const HTTP_TIMEOUT: Duration = Duration::from_secs(90);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 
 static RUNNING_PLUGINS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Default::default);
@@ -66,6 +66,9 @@ pub(super) fn document_input(
     notes: &[JournalNoteSummary],
 ) -> Value {
     let mut input = json!({"mode":mode, "markdown":detail.markdown, "title":note.title, "timeLabel":note.time_label});
+    if let Some(status) = detail.image_status {
+        input["imageStatus"] = json!(status);
+    }
     if !detail.session_images.is_empty() {
         input["imageInfo"] = json!(
             detail
@@ -79,6 +82,24 @@ pub(super) fn document_input(
                 .session_images
                 .iter()
                 .map(|image| &image.project)
+                .collect::<Vec<_>>()
+        );
+    }
+    if !detail.session_deliveries.is_empty() {
+        input["deliveryInfo"] = json!(detail.session_deliveries.iter().map(|item|
+            json!({"project":item.project,"kind":item.kind,"timeLabel":item.time_label})
+        ).collect::<Vec<_>>());
+    }
+    if (!detail.session_images.is_empty() || !detail.session_deliveries.is_empty())
+        && let Some(insights) = detail.insights.as_ref()
+        && !insights.projects.is_empty()
+    {
+        // Disambiguate similarly named projects without disclosing file labels or paths.
+        input["projectNames"] = json!(
+            insights
+                .projects
+                .iter()
+                .map(|p| &p.name)
                 .collect::<Vec<_>>()
         );
     }
@@ -301,13 +322,21 @@ fn load_note_detail(
         .optional()
         .checked("invalid_record")?;
     Ok(note.map(|(markdown, insights)| JournalNoteDetail {
+        image_status: None,
         note_id: note_id.to_owned(),
         markdown,
         document: None,
         session_images: vec![],
+        session_deliveries: vec![],
         // An unavailable chart must not prevent reading or copying the note.
         insights: insights.and_then(|raw| serde_json::from_str(&raw).ok()),
     }))
+}
+
+fn local_binary(state: &AppState, id: &str) -> Option<PathBuf> {
+    crate::providers::inventory::resolve(&state.plugins.agent_versions_dir(), id)
+        .ok()
+        .flatten()
 }
 
 pub(super) fn list_targets(state: &AppState) -> Vec<JournalTargetOption> {
@@ -351,7 +380,7 @@ pub(super) fn list_targets(state: &AppState) -> Vec<JournalTargetOption> {
         ("claude", "本机 Agent · Claude Code"),
         ("opencode", "本机 Agent · OpenCode"),
     ] {
-        let bin = crate::providers::binary(id);
+        let bin = local_binary(state, id);
         targets.push(JournalTargetOption {
             kind: JournalTargetKind::LocalAgent,
             id: id.into(),
@@ -379,9 +408,11 @@ pub(super) fn status_summary(
         ),
     };
     Ok(JournalStatus {
+        additional_image_directories: Vec::new(),
         snapshot_enabled: false,
         image_directory: None,
         image_access: None,
+        session_access: None,
         needs_directory: config.needs_directory,
         send_authorized: false,
         send_review: None,
@@ -419,13 +450,18 @@ pub(super) fn slot_status(
     let config = load_config(db, plugin_id, selection, def)?;
     let scope = Scope::capture(state)?;
     summary.sources = scope.sources();
+    summary.session_access = Some(scope.journal_access.clone());
     if let Some(directory) = directory::load(
         db,
         plugin_id,
         selection,
         local_agent_core::plugin::platform::DirectoryPurpose::JournalImages,
     )? {
-        if directory.open().is_ok() {
+        summary.additional_image_directories = directory::additional_images(db, plugin_id)?
+            .into_iter()
+            .map(|grant| grant.path)
+            .collect();
+        if images::available(&directory) {
             summary.image_access = Some(scope.journal_access.clone());
             summary.snapshot_enabled = images::enabled(db, plugin_id, selection);
         }
@@ -560,7 +596,7 @@ fn target_hash(state: &AppState, config: &SavedConfig, scope: &Scope) -> Result<
     let id = config.target_id.as_deref().ok_or(fail("invalid_input"))?;
     let target = match kind {
         JournalTargetKind::LocalAgent if matches!(id, "claude" | "opencode") => {
-            json!(crate::providers::binary(id).ok_or(fail("not_found"))?)
+            json!(local_binary(state, id).ok_or(fail("not_found"))?)
         }
         JournalTargetKind::LocalAgent => return Err(fail("permission_denied")),
         _ => json!(resolve_provider_for_target(state, kind, id)?.0),
@@ -605,6 +641,8 @@ pub(super) fn authorize(
     Ok(())
 }
 
+#[path = "journal/deliveries.rs"]
+pub(super) mod deliveries;
 #[cfg(test)]
 #[path = "journal/event_tests.rs"]
 mod event_tests;
@@ -746,46 +784,68 @@ fn extract_conversation_highlights(
     session_id: &str,
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
+    output_times: &[DateTime<Utc>],
+    timeline: bool,
 ) -> Vec<String> {
     let mut entries = Vec::new();
 
-    let mut cursor: Option<String> = None;
-    for remaining in (0..4).rev() {
-        let Ok(conv) = state
-            .sessions
-            .conversation(session_id, cursor.as_deref(), None)
+    let Ok(messages) = state
+        .sessions
+        .journal_messages(session_id, window_start..window_end)
+    else {
+        return Vec::new();
+    };
+    for event in messages {
+        let Some(text) = event
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
         else {
-            break;
+            continue;
         };
-        for event in &conv.items {
-            if !matches!(event.kind.as_str(), "message" | "model")
-                || !in_window(event.timestamp.as_deref(), window_start, window_end)
+        let role = match event.role.as_deref() {
+            Some("user") => "用户",
+            Some("assistant") => "助手",
+            _ => continue,
+        };
+        let mut clean = local_agent_core::sessions::journal_text(text);
+        if timeline && role == "助手" && event.commentary && text.starts_with("::browser-complete")
+        {
+            let Some(result) = excerpts::interface_result(text) else {
+                continue;
+            };
+            clean = result;
+        }
+        if clean.is_empty() {
+            continue;
+        }
+        let mut entry = excerpts::Excerpt::new(role, event.commentary, &clean);
+        let Some(time) = parse_rfc3339_utc(event.timestamp.as_deref()) else {
+            continue;
+        };
+        if timeline {
+            entry.stamp(
+                time.with_timezone(&Local)
+                    .format("%m-%d %H:%M:%S")
+                    .to_string(),
+            );
+            if let Some(later) = event
+                .runtime_check_at
+                .filter(|at| (time..window_end).contains(at))
             {
-                continue;
+                entry.checked(
+                    later
+                        .with_timezone(&Local)
+                        .format("%m-%d %H:%M:%S")
+                        .to_string(),
+                );
             }
-            let Some(text) = event
-                .text
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-            else {
-                continue;
-            };
-            let role = match event.role.as_deref() {
-                Some("user") => "用户",
-                Some("assistant") => "助手",
-                _ => continue,
-            };
-            let clean = local_agent_core::sessions::journal_text(text);
-            if clean.is_empty() {
-                continue;
-            }
-            entries.push(excerpts::Excerpt::new(role, event.commentary, &clean));
         }
-        cursor = conv.next_cursor_for_tail(remaining);
-        if cursor.is_none() {
-            break;
+        if role == "助手" && !event.commentary && output_times.contains(&time) {
+            entry.mark_output();
         }
+        entries.push(entry);
     }
     excerpts::select(entries)
 }
@@ -820,6 +880,7 @@ fn collect_observed_sessions(
     window_end: DateTime<Utc>,
     scope: &Scope,
     excerpts: bool,
+    timeline: bool,
 ) -> Result<Vec<ObservedSessionItem>> {
     let mut items = Vec::new();
     let mut seen_ids = BTreeSet::new();
@@ -829,15 +890,97 @@ fn collect_observed_sessions(
         .sessions
         .journal_window(&scope.native, window.clone(), 40)
         .checked("unavailable")?;
-    for (idx, activity) in native.into_iter().enumerate() {
+    // These are session events, not a directory scan. No paths, captions or
+    // preview data leave the index. A write alone is not a delivered picture.
+    let native: Vec<_> = native
+        .into_iter()
+        .filter_map(|mut activity| {
+            let project = journal_project(&activity.summary, scope);
+            if project.is_none()
+                && (activity.summary.project_hidden || activity.summary.project_id.is_some())
+            {
+                return None;
+            }
+            activity.output_images.retain(|image| {
+                project.is_some()
+                    && !matches!(image.kind, OutputKind::Write | OutputKind::Progress)
+                    && scope.visible_path(&image.path)
+            });
+            activity.deliveries.retain(|item| {
+                if project.is_some()
+                    && let Some((event, _, _)) = deliveries::visible(&item.target, scope)
+                {
+                    activity.events.record(event, item.at);
+                    return true;
+                }
+                false
+            });
+            for image in &activity.output_images {
+                let kind = match image.kind {
+                    OutputKind::Generated => JournalEvent::ImageGenerated,
+                    OutputKind::Image | OutputKind::Preview | OutputKind::Design => {
+                        JournalEvent::ImageShared
+                    }
+                    OutputKind::Screenshot => JournalEvent::Screenshot,
+                    OutputKind::Model => JournalEvent::ModelFile,
+                    OutputKind::Write | OutputKind::Progress => continue,
+                };
+                activity.events.record(kind, image.at);
+            }
+            Some((activity, project))
+        })
+        .collect();
+    // Do not spend excerpt slots on automatic reviews. Within each project
+    // prefer actual outputs and writes to a recent request with no reply yet.
+    let mut candidates = native
+        .iter()
+        .enumerate()
+        .filter(|(_, (s, _))| {
+            !writing::routine_review(
+                s.summary
+                    .agent_product_id
+                    .as_deref()
+                    .unwrap_or(&s.summary.agent_id),
+                Some(&s.summary.title),
+            )
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|(_, (s, _))| {
+        (
+            !s.events.has_output(),
+            !s.events.kinds().any(|k| k == JournalEvent::WriteConfirmed),
+        )
+    });
+    let mut projects = BTreeSet::new();
+    let (first, other): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|(_, (_, project))| projects.insert(project.as_deref()));
+    let selected: BTreeSet<_> = first
+        .into_iter()
+        .chain(other)
+        .take(12)
+        .map(|(index, _)| index)
+        .collect();
+    for (idx, (activity, project)) in native.into_iter().enumerate() {
         let session = activity.summary;
         seen_ids.insert(session.id.clone());
-        let highlights = if excerpts && idx < 12 {
-            extract_conversation_highlights(state, &session.id, window_start, window_end)
+        let highlights = if excerpts && selected.contains(&idx) {
+            extract_conversation_highlights(
+                state,
+                &session.id,
+                window_start,
+                window_end,
+                &activity
+                    .output_images
+                    .iter()
+                    .map(|image| image.at)
+                    .chain(activity.deliveries.iter().map(|item| item.at))
+                    .collect::<Vec<_>>(),
+                timeline,
+            )
         } else {
             vec![]
         };
-        let project = journal_project(&session, scope);
         let source_label = session
             .agent_product_id
             .clone()
@@ -1101,12 +1244,14 @@ fn collect_gateway_window(
         rows.reverse();
     }
 
+    let instructions = writing::instructions(cadence, template);
     let observed_sessions = collect_observed_sessions(
         state,
         window_start,
         window_end,
         scope,
         approved.is_some_and(|v| v.excerpts),
+        instructions.as_ref().is_some_and(|rules| rules.timeline),
     )?;
     let request_count = rows.len() as u64;
     let session_count = observed_sessions.len() as u64;
@@ -1150,7 +1295,7 @@ fn collect_gateway_window(
     };
 
     // Custom templates retain the full metrics unless they opt in to compact records.
-    if let Some(instructions) = writing::instructions(cadence, template) {
+    if let Some(instructions) = instructions {
         return Ok(WindowData {
             request_count,
             session_count,
@@ -1636,17 +1781,29 @@ async fn call_local_agent(
     let (label, binary) = match agent_id {
         "claude" => (
             "本机 Agent · Claude Code".to_owned(),
-            crate::providers::binary("claude").ok_or(fail("not_found"))?,
+            local_binary(state, "claude").ok_or(fail("not_found"))?,
         ),
         "opencode" => (
             "本机 Agent · OpenCode".to_owned(),
-            crate::providers::binary("opencode").ok_or(fail("not_found"))?,
+            local_binary(state, "opencode").ok_or(fail("not_found"))?,
         ),
         _ => return Err(fail("unsupported").into()),
     };
 
     let work_dir = std::env::temp_dir();
     let mut cmd = Command::new(&binary);
+    cmd.env_remove("LOCAL_AGENT_SERVICE_TOKEN");
+    if binary.starts_with(state.plugins.agent_versions_dir().join("managed")) {
+        cmd.env("DISABLE_AUTOUPDATER", "1")
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+    }
+    if let Some(bin) = binary.parent().filter(|p| p.join("node").is_file())
+        && let Ok(search) = std::env::join_paths(std::iter::once(bin.to_owned()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+    {
+        cmd.env("PATH", search);
+    }
     cmd.current_dir(&work_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1873,11 +2030,38 @@ pub(super) async fn run_now(
     cadence_override: Option<JournalCadence>,
     skip_if_empty: bool,
 ) -> Result<JournalStatus> {
+    let period = if skip_if_empty {
+        Period::Scheduled
+    } else {
+        Period::Manual(cadence_override)
+    };
+    run_period(state, plugin_id, digest, expected_grant_revision, period).await
+}
+
+pub(super) enum Period {
+    Scheduled,
+    Manual(Option<JournalCadence>),
+    FromNote(String),
+}
+
+pub(super) async fn run_period(
+    state: AppState,
+    plugin_id: String,
+    digest: String,
+    expected_grant_revision: Option<String>,
+    period: Period,
+) -> Result<JournalStatus> {
     let _guard = RunGuard::try_acquire(&plugin_id).ok_or(fail("busy"))?;
     let snapshot = state.clone();
     let plugin_copy = plugin_id.clone();
     let digest_copy = digest.clone();
-    let (lease, def, config, scope) = run_sync(move || {
+    let replay_source = match &period {
+        Period::FromNote(id) => Some(id.clone()),
+        _ => None,
+    };
+    let regenerate = replay_source.is_some();
+    let skip_if_empty = matches!(period, Period::Scheduled);
+    let (lease, def, config, scope, cadence, previous_start) = run_sync(move || {
         let (selection, definition) = snapshot
             .plugins
             .active_platform(&plugin_copy, &digest_copy)?;
@@ -1894,16 +2078,30 @@ pub(super) async fn run_now(
         if config.needs_directory {return Err(fail("grant_revoked"));}
         let scope=crate::domain::consumer::Scope::capture(&snapshot)?;
         let approved=consent(&store.0,&plugin_copy,&selection)?;
-        let end=Utc::now();
+        let now=Utc::now();
+        // Only accept a visible note belonging to this plugin. Never accept
+        // a caller-provided range or use the old prose as evidence.
+        let (cadence, previous_start, end) = match period {
+            Period::Scheduled => (config.cadence, None, now),
+            Period::Manual(cadence) => (cadence.unwrap_or(config.cadence), None, now),
+            Period::FromNote(id) => {
+                if approved.is_none() {return Err(fail("permission_denied"));}
+                let note = list_notes(&store.0, &plugin_copy)?.into_iter().find(|n| n.note_id == id).ok_or(fail("not_found"))?;
+                let start = parse_rfc3339_utc(Some(&note.window_start)).ok_or(fail("invalid_record"))?;
+                let end = parse_rfc3339_utc(Some(&note.window_end)).ok_or(fail("invalid_record"))?;
+                if start >= end || end > now {return Err(fail("invalid_record"));}
+                (note.cadence, Some(start), end)
+            }
+        };
         let note_id=uuid::Uuid::new_v4().simple().to_string();
         let lease=RunLease{plugin:plugin_copy,selection,revision,authorization:scope.journal_access.clone(),approved,config:config.clone(),note_id,end};
         lease.ensure(&snapshot,&store.0)?;
-        Ok((lease,def,config,scope))
+        Ok((lease,def,config,scope,cadence,previous_start))
     })
     .await?;
 
     let selection = lease.selection.clone();
-    let cadence = cadence_override.unwrap_or(config.cadence);
+
     let effective_cadence = if cadence == JournalCadence::Manual {
         JournalCadence::Hourly1
     } else {
@@ -1912,7 +2110,9 @@ pub(super) async fn run_now(
 
     let window_end = lease.end;
     let start = window_end - chrono::Duration::seconds(effective_cadence.window_seconds());
-    let window_start = if skip_if_empty {
+    let window_start = if let Some(original) = previous_start {
+        original
+    } else if skip_if_empty {
         parse_rfc3339_utc(config.last_window_end.as_deref())
             .filter(|t| *t < window_end)
             .unwrap_or(start)
@@ -1943,6 +2143,7 @@ pub(super) async fn run_now(
             &scope,
             window_start,
             &window.insights,
+            replay_source.as_deref(),
         );
         collect_lease.ensure(&collect_state, &db.0)?;
         Ok((window, snapshot))
@@ -1950,6 +2151,9 @@ pub(super) async fn run_now(
     .await?;
 
     let has_activity = window.request_count > 0 || window.session_count > 0;
+    if regenerate && window.prompt.is_none() {
+        return Err(fail("not_found"));
+    }
     if skip_if_empty && !has_activity {
         let state_copy = state.clone();
         let plugin_copy = plugin_id.clone();
@@ -2046,6 +2250,14 @@ pub(super) async fn run_now(
             cadence_label(effective_cadence)
         ),
     };
+    let (time_label, title) = if regenerate {
+        (
+            format!("{time_label} · 重整"),
+            format!("{title} · 重整 {}", Local::now().format("%m-%d %H:%M")),
+        )
+    } else {
+        (time_label, title)
+    };
     let relative_path = format!(
         "{}/{}/{}/{}-{note_id}.md",
         local_end.format("%Y"),
@@ -2080,6 +2292,9 @@ pub(super) async fn run_now(
         let _commit=commit_state.plugins.platform_commit.lock().checked("unavailable")?;
         lease.ensure(&commit_state,&tx)?;
         let now_iso=Utc::now().to_rfc3339();
+        // Replaying an older note must not rewind the scheduler or mask
+        // the result of its last run.
+        if !regenerate {
         tx.execute(
             "INSERT INTO ext_journal_configs (plugin_id,digest,host_revision,cadence,last_run_at,last_window_end,updated_at)
                 VALUES(?1,?2,?3,?4,?5,?6,?5)
@@ -2087,6 +2302,7 @@ pub(super) async fn run_now(
                 last_window_end=excluded.last_window_end,last_error=NULL,updated_at=excluded.updated_at",
             params![plugin_copy,selection.digest,selection.revision.to_string(),config.cadence.as_str(),now_iso,window_end.to_rfc3339()]
         ).checked("unavailable")?;
+        }
         tx.execute(
             "INSERT INTO ext_journal_notes (
                 plugin_id, note_id, cadence, window_start, window_end, date_key,

@@ -1,6 +1,28 @@
 use super::*;
 use serde_json::Value;
 
+#[test]
+fn deliveries_follow_the_summary_in_the_right_project_in_both_views() {
+    for mode in ["note", "report"] {
+        let html = page(json!({
+            "mode":mode,"title":"下午","timeLabel":"14:00",
+            "markdown":"先做了两件事。\n\n## 相册 · 浏览\n\n修好了列表。\n\n## 报表 · 对比\n\n能对比分组了。",
+            "deliveryInfo":[
+                {"project":"报表","kind":"html","timeLabel":"14:36"},
+                {"project":"相册","kind":"commit","timeLabel":"14:19"},
+                {"project":"报表","kind":"file","timeLabel":"14:42"},
+                {"project":"相册备份","kind":"file","timeLabel":"14:55"}
+            ]
+        }));
+        let position = |value: &str| html.find(value).unwrap();
+        assert!(position("修好了列表") < position("Git · 14:19"));
+        assert!(position("Git · 14:19") < position("报表 · 对比"));
+        assert!(position("能对比分组了") < position("HTML · 14:36"));
+        assert!(position("文件 · 14:42") < position("相册备份 · 本时段交付"));
+        assert_eq!(html.matches("data-session-delivery=").count(), 4);
+    }
+}
+
 fn page(input: Value) -> String {
     let output: Value = serde_json::from_str(&render(&input.to_string()).unwrap()).unwrap();
     assert!(output["css"].as_str().unwrap().contains(".jr-prose"));
@@ -45,6 +67,115 @@ fn comparison_tables_keep_exact_values_and_stay_with_their_project_in_both_views
         );
         assert!(queue.contains("<code>&lt; 1 s</code>，还没实测。"));
     }
+}
+
+#[test]
+fn measurements_in_existing_prose_and_fraction_cells_are_visual_in_both_views() {
+    for mode in ["note", "report"] {
+        let html = page(json!({
+            "mode":mode, "title":"回顾", "timeLabel":"今天",
+            "markdown":"## 项目 · 安装包变小了\n\n安装包从 `622 MiB` 降到 `21.96 MiB`，少了很多。\n\n## 排版 · 验收\n\n| 验收项 | 上轮 | 本轮 |\n| --- | --- | --- |\n| 页签计数 | 2/8 | 8/8 |"
+        }));
+        assert!(html.contains("<figcaption>安装包体积</figcaption>"));
+        assert!(html.contains("width:3.53%"));
+        assert!(html.contains("<td>2/8<span class=\"jr-track\"><span style=\"width:25.00%"));
+        assert_eq!(html.matches("width:100.00%").count(), 2);
+        assert!(!html.contains("data-session-image"));
+    }
+}
+
+#[test]
+fn speculative_or_incomparable_numbers_do_not_turn_into_charts() {
+    for text in [
+        "目标从 50 ms 降到 10 ms",
+        "从 5 s 降到 200 ms",
+        "从 12 降到 5",
+        "从 1 s 降到 0.1 s 左右",
+        "从 3 ms 降到 3 ms",
+        "从 23 mm 降到 10 mm/s",
+        "从 1.5 MB 降到 1.0 MB…",
+    ] {
+        assert!(figures::comparison(text).is_none(), "{text}");
+    }
+    for text in ["1/0", "11/2", "-3/4", "2/4<script>", "08/12/2026"] {
+        assert!(figures::fraction(text).is_none());
+    }
+}
+
+#[test]
+fn photos_precede_charts_and_the_hint_only_describes_a_known_failure() {
+    let mut input = json!({"mode":"note","title":"笔记","timeLabel":"今天",
+        "markdown":"## 相册 · 压缩后\n\n效果图从 5 MB 降到 3 MB。",
+        "imageProjects":["相册"],"imageInfo":[{"kind":"preview"}],"imageStatus":"outside"});
+    let html = page(input.clone());
+    assert!(
+        html.contains("data-session-image")
+            && !html.contains("jr-change")
+            && !html.contains("添加图片目录")
+    );
+    input["imageProjects"] = json!([]);
+    let html = page(input.clone());
+    assert!(html.contains("添加图片目录") && html.contains("jr-change"));
+    input["imageStatus"] = json!("private/path");
+    assert!(!page(input).contains("private/path"));
+}
+
+#[test]
+fn visual_outputs_follow_the_relevant_paragraph_in_both_views() {
+    let markdown = "## 画册 · 目录和封面\n\n目录加上了页码。\n\n\
+        做了**三版封面对比图**，选定夜车版，还没换上。\n\n印刷厂还没定。\n\n\
+        ## 地图 · 夜间模式\n\n生成了一张插画。";
+    for mode in ["note", "report"] {
+        for kind in ["design", "image"] {
+            let html = page(json!({
+                "mode":mode, "title":"本次整理", "timeLabel":"10:54", "markdown":markdown,
+                "imageProjects":["地图", "画册"],
+                "imageInfo":[{"kind":"generated"},{"kind":kind,"timeLabel":"10:48"}]
+            }));
+            let (before, after) = html.split_once("data-session-image=\"1\"").unwrap();
+            assert!(before.ends_with("还没换上。</p>\n<figure class=\"jr-image jr-output\" "));
+            assert!(after.contains("10:48</figcaption></figure>"));
+            assert!(after.contains("印刷厂还没定。"));
+            assert!(after.contains("地图 · 生成图片"));
+            assert_eq!(html.matches("data-session-image").count(), 2);
+            assert!(!html.contains("本阶段产物"));
+        }
+        let text =
+            page(json!({"mode":mode,"title":"原文","timeLabel":"10:54","markdown":markdown}));
+        assert!(text.contains("三版封面对比图") && text.contains("还没换上"));
+        assert!(!text.contains("data-session-image") && !text.contains("本阶段产物"));
+    }
+}
+
+#[test]
+fn an_earlier_design_and_a_later_result_can_share_a_project() {
+    for mode in ["note", "report"] {
+        let rendered = page(json!({
+            "mode":mode, "title":"上午", "timeLabel":"09:00 ~ 12:00",
+            "markdown":"## 相册 · 新外观\n\n先看了四款图标对比稿。\n\n正式版沿用第四款设计方案的配色。\n\n定稿还没换进应用。\n\n## 日历 · 修复登录\n\n登录恢复了。",
+            "imageProjects":["相册","相册"],
+            "imageInfo":[{"kind":"preview","timeLabel":"11:07"},{"kind":"design","timeLabel":"10:48"}]
+        }));
+        let (album, calendar) = rendered.split_once("<h2>日历").unwrap();
+        let (design, result) = album.split_once("正式版沿用").unwrap();
+        assert!(design.contains("相册 · 设计图 · 10:48"));
+        assert!(result.contains("相册 · 效果预览 · 11:07"));
+        assert_eq!(album.matches("data-session-image").count(), 2);
+        assert!(!calendar.contains("data-session-image"));
+    }
+}
+
+#[test]
+fn two_possible_subjects_in_one_project_do_not_claim_the_same_picture() {
+    let html = page(json!({
+        "mode":"note","title":"上午","timeLabel":"10:54",
+        "markdown":"## 画册 · 宣传材料\n\n出了海报的设计稿。\n\n还画了两款封面。",
+        "imageProjects":["画册"],"imageInfo":[{"kind":"design","timeLabel":"10:48"}]
+    }));
+    let (before, album) = html.split_once("本阶段产物").unwrap();
+    assert!(!before.contains("data-session-image"));
+    assert_eq!(album.matches("data-session-image").count(), 1);
+    assert!(album.contains("画册 · 设计图 · 10:48"));
 }
 
 #[test]
@@ -203,5 +334,89 @@ fn ambiguous_pictures_are_kept_separate_from_unrelated_topics() {
         let (before, after) = html.split_once("本阶段产物").unwrap();
         assert!(!before.contains("data-session-image"));
         assert_eq!(after.matches("data-session-image=").count(), 1);
+    }
+}
+
+#[test]
+fn project_names_are_resolved_only_when_unique() {
+    for mode in ["report", "note"] {
+        let mut input = json!({"mode":mode,"title":"昨天","timeLabel":"12:00",
+            "markdown":"## MyApp · 标志\n\n定了图标。\n\n## 工具 · 导出\n\n表格改好了。",
+            "imageProjects":["my-app"],
+            "imageInfo":[{"kind":"design"}],
+            "deliveryInfo":[{"project":"my-app","kind":"commit","timeLabel":"11:10"}]
+        });
+        let html = page(input.clone());
+        let (_, other) = html.split_once("工具 · 导出").unwrap();
+        assert!(!other.contains("data-session-") && html.matches("data-session-").count() == 2);
+        input["projectNames"] = json!(["my_app", "my-app", "工具"]);
+        let ambiguous = page(input);
+        assert!(
+            ambiguous
+                .split_once("工具 · 导出")
+                .unwrap()
+                .1
+                .contains("my-app · 本时段交付")
+        );
+        assert!(ambiguous.contains("本阶段产物"));
+    }
+}
+
+#[test]
+fn condensed_ratios_form_one_table_without_repeating_the_prose_or_moving_deliveries() {
+    for mode in ["note", "report"] {
+        let html = page(json!({
+            "mode":mode,"title":"检查","timeLabel":"傍晚",
+            "markdown":"## 相册 · 修复离线加载\n\n列表先显示小图。相册加载从 1/8 提升到 8/8，原来的 4 个相册从 0/4 到 4/4；离线预览 2/8→7/8，原图仍为 16/16。只试了两种设备。\n\n## 地图 · 检查\n\n只读模式。",
+            "deliveryInfo":[{"project":"相册","kind":"html","timeLabel":"15:32"}]
+        }));
+        let (album, map) = html.split_once("<h2>地图").unwrap();
+        let (prefix, rest) = album.split_once("<table>").unwrap();
+        let (table, suffix) = rest.split_once("</table>").unwrap();
+        assert!(prefix.ends_with("<p>列表先显示小图。</p>"));
+        assert_eq!(table.matches("jr-track").count(), 8);
+        assert_eq!(table.matches("16/16").count(), 2);
+        assert!(table.contains("原来的 4 个相册") && table.contains("<td>0/4<"));
+        assert!(suffix.starts_with("<p>只试了两种设备。</p>"));
+        assert_eq!(album.matches("离线预览").count(), 1);
+        assert!(suffix.contains("data-session-delivery") && !map.contains("data-session-delivery"));
+    }
+}
+
+#[test]
+fn dimensions_keep_raw_values_and_later_qualifications_in_both_views() {
+    for mode in ["note", "report"] {
+        let html = page(json!({
+            "mode":mode, "title":"进展", "timeLabel":"今天",
+            "markdown":"## 相册 · 两种尺寸\n\n先保留图标。左右内边距 2.5→4.0 px，间隙 1→2，缩略图 16 px→24 px；高度不变。平板还没试。"
+        }));
+        assert!(html.contains("<p>先保留图标。</p><table>"));
+        assert!(html.contains("<td>左右内边距</td><td>2.5</td><td>4.0 px</td>"));
+        assert!(html.contains("<td>间隙</td><td>1</td><td>2</td>"));
+        assert!(html.contains("<td>缩略图</td><td>16 px</td><td>24 px</td>"));
+        assert!(html.contains("</table><p>高度不变。平板还没试。</p>"));
+    }
+}
+
+#[test]
+fn speculative_incomplete_ambiguous_or_formatted_scores_stay_prose() {
+    for text in [
+        "计划将头像从 1/8 提升到 8/8，封面从 1/4 到 4/4。",
+        "封面 1/8→9/8，头像 1/4→4/4。",
+        "背景 2→4，边距 3→5。",
+        "拟将背景 2→4 px，边距 3→5。",
+        "背景 2→4 mm，边距 3→5 px。",
+        "背景 2 px→4 mm，边距 3→5。",
+        "背景 2→4 px，边距 3→5 px 待确认。",
+        "背景 2→4 px，边距 3→5，后来取消。",
+        "背景 2→4 px，**边距** 3→5 px。",
+        "封面 1/8→8/16，头像 1/4→4/4。",
+        "封面 1/8→8/8，头像 1/4→4/4（待确认）。",
+        "封面 1/8→8/8，**头像** 1/4→4/4。",
+        "封面 1/8→8/8，另有两幅图。",
+        "`封面 1/8→8/8，头像 1/4→4/4。`",
+    ] {
+        let html = page(json!({"mode":"note","title":"核对","timeLabel":"15:30","markdown":text}));
+        assert!(!html.contains("<table>"), "{text}");
     }
 }

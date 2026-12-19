@@ -64,7 +64,7 @@ fn topic(title: &str) -> Option<&str> {
     .then_some(title)
 }
 
-fn routine_review(source: &str, title: Option<&str>) -> bool {
+pub(super) fn routine_review(source: &str, title: Option<&str>) -> bool {
     source == "codex-auto-review"
         || (source.starts_with("codex") && title == Some("Guardian review"))
 }
@@ -101,6 +101,7 @@ const EVENT_GUIDE: &str = "先看本时段事件和请求，再用标题确定�
 pub(super) struct Instructions {
     text: String,
     project_refs: bool,
+    pub timeline: bool,
 }
 
 pub(super) fn instructions(
@@ -111,18 +112,22 @@ pub(super) fn instructions(
         return Some(Instructions {
             text: format!("{}\n{VOICE}", focus(cadence)),
             project_refs: true,
+            timeline: false,
         });
     };
     // Older hosts pass the comment through with the full context.
     let body = template.strip_prefix("<!-- journal:compact -->")?.trim();
     let with_projects = body.strip_prefix("<!-- journal:projects -->");
+    let body = with_projects.unwrap_or(body).trim();
+    let timeline = body.strip_prefix("<!-- journal:timeline -->");
     Some(Instructions {
         text: format!(
             "{}\n\n整理周期为{}",
-            with_projects.unwrap_or(body).trim(),
+            timeline.unwrap_or(body).trim(),
             super::cadence_label(cadence)
         ),
         project_refs: with_projects.is_some(),
+        timeline: timeline.is_some(),
     })
 }
 
@@ -172,9 +177,40 @@ impl Prompt {
     // When a reply drops a project name we cannot reliably assign its prose to a
     // project. Preserve the actual project/title links locally without another call.
     pub fn finish(self, mut body: String) -> String {
+        // Recover only unambiguous spelling variations in project headings.
+        let key = |v: &str| v.to_lowercase().replace(['-', '_', ' '], "");
+        if !self.project_refs.is_empty() {
+            let mut fenced = false;
+            body = body
+                .split_inclusive('\n')
+                .map(|line| {
+                    if line.starts_with("```") || line.starts_with("~~~") {
+                        fenced = !fenced;
+                    }
+                    if !fenced
+                        && let Some((title, tail)) =
+                            line.strip_prefix("## ").and_then(|t| t.split_once('·'))
+                    {
+                        let label = title.trim().trim_matches(['*', '`']);
+                        let alias = key(label);
+                        let mut names = self.project_refs.keys().filter(|p| key(p) == alias);
+                        if !alias.is_empty()
+                            && let Some(name) = names.next()
+                            && names.next().is_none()
+                            && name != label
+                        {
+                            return format!("## {} ·{tail}", inline_text(name));
+                        }
+                    }
+                    line.to_owned()
+                })
+                .collect();
+        }
         let normalized = body.to_lowercase();
         for (project, titles) in self.project_refs {
-            if mentions_project(&normalized, &project) {
+            if mentions_project(&normalized, &project)
+                || mentions_project(&normalized, &inline_text(&project))
+            {
                 continue;
             }
             let topics = titles
@@ -208,27 +244,47 @@ pub(super) fn prompt(
     let mut incomplete = partial;
 
     // Offer each project a turn before spending the remaining budget on more
-    // sessions from the same project. Keep newest-first order within each group.
+    // sessions from the same project. Put results first within each round,
+    // retaining newest-first order for ties.
     let session_budget = if rows.is_empty() {
         MAX_CONTEXT_BYTES
     } else {
         MAX_CONTEXT_BYTES * 3 / 4
     };
     let mut projects = BTreeSet::new();
-    let (first, rest): (Vec<_>, Vec<_>) = sessions
+    let mut candidates: Vec<_> = sessions
         .iter()
         .rev()
         .filter(|session| {
             let title = topic(&session.title);
             !routine_review(&session.source_label, title)
-                && (title.is_some() || !session.highlights.is_empty())
+                && (title.is_some()
+                    || !session.highlights.is_empty()
+                    || session.events.has_output())
         })
+        .collect();
+    candidates.sort_by_key(|s| {
+        (
+            s.highlights.is_empty(),
+            !s.events.has_output(),
+            !s.highlights.iter().any(|h| h.starts_with("助手")),
+        )
+    });
+    let (first, rest): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
         .partition(|session| projects.insert(session.project.as_deref()));
+    // Allocate text across projects before spending the rest on verbose sessions.
+    let mut remaining = first
+        .iter()
+        .chain(&rest)
+        .filter(|s| !s.highlights.is_empty())
+        .count();
     for session in first.into_iter().chain(rest) {
         let title = topic(&session.title);
         let project = session.project.as_deref();
         let events = event_labels(session);
-        let new_topic = title.is_some_and(|t| session_topics.insert((project, t, events.clone())));
+        let new_topic = (title.is_some() || session.events.has_output())
+            && session_topics.insert((project, title, events.clone()));
         if !new_topic && session.highlights.is_empty() {
             continue;
         }
@@ -259,20 +315,60 @@ pub(super) fn prompt(
         if !events.is_empty() {
             record["本时段事件"] = json!(events);
         }
-        if !session.highlights.is_empty() {
-            record["对话摘录"] = json!(session.highlights);
-        }
+        let available = session_budget.saturating_sub(bytes);
         let mut line = format!("{record}\n");
-        if bytes + line.len() > session_budget {
+        if !session.highlights.is_empty() {
+            let share = available / remaining.max(1);
+            remaining = remaining.saturating_sub(1);
+            let budget = share.max(900).min(available);
+            let mut keep = BTreeMap::new();
+            let mut rank = session.highlights.iter().enumerate().collect::<Vec<_>>();
+            let latest_update = session
+                .highlights
+                .iter()
+                .rposition(|h| h.starts_with("助手"));
+            let first_user = session
+                .highlights
+                .iter()
+                .position(|h| h.starts_with("用户"));
+            // Prefer results over repeated questions. Restore source order
+            // before serializing and count actual JSON bytes, including escapes.
+            rank.sort_by_key(|(i, h)| {
+                (
+                    if instructions.timeline
+                        && (Some(*i) == latest_update || h.starts_with("本机核对："))
+                    {
+                        0
+                    } else if h.starts_with("助手：") {
+                        1
+                    } else if h.starts_with("助手进展") || h.starts_with("助手补充") {
+                        2
+                    } else if Some(*i) == first_user {
+                        3
+                    } else {
+                        4
+                    },
+                    std::cmp::Reverse(*i),
+                )
+            });
+            for (index, part) in rank {
+                keep.insert(index, part);
+                record["对话摘录"] = json!(keep.values().collect::<Vec<_>>());
+                let full = format!("{record}\n");
+                if full.len() <= budget {
+                    line = full;
+                } else {
+                    incomplete = true;
+                    keep.remove(&index);
+                }
+            }
+            if keep.is_empty() && !new_topic {
+                continue;
+            }
+        }
+        if line.len() > available {
             incomplete = true;
-            if !new_topic || session.highlights.is_empty() {
-                continue;
-            }
-            record.as_object_mut()?.remove("对话摘录");
-            line = format!("{record}\n");
-            if bytes + line.len() > session_budget {
-                continue;
-            }
+            continue;
         }
         if let (true, Some(project), Some(title)) = (instructions.project_refs, project, title) {
             let refs = project_refs.entry(truncate_chars(project, 60)).or_default();
@@ -369,4 +465,25 @@ pub(super) fn prompt(
         ),
         project_refs,
     })
+}
+
+#[test]
+fn project_aliases_do_not_duplicate_titles_or_merge_similar_names() {
+    let mut prompt = Prompt::plain("".into());
+    prompt
+        .project_refs
+        .insert("library-ui".into(), vec!["缩略图".into()]);
+    let result = prompt.finish("## LibraryUI · 缩略图\n\n修改了列表。".into());
+    assert_eq!(result, "## library-ui · 缩略图\n\n修改了列表。");
+    let mut prompt = Prompt::plain("".into());
+    for project in ["library-ui", "library_ui"] {
+        prompt
+            .project_refs
+            .insert(project.into(), vec!["缩略图".into()]);
+    }
+    assert!(
+        prompt
+            .finish("## LibraryUI · 缩略图".into())
+            .starts_with("## LibraryUI · ")
+    );
 }
