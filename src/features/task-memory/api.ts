@@ -1,14 +1,22 @@
 import { command } from "@/shared/lib/desktop-command";
 import type {
+  MemoryModelStatus,
+  MemoryFeedback,
+  AutomaticUse,
+  MemoryUsage,
+  UseTarget,
+  SessionActivity,
   Ref,
   Sources,
   Detail,
   Summary,
+  Highlight,
   Preview,
   Draft,
   AutomationConfig,
   AutomationOptions,
   PageResult,
+  ProjectMemory,
 } from "./types";
 
 function request<T>(
@@ -19,16 +27,97 @@ function request<T>(
   return command("manage_task_memory", { input });
 }
 export const memoryApi = {
+  project: (scope: string, projectId: string, guides: boolean, task?: Ref) =>
+    request<PageResult<ProjectMemory>>(
+      {
+        action: "projectMemory",
+        projectId,
+        guides,
+        task: task && { id: task.id, revision: task.revision },
+      },
+      scope,
+    ),
+  modelStatus: () =>
+    request<PageResult<MemoryModelStatus>>({ action: "modelStatus" }),
+  retryModels: (scope: string) =>
+    request<PageResult<MemoryModelStatus>>({ action: "retryModels" }, scope),
   check: (scope: string, projectId: string, expected: string) =>
     request({ action: "check", projectId, expected }, scope),
-  automation: () =>
-    request<PageResult<AutomationOptions>>({ action: "automation" }),
+  activity: (sessionId: string) =>
+    request<PageResult<SessionActivity>>({
+      action: "sessionActivity",
+      sessionId,
+    }),
+  automation: (sessionId?: string) =>
+    request<PageResult<AutomationOptions>>({ action: "automation", sessionId }),
+  makeTemporary: (scope: string, sessionId: string) =>
+    request({ action: "makeTemporary", sessionId }, scope),
+  retryRemember: (scope: string, sessionId: string, token: string) =>
+    request<{ status: string }>(
+      { action: "retryRemember", sessionId, token },
+      scope,
+    ),
+  markUnrelated: (
+    scope: string,
+    sessionId: string,
+    { id, revision, at, unrelated }: MemoryUsage,
+  ) =>
+    request(
+      {
+        action: "markUnrelated",
+        sessionId,
+        id,
+        revision,
+        at,
+        unrelated: !unrelated,
+      },
+      scope,
+    ),
+  toggleAutomaticUse: (scope: string, { id, revision, autoUse }: UseTarget) => {
+    if (!autoUse) return Promise.reject(new Error("请重新核对记忆使用状态。"));
+    return request<AutomaticUse>(
+      {
+        action: "setAutomaticUse",
+        id,
+        revision,
+        stamp: autoUse.stamp,
+        paused: !autoUse.paused,
+      },
+      scope,
+    );
+  },
+  feedback: (
+    scope: string,
+    sessionId: string,
+    usage: NonNullable<SessionActivity["usage"]>,
+    rating: MemoryFeedback,
+  ) =>
+    request(
+      {
+        action: "feedback",
+        sessionId,
+        id: usage.id,
+        revision: usage.revision,
+        at: usage.at,
+        previous: usage.feedback,
+        token: usage.feedbackToken,
+        rating,
+      },
+      scope,
+    ),
+  clearFeedback: (scope: string, { id, revision }: Ref, token: string) =>
+    request({ action: "clearFeedback", id, revision, token }, scope),
   configure: (scope: string, config: AutomationConfig, expected?: string) =>
     request({ action: "configure", config, expected }, scope),
   pause: (scope: string, projectId: string, expected: string) =>
     request({ action: "pause", projectId, expected }, scope),
-  list: (query: string) =>
-    request<PageResult<{ items: Summary[] }>>({ action: "list", query }),
+  list: (query: string, scope: string) =>
+    request<PageResult<{ items: Summary[] }>>({ action: "list", query }, scope),
+  highlights: (scope: string, versions: Ref[]) =>
+    request<PageResult<{ items: Highlight[] }>>(
+      { action: "highlights", versions },
+      scope,
+    ),
   sources: (
     query: string,
     projectId?: string,
@@ -53,6 +142,18 @@ export const memoryApi = {
     request<PageResult<Detail>>({ action: "read", id, revision }, scope),
   save: (scope: string, draft: Draft) =>
     request<Ref>({ action: "save", ...draft }, scope),
+  merge: (scope: string, { id, revision }: Ref, previous: Ref) =>
+    request<Ref>(
+      {
+        action: "merge",
+        id,
+        revision,
+        replaces: { id: previous.id, revision: previous.revision },
+      },
+      scope,
+    ),
+  withdraw: (scope: string, { id, revision }: Ref) =>
+    request<Ref>({ action: "withdraw", id, revision }, scope),
   forget: (scope: string, { id, revision }: Ref) =>
     request({ action: "forget", id, revision }, scope),
   revoke: (scope: string, { id, revision }: Ref) =>

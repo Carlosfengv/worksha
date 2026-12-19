@@ -31,6 +31,7 @@ type Props = {
   scope: string;
   sources: Source[];
   previous?: Detail;
+  projectId?: string;
   busy: boolean;
   save: (draft: Draft) => void;
 };
@@ -78,7 +79,7 @@ export function Editor(props: Props) {
   return (
     <Picker
       scope={props.scope}
-      project={props.previous?.sources[0]?.projectId}
+      project={props.previous?.sources[0]?.projectId ?? props.projectId}
       selected={selected}
       select={(items) => {
         if (items.length === 0 && !props.previous) {
@@ -425,6 +426,12 @@ function Review({
               save({
                 id,
                 revision: previous?.task.revision ?? 0,
+                replaces: previous?.previous
+                  ? {
+                      id: previous.previous.id,
+                      revision: previous.previous.revision,
+                    }
+                  : undefined,
                 title,
                 sessionIds: sources.map((s) => s.id),
                 entries: selected.map((c) => {
@@ -434,10 +441,16 @@ function Review({
               })
             }
           >
-            确认保存
+            {previous?.previous ? "保存并替换原决定" : "确认保存"}
           </Button>
         </div>
       </div>
+      {previous?.previous && (
+        <p role="status" className="text-body text-fg-muted">
+          保存后会撤销「{previous.previous.title}」的原决定及旧分享。原内容为{" "}
+          {previous.previous.text.join(" · ")}
+        </p>
+      )}
       <Input
         aria-label="任务标题"
         placeholder="为这项任务命名"

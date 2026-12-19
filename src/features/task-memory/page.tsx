@@ -1,19 +1,18 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { useIcon } from "@/lib/icon-context";
-import { DataTable, useDataTable } from "@/shared/ui/data-table";
-import { dataTablePagination } from "@/shared/ui/data-table-labels";
-import { formatDateTime as date } from "@/shared/lib/date-time";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
+import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { subscribeBackendRecovery } from "@/shared/lib/backend-recovery";
 import { subscribeCapabilityAccess } from "@/shared/lib/capability-access";
 import { memoryApi } from "./api";
 import { Editor } from "./editor";
 import { Reader } from "./reader";
-import { AutomationPanel } from "./automation";
-import type { Summary, Detail, Source, Ref } from "./types";
+import { AutomationPanel, Choice } from "./automation";
+import { SessionMemory } from "./session-memory";
+import { LocalModelStatus } from "./local-model-status";
+import { Library, type Tab } from "./library";
+import type { Detail, Source, Ref } from "./types";
 
 type Screen =
   | { view: "list" }
@@ -35,7 +34,11 @@ export function MemoryPage({ from }: { from?: string }) {
 }
 
 function Workspace({ from }: { from?: string }) {
-  const [automate, setAutomate] = useState(false);
+  const { sourceName } = useAgentDirectory();
+  const [selected, select] = useState<string>();
+  const [tab, changeTab] = useState<Tab>("overview");
+  const [guideProject, setGuideProject] = useState<string>();
+  const [usageRevision, refreshUsage] = useState(0);
   const [screen, setScreen] = useState<Screen>({ view: "list" });
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -43,30 +46,33 @@ function Workspace({ from }: { from?: string }) {
   const runId = useRef(0);
   const Back = useIcon("arrow-left");
   const Plus = useIcon("plus");
+  const load = useCallback(() => memoryApi.automation(from), [from]);
+  const view = usePollingResource(
+    from ?? "memory-projects",
+    load,
+    screen.view === "list",
+    7000,
+  );
+  const options = view.error ? undefined : view.data?.data;
+  const session = options?.session;
+  const scope = view.data?.scope;
+  const project = options?.projects.find(
+    (p) =>
+      p.id ===
+      (session?.source.projectId ?? selected ?? options.projects[0]?.id),
+  );
+  const pendingSources = options?.pendingSources?.filter(
+    (s) => !project || s.projectId === project.id,
+  );
   useEffect(() => {
-    let live = true;
-    if (from) {
-      setBusy(true);
-      memoryApi
-        .sources("", undefined, from)
-        .then(({ scope, data }) => {
-          if (!live) return;
-          if (data.items.length)
-            setScreen({ view: "editor", scope, sources: data.items });
-          else setError("该会话暂不可用，请先核对项目和来源授权。");
-        })
-        .catch((e: unknown) => {
-          if (live) setError(String(e));
-        })
-        .finally(() => {
-          if (live) setBusy(false);
-        });
-    }
-    return () => {
-      live = false;
+    if (selected === undefined && project) select(project.id);
+  }, [project, selected]);
+  useEffect(
+    () => () => {
       runId.current = 0;
-    };
-  }, [from]);
+    },
+    [],
+  );
   function go(next: Screen, note = "") {
     setError("");
     setMessage(note);
@@ -92,29 +98,64 @@ function Workspace({ from }: { from?: string }) {
     go({ view: "reader", scope, ref }, note);
   return (
     <section
-      aria-label="任务记忆"
+      aria-label="项目记忆"
       className="mx-auto w-full max-w-6xl space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         {screen.view === "list" ? (
           <>
-            <div className="space-y-1">
-              <h2 className="text-title font-medium">任务交接</h2>
-              <p className="text-body text-fg-muted">
-                汇集同一项目中的决定、约束和待办。可以手动核对，或授权模型服务定期整理。
-              </p>
+            <div className="flex flex-1 flex-wrap items-center gap-3">
+              <h2 className="text-title font-medium">项目记忆</h2>
+              {options && !from && options.projects.length > 0 && (
+                <div className="min-w-48 max-w-sm flex-1">
+                  <Choice
+                    inline
+                    label="记忆项目"
+                    choices={[
+                      ...options.projects.map((p) => ({
+                        id: p.id,
+                        label:
+                          p.name +
+                          (options.projects.some(
+                            (other) =>
+                              other.id !== p.id && other.name === p.name,
+                          )
+                            ? " · " + p.id.slice(-8)
+                            : ""),
+                      })),
+                      { id: "*", label: "全部项目" },
+                    ]}
+                    value={project?.id ?? "*"}
+                    disabled={busy}
+                    onChange={(id) => {
+                      select(id || "*");
+                      changeTab("overview");
+                      setGuideProject(undefined);
+                      setMessage("");
+                      setError("");
+                    }}
+                  />
+                </div>
+              )}
+
+              <LocalModelStatus />
             </div>
             <Button
               leadingIcon={Plus}
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  const { scope } = await memoryApi.list("");
-                  go({ view: "editor", scope, sources: [] });
-                })
+              variant="secondary"
+              disabled={
+                busy || !scope || !!session?.temporary || (!!from && !session)
               }
+              onClick={() => {
+                if (scope)
+                  go({
+                    view: "editor",
+                    scope,
+                    sources: session ? [session.source] : [],
+                  });
+              }}
             >
-              整理会话
+              {session ? "手动整理此会话" : "手动整理"}
             </Button>
           </>
         ) : (
@@ -145,28 +186,163 @@ function Workspace({ from }: { from?: string }) {
       )}
       {screen.view === "list" ? (
         <>
-          <AutomationPanel
-            expanded={automate}
-            toggle={() => setAutomate(!automate)}
-            busy={busy}
-            run={run}
-            message={setMessage}
-          />
-          <Library
-            busy={busy}
-            open={read}
-            forget={(scope, ref, reload) =>
-              run(async () => {
-                await memoryApi.forget(scope, ref);
-                await reload();
-                setMessage("已忘记该任务，原生会话保持不变。");
-              })
-            }
-          />
+          {from && (
+            <Button variant="ghost" size="sm" leadingIcon={Back} asChild>
+              <a href={`#/sessions/${encodeURIComponent(from)}`}>返回原会话</a>
+            </Button>
+          )}
+          {view.error ? (
+            <div role="alert">
+              {view.error}{" "}
+              <Button variant="secondary" onClick={() => void view.reload()}>
+                重试
+              </Button>
+            </div>
+          ) : !options || !scope ? (
+            <p role="status">正在识别项目、Agent 和服务…</p>
+          ) : (
+            <>
+              {session && (
+                <SessionMemory
+                  session={session}
+                  services={options.services}
+                  busy={busy}
+                  open={(ref) => read(scope, ref)}
+                  retry={(token) =>
+                    run(async () => {
+                      try {
+                        await memoryApi.retryRemember(
+                          scope,
+                          session.source.id,
+                          token,
+                        );
+                      } finally {
+                        refreshUsage((n) => n + 1);
+                        await view.invalidate();
+                      }
+                    })
+                  }
+                  mark={(usage) =>
+                    run(async () => {
+                      try {
+                        await memoryApi.markUnrelated(
+                          scope,
+                          session.source.id,
+                          usage,
+                        );
+                      } finally {
+                        await view.invalidate();
+                      }
+                    })
+                  }
+                  toggle={(row) =>
+                    run(async () => {
+                      try {
+                        await memoryApi.toggleAutomaticUse(scope, row);
+                      } finally {
+                        refreshUsage((n) => n + 1);
+                        await view.invalidate();
+                      }
+                    })
+                  }
+                  rate={(usage, rating) =>
+                    run(async () => {
+                      try {
+                        await memoryApi.feedback(
+                          scope,
+                          session.source.id,
+                          usage,
+                          rating,
+                        );
+                      } finally {
+                        await view.invalidate();
+                      }
+                    })
+                  }
+                  makeTemporary={() =>
+                    run(async () => {
+                      await memoryApi.makeTemporary(scope, session.source.id);
+                      await view.invalidate();
+                      setMessage("此会话已设为临时。之前发送的内容无法收回。");
+                    })
+                  }
+                />
+              )}
+              {from && !session && (
+                <p role="alert">
+                  无法核对此会话的项目，请返回原会话检查来源授权。
+                </p>
+              )}
+              {!from && !!pendingSources?.length && (
+                <nav aria-label="待补存会话" className="space-y-2 text-body">
+                  <h3 className="font-medium">待补存的会话</h3>
+                  <p className="text-fg-muted">
+                    打开会话核对原文。补存只在本机进行，不会开启自动记忆。
+                  </p>
+                  <ul className="max-h-40 space-y-2 overflow-y-auto">
+                    {pendingSources.map((s) => (
+                      <li key={s.id}>
+                        <a
+                          className="break-words text-fg-brand hover:underline"
+                          href={
+                            "#/task-memory?from=" + encodeURIComponent(s.id)
+                          }
+                        >
+                          {sourceName(s.agent)} · {s.title || "未命名会话"}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </nav>
+              )}
+              {!options.projects.length && (
+                <p role="status">暂无可用项目，请先核对会话来源授权和索引。</p>
+              )}
+              {!session?.temporary && (!from || !!session) && project && (
+                <AutomationPanel
+                  key={JSON.stringify(["automation", scope, project.id])}
+                  project={project}
+                  options={options}
+                  scope={scope}
+                  reload={view.invalidate}
+                  busy={busy}
+                  run={run}
+                  message={setMessage}
+                />
+              )}
+              {!session?.temporary && (!from || !!session) && (
+                <Library
+                  key={JSON.stringify(["library", scope, project?.id])}
+                  scope={scope}
+                  usageRevision={usageRevision}
+                  tab={tab}
+                  changeTab={changeTab}
+                  guides={guideProject === JSON.stringify([scope, project?.id])}
+                  setGuides={(on) =>
+                    setGuideProject(
+                      on ? JSON.stringify([scope, project?.id]) : undefined,
+                    )
+                  }
+                  rules={options.rules}
+                  projectId={project?.id}
+                  busy={busy}
+                  open={read}
+                  forget={(scope, ref, reload) =>
+                    run(async () => {
+                      await memoryApi.forget(scope, ref);
+                      await reload();
+                      setMessage("已忘记该任务，原生会话保持不变。");
+                    })
+                  }
+                />
+              )}
+            </>
+          )}
         </>
       ) : screen.view === "editor" ? (
         <Editor
           {...screen}
+          projectId={selected === "*" ? undefined : selected}
           busy={busy}
           save={(draft) =>
             run(async () => {
@@ -181,11 +357,15 @@ function Workspace({ from }: { from?: string }) {
         />
       ) : (
         <Reader
+          key={screen.ref.id + ":" + screen.ref.revision}
           scope={screen.scope}
           taskRef={screen.ref}
           busy={busy}
           run={run}
           message={setMessage}
+          saved={(ref, note) =>
+            read(screen.scope, ref, note ?? "已确认并记住。旧版分享已失效。")
+          }
           edit={(detail) =>
             go({
               view: "editor",
@@ -200,164 +380,5 @@ function Workspace({ from }: { from?: string }) {
         />
       )}
     </section>
-  );
-}
-
-function Library({
-  busy,
-  open,
-  forget,
-}: {
-  busy: boolean;
-  open: (scope: string, ref: Ref) => void;
-  forget: (scope: string, ref: Ref, reload: () => Promise<void>) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [pending, setPending] = useState<Ref | null>(null);
-  const load = useCallback(() => memoryApi.list(query), [query]);
-  const list = usePollingResource(query, load);
-  const scope = list.data?.scope;
-  const items = useMemo(
-    () => (list.error ? [] : (list.data?.data.items ?? [])),
-    [list.data, list.error],
-  );
-  const columns = useMemo<ColumnDef<Summary>[]>(
-    () => [
-      {
-        id: "title",
-        header: "任务",
-        cell: ({ row: { original: t } }) =>
-          t.unavailable ? (
-            <span>来源不可用 · {t.id.slice(0, 8)}</span>
-          ) : (
-            <span className="block max-w-96 truncate font-medium">
-              {t.title}
-            </span>
-          ),
-      },
-      {
-        id: "project",
-        header: "项目与来源",
-        cell: ({ row: { original: t } }) =>
-          t.unavailable ? (
-            "待重新授权或索引"
-          ) : (
-            <>
-              {t.project}
-              <p className="text-label text-fg-muted">
-                {[...new Set(t.sources.map((s) => s.agent))].join(" · ")}
-              </p>
-            </>
-          ),
-      },
-      {
-        id: "notes",
-        header: "记忆",
-        cell: ({ row: { original: t } }) =>
-          !t.unavailable && (
-            <>
-              {t.count} 条 · {t.automatic ? "自动整理" : "已核对"}
-              {t.share ? " · 已导出" : ""}
-            </>
-          ),
-      },
-      {
-        id: "updated",
-        header: "最近整理",
-        cell: ({ row: { original: t } }) => !t.unavailable && date(t.updatedAt),
-      },
-      {
-        id: "open",
-        header: "操作",
-        cell: ({ row: { original: t } }) => (
-          <Button
-            size="sm"
-            disabled={busy || !scope}
-            variant="tertiary"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (scope) {
-                if (t.unavailable) setPending(t);
-                else open(scope, t);
-              }
-            }}
-          >
-            {t.unavailable ? "忘记" : "查看"}
-          </Button>
-        ),
-      },
-    ],
-    [scope, busy, open],
-  );
-  const { table } = useDataTable({
-    data: items,
-    columns,
-    getRowId: (t) => t.id,
-    enableRowSelection: false,
-    initialState: { pagination: { pageSize: 10, pageIndex: 0 } },
-  });
-  return (
-    <>
-      <div className="flex items-center gap-3">
-        <Input
-          aria-label="搜索任务记忆"
-          placeholder="搜索任务、记忆内容、检索词、项目或 Agent"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Button
-          variant="secondary"
-          disabled={busy || list.loading}
-          onClick={() => void list.reload()}
-        >
-          刷新
-        </Button>
-      </div>
-      {list.error ? (
-        <p role="alert">{list.error}</p>
-      ) : (
-        <DataTable
-          table={table}
-          role="region"
-          aria-label="已保存的任务"
-          onRowActivate={({ original: t }) => {
-            if (!busy && scope && !t.unavailable) open(scope, t);
-          }}
-          isLoading={list.loading && !list.data}
-          loadingMessage="正在核对来源…"
-          emptyMessage={
-            query
-              ? "没有匹配的任务"
-              : "还没有保存的任务。选择「整理会话」开始。"
-          }
-          paginationProps={{ labels: dataTablePagination }}
-        />
-      )}
-      {pending && scope && (
-        <div className="flex flex-wrap items-center gap-2">
-          <p>
-            忘记任务 {pending.id.slice(0, 8)}{" "}
-            的本地记忆并撤销分享？此操作无法撤回。
-          </p>
-          <Button
-            disabled={busy}
-            variant="secondary"
-            onClick={() => setPending(null)}
-          >
-            取消
-          </Button>
-          <Button
-            disabled={busy}
-            variant="destructive"
-            onClick={() => {
-              forget(scope, pending, list.invalidate);
-              setPending(null);
-            }}
-          >
-            确认忘记
-          </Button>
-        </div>
-      )}
-    </>
   );
 }

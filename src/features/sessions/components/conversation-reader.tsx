@@ -8,6 +8,7 @@ import { ContextMap } from "@/components/ui/context-map";
 import { SurfaceProvider } from "@/lib/surface-context";
 import { useWorkspaceNavigation } from "@/shared/hooks/use-workspace-navigation";
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
+import { ConversationMemory } from "@/features/task-memory/conversation-memory";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { useBackendReadEpoch } from "@/shared/hooks/use-backend-read-epoch";
 import { backendReadEpoch } from "@/shared/lib/backend-recovery";
@@ -822,15 +823,6 @@ export function ConversationReader({
             </div>
           )}
           <PageActions>
-            {memoryAvailable &&
-              session?.projectId &&
-              !session.projectHidden && (
-                <Button variant="tertiary" size="sm" asChild>
-                  <a href={`#/task-memory?from=${encodeURIComponent(id)}`}>
-                    整理记忆
-                  </a>
-                </Button>
-              )}
             <Button
               variant="tertiary"
               size="sm"
@@ -926,6 +918,10 @@ export function ConversationReader({
                 {session.primaryModel ?? "模型未知"}
               </span>
             </div>
+            {memoryAvailable &&
+              session.projectId &&
+              !session.projectHidden &&
+              !requestsActive && <ConversationMemory sessionId={id} />}
             {session.modelErrorCount > 0 && session.latestFailureId && (
               <Button
                 variant="tertiary"

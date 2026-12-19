@@ -654,6 +654,16 @@ export function BuiltinPluginManager({
               </ul>
               {affected.some(
                 (p) =>
+                  p.id === "builtin.task-memory" && reviewSelection.has(p.id),
+              ) && (
+                <p className="text-label text-fg-muted">
+                  启用后，Worksha 会从 Hugging Face 下载本机检索模型。E5 约 136
+                  MB，macOS 15 及以上还会下载约 574 MB 的 BGE
+                  重排模型。已校验的文件会复用。下载期间可以手动整理记忆。
+                </p>
+              )}
+              {affected.some(
+                (p) =>
                   p.id.startsWith("builtin.") && !reviewSelection.has(p.id),
               ) && (
                 <div className="space-y-2">
