@@ -46,6 +46,7 @@ export function requestDashboard(
   const filtered = rows.filter(
     (r) =>
       (!query.result || r.status === query.result) &&
+      (!query.project || r.projectId === query.project) &&
       (!query.search || r.id.includes(query.search)) &&
       (!query.agent || r.agentProductId === query.agent) &&
       (!query.provider ||

@@ -4,6 +4,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { IconProvider } from "@/lib/icon-context";
 import { AgentDirectoryProvider } from "@/shared/hooks/use-agent-directory";
 import { SessionsPage } from "@/features/sessions/page";
+import { sessionProjects } from "./session-project-fixture";
 import { AgentDetail } from "@/features/agents/components/agent-detail";
 import { createUiRegistry } from "@/app/plugin-registry";
 import type { Snapshot } from "@/app/types";
@@ -11,6 +12,7 @@ import type {
   Conversation,
   NativePage,
   NativeSession,
+  SessionProjectQuery,
   SessionQuery,
 } from "@/features/sessions/types";
 import { notifyBackendRecovery } from "@/shared/lib/backend-recovery";
@@ -254,6 +256,8 @@ function conversation(id: string, cursor: unknown): Conversation {
 }
 mockIPC(async (name, args) => {
   const input = (args ?? {}) as Record<string, unknown>;
+  if (name === "query_session_projects")
+    return sessionProjects(input.query as SessionProjectQuery);
   if (name === "query_sessions") {
     const query = input.query as SessionQuery;
     fixture.queries.push(query);

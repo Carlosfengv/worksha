@@ -32,8 +32,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { ProjectPicker } from "@/features/projects/project-picker";
-import { modelServicesApi } from "@/features/model-services/api";
+import { SessionProjectFilter } from "./components/session-project-filter";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -503,11 +502,10 @@ function SessionWorkspace({
             />
           </InputGroup>
           <div className="flex flex-wrap items-center gap-1.5">
-            <ProjectPicker
+            <SessionProjectFilter
               value={project}
               onChange={(value) => changeListView("project", value)}
-              filterLabel="筛选会话项目"
-              loadRoutingProjects={modelServicesApi.routingProjects}
+              label="筛选会话项目"
             />
             <Select
               size="sm"

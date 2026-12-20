@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { IconProvider } from "@/lib/icon-context";
 import { RequestsPage } from "@/features/observation/requests-page";
 import { observationApi } from "@/features/observation/api";
+import { sessionsApi } from "@/features/sessions/api";
+import { golfIds, sessionProjects } from "./session-project-fixture";
 import { workbenchApi } from "@/features/workbench/api";
 import type { LiveAction } from "@/features/workbench/types";
 import type { ModelObservation } from "@/features/observation/types";
@@ -246,6 +248,53 @@ window.requestQueries = [];
 window.requestExports = [];
 window.requestFail = false;
 window.requestWorkbenchSelections = [];
+sessionsApi.projects = sessionProjects;
+if (new URLSearchParams(location.search).has("projects")) {
+  for (const [i, id] of golfIds.entries()) {
+    rows[i].projectId = id;
+    rows[i].projectName = "golf";
+  }
+  rows[2].projectName = "项目已隐藏";
+  sessionsApi.calls = async (query) => {
+    const items =
+      !query.project || query.project === golfIds[1]
+        ? [
+            {
+              id: "tool-b",
+              agentId: "codex",
+              agentProductId: "codex-cli",
+              sessionId: "codex:b",
+              sessionTitle: "golf",
+              projectId: golfIds[1],
+              projectName: "golf",
+              turnId: "turn",
+              kind: "tool" as const,
+              name: "fixture-exec",
+              status: "returned",
+              timestamp: "2026-12-20T12:39:57.522Z",
+              model: null,
+              provider: null,
+              modelResponseId: null,
+              usage: null,
+              server: null,
+              toolName: "fixture-exec",
+              durationMs: null,
+              toolSource: null,
+              failure: null,
+            },
+          ]
+        : [];
+    return {
+      items,
+      total: items.length,
+      summary: null,
+      coverage: "partial",
+      asOf: "2026-12-20T12:40:00Z",
+      nextCursor: null,
+      missingCounts: 0,
+    };
+  };
+}
 const workbenchMode = new URLSearchParams(location.search).get("workbench");
 if (workbenchMode) {
   const claude = workbenchMode.startsWith("claude");

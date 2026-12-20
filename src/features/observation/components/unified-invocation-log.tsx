@@ -37,11 +37,10 @@ import {
 import { TabItem, Tabs, TabsList } from "@/components/ui/tabs";
 import { isListedAgent } from "@/features/agents/bundled-source";
 import { sourceProvides } from "@/features/domain/published-sources";
-import { modelServicesApi } from "@/features/model-services/api";
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
-import { ProjectPicker } from "@/features/projects/project-picker";
 import { providerCosts } from "@/features/providers/usage-display";
 import { sessionsApi } from "@/features/sessions/api";
+import { SessionProjectFilter } from "@/features/sessions/components/session-project-filter";
 import { date, number, sessionLink, status } from "@/features/sessions/display";
 import { useNativePage } from "@/features/sessions/hooks/use-native-page";
 import type { ConversationEvent, NativeCall } from "@/features/sessions/types";
@@ -526,10 +525,13 @@ export function UnifiedInvocationLog({
       onFilterChange({ agent: next === "all" ? undefined : next });
     else setLocalAgent(next);
   };
-  const setProjectFilter = (next: string | null) => {
-    if (onFilterChange) onFilterChange({ project: next ?? undefined });
-    else setLocalProject(next);
-  };
+  const setProjectFilter = useCallback(
+    (next: string | null) => {
+      if (onFilterChange) onFilterChange({ project: next ?? undefined });
+      else setLocalProject(next);
+    },
+    [onFilterChange],
+  );
 
   useEffect(() => {
     const node = layoutRef.current;
@@ -751,6 +753,7 @@ export function UnifiedInvocationLog({
           const agentName = requestAgentName(item, agentNames);
           const agentLabel = agentName.replace(/ · 客户端来源未知$/, "");
           const projectName = item.projectName ?? "项目未知";
+          const projectId = item.projectId;
           return (
             <span
               className="flex min-w-0 items-center gap-1.5 text-label"
@@ -759,9 +762,24 @@ export function UnifiedInvocationLog({
             >
               <EntityMark kind="agent" name={agentName} size={14} />
               <span className="max-w-2/3 shrink-0 truncate">{agentLabel}</span>
-              <span className="min-w-0 truncate font-mono text-fg-subtle">
-                /{projectName}
-              </span>
+              {!embedded &&
+              canReadSessionCalls &&
+              projectId &&
+              item.projectName ? (
+                <button
+                  type="button"
+                  className="min-w-0 cursor-pointer truncate rounded-sm font-mono text-fg-muted underline-offset-2 hover:text-fg-brand hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus-ring"
+                  aria-label={`按项目筛选 ${projectName}`}
+                  title={`仅查看项目 ${projectName} 的调用`}
+                  onClick={() => setProjectFilter(projectId)}
+                >
+                  /{projectName}
+                </button>
+              ) : (
+                <span className="min-w-0 truncate font-mono text-fg-subtle">
+                  /{projectName}
+                </span>
+              )}
             </span>
           );
         },
@@ -881,7 +899,15 @@ export function UnifiedInvocationLog({
         },
       },
     ];
-  }, [agentNames, fullColumns, showContext, tableWidth]);
+  }, [
+    agentNames,
+    canReadSessionCalls,
+    embedded,
+    fullColumns,
+    setProjectFilter,
+    showContext,
+    tableWidth,
+  ]);
   const { table } = useDataTable({
     data: items,
     columns,
@@ -1359,13 +1385,12 @@ export function UnifiedInvocationLog({
             </SelectContent>
           </Select>
         )}
-        {!embedded && (
+        {!embedded && (canReadSessionCalls || projectFilter) && (
           <div className="w-32 shrink-0">
-            <ProjectPicker
+            <SessionProjectFilter
               value={projectFilter}
               onChange={setProjectFilter}
-              filterLabel="调用日志项目"
-              loadRoutingProjects={modelServicesApi.routingProjects}
+              label="调用日志项目"
             />
           </div>
         )}

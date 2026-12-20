@@ -128,7 +128,11 @@ export async function readInvocations(
     (query.result && !["success", "failed"].includes(query.result)),
   );
   const needsNative =
-    source !== "gateway" && source !== "linked" && !hasModelOnlyFilters;
+    source !== "gateway" &&
+    source !== "linked" &&
+    !hasModelOnlyFilters &&
+    // External project facts belong to the dashboard, not the native call index.
+    !query.project?.startsWith("domain:");
   const prior: Cursor = cursor
     ? JSON.parse(cursor)
     : {
