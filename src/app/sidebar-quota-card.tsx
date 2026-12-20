@@ -1,26 +1,29 @@
 import { countActiveAgents } from "@/features/agents/bundled-source";
 import { Badge } from "@/components/ui/badge";
 import type { BillingAccount } from "@/features/accounts/types";
+import { primaryQuota } from "@/features/accounts/subscription";
 import type { Snapshot } from "./types";
 
 function readPrimarySubscriptionWindow(accounts: BillingAccount[] | undefined) {
   if (!accounts?.length) return null;
+  const now = Date.now();
   for (const account of accounts) {
-    if (account.accountType !== "subscription" || !account.snapshot) continue;
-    const win = account.snapshot.windows.find(
-      (item) => item.remainingPercent !== null || item.usedPercent !== null,
-    );
-    if (!win) continue;
-    const remaining =
-      win.remainingPercent ??
-      (win.usedPercent !== null ? Math.max(0, 100 - win.usedPercent) : null);
-    if (remaining === null) continue;
-    return {
-      name: account.name,
-      remainingPercent: Math.round(remaining),
-      usedPercent: Math.round(100 - remaining),
-      label: win.label,
-    };
+    const quota = primaryQuota(account, now);
+    if (quota) {
+      const source =
+        quota.id === "native-claude"
+          ? "Claude"
+          : quota.id === "native-codex"
+            ? "Codex"
+            : quota.id === "native-antigravity"
+              ? "Google"
+              : quota.name;
+      const label = quota.label.replace(/窗口$/, "");
+      return {
+        ...quota,
+        title: label.startsWith(source) ? label : source + " · " + label,
+      };
+    }
   }
   return null;
 }
@@ -69,12 +72,12 @@ export function SidebarQuotaCard({
     ? [
         {
           key: "used",
-          width: `${Math.min(100, Math.max(4, subWindow.usedPercent))}%`,
+          width: `${subWindow.usedPercent}%`,
           className: "bg-chart-1",
         },
         {
           key: "remaining",
-          width: `${Math.max(0, 100 - Math.min(100, Math.max(4, subWindow.usedPercent)))}%`,
+          width: `${subWindow.remainingPercent}%`,
           className: "bg-chart-3/40",
         },
       ]
@@ -96,17 +99,23 @@ export function SidebarQuotaCard({
   return (
     <button
       type="button"
-      onClick={() => onOpen("#/providers?tab=models")}
-      title="查看模型池、供应商与官方订阅额度"
+      onClick={() =>
+        onOpen(subWindow ? "#/providers?tab=quotas" : "#/providers?tab=models")
+      }
+      title={
+        subWindow
+          ? subWindow.name + " · " + subWindow.label
+          : "查看模型池、供应商与官方订阅额度"
+      }
       className="group mb-2 w-full rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-input-hover hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
     >
       <div className="flex items-center justify-between gap-1.5">
         <span className="truncate text-label font-medium text-fg-muted group-hover:text-fg-default">
-          {subWindow ? subWindow.name : "供给与模型池"}
+          {subWindow?.title ?? "供给与模型池"}
         </span>
         <Badge
           variant="dot"
-          status={gatewayStatus}
+          status={subWindow ? "neutral" : gatewayStatus}
           size="sm"
           className="shrink-0"
         >

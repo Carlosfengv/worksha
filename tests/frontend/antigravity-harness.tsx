@@ -9,11 +9,61 @@ import {
   ResponseUsage,
 } from "@/features/domain/response-usage";
 import { agentOnboardingApi } from "@/features/plugins/api";
+import { accountsApi } from "@/features/accounts/api";
+import type { AntigravityQuota } from "@/features/plugins/onboarding-types";
 import "@/styles/globals.css";
 
 const calls: string[] = [];
 Object.assign(window, { cliReads: calls });
 const params = new URLSearchParams(window.location.search);
+let quota: AntigravityQuota | null = null;
+accountsApi.accounts = async () => ({
+  accounts: [
+    {
+      id: "native-antigravity",
+      name: "Google · Antigravity CLI",
+      providerId: null,
+      declaredFor: [],
+      sourceRevision: "cli",
+      scope: "CLI",
+      readable: true,
+      officialUrl: null,
+      error: null,
+      accountType: "subscription",
+      state: quota ? "ready" : "not_loaded",
+      snapshot: quota
+        ? {
+            identity: null,
+            plan: null,
+            accountType: "subscription",
+            money: [],
+            notes: [],
+            resetCredits: {
+              accessMode: "unsupported",
+              availableCount: null,
+              expirations: [],
+              detailsComplete: false,
+              reason: "",
+            },
+            source: "Antigravity CLI · agy usage",
+            validForSeconds: 300,
+            asOf: new Date(quota.observedAtMs).toISOString(),
+            windows: quota.buckets.map((b, i) => ({
+              id: b.id + "-" + i,
+              label: b.id,
+              remainingAmount: b.amount,
+              disabled: b.disabled,
+              remainingPercent: b.remaining == null ? null : b.remaining * 100,
+              usedPercent: null,
+              durationMins: null,
+              resetsAt: b.reset ? Date.parse(b.reset) / 1000 : null,
+            })),
+          }
+        : null,
+    },
+  ],
+  asOf: new Date().toISOString(),
+});
 agentOnboardingApi.readAntigravityCli = async (kind) => {
   calls.push(kind);
   const observedAtMs = Date.now() - (params.has("stale") ? 1_000_000 : 0);
@@ -29,7 +79,7 @@ agentOnboardingApi.readAntigravityCli = async (kind) => {
       estimatedUsd: 0.118,
     };
   const base = { remaining: null, amount: null, reset: null, disabled: false };
-  return {
+  quota = {
     observedAtMs,
     buckets: [
       {
@@ -49,6 +99,7 @@ agentOnboardingApi.readAntigravityCli = async (kind) => {
       { ...base, id: "disabled", disabled: true },
     ],
   };
+  return quota;
 };
 const events = [
   { inputTokens: "100", cachedInputTokens: "90", totalTokens: "120" },

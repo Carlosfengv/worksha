@@ -77,7 +77,7 @@ test("default and pooled accounts display quota admission separately from the sn
   );
 });
 
-test("snapshot expiry and directory read failures keep observed values and suppress forecasts", async ({
+test("snapshot expiry and directory read failures hide outdated amounts and suppress forecasts", async ({
   page,
 }) => {
   await openConnection(page, "?mode=expires");
@@ -90,7 +90,8 @@ test("snapshot expiry and directory read failures keep observed values and suppr
   });
   await expect(
     forecast.getByRole("row").filter({ hasText: "5 小时窗口" }),
-  ).toContainText("80% / 20%");
+  ).toContainText("待核对");
+  await expect(forecast).not.toContainText("80% / 20%");
   await expect(forecast.getByRole("figure")).toHaveCount(0);
   await openConnection(page);
   await page.evaluate(() => {

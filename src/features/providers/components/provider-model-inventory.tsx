@@ -20,6 +20,7 @@ import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { useSharedQuery, useSharedRead } from "@/shared/hooks/use-shared-read";
 import { isDesktopRuntime } from "@/shared/lib/desktop-command";
 import { accountsResource } from "@/features/accounts/queries";
+import { primaryQuota } from "@/features/accounts/subscription";
 import type { AgentConnections, AgentDiscovery } from "@/shared/types/agent";
 import { providerUsageResource } from "../queries";
 import { providerModelIds } from "../catalog";
@@ -353,19 +354,13 @@ export function ProviderModelInventory({
             </Badge>
           )}
           {subscriptionAccounts.map((account) => {
-            const win = account.snapshot?.windows.find(
-              (item) =>
-                item.remainingPercent !== null || item.usedPercent !== null,
-            );
-            const remaining =
-              win?.remainingPercent ??
-              (win?.usedPercent != null
-                ? Math.max(0, 100 - win.usedPercent)
-                : null);
+            const quota = accounts.error
+              ? null
+              : primaryQuota(account, Date.now());
             return (
               <Badge key={account.id} status="neutral" size="sm">
                 订阅 · {account.name}
-                {remaining != null ? ` (剩 ${Math.round(remaining)}%)` : ""}
+                {quota ? ` · ${quota.label} 剩 ${quota.remainingPercent}%` : ""}
               </Badge>
             );
           })}

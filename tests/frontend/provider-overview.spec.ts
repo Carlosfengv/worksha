@@ -1,6 +1,77 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./provider-overview-harness";
 
+test("侧栏跳过未授权和已重置的窗口，在窄宽度下保留来源和周期", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/provider-overview.html?mode=sidebar");
+  const card = page.getByRole("button", { name: /Claude · 7 天.*剩 77%/ });
+  await expect(card).toBeVisible();
+  const label = card.getByText("Claude · 7 天", { exact: true });
+  expect(
+    await label.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+  await card.click();
+  await expect(page).toHaveURL(/tab=quotas/);
+});
+
+test("自动更新另行授权，前台到点只补查一次，关闭后停止", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/tests/frontend/provider-overview.html?mode=automatic");
+  const reads = () =>
+    page.evaluate(() => window.providerOverviewFixture.refreshes);
+  const row = page.getByRole("row").filter({ hasText: "Codex 订阅" });
+  await row.click();
+  await page.getByRole("button", { name: "开启自动更新", exact: true }).click();
+  expect(await reads()).toBe(0);
+  await page.getByRole("button", { name: "确认开启自动更新" }).click();
+  const close = page.getByRole("button", { name: "关闭自动更新" });
+  await expect(close).toBeVisible();
+  await expect.poll(reads).toBe(1);
+  await expect(row).toContainText("剩余 55%");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hasFocus", {
+      configurable: true,
+      value: () => false,
+    });
+  });
+  await page.clock.fastForward(65000);
+  await expect(row).toContainText("额度待更新");
+  expect(await reads()).toBe(1);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hasFocus");
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect.poll(reads).toBe(2);
+  await close.click();
+  await expect(
+    page.getByRole("button", { name: "开启自动更新", exact: true }),
+  ).toBeVisible();
+  await page.clock.fastForward(360000);
+  await expect(row).toContainText("额度待更新");
+  expect(await reads()).toBe(2);
+});
+
+test("Google CLI 区分百分比、次数和已停用，隐藏重置券", async ({ page }) => {
+  await page.goto("/tests/frontend/provider-overview.html?mode=google");
+  const row = page
+    .getByRole("row")
+    .filter({ hasText: "Google · Antigravity CLI" });
+  await expect(row).toContainText("剩余 77%");
+  await expect(row).toContainText("剩余 0 次");
+  await expect(row).toContainText("已停用");
+  await row.click();
+  const quota = page.getByRole("region", {
+    name: "账户用量与额度",
+    exact: true,
+  });
+  await expect(quota).toContainText("Antigravity CLI · 状态栏");
+  await expect(quota).not.toContainText("重置券");
+});
+
 test("quota history displays verified account samples in subscription detail", async ({
   page,
 }) => {
@@ -274,7 +345,10 @@ test("account switching keeps currencies and zero separate, and expiry suppresse
   await expect(sub.getByRole("figure")).toHaveCount(0);
   await expect(
     page.getByRole("row").filter({ hasText: "Codex 订阅" }),
-  ).toContainText("剩余 20%");
+  ).toContainText("额度待更新");
+  await expect(
+    page.getByRole("row").filter({ hasText: "Codex 订阅" }),
+  ).not.toContainText("剩余 20%");
 });
 
 test("detail starts with overview and isolates linked accounts, while confirmed reads retain their existing dialog", async ({
@@ -398,7 +472,8 @@ test("subscription rows preserve unknown remaining quota, true zero and due rese
   const row = page.getByRole("row").filter({ hasText: "Codex 订阅" });
   await expect(row).toContainText("5 小时窗口 · 剩余 未知");
   await expect(row).toContainText("重置时间未知");
-  await expect(row).toContainText("7 天窗口 · 剩余 0%");
+  await expect(row).toContainText("7 天窗口 · 额度待更新");
+  await expect(row).not.toContainText("剩余 0%");
   await expect(row).toContainText("已到重置时间 · 待更新");
   await expect(row).not.toContainText("剩余 20%");
 });

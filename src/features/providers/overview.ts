@@ -92,7 +92,7 @@ export function overviewAccountState(
   if (
     account.state === "stale" ||
     (snapshot &&
-      now - Date.parse(snapshot.asOf) > snapshot.validForSeconds * 1000)
+      now - Date.parse(snapshot.asOf) >= snapshot.validForSeconds * 1000)
   )
     return "快照已过期";
   return (

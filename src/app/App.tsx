@@ -15,6 +15,7 @@ import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { isDesktopRuntime } from "@/shared/lib/desktop-command";
 import { createReadResource } from "@/shared/lib/read-resource";
 import { accountsResource } from "@/features/accounts/queries";
+import { useSubscriptionRefresh } from "@/features/accounts/use-subscription-refresh";
 import {
   builtinPluginResource,
   pluginDirectoryResource,
@@ -122,10 +123,11 @@ function Workspace() {
     appVersionResource,
     isDesktopRuntime(),
   );
-  const { data: sidebarAccounts } = useSharedRead(
+  const { data: sidebarAccounts, error: accountError } = useSharedRead(
     accountsResource,
     isDesktopRuntime() && Boolean(data),
   );
+  useSubscriptionRefresh(accountError ? null : sidebarAccounts);
   const builtin = useSharedRead(builtinPluginResource);
   const uploaded = useSharedRead(pluginDirectoryResource);
   const readEpoch = useBackendReadEpoch();
@@ -690,7 +692,9 @@ function Workspace() {
                   totalBuiltinCount={totalBuiltinCount}
                   navCounts={navCounts}
                   snapshot={data}
-                  accounts={sidebarAccounts?.accounts}
+                  accounts={
+                    accountError ? undefined : sidebarAccounts?.accounts
+                  }
                   iamEnabled={iamEnabled}
                   status={status}
                   hasData={Boolean(data)}

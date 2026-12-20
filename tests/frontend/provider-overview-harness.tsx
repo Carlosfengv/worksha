@@ -1,7 +1,11 @@
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import { IconProvider } from "@/lib/icon-context";
+import { SidebarQuotaCard } from "@/app/sidebar-quota-card";
 import { accountsApi } from "@/features/accounts/api";
+import { accountsResource } from "@/features/accounts/queries";
+import { useSubscriptionRefresh } from "@/features/accounts/use-subscription-refresh";
+import { useSharedRead } from "@/shared/hooks/use-shared-read";
 import { providersApi } from "@/features/providers/api";
 import { ProvidersPage } from "@/features/providers/page";
 import type { Snapshot } from "@/app/types";
@@ -200,6 +204,37 @@ const fixture = (window.providerOverviewFixture = {
   quotaReads: [] as [string, string][],
 });
 function billingRows(): BillingAccount[] {
+  if (mode === "automatic") return [structuredClone(subscription)];
+  if (mode === "google") {
+    const w = {
+      durationMins: null,
+      resetsAt: null,
+      usedPercent: null,
+      remainingPercent: null,
+    };
+    return [
+      {
+        ...subscription,
+        id: "native-antigravity",
+        name: "Google · Antigravity CLI",
+        snapshot: {
+          ...subscription.snapshot!,
+          source: "Antigravity CLI · 状态栏",
+          windows: [
+            {
+              ...w,
+              id: "gemini-0",
+              label: "gemini",
+              usedPercent: 23,
+              remainingPercent: 77,
+            },
+            { ...w, id: "count-1", label: "count", remainingAmount: 0 },
+            { ...w, id: "disabled-2", label: "disabled", disabled: true },
+          ],
+        },
+      },
+    ];
+  }
   const rows = [apiAccount, otherAccount, subscription];
   if (multiSubscription) {
     return ["A", "B"].map((id) => ({
@@ -237,6 +272,28 @@ function billingRows(): BillingAccount[] {
       name: "其他供应商额度",
     },
   ];
+}
+if (mode === "automatic") {
+  subscription.codexRead = { authorized: true, historical: false };
+  accountsApi.setSubscriptionRefresh = async (id, rev, enabled) => {
+    if (id !== subscription.id || rev !== subscription.sourceRevision)
+      throw Error("unexpected account");
+    subscription.automatic = enabled ? "grant" : null;
+  };
+  accountsApi.refreshSubscription = async (id, rev, key) => {
+    if (
+      id !== subscription.id ||
+      rev !== subscription.sourceRevision ||
+      key !== subscription.automatic
+    )
+      throw Error("unexpected grant");
+    fixture.refreshes++;
+    const window = subscription.snapshot!.windows[0];
+    window.remainingPercent = 55;
+    window.usedPercent = 45;
+    subscription.snapshot!.asOf = new Date().toISOString();
+    window.resetsAt = Date.now() / 1000 + 60;
+  };
 }
 accountsApi.accounts = async () => {
   if (mode === "loading")
@@ -519,6 +576,8 @@ const data: Snapshot = {
   observationBindings: [],
 };
 function Harness() {
+  const directory = useSharedRead(accountsResource, mode === "automatic");
+  useSubscriptionRefresh(directory.error ? null : directory.data);
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
     const update = () => setHash(location.hash);
@@ -530,6 +589,31 @@ function Harness() {
   const selectedTab =
     new URLSearchParams(routeSearch).get("tab") ??
     (selectedId ? undefined : "quotas");
+  if (mode === "sidebar") {
+    const claude = structuredClone(subscription);
+    claude.id = "native-claude";
+    claude.name = "最近一次 Claude Code 会话额度";
+    claude.snapshot!.windows[0].resetsAt = now / 1000 - 1;
+    claude.snapshot!.windows[1].remainingPercent = 77;
+    claude.snapshot!.windows[1].usedPercent = 23;
+    return (
+      <div className="flex w-52 flex-col">
+        <SidebarQuotaCard
+          data={data}
+          accounts={[
+            {
+              ...subscription,
+              codexRead: { authorized: false, historical: true },
+            },
+            claude,
+          ]}
+          onOpen={(href) => {
+            location.hash = href;
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <IconProvider>
       <main className="min-w-0 p-4">

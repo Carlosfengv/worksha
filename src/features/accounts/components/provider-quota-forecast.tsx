@@ -55,8 +55,18 @@ const columns: ColumnDef<QuotaForecast>[] = [
     ),
     cell: ({ row }) => (
       <span className="whitespace-nowrap tabular-nums">
-        {quotaPercent(row.original.usedPercent)} /{" "}
-        {quotaPercent(row.original.remainingPercent)}
+        {row.original.disabled
+          ? "已停用"
+          : !row.original.current
+            ? "待核对"
+            : row.original.remainingPercent === null &&
+                row.original.remainingAmount !== null
+              ? "剩余 " +
+                row.original.remainingAmount.toLocaleString("zh-CN") +
+                " 次"
+              : quotaPercent(row.original.usedPercent) +
+                " / " +
+                quotaPercent(row.original.remainingPercent)}
       </span>
     ),
   },

@@ -57,7 +57,7 @@ const nativeSubscriptionUsage = createReadResourceFamily((agent: string) =>
 type OverviewRow = ProviderOverviewEntry & {
   status: string;
   balance: string;
-  windows: (QuotaForecast & { resetLabel: string })[];
+  windows: (QuotaForecast & { resetLabel: string; balanceLabel: string })[];
   cost: string;
   fullCost: string;
   tokens: string;
@@ -86,7 +86,7 @@ const columns: ColumnDef<OverviewRow>[] = [
             entry.windows.map((window) => (
               <div key={window.id} className="tabular-nums">
                 <p>
-                  {window.label} · 剩余 {quotaPercent(window.remainingPercent)}
+                  {window.label} · {window.balanceLabel}
                 </p>
                 <p className="text-fg-subtle">{window.resetLabel}</p>
               </div>
@@ -257,15 +257,28 @@ export function ProviderOverview({
             : overviewMoney(entry.account, "balance"),
           windows: entry.account
             ? accountQuotaForecasts(entry.account, now, !!accounts.error).map(
-                (window) => ({
-                  ...window,
-                  resetLabel:
-                    window.resetsAt === null
-                      ? "重置时间未知"
-                      : window.resetsAt <= now
-                        ? "已到重置时间 · 待更新"
-                        : `${date(new Date(window.resetsAt).toISOString())} 重置`,
-                }),
+                (window) => {
+                  const balanceLabel = window.disabled
+                    ? "已停用"
+                    : !window.current
+                      ? "额度待更新"
+                      : window.remainingAmount != null &&
+                          window.remainingPercent == null
+                        ? "剩余 " +
+                          window.remainingAmount.toLocaleString("zh-CN") +
+                          " 次"
+                        : "剩余 " + quotaPercent(window.remainingPercent);
+                  return {
+                    ...window,
+                    balanceLabel,
+                    resetLabel:
+                      window.resetsAt === null
+                        ? "重置时间未知"
+                        : window.resetsAt <= now
+                          ? "已到重置时间 · 待更新"
+                          : `${date(new Date(window.resetsAt).toISOString())} 重置`,
+                  };
+                },
               )
             : [],
           cost: subscription
@@ -482,11 +495,13 @@ export function ProviderOverview({
                       </dd>
                     </div>
                   </dl>
-                  <ProviderQuotaForecast
-                    account={account}
-                    now={now}
-                    directoryError={!!accounts.error}
-                  />
+                  {account.id !== "native-antigravity" && (
+                    <ProviderQuotaForecast
+                      account={account}
+                      now={now}
+                      directoryError={!!accounts.error}
+                    />
+                  )}
                   {!accounts.error && (
                     <SubscriptionQuotaHistory
                       key={account.id}

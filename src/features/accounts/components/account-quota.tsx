@@ -35,6 +35,8 @@ import { ProviderQuotaForecast } from "./provider-quota-forecast";
 import { SubscriptionQuotaHistory } from "./subscription-quota-history";
 import { ProviderBalanceEstimate } from "./provider-balance-estimate";
 import { ClaudeStatusLineControl } from "./claude-statusline";
+import { currentSnapshot, currentWindow } from "../subscription";
+import { GoogleQuotaHelp, SubscriptionRefresh } from "./subscription-refresh";
 const stateLabel: Record<string, string> = {
   not_loaded: "尚未读取",
   unsupported: "读取能力未接入",
@@ -103,23 +105,25 @@ export function AccountQuota({
   );
   const scopeReady = !upstreamAccount || (!resource.loading && !resource.error);
   const canConfirm =
-    !upstreamAccount ||
-    (scopeReady &&
-      account?.readable &&
-      account.id === readConfirm?.id &&
-      account.sourceRevision === readConfirm.sourceRevision);
+    scopeReady &&
+    !resource.error &&
+    account?.readable &&
+    account.id === readConfirm?.id &&
+    account.sourceRevision === readConfirm.sourceRevision;
   const error =
     feedback?.id === account?.id &&
     feedback?.revision === account?.sourceRevision
       ? feedback?.message
       : null;
   const snapshot = account?.snapshot;
+  const fresh = !!account && !resource.error && currentSnapshot(account, now);
   const routingQuota = resource.error ? undefined : account?.routingQuota;
   const snapshotTime = snapshot?.asOf;
   const timelineRows =
-    snapshot?.accountType === "subscription"
+    fresh && snapshot?.accountType === "subscription"
       ? snapshot.windows.flatMap((window) => {
           if (
+            !currentWindow(window, now) ||
             window.resetsAt == null ||
             window.durationMins == null ||
             window.durationMins <= 0
@@ -148,13 +152,12 @@ export function AccountQuota({
           ];
         })
       : undefined;
-  const hasResets = snapshot?.windows.some((w) => w.resetsAt !== null) ?? false;
   useEffect(() => {
-    if (!hasResets && !(providerId !== undefined && snapshotTime)) return;
+    if (!snapshotTime) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [hasResets, providerId, snapshotTime]);
+  }, [snapshotTime]);
   const refresh = useCallback(
     async (a: BillingAccount, authorizeCodex = false) => {
       setBusy(true);
@@ -180,7 +183,7 @@ export function AccountQuota({
     const onFocus = () => {
       const previous = returnAccount.current;
       returnAccount.current = null;
-      if (previous?.readable && previous.id !== "native-codex")
+      if (previous?.readable && previous.accountType === "api")
         void refresh(previous);
       else reload();
     };
@@ -274,6 +277,15 @@ export function AccountQuota({
             </SelectContent>
           </Select>
         )}
+      {!overviewHref &&
+        !agentId &&
+        !accountId &&
+        providerId === undefined &&
+        resource.data && (
+          <GoogleQuotaHelp
+            connected={rows.some((row) => row.id === "native-antigravity")}
+          />
+        )}
       {resource.data && rows.length > 0 && !account && (
         <ConnectionEmpty
           compact
@@ -318,19 +330,23 @@ export function AccountQuota({
               {providerId === undefined && (
                 <p className="text-label text-fg-subtle">
                   {account.id === "native-claude"
-                    ? "Claude Code 会话采集"
-                    : agentId && account.declaredFor.includes(agentId)
-                      ? "默认额度入口 · 当前账号按读取结果核验"
-                      : "当前查看账户 · 历史用量归属未知"}
+                    ? "随 Claude Code 会话自动更新，空闲时等待下一次状态栏输出"
+                    : account.id === "native-antigravity"
+                      ? "可选用状态栏采集或 CLI 联网查询"
+                      : agentId && account.declaredFor.includes(agentId)
+                        ? "默认额度入口 · 当前账号按读取结果核验"
+                        : "当前查看账户 · 历史用量归属未知"}
                 </p>
               )}
             </div>
             <Badge>
-              {account.codexRead &&
-              !account.codexRead.historical &&
-              account.state === "ready"
-                ? "本次读取确认"
-                : (stateLabel[account.state] ?? "状态未知")}
+              {snapshot && account.state === "ready" && !fresh
+                ? "快照待更新"
+                : account.codexRead &&
+                    !account.codexRead.historical &&
+                    account.state === "ready"
+                  ? "本次读取确认"
+                  : (stateLabel[account.state] ?? "状态未知")}
             </Badge>
             {account.codexRead?.historical && account.state !== "last_read" && (
               <span className="text-label text-fg-muted">当前账号待核验</span>
@@ -342,16 +358,26 @@ export function AccountQuota({
                 size="sm"
                 variant="neutral"
                 loading={busy}
-                disabled={!scopeReady}
+                disabled={!scopeReady || account.state === "refreshing"}
                 onClick={() => {
                   setError(null);
-                  if (account.codexRead?.authorized) void refresh(account);
+                  if (account.codexRead?.authorized || account.automatic)
+                    void refresh(account);
                   else setReadConfirm(account);
                 }}
               >
                 {snapshot ? "刷新账户用量" : "读取真实账户"}
               </Button>
             )}
+            {!overviewHref &&
+              account.readable &&
+              account.accountType === "subscription" && (
+                <SubscriptionRefresh
+                  key={account.id + ":" + account.sourceRevision}
+                  account={account}
+                  disabled={busy || !scopeReady || !!resource.error}
+                />
+              )}
             {!overviewHref && account.codexRead?.authorized && (
               <Button
                 size="sm"
@@ -417,6 +443,7 @@ export function AccountQuota({
               <AlertDescription>
                 {error ?? account.error}
                 {account.state === "subscription_authorization_failed" &&
+                  account.providerId &&
                   (account.upstreamAccount
                     ? " 如需更换订阅 Key，请在供应商的「上游账号」更新该账号，再验证并发布引用它的模型服务。"
                     : " 如需更换订阅 Key，请编辑此供应商连接并重新验证。")}
@@ -430,15 +457,13 @@ export function AccountQuota({
                 className="break-words text-label text-fg-subtle"
                 title={snapshot.source}
               >
-                更新于 {date(snapshot.asOf)}
+                {snapshot.source} · 更新于 {date(snapshot.asOf)}
               </p>
               {account.accountType === "subscription" ? (
                 <>
                   <dl className="grid gap-3 sm:grid-cols-3">
                     <Value
-                      label={
-                        account.codexRead?.historical ? "历史套餐" : "套餐"
-                      }
+                      label={!fresh ? "历史套餐" : "套餐"}
                       value={
                         snapshot.plan
                           ? snapshot.plan[0].toUpperCase() +
@@ -497,35 +522,49 @@ export function AccountQuota({
                           <h4 className="break-words text-body font-medium">
                             {w.label}
                           </h4>
-                          <div className="flex flex-wrap justify-between gap-2 text-body">
-                            <span>
-                              已用{" "}
-                              {w.usedPercent === null
-                                ? "未知"
-                                : `${w.usedPercent}%`}
-                            </span>
-                            <span>
-                              剩余{" "}
-                              {w.remainingPercent === null
-                                ? "未知"
-                                : `${Number(w.remainingPercent.toFixed(2))}%`}
-                            </span>
-                          </div>
-                          {w.usedPercent !== null && (
-                            <div
-                              className="h-2 w-full overflow-hidden rounded-full bg-muted"
-                              role="progressbar"
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                              aria-valuenow={w.usedPercent}
-                              aria-label={`${w.label}已用百分比`}
-                            >
-                              <div
-                                className="h-full bg-fg-default"
-                                style={{ width: `${w.usedPercent}%` }}
-                              />
+                          {w.disabled ? (
+                            <p>已停用</p>
+                          ) : !fresh || !currentWindow(w, now) ? (
+                            <p>额度待更新</p>
+                          ) : w.remainingAmount != null &&
+                            w.remainingPercent == null ? (
+                            <p>
+                              剩余 {w.remainingAmount.toLocaleString("zh-CN")}{" "}
+                              次
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap justify-between gap-2 text-body">
+                              <span>
+                                已用{" "}
+                                {w.usedPercent === null
+                                  ? "未知"
+                                  : `${w.usedPercent}%`}
+                              </span>
+                              <span>
+                                剩余{" "}
+                                {w.remainingPercent === null
+                                  ? "未知"
+                                  : `${Number(w.remainingPercent.toFixed(2))}%`}
+                              </span>
                             </div>
                           )}
+                          {fresh &&
+                            currentWindow(w, now) &&
+                            w.usedPercent !== null && (
+                              <div
+                                className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                                role="progressbar"
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={w.usedPercent}
+                                aria-label={`${w.label}已用百分比`}
+                              >
+                                <div
+                                  className="h-full bg-fg-default"
+                                  style={{ width: `${w.usedPercent}%` }}
+                                />
+                              </div>
+                            )}
                           <p className="text-label tabular-nums">
                             {resetCountdown(w.resetsAt, now)}
                           </p>
@@ -543,14 +582,16 @@ export function AccountQuota({
                       该来源未提供额度窗口。
                     </p>
                   )}
-                  {!overviewHref && (
+                  {!overviewHref && account.id === "native-codex" && (
                     <article className="space-y-3 rounded-xl border border-border p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h4 className="text-body font-medium">
                           重置券 ·{" "}
-                          {snapshot.resetCredits.availableCount === null
-                            ? "数量未知"
-                            : `${snapshot.resetCredits.availableCount} 张可用`}
+                          {!fresh
+                            ? "数量待更新"
+                            : snapshot.resetCredits.availableCount === null
+                              ? "数量未知"
+                              : `${snapshot.resetCredits.availableCount} 张可用`}
                         </h4>
                         {account.officialUrl && (
                           <Button
@@ -558,7 +599,7 @@ export function AccountQuota({
                             variant="tertiary"
                             onClick={() => void openOfficial()}
                           >
-                            {snapshot.resetCredits.availableCount
+                            {fresh && snapshot.resetCredits.availableCount
                               ? "前往官方使用重置券"
                               : "查看官方重置券入口"}
                           </Button>
@@ -567,15 +608,16 @@ export function AccountQuota({
                       <p className="text-label text-fg-muted">
                         {snapshot.resetCredits.reason}
                       </p>
-                      {snapshot.resetCredits.expirations.map((expires, i) => (
-                        <p key={i} className="text-label text-fg-subtle">
-                          已返回券明细 {i + 1} · 有效期{" "}
-                          {expires === null
-                            ? "未知"
-                            : date(new Date(expires * 1000).toISOString())}
-                        </p>
-                      ))}
-                      {!snapshot.resetCredits.detailsComplete && (
+                      {fresh &&
+                        snapshot.resetCredits.expirations.map((expires, i) => (
+                          <p key={i} className="text-label text-fg-subtle">
+                            已返回券明细 {i + 1} · 有效期{" "}
+                            {expires === null
+                              ? "未知"
+                              : date(new Date(expires * 1000).toISOString())}
+                          </p>
+                        ))}
+                      {fresh && !snapshot.resetCredits.detailsComplete && (
                         <p className="text-label text-fg-subtle">
                           明细未完整提供，数量按官方总数显示。
                         </p>
@@ -674,8 +716,10 @@ export function AccountQuota({
             <DialogTitle>读取 {readConfirm?.name}</DialogTitle>
             <DialogDescription>
               {readConfirm?.id === "native-codex"
-                ? "允许此后仅在点击刷新时，通过 Codex 读取本机当前登录账号的套餐、额度窗口和重置券。切换账号后，手动刷新会读取新账号。可随时撤销授权。"
-                : "使用该连接的凭据，只向已核对的服务商官方账户接口发送读取请求。原生配置内的 API Key 不导入或保存为新凭据。"}
+                ? "允许点击刷新时通过 Codex 读取本机登录账号的套餐、额度窗口和重置券。切换账号后会读取新账号。自动更新需要单独开启，可随时撤销授权。"
+                : readConfirm?.id === "native-antigravity"
+                  ? "仅本次调用 Google 签名的 agy usage --json 联网读取当前 CLI 账号的模型组额度和重置时间。需要 CLI 1.5.22 或以上版本。"
+                  : "使用该连接的凭据，只向已核对的服务商官方账户接口发送读取请求。原生配置内的 API Key 不导入或保存为新凭据。"}
             </DialogDescription>
           </DialogHeader>
           <p className="break-words text-body text-fg-muted">

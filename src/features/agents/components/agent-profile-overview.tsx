@@ -4,6 +4,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { accountsResource } from "@/features/accounts/queries";
+import {
+  currentWindow,
+  currentSnapshot,
+} from "@/features/accounts/subscription";
 import { quotaPercent } from "@/features/accounts/forecast";
 import {
   DetailList,
@@ -154,7 +158,9 @@ export function AgentProfileOverview({
   const now = Date.now();
   const quotaState = overviewAccountState(quota ?? null, now, !!accounts.error);
   const quotaWindow =
-    quotaState === "已读取" ? quota?.snapshot?.windows[0] : undefined;
+    quota && !accounts.error && currentSnapshot(quota, now)
+      ? quota.snapshot?.windows.find((w) => currentWindow(w, now))
+      : undefined;
   const remaining =
     quotaWindow?.remainingPercent ??
     (quotaWindow?.usedPercent == null ? null : 100 - quotaWindow.usedPercent);

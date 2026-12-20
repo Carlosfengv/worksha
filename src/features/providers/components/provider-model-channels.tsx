@@ -3,6 +3,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { accountsResource } from "@/features/accounts/queries";
 import type { BillingAccount } from "@/features/accounts/types";
+import {
+  currentWindow,
+  currentSnapshot,
+} from "@/features/accounts/subscription";
 import { modelServiceDraftHref } from "@/features/model-services/navigation";
 import { date } from "@/features/sessions/display";
 import { useSharedRead } from "@/shared/hooks/use-shared-read";
@@ -88,15 +92,11 @@ function quotaText(account: BillingAccount | undefined, error: boolean) {
   if (error) return "暂不可读取";
   const snapshot = account?.snapshot;
   if (!snapshot) return "未读取";
-  if (
-    account.state !== "ready" ||
-    !(Date.now() - Date.parse(snapshot.asOf) <= snapshot.validForSeconds * 1000)
-  )
-    return "待核对";
+  if (!currentSnapshot(account, Date.now())) return "待核对";
   return (
     [
       ...snapshot.windows.flatMap((window) =>
-        window.remainingPercent == null
+        window.remainingPercent == null || !currentWindow(window, Date.now())
           ? []
           : [
               `${window.label} 余 ${window.remainingPercent}%${window.resetsAt ? ` · ${date(new Date(window.resetsAt * 1000).toISOString())} 重置` : ""}`,

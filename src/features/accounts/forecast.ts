@@ -1,7 +1,11 @@
 import type { AccountSnapshot, BillingAccount } from "./types";
+import { currentSnapshot, currentWindow } from "./subscription.ts";
 
 type QuotaWindow = AccountSnapshot["windows"][number];
 export type QuotaForecast = {
+  current: boolean;
+  disabled: boolean;
+  remainingAmount: number | null;
   id: string;
   label: string;
   usedPercent: number | null;
@@ -50,8 +54,12 @@ export function accountQuotaForecasts(
   if (!account.snapshot) return [];
   const snapshot = account.snapshot;
   const observedAt = timestamp(Date.parse(snapshot.asOf));
+  const fresh = !directoryError && currentSnapshot(account, now);
   return snapshot.windows.map((window) => {
     const row: QuotaForecast = {
+      current: fresh && currentWindow(window, now),
+      disabled: !!window.disabled,
+      remainingAmount: window.remainingAmount ?? null,
       id: JSON.stringify([account.id, window.id]),
       label: window.label,
       usedPercent: percent(window.usedPercent),
@@ -73,11 +81,17 @@ export function accountQuotaForecasts(
       (observedAt !== null &&
         Number.isFinite(snapshot.validForSeconds) &&
         snapshot.validForSeconds >= 0 &&
-        now - observedAt > snapshot.validForSeconds * 1000)
+        now - observedAt >= snapshot.validForSeconds * 1000)
     ) {
       row.state = "stale";
       row.reason = "快照已过期，刷新账户用量后再预测。";
-    } else if (account.state !== "ready") {
+    } else if (window.disabled) {
+      row.reason = "该额度分组已停用。";
+    } else if (
+      account.state !== "ready" ||
+      (account.codexRead &&
+        (!account.codexRead.authorized || account.codexRead.historical))
+    ) {
       row.reason =
         account.state === "refreshing"
           ? "账户用量正在刷新，暂不更新预测。"
@@ -90,13 +104,13 @@ export function accountQuotaForecasts(
       snapshot.validForSeconds < 0
     ) {
       row.reason = "快照时间或有效期未知，暂无法预测。";
+    } else if (!row.current) {
+      row.state = "stale";
+      row.reason = "已到重置时间，等待新的额度快照。";
     } else if (row.usedPercent === null) {
       row.reason = "来源未提供已用百分比，暂无法预测。";
     } else if (row.resetsAt === null) {
       row.reason = "来源未提供重置时间，暂无法预测。";
-    } else if (row.resetsAt <= now) {
-      row.state = "stale";
-      row.reason = "已到重置时间，等待新的额度快照。";
     } else {
       projectWindow(row, window);
     }
