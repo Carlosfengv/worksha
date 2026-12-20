@@ -293,6 +293,20 @@ for (const [file, channels] of Object.entries(entrances)) {
       `Missing ${channel} in ${file}`,
     );
 }
+// Bridge installation and vendor reads belong to registered service adapters.
+// The native picker and IPC transport still live in the desktop commands.
+for (const file of ["onboarding", "antigravity", "accounts"]) {
+  assert.doesNotMatch(
+    readSource(`src-tauri/src/commands/${file}.rs`),
+    /\bCommand::new\s*\(|cli-quota\.json|worksha-readonly-bridge|native-antigravity/,
+    `Desktop command ${file} must delegate bridge and subscription operations to the service`,
+  );
+}
+assert.doesNotMatch(
+  readSource("src/features/accounts/api.ts"),
+  /native-antigravity|googleAccount\s*\(|\.\.\.accounts\s*,/,
+  "Read subscription rows from the service account catalog",
+);
 const bind = readSource(
   "src/features/model-services/components/agent-service-control.tsx",
 );

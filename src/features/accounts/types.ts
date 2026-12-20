@@ -9,6 +9,8 @@ export interface AccountSnapshot {
     remainingPercent: number | null;
     resetsAt: number | null;
     durationMins: number | null;
+    remainingAmount?: number | null;
+    disabled?: boolean;
   }[];
   money: {
     label: string;
@@ -65,6 +67,9 @@ export interface BillingAccount {
   declaredFor: string[];
   sourceRevision: string;
   codexRead?: { authorized: boolean; historical: boolean };
+  automatic?: string | null;
+  automaticPaused?: boolean;
+  retryAt?: number;
   readable: boolean;
   officialUrl: string | null;
   state: string;

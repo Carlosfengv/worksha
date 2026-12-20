@@ -34,6 +34,41 @@ pub(crate) async fn refresh_account(
         .await
 }
 #[tauri::command]
+pub(crate) async fn set_subscription_refresh(
+    backend: tauri::State<'_, Backend>,
+    account_ref: String,
+    expected_revision: String,
+    enabled: bool,
+) -> Result<(), String> {
+    account_id(&account_ref)?;
+    backend
+        .request(
+            reqwest::Method::PUT,
+            &format!("/api/accounts/{account_ref}/automatic"),
+            Some(serde_json::json!({"expectedRevision":expected_revision,"enabled":enabled})),
+        )
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_subscription(
+    backend: tauri::State<'_, Backend>,
+    account_ref: String,
+    expected_revision: String,
+    automatic: String,
+) -> Result<(), String> {
+    account_id(&account_ref)?;
+    backend
+        .request(
+            reqwest::Method::POST,
+            &format!("/api/accounts/{account_ref}/refresh"),
+            Some(serde_json::json!({"expectedRevision":expected_revision,"automatic":automatic})),
+        )
+        .await?;
+    Ok(())
+}
+#[tauri::command]
 pub(crate) async fn set_codex_quota_consent(
     backend: tauri::State<'_, Backend>,
     expected_revision: String,
@@ -81,6 +116,12 @@ pub(crate) async fn open_account_console(
     account_ref: String,
 ) -> Result<(), String> {
     account_id(&account_ref)?;
+    if account_ref == "gemini-apps" {
+        return app
+            .opener()
+            .open_url("https://gemini.google.com/", None::<&str>)
+            .map_err(|_| "Gemini 官方页面未能打开".into());
+    }
     let data = backend
         .request(reqwest::Method::GET, "/api/accounts", None)
         .await?;
@@ -96,6 +137,9 @@ pub(crate) async fn open_account_console(
 }
 
 fn validate_console_url(url: &str) -> Result<(), String> {
+    if url == "https://platform.minimax.io/console/plan" {
+        return Ok(());
+    }
     let parsed = reqwest::Url::parse(url).map_err(|_| "官方入口无效")?;
     if parsed.scheme() != "https"
         || (parsed.query().is_some() && url != "https://chatgpt.com/settings/usage?tab=overview")
@@ -135,7 +179,10 @@ mod tests {
     fn only_reviewed_https_consoles_and_the_exact_usage_query_are_opened() {
         assert!(validate_console_url("https://chatgpt.com/settings/usage?tab=overview").is_ok());
         assert!(validate_console_url("https://platform.deepseek.com/usage").is_ok());
+        assert!(validate_console_url("https://platform.minimax.io/console/plan").is_ok());
         for url in [
+            "https://platform.minimax.io/console/plan?redirect=elsewhere",
+            "https://platform.minimax.io/other",
             "http://claude.ai/",
             "file:///tmp/test",
             "https://claude.ai.evil.invalid/",

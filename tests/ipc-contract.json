@@ -119,6 +119,8 @@
   "reconnect_backend": [],
   "manage_claude_quota_statusline": ["input"],
   "refresh_account": ["accountRef", "expectedRevision"],
+  "refresh_subscription": ["accountRef", "automatic", "expectedRevision"],
+  "set_subscription_refresh": ["accountRef", "enabled", "expectedRevision"],
   "set_codex_quota_consent": ["enabled", "expectedRevision"],
   "refresh_sessions": [],
   "restart_agent_provider": ["agentProductId", "transactionId"],

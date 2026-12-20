@@ -27,7 +27,30 @@ function claudeStatusLine(
 
 export const accountsApi = {
   accounts(): Promise<Accounts> {
-    return command("get_accounts");
+    return command<Accounts>("get_accounts");
+  },
+  setSubscriptionRefresh(
+    accountRef: string,
+    expectedRevision: string,
+    enabled: boolean,
+  ): Promise<void> {
+    return command("set_subscription_refresh", {
+      accountRef,
+      expectedRevision,
+      enabled,
+    });
+  },
+  async refreshSubscription(
+    accountRef: string,
+    expectedRevision: string,
+    automatic: string,
+  ): Promise<void> {
+    await command("refresh_subscription", {
+      accountRef,
+      expectedRevision,
+      automatic,
+    });
+    window.dispatchEvent(new Event("account-quota-changed"));
   },
   async refreshAccount(
     accountRef: string,

@@ -245,6 +245,12 @@ impl Backend {
         let mut request = client
             .request(method, format!("{}{path}", connection.endpoint))
             .bearer_auth(&connection.token);
+        if path.starts_with("/api/accounts") {
+            // A persistent service can outlive the native desktop session.
+            static RUN: std::sync::LazyLock<uuid::Uuid> =
+                std::sync::LazyLock::new(uuid::Uuid::new_v4);
+            request = request.header("x-worksha-run", RUN.to_string());
+        }
         if let Some(token) = &connection.iam_session {
             request = request.header("x-local-agent-session", token.as_str());
         }
@@ -257,6 +263,7 @@ impl Backend {
         if path.starts_with("/api/task-memory")
             || path.starts_with("/api/provider-")
             || path.ends_with("/verify")
+            || path.ends_with("/cli")
             || path.starts_with("/api/account")
         {
             request = request.timeout(Duration::from_secs(30));

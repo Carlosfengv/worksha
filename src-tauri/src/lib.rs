@@ -104,6 +104,8 @@ pub fn run() {
             commands::plugins::export_plugin_connector,
             commands::accounts::get_accounts,
             commands::accounts::refresh_account,
+            commands::accounts::refresh_subscription,
+            commands::accounts::set_subscription_refresh,
             commands::accounts::create_claude_quota_launcher,
             commands::accounts::manage_claude_quota_statusline,
             commands::accounts::set_codex_quota_consent,
