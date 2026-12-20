@@ -745,6 +745,13 @@ pub async fn overview(
         if let Some(authorization)=native_authorization && authorization!=crate::sessions::authorizations(&state)?{return Err(error("原生来源已更新，请刷新统计".into()));}
         if let Some(source) = source {
             source.check_consent(&state.sessions).map_err(error)?;
+            let family = query.agent.as_deref().and_then(|id| state.sessions.directory().family(id));
+            if analysis["mcpCalls"] == 0 && !sources.iter().any(|s| {
+                s.enabled && family.is_none_or(|id| id == s.agent_id)
+                    && matches!(s.status.as_str(), "ready" | "available" | "empty")
+            }) {
+                analysis["mcpCalls"] = serde_json::Value::Null;
+            }
             analysis["nativeSourceError"] = serde_json::json!(source.error);
             analysis["nativeSources"] = source.collectors();
         }

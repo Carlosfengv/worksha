@@ -203,6 +203,8 @@ impl History {
           CREATE TEMP TABLE fee_responses(family TEXT,response TEXT,PRIMARY KEY(family,response));
           CREATE TEMP TABLE dirty_context(id TEXT PRIMARY KEY);
           CREATE TEMP TABLE native_base(id TEXT PRIMARY KEY,family TEXT,response TEXT,v INTEGER,model TEXT,provider TEXT,label TEXT);
+          CREATE TEMP TABLE overview_mcp(id TEXT PRIMARY KEY,family TEXT,agent TEXT,session TEXT,time INTEGER);
+          CREATE INDEX temp.overview_mcp_time ON overview_mcp(time);
           CREATE INDEX temp.native_base_version ON native_base(v);
           CREATE INDEX temp.native_base_model ON native_base(model);
           CREATE INDEX temp.native_base_provider ON native_base(provider,id,v);

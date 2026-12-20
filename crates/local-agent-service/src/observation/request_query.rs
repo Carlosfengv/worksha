@@ -207,6 +207,15 @@ pub(crate) fn external_full_catalog(state: &AppState) -> ExternalCatalog {
             );
         }
         for fact in &snapshot.records {
+            if let d::facts::FactCandidate::McpExecution(call) = &fact.value {
+                out.calls.push(CallSummary::external_mcp(
+                    format!("ext:{}:{}", view.source.id, fact.id),
+                    view.plugin_id.clone(),
+                    default_product.clone(),
+                    call,
+                ));
+                continue;
+            }
             let d::facts::FactCandidate::Response(resp) = &fact.value else {
                 continue;
             };

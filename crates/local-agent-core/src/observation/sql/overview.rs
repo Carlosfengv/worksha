@@ -1,7 +1,49 @@
 use super::aggregates::quote;
 use super::*;
+use crate::sessions::CallCatalog;
 use chrono::{DateTime, Duration, Utc};
 impl History {
+    // Keep only execution metadata, in the same savepoint as the authorized
+    // request catalog. Ordinary tools and MCP results are not extra calls.
+    pub(super) fn sync_overview_mcp(
+        &self,
+        removed: Option<&CallCatalog>,
+        added: &CallCatalog,
+    ) -> Result<(), String> {
+        let mut changed = 0;
+        if let Some(removed) = removed {
+            for call in removed.iter().filter(|c| c.kind == "mcp") {
+                changed += execute(&self.db, "DELETE FROM overview_mcp WHERE id=?1", [&call.id])
+                    .map_err(fail)?;
+            }
+        } else {
+            changed = execute(&self.db, "DELETE FROM overview_mcp", []).map_err(fail)?;
+        }
+        for call in added.iter().filter(|c| c.kind == "mcp") {
+            let Some(time) = call.timestamp.as_deref().and_then(timestamp) else {
+                continue;
+            };
+            changed += execute(
+                &self.db,
+                "INSERT OR IGNORE INTO overview_mcp VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    call.id,
+                    call.agent_id,
+                    self.directory
+                        .group(&call.agent_id, call.agent_product_id.as_deref()),
+                    call.session_id,
+                    time
+                ],
+            )
+            .map_err(fail)?;
+        }
+        // MCP-only file changes do not advance the model request clock.
+        if changed > 0 || self.native_revision.is_none() {
+            self.analysis_cache.borrow_mut().clear();
+        }
+        Ok(())
+    }
+
     /// The calendar-day card covers all gateway attempts, independently of
     /// the sliding analysis window. A retry can start on a different day.
     pub fn today_gateway_cost(&self, now: DateTime<Utc>) -> Result<Value, String> {
@@ -538,10 +580,63 @@ impl History {
         result["knownOutputTokens"] = json!(known[2].or(empty));
         result["knownCachedInputTokens"] = json!(known[3].or(empty));
         result["cacheRatio"] = json!(known[4]);
+        let requests = if q.source == "native" {
+            // Only the native analysis projection prefixes its request IDs.
+            format!("(SELECT kind,substr(id,length('native-')+1) id FROM {raw_from})")
+        } else {
+            raw_from.clone()
+        };
+        self.call_breakdown(q, &requests, start, end, &mut result)?;
         result["modelTokens"] = self.model_tokens(&raw_from, None)?;
         result["providerOptions"] = json!(self.overview_providers(&q.source)?);
         self.remember_analysis(q, now, &full, seconds * 1000, &result)?;
         Ok(result)
+    }
+
+    fn call_breakdown(
+        &self,
+        q: &super::super::OverviewQuery,
+        from: &str,
+        start: i64,
+        end: i64,
+        result: &mut Value,
+    ) -> Result<(), String> {
+        let mut sessions = if q.source == "gateway" {
+            // This scope does not load or authorize native contexts.
+            format!("SELECT r.family,r.session FROM {from} a JOIN attempts r ON r.logical=a.id")
+        } else {
+            // An exact link can be the only session evidence for a gateway
+            // request when its native response was folded out of the model rows.
+            format!(
+                "SELECT r.family, coalesce(r.session, CASE WHEN r.linked=1 THEN
+                     json_extract(r.value,'$.nativeLinks[0].sessionId') END) session
+                 FROM {from} a JOIN current c ON c.kind=a.kind AND c.id=a.id
+                 JOIN records r ON r.v=c.v"
+            )
+        };
+        // A provider or gateway filter cannot be attributed to local MCP executions.
+        if q.source != "gateway" && q.provider.is_none() && self.native_revision.is_some() {
+            let agent = q.agent.as_ref().map_or("1".into(), |a| {
+                format!("agent_group_matches({},agent)", quote(a))
+            });
+            let mcp = format!("overview_mcp WHERE time>={start} AND time<{end} AND {agent}");
+            let calls = self
+                .db
+                .query_row(&format!("SELECT count(*) FROM {mcp}"), [], |r| {
+                    sql_count(r, 0)
+                })
+                .map_err(fail)?;
+            result["mcpCalls"] = json!(calls);
+            sessions.push_str(&format!(" UNION ALL SELECT family,session FROM {mcp}"));
+        }
+        let count = self.db.query_row(
+            &format!("SELECT count(*) FROM (SELECT DISTINCT family,session FROM ({sessions}) WHERE session<>'')"),
+            [],
+            |r| sql_count(r, 0),
+        ).map_err(fail)?;
+        let empty = result["samples"] == 0 && result["mcpCalls"].as_u64().unwrap_or(0) == 0;
+        result["sessionCount"] = json!((count > 0 || empty).then_some(count));
+        Ok(())
     }
 
     /// Split a logical retry by routed model, using the same attempt fragments
@@ -700,6 +795,13 @@ impl History {
             "model" => "models",
             _ => "providers",
         }] = groups;
+        self.call_breakdown(
+            q,
+            &from,
+            start.timestamp_millis(),
+            end.timestamp_millis(),
+            &mut result,
+        )?;
         result["modelTokens"] = self.model_tokens(
             &format!("(SELECT kind,id,model,json_extract(stats,'$.usage.totalTokens') tokens FROM {from})"),
             q.provider.as_deref(),

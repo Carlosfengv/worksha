@@ -57,10 +57,13 @@ fn sql_overview_preserves_canonical_buckets_cost_missing_and_retry_timing() {
                             dimension: dimension.into(),
                             source: source.into(),
                         };
-                        let expected = serde_json::to_value(
+                        let mut expected = serde_json::to_value(
                             analyze(q.clone(), &gateway_rows(&rows), now).unwrap(),
                         )
                         .unwrap();
+                        // These rows carry no session IDs. Only an empty window has a
+                        // known count. The fixture does not load an MCP projection.
+                        expected["sessionCount"] = json!((expected["samples"] == 0).then_some(0));
                         let mut got = sql.analysis(&q, now).unwrap();
                         // The canonical logical rows combine retries, whereas the
                         // card attributes each attempt to its own routed model.
@@ -125,6 +128,10 @@ fn sql_overview_preserves_canonical_buckets_cost_missing_and_retry_timing() {
         source: "native".into(),
     };
     let mut empty = sql.analysis(&q, now).unwrap();
+    assert_eq!(
+        empty.as_object_mut().unwrap().remove("sessionCount"),
+        Some(json!(0))
+    );
     assert_eq!(
         empty.as_object_mut().unwrap().remove("modelTokens"),
         Some(json!([]))

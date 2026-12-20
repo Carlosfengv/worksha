@@ -167,6 +167,19 @@ impl History {
                 |r| r.get(0),
             )
             .map_err(fail)?;
+        // MCP contributes to the period counts, not to model trend buckets.
+        let mcp_transition: Option<i64> = if result["mcpCalls"].is_number() {
+            self.db.query_row(
+                "SELECT min(boundary) + 1 FROM (
+                     SELECT min(time) + (?2 - ?1) boundary FROM overview_mcp WHERE time>=?1 AND time<?2
+                     UNION ALL SELECT min(time) FROM overview_mcp WHERE time>=?2
+                 )",
+                params![start, end],
+                |r| r.get(0),
+            ).map_err(fail)?
+        } else {
+            None
+        };
         let entry = Cached {
             key: encode(q)?,
             epoch: self.analysis_epoch(q)?,
@@ -175,6 +188,7 @@ impl History {
                 .and_then(|t| t.checked_add(1))
                 .into_iter()
                 .chain(transition)
+                .chain(mcp_transition)
                 .min()
                 .unwrap_or(i64::MAX),
             value: result.clone(),

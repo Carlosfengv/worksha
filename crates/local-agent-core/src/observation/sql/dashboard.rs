@@ -391,7 +391,7 @@ impl History {
         contexts: &HashMap<String, requests::Context>,
         native: impl IntoIterator<Item = requests::Request>,
     ) -> Result<(), String> {
-        self.sync_native_rows(revision, contexts, native, None)?;
+        self.sync_native_rows(revision, contexts, native, None, &Default::default())?;
         self.native_request_calls.clear();
         Ok(())
     }
@@ -413,7 +413,8 @@ impl History {
             revision,
             contexts,
             requests::sources::native_records_iter(added.iter(), contexts),
-            if full { None } else { Some((&removed, &added)) },
+            (!full).then_some(&removed),
+            &added,
         )?;
         self.native_request_calls = calls.clone();
         Ok(())
@@ -423,9 +424,9 @@ impl History {
         revision: String,
         contexts: &HashMap<String, requests::Context>,
         native: impl IntoIterator<Item = requests::Request>,
-        delta: Option<(&crate::sessions::CallCatalog, &crate::sessions::CallCatalog)>,
+        removed: Option<&crate::sessions::CallCatalog>,
+        added: &crate::sessions::CallCatalog,
     ) -> Result<(), String> {
-        let removed = delta.map(|(old, _)| old);
         let retired: HashSet<_> = removed
             .into_iter()
             .flat_map(|c| c.iter())
@@ -470,7 +471,8 @@ impl History {
                     ))
                     .map_err(fail)?;
             }
-            if let Some((removed, added)) = delta {
+            self.sync_overview_mcp(removed, added)?;
+            if let Some(removed) = removed {
                 let incoming: HashSet<_> = added
                     .iter()
                     .filter(|c| c.kind == "model")
@@ -523,7 +525,7 @@ impl History {
             execute(&self.db,"INSERT OR IGNORE INTO dirty_context SELECT c.id FROM current c JOIN records r ON r.v=c.v WHERE c.kind='gateway' AND (r.session IS NOT NULL OR r.project IS NOT NULL)",[]).map_err(fail)?;
             for row in native {
                 let row = self.request_projection.project(row)?;
-                if delta.is_some() {
+                if removed.is_some() {
                     let original: Option<String> = self.db.query_row("SELECT p.value FROM native_base b JOIN record_payloads p ON p.v=b.v WHERE b.id=?1",[&row.id],|r|r.get(0)).optional().map_err(fail)?;
                     if original.is_some() && !retired.contains(row.id.as_str()) {
                         return Err(fail("duplicate native request ID"));

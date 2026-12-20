@@ -19,6 +19,113 @@ fn at() -> DateTime<Utc> {
 }
 
 #[test]
+fn period_calls_keep_sessions_distinct_across_models_mcp_and_linked_gateway_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    let mut catalog = super::request_cells_tests::catalog(2, 3);
+    for (i, c) in catalog.calls.iter_mut().enumerate() {
+        c.agent_id = "claude".into();
+        c.agent_product_id = Some("claude-code-cli".into());
+        // Two model calls and one MCP in the first session. The second
+        // contains just MCP, an ordinary tool and an undated execution.
+        c.kind = ["model", "model", "mcp", "mcp", "tool", "mcp"][i].into();
+        if i == 5 {
+            c.timestamp = None;
+        }
+    }
+    let mut gateway = row(0);
+    gateway.response_id = catalog.calls[0].response_id.clone();
+    gateway.session_id = Some(catalog.calls[0].session_id.clone());
+    let mut separate = row(1);
+    separate.session_id = Some("desktop-only".into());
+    store.save_batch(&[gateway, separate]).unwrap();
+    history.refresh(&[]).unwrap();
+    history
+        .sync_native_catalog("all".into(), &HashMap::new(), &catalog.calls)
+        .unwrap();
+    history.sync_native_analysis(&catalog).unwrap();
+    let mut q = OverviewQuery {
+        source: "unified".into(),
+        ..query()
+    };
+    for dimension in ["model", "provider"] {
+        q.dimension = dimension.into();
+        let counts = history.analysis(&q, now()).unwrap();
+        assert_eq!(counts["samples"], 3);
+        assert_eq!(counts["sessionCount"], 3);
+        assert_eq!(counts["mcpCalls"], 2);
+    }
+    q.provider = Some("saved".into());
+    let filtered = history.analysis(&q, now()).unwrap();
+    assert_eq!(filtered["sessionCount"], 2);
+    assert!(filtered["mcpCalls"].is_null());
+    q.provider = None;
+    q.dimension = "agent".into();
+    q.agent = Some("claude-code-desktop".into());
+    let desktop = history.analysis(&q, now()).unwrap();
+    assert_eq!(desktop["sessionCount"], 1);
+    assert_eq!(desktop["mcpCalls"], 0);
+    q.agent = None;
+    q.source = "gateway".into();
+    let gateway = history.analysis(&q, now()).unwrap();
+    assert_eq!(gateway["sessionCount"], 2);
+    assert!(gateway["mcpCalls"].is_null());
+    q.source = "native".into();
+    let native = history.analysis(&q, now()).unwrap();
+    assert_eq!(native["sessionCount"], 2);
+    assert_eq!(native["samples"], 2);
+    assert_eq!(native["mcpCalls"], 2);
+}
+
+#[test]
+fn mcp_only_changes_and_window_boundaries_invalidate_overview_without_model_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    history.refresh(&[]).unwrap();
+    let mut catalog = super::request_cells_tests::catalog(2, 1);
+    let q = OverviewQuery {
+        source: "unified".into(),
+        agent: None,
+        ..query()
+    };
+    let start = now() - Duration::hours(24);
+    let future = now() + Duration::seconds(1);
+    for (c, time) in catalog.calls.iter_mut().zip([start, future]) {
+        c.kind = "mcp".into();
+        c.timestamp = Some(time.to_rfc3339());
+    }
+    let read = |history: &History, time, count| {
+        let result = history.analysis(&q, time).unwrap();
+        assert_eq!(result["samples"], 0);
+        assert_eq!(result["sessionCount"], count);
+        assert_eq!(result["mcpCalls"], count);
+    };
+    history
+        .sync_native_catalog("1".into(), &HashMap::new(), &catalog.calls)
+        .unwrap();
+    read(&history, now(), 1);
+    read(&history, now() + Duration::milliseconds(1), 0);
+    read(&history, future, 0);
+    read(&history, future + Duration::milliseconds(1), 1);
+    read(
+        &history,
+        future + Duration::hours(24) + Duration::milliseconds(1),
+        0,
+    );
+    catalog.calls[1].timestamp = Some((now() - Duration::minutes(1)).to_rfc3339());
+    read(&history, now(), 1);
+    history
+        .sync_native_catalog("2".into(), &HashMap::new(), &catalog.calls)
+        .unwrap();
+    read(&history, now(), 2);
+    history
+        .sync_native_catalog("revoked".into(), &HashMap::new(), &Default::default())
+        .unwrap();
+    read(&history, now(), 0);
+}
+
+#[test]
 fn today_cost_uses_beijing_attempt_dates_and_separates_unknowns_from_zero() {
     let dir = tempfile::tempdir().unwrap();
     let store = ObservationStore::open(dir.path()).unwrap();

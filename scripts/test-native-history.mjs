@@ -68,7 +68,19 @@ function rows(agent, file) {
             message: {
               id: response,
               model: `fixture-${call % 7}`,
-              content: [{ type: "text", text: "native-body-sentinel-728" }],
+              content: [
+                { type: "text", text: "native-body-sentinel-728" },
+                ...(call === 0
+                  ? [
+                      {
+                        type: "tool_use",
+                        id: "inspect",
+                        name: "mcp__fixture__inspect",
+                        input: {},
+                      },
+                    ]
+                  : []),
+              ],
               usage: { input_tokens: 10, output_tokens: 2 },
             },
           }
@@ -299,6 +311,10 @@ async function run(binary, name, baseline) {
   );
   assert.equal(overview.analysis.samples, files * calls * 2);
   assert.equal(overview.analysis.total, files * calls * 24);
+  if (name === "current") {
+    assert.equal(overview.analysis.sessionCount, files * 2);
+    assert.equal(overview.analysis.mcpCalls, files);
+  }
   const requestRoute =
     "/api/request-dashboard?" +
     new URLSearchParams({
@@ -456,6 +472,17 @@ async function run(binary, name, baseline) {
   }
   // Revocation invalidates indexes and snapshots immediately.
   await api("/api/session-sources", { agentId: "claude", enabled: false });
+  if (name === "current") {
+    const remaining = await api(
+      "/api/overview?source=native&range=24&metric=calls&dimension=model",
+    );
+    assert.equal(remaining.analysis.sessionCount, files);
+    assert.equal(remaining.analysis.mcpCalls, 0);
+    const revoked = await api(
+      "/api/overview?source=unified&agent=claude&range=24&metric=calls&dimension=model",
+    );
+    assert.equal(revoked.analysis.mcpCalls, null);
+  }
   assert.equal(
     (await api("/api/agent-usage?source=native&agent=claude")).summary.attempts,
     0,

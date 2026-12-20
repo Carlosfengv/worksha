@@ -229,6 +229,49 @@ pub struct CallSummary {
 }
 
 impl CallSummary {
+    /// Project an authorized execution without inferring a gateway or provider.
+    pub fn external_mcp(
+        id: String,
+        agent_id: String,
+        agent_product_id: Option<String>,
+        call: &crate::domain::facts::McpExecutionCandidate,
+    ) -> Self {
+        use crate::domain::facts::Outcome;
+        Self {
+            id,
+            agent_id,
+            native_agent_product_id: agent_product_id.clone(),
+            agent_attribution: agent_product_id.as_ref().map(|_| "native_record"),
+            agent_product_id,
+            session_id: call.session_ref.clone().unwrap_or_default(),
+            session_title: String::new(),
+            project_id: None,
+            project_name: None,
+            turn_id: String::new(),
+            kind: "mcp".into(),
+            name: call.tool_name.clone(),
+            status: match call.outcome {
+                Outcome::Success => "returned",
+                Outcome::Failure => "error",
+                Outcome::Unknown => "recorded",
+            }
+            .into(),
+            timestamp: call.occurred_at.clone(),
+            duration_ms: call.duration_ms.as_ref().map(crate::domain::Decimal::value),
+            server: call.server_ref.clone(),
+            tool_name: Some(call.tool_name.clone()),
+            model_response_id: call.response_ref.clone(),
+            model: None,
+            provider: None,
+            usage: None,
+            response_id: None,
+            tool_source: None,
+            skill: None,
+            result_at: None,
+            failure: None,
+        }
+    }
+
     /// Construct a read-only model response record from an authorized external source fact.
     /// External claims never supply a cross-source gateway correlation response ID.
     #[allow(clippy::too_many_arguments)]
