@@ -27,7 +27,7 @@ These actions require user interaction in Worksha.
   counts, activity phases, and MCP tool names/outcomes/durations.
 - **Observation only**. The bridge does not register PreToolUse. Stop returns a non-continuation decision. Other registered handlers return empty JSON. Missing tool times stay unknown.
 - **Metadata only**. Set `WORKSHA_ANTIGRAVITY_METADATA_ONLY=1` in Antigravity's environment to omit message text and prompt-derived titles on the next successful export.
-- **Optional CLI indicators**. A separately configured status line exports only numeric context, task, agent and cost indicators plus confirmation state and observation time. The quota button uses the signed official CLI on demand.
+- **Optional CLI indicators**. A separately configured status line exports numeric context, task, agent and cost indicators plus confirmation state and observation time. Since 1.4.0, adding `--quota` explicitly exports quota bucket IDs, remaining amounts or fractions, disabled state and reset times to `cli-quota.json`. Worksha can query the signed official CLI manually or, with separate permission, while in the foreground until the app exits.
 - **Private local storage**: Exports to
   `~/.local/share/local-agent/antigravity/facts.jsonl` (directory `0700`, file
   `0600`), unless overridden via `WORKSHA_ANTIGRAVITY_EXPORT_DIR`.

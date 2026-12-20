@@ -531,6 +531,15 @@ test("The 64-session history limit does not invalidate retained session usage", 
 test("Opt-in status-line export excludes raw account, prompts, tasks, roles and credentials", (t) => {
   const { directory, root, read } = fixture(t);
   const data = {
+    quota: {
+      gemini: {
+        remaining_fraction: 0.77,
+        reset_time: "2027-01-01T00:00:00Z",
+        email: "private",
+      },
+      weekly: { remaining_amount: 0, disabled: true },
+      "private@address": { remaining_fraction: 0.2 },
+    },
     conversation_id: "private",
     email: "private",
     subagents: [
@@ -562,6 +571,50 @@ test("Opt-in status-line export excludes raw account, prompts, tasks, roles and 
   );
   assert.equal(stdout, "Worksha · 上下文 6.91%\n");
   const sample = JSON.parse(read("cli-status.json"));
+  assert.ok(!Object.hasOwn(sample, "quota"));
+  assert.ok(!fs.existsSync(path.join(directory, "cli-quota.json")));
+  const withQuota = statusLineSample(data, 100, true);
+  assert.deepEqual(withQuota.quota, [
+    {
+      id: "gemini",
+      remaining: 0.77,
+      reset: "2027-01-01T00:00:00.000Z",
+      amount: null,
+      disabled: false,
+    },
+    { id: "weekly", remaining: null, reset: null, amount: 0, disabled: true },
+  ]);
+  assert.ok(!JSON.stringify(withQuota).includes("private"));
+  assert.equal(
+    statusLineSample(
+      { quota: { daily: { reset_in_seconds: 60 } } },
+      Date.UTC(2026, 0, 1),
+      true,
+    ).quota[0].reset,
+    "2026-01-01T00:01:00.000Z",
+  );
+  execFileSync(
+    "/bin/sh",
+    [path.join(bridge, "run-hook.sh"), "--status-line", "--quota"],
+    {
+      cwd: root,
+      input: JSON.stringify(data),
+      env: {
+        HOME: root,
+        PATH: path.dirname(process.execPath) + ":/usr/bin:/bin",
+        WORKSHA_ANTIGRAVITY_EXPORT_DIR: directory,
+      },
+    },
+  );
+  const exported = JSON.parse(read("cli-quota.json"));
+  assert.deepEqual(exported, {
+    observedAtMs: JSON.parse(read("cli-status.json")).observedAtMs,
+    buckets: withQuota.quota,
+  });
+  assert.equal(
+    fs.statSync(path.join(directory, "cli-quota.json")).mode & 0o777,
+    0o600,
+  );
   assert(!read("cli-status.json").includes("private"));
   assert.equal(sample.usedPercent, data.context_window.used_percentage);
   assert.equal(sample.runningAgents, 1);

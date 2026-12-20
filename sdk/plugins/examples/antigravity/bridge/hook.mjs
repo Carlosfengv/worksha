@@ -26,7 +26,7 @@ import {
   timestamp,
 } from "./normalize.mjs";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const MAX_SESSIONS = 64;
 const MAX_MCP_PER_SESSION = 64;
 const MAX_RECORDS = 4096;
@@ -808,7 +808,53 @@ async function readStdinText() {
 
 // Opt-in Antigravity CLI status line. Never copy the input object: it also
 // contains account, workspace and conversation information.
-export function statusLineSample(input, observedAtMs = Date.now()) {
+function quotaBuckets(quota, observedAtMs) {
+  if (!quota || typeof quota !== "object" || Array.isArray(quota)) return;
+  const entries = Object.entries(quota);
+  if (entries.length > 128) return;
+  return entries.flatMap(([id, bucket]) => {
+    if (
+      !/^[A-Za-z0-9._:/-]{1,120}$/.test(id) ||
+      !bucket ||
+      typeof bucket !== "object"
+    )
+      return [];
+    const {
+      remaining_fraction: fraction,
+      remaining_amount: amount,
+      reset_time: reset,
+      reset_in_seconds: seconds,
+    } = bucket;
+    const at =
+      typeof reset === "string" && reset.length <= 40 ? Date.parse(reset) : NaN;
+    const relative =
+      Number.isSafeInteger(seconds) && seconds >= 0
+        ? observedAtMs + seconds * 1000
+        : NaN;
+    const deadline = at > 0 ? at : relative;
+    return [
+      {
+        id,
+        remaining:
+          Number.isFinite(fraction) && fraction >= 0 && fraction <= 1
+            ? fraction
+            : null,
+        amount: Number.isSafeInteger(amount) && amount >= 0 ? amount : null,
+        reset:
+          deadline > 0 && Number.isFinite(new Date(deadline).getTime())
+            ? new Date(deadline).toISOString()
+            : null,
+        disabled: bucket.disabled === true,
+      },
+    ];
+  });
+}
+
+export function statusLineSample(
+  input,
+  observedAtMs = Date.now(),
+  includeQuota = false,
+) {
   const count = (value) =>
     Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000
       ? value
@@ -838,6 +884,9 @@ export function statusLineSample(input, observedAtMs = Date.now()) {
     backgroundTasks: count(input?.task_count ?? 0),
     confirmationPending: input?.tool_confirmation_pending === true,
     estimatedUsd: Number.isFinite(cost) && cost >= 0 ? cost : null,
+    ...(includeQuota
+      ? { quota: quotaBuckets(input?.quota, observedAtMs) }
+      : {}),
   };
 }
 
@@ -846,10 +895,21 @@ async function main() {
     try {
       const input = JSON.parse(await readStdinText());
       if (!input || typeof input !== "object" || !input.conversation_id) return;
-      const sample = statusLineSample(input);
+      const includeQuota = process.argv.includes("--quota");
+      const { quota, ...sample } = statusLineSample(
+        input,
+        Date.now(),
+        includeQuota,
+      );
       const directory = resolveOutputDirectory();
       await ensurePrivateDirectory(directory);
       await writeAtomicJson(path.join(directory, "cli-status.json"), sample);
+      if (includeQuota) {
+        await writeAtomicJson(path.join(directory, "cli-quota.json"), {
+          observedAtMs: sample.observedAtMs,
+          buckets: quota ?? [],
+        });
+      }
       process.stdout.write(
         "Worksha · " +
           (sample.usedPercent === null

@@ -1,4 +1,4 @@
-# Antigravity 只读桥接 1.3.0
+# Antigravity 只读桥接 1.4.0
 
 桥接由 Antigravity 的[原生插件](https://antigravity.google/docs/build-plugins/)和[生命周期钩子](https://antigravity.google/docs/hooks/)驱动。Worksha 只读已授权的本地导出，不修改 Google 登录、模型、权限或网络设置。
 
@@ -26,9 +26,9 @@
 
 ## 可选的 CLI 状态与额度
 
-Worksha 的「Antigravity CLI → 概览」提供两个独立按钮。仅在来源已启用、已授权时可用，不会在每次钩子或页面打开时查询。
+Worksha 的「Antigravity CLI → 概览」提供两个独立按钮。需要启用随附的可信来源并授权桥接快照。原生历史模式下不读取 CLI 额度和状态。
 
-1. 「联网查询额度」仅调用 macOS 默认位置 `~/.local/bin/agy` 下通过 Google 签名检查的官方 CLI，核对版本后执行 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。需要 1.5.22 或更新版本和 CLI 账号登录，Gemini API Key 登录不支持。结果只属于当前 CLI 登录环境，15 分钟后标记过期。
+1. 「联网查询额度」调用版本管理中选定或默认位置 `~/.local/bin/agy` 下通过 Google 签名检查的官方 CLI，核对版本后执行 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)。需要 1.5.22 或更新版本和 CLI 账号登录，Gemini API Key 登录不支持。结果仅适用于当前 CLI 登录，5 分钟后过期。若要在前台自动补查，请到「额度与费用 → Google · Antigravity CLI」单独开启。切换登录后会读取新账号。关闭自动更新、撤权或退出应用后停止。
 2. 「读取本地状态」读取默认导出目录内的 `cli-status.json`。需另行启用 [CLI 状态栏](https://antigravity.google/docs/cli/statusline/)。若全局桥接已同步，且没有现成的自定义状态栏，可将以下字段合入 `~/.gemini/antigravity-cli/settings.json`。请保留其他设置，不要覆盖已有脚本。
 
 ```json
@@ -42,6 +42,8 @@ Worksha 的「Antigravity CLI → 概览」提供两个独立按钮。仅在来�
 ```
 
 状态栏只导出更新时间、上下文占比、运行中和已完成的子代理数量、后台任务数、工具待确认状态与参考美元费用。多个 CLI 会话共用最新快照，90 秒后标记过期。费用包含子代理，实际账单以服务商为准。不会把状态栏累计用量再次计入 Worksha。自定义导出目录不适用此默认路径按钮。
+
+如需随会话采集额度，请先同步 1.4.0 或更新版本的桥接，在上述命令末尾追加 ` --quota`，即使用 `--status-line --quota`。仅增加 `cli-quota.json`，保留采集时间、分组标识、剩余比例或次数、停用状态和重置时间。原状态栏命令不会自动启用此功能。额度页显示该文件和联网查询中较新的结果。缺失窗口不会推算为满额。删除 `--quota` 可停止继续导出额度。
 
 ## 停止与撤权
 
