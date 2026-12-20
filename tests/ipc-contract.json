@@ -115,6 +115,7 @@
   "query_provider_usage": ["query"],
   "query_request_dashboard": ["query"],
   "query_requests": ["agent", "id", "offset"],
+  "query_session_projects": ["query"],
   "query_sessions": ["query"],
   "reconnect_backend": [],
   "manage_claude_quota_statusline": ["input"],

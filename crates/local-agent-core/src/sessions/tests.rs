@@ -755,6 +755,114 @@ fn write_rows(home: &Path, agent: &str, name: &str, rows: &[Value]) -> PathBuf {
 }
 
 #[test]
+fn history_projects_survive_a_partial_codex_source_without_affecting_routing() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("golf");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join("reports")).unwrap();
+    let ts = now();
+    for (id, path) in [
+        ("first", root.clone()),
+        ("nested", root.join("reports")),
+        ("second", home.path().join("other/golf")),
+        ("partial", home.path().join("partial")),
+    ] {
+        let file = write_rows(
+            home.path(),
+            "codex",
+            id,
+            &[
+                json!({"type":"session_meta","timestamp":ts,"payload":{"id":id,"cwd":path}}),
+                json!({"type":"response_item","timestamp":ts,"payload":{
+                "type":"function_call","name":"exec","arguments":"{}","call_id":id}}),
+            ],
+        );
+        if id == "partial" {
+            let mut out = fs::OpenOptions::new().append(true).open(file).unwrap();
+            writeln!(out, "{}", "x".repeat(parser::MAX_LINE as usize + 1)).unwrap();
+        }
+    }
+    let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
+    sessions.refresh().unwrap();
+    assert!(
+        sessions
+            .routing_project_choices(&["codex".into()])
+            .unwrap()
+            .is_empty()
+    );
+    let choices = |query: &str| {
+        sessions
+            .session_projects(
+                SessionProjectQuery {
+                    query: Some(query.into()),
+                    ..Default::default()
+                },
+                &[],
+                &[],
+                false,
+            )
+            .unwrap()
+    };
+    let page = choices("GOLF");
+    assert_eq!(page.coverage, "partial");
+    assert_eq!(page.total, 2);
+    let id = choices("reports").items.remove(0).id;
+    assert_eq!(
+        id,
+        crate::projects::identity(root.to_str().unwrap())
+            .unwrap()
+            .id
+    );
+    assert_eq!(
+        sessions
+            .query(SessionQuery {
+                project: Some(id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .total,
+        2
+    );
+    let calls = sessions
+        .calls(CallQuery {
+            project: Some(id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(calls.total, 2);
+    assert_eq!(calls.coverage, "native_history");
+    assert_eq!(
+        sessions
+            .query(SessionQuery {
+                project: Some(id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .coverage,
+        "native_history"
+    );
+    assert_eq!(
+        sessions
+            .query(SessionQuery {
+                project: Some(choices("partial").items[0].id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .coverage,
+        "partial"
+    );
+    assert!(
+        calls
+            .items
+            .iter()
+            .all(|c| c.project_id.as_ref() == Some(&id))
+    );
+    assert_eq!(choices("partial").total, 1);
+    sessions.stop_source_plugin("codex").unwrap();
+    assert_eq!(choices("").total, 0);
+}
+
+#[test]
 fn task_memory_codex_tail_matches_the_original_page_bound_and_snapshot() {
     let home = tempfile::tempdir().unwrap();
     let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);

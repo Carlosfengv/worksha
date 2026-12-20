@@ -5,7 +5,9 @@ use axum::{
 };
 use local_agent_core::domain as d;
 use local_agent_core::domain::facts::{ActivityPhase, FactCandidate, Outcome, ProjectCandidate};
-use local_agent_core::sessions::{CallQuery, ExternalSessions, SessionQuery, SessionSummary};
+use local_agent_core::sessions::{
+    CallQuery, ExternalSessions, SessionProjectQuery, SessionQuery, SessionSummary,
+};
 use local_agent_core::usage::Usage;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -55,6 +57,36 @@ pub(crate) async fn refresh_sessions(State(state): State<AppState>) -> ApiResult
     work::refresh(&state)?;
     Ok(Json(serde_json::json!({"status":"scanning"})))
 }
+async fn query_session_projects(
+    State(state): State<AppState>,
+    Query(query): Query<SessionProjectQuery>,
+) -> ApiResult {
+    crate::blocking::query(state.query_capacity.clone(), move || {
+        let _composition = state
+            .readonly
+            .configuration()
+            .map_err(|_| error("插件组合暂不可用".into()))?;
+        let authorization = authorizations(&state)?;
+        let hidden = crate::projects::hidden(&state)?;
+        let external = external_sessions(&state, &hidden);
+        let page = state
+            .sessions
+            .session_projects(query, &hidden, &external.items, external.partial)
+            .map_err(native_error)?;
+        if authorization != authorizations(&state)?
+            || hidden != crate::projects::hidden(&state)?
+            || external.revision != external_revision(&state)
+        {
+            return Err(native_error(local_agent_core::sessions::NativeError {
+                code: "stale_snapshot",
+                message: "项目来源已更新，请重新读取".into(),
+            }));
+        }
+        json_value(page)
+    })
+    .await
+}
+
 pub(crate) async fn query_sessions(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
@@ -603,6 +635,7 @@ pub(crate) fn routes() -> crate::routes::Routes {
             axum::routing::post(sessions::refresh_sessions),
         )
         .route("/api/sessions", get(sessions::query_sessions))
+        .route("/api/sessions/projects", get(query_session_projects))
         .route("/api/sessions/{id}", get(sessions::conversation))
         .route("/api/calls", get(sessions::query_calls))
 }

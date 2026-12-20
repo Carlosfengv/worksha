@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   mkdtempSync,
   realpathSync,
   mkdirSync,
@@ -238,6 +239,15 @@ try {
   const disabled = await request("/api/projects");
   assert.equal(disabled.status, 409);
   assert.equal((await disabled.json()).code, "plugin_disabled");
+  assert.equal((await fetch(base + "/api/sessions/projects")).status, 401);
+  await request("/api/sessions/refresh", { method: "POST" });
+  const choices = await wait(async () => {
+    const page = await json("/api/sessions/projects?query=SAME", true);
+    return page?.total === 2 && page;
+  });
+  assert.deepEqual(choices.items.map((p) => p.path), [project, other].sort());
+  assert.equal(new Set(choices.items.map((p) => p.id)).size, 2);
+  assert.ok(!JSON.stringify(choices).includes("project-content-sentinel"));
   const plugins = await json("/api/builtin-plugins");
   const enabled = await request("/api/builtin-plugins/changes", {
     method: "POST",
@@ -374,6 +384,9 @@ try {
     path.join(project, "file.txt"),
   ].map((p) => [p, readFileSync(p)]));
   const nativeCallsBefore = (await json("/api/calls")).total;
+  const modelPath = `/api/request-dashboard?source=native&project=${encodeURIComponent(item.id)}`;
+  const beforeHide = await json(modelPath);
+  assert.ok(beforeHide.items.some((r) => r.projectId === item.id));
   const mcpBefore = await json("/api/mcp");
   const hiddenFacet = mcpBefore.facets.projects.find((p) => p.label === project);
   assert.ok(hiddenFacet);
@@ -391,6 +404,12 @@ try {
   }
   assert.equal((await request(`/api/projects/${encodeURIComponent(item.id)}`)).status,409);
   assert.equal((await json("/api/calls")).total,nativeCallsBefore);
+  const hiddenChoices = await json(`/api/sessions/projects?selectedId=${encodeURIComponent(item.id)}`);
+  assert.equal(hiddenChoices.selected, null);
+  assert.ok(!hiddenChoices.items.some((p) => p.id === item.id));
+  const frozen = await json(`${modelPath}&snapshot=${encodeURIComponent(beforeHide.snapshot)}`);
+  assert.equal(frozen.total, beforeHide.total);
+  assert.ok(frozen.items.every((r) => !r.projectId && r.projectName === "项目已隐藏"));
   const retainedSessions = await json("/api/sessions");
   assert.equal(retainedSessions.total,3);
   const hiddenSessions = retainedSessions.items.filter((s) => s.projectHidden);
@@ -419,6 +438,7 @@ try {
       body: JSON.stringify({ agentId, enabled: false }),
     });
   assert.equal((await json("/api/projects")).total, 0);
+  assert.equal((await json("/api/sessions/projects")).total, 0);
   assert.equal(
     (await request(`/api/projects/${encodeURIComponent(item.id)}`)).status,
     409,
@@ -433,6 +453,59 @@ try {
   await wait(async () => (await json("/api/projects",true))?.total === 2);
   assert.ok((await json("/api/mcp")).facets.projects.some((p) => p.id === hiddenFacet.id));
   for (const [file, bytes] of sourcesBeforeHide) assert.deepEqual(readFileSync(file),bytes);
+  // One bad transcript must not drop all other projects from history filters.
+  for (let i = 0; i < 41; i++)
+    writeSource("codex", `aux-${i}`, path.join(directory, `aux-${i}`), today, true);
+  appendFileSync(path.join(home, ".codex/sessions/2026/10/18/aux-0.jsonl"), "invalid\n");
+  const golf = path.join(directory, "golf");
+  writeSource("codex", "golf", golf, today, true);
+  const rollout = path.join(home, ".codex/sessions/2026/10/18");
+  const modelRow = (response_id, input_tokens, accumulated) => ({
+    type: "token_usage_record", timestamp: today,
+    payload: {
+      response_id, usage: {input_tokens, output_tokens: 1},
+      thread_token_usage: {input_tokens: accumulated - 1, output_tokens: 1},
+    },
+  });
+  const earlier = modelRow("first-golf-response", 24, 25);
+  appendFileSync(path.join(rollout, "golf.jsonl"), JSON.stringify(earlier) + "\n");
+  writeFileSync(path.join(rollout, "golf-resumed.jsonl"), [
+    { type: "session_meta", timestamp: today, payload: {id: "golf", cwd: golf} },
+    earlier,
+    modelRow("second-golf-response", 4, 30),
+  ].map((record) => JSON.stringify(record)).join("\n") + "\n");
+  await request("/api/sessions/refresh", { method: "POST" });
+  const first = await wait(async () => {
+    const page = await json("/api/sessions/projects", true);
+    return page?.total === 44 && page;
+  });
+  assert.equal(first.coverage, "partial");
+  assert.equal(first.items.length, 40);
+  const secondUrl = `/api/sessions/projects?cursor=${encodeURIComponent(first.nextCursor)}`;
+  const second = await json(secondUrl);
+  assert.equal(second.nextCursor, null);
+  assert.equal(new Set([...first.items, ...second.items].map((p) => p.id)).size, 44);
+  const [choice] = second.items.filter((p) => p.path === golf);
+  assert.ok(choice);
+  assert.deepEqual((await json(`/api/sessions/projects?query=${encodeURIComponent(golf)}`)).items, [choice]);
+  const selectedUrl = `/api/sessions/projects?selectedId=${encodeURIComponent(choice.id)}`;
+  assert.deepEqual((await json(selectedUrl)).selected, choice);
+  assert.equal((await json("/api/model-services/routing-projects?query=golf")).items.length, 0);
+  const golfSessions = await json(`/api/sessions?includeGateway=true&project=${choice.id}`);
+  assert.equal(golfSessions.total, 1);
+  assert.equal(golfSessions.items[0].modelCalls, 2);
+  assert.equal(golfSessions.items[0].usage.totalTokens, 30);
+  const golfCalls = await json(`/api/calls?kind=model&project=${choice.id}`);
+  assert.equal(golfCalls.total, 2);
+  assert.equal(golfCalls.items.reduce((sum,c) => sum + c.usage.totalTokens,0), 30);
+  const dashboard = await json(`/api/request-dashboard?source=unified&project=${choice.id}`);
+  assert.equal(dashboard.total, 2);
+  assert.equal(dashboard.summary.usage.totalTokens, 30);
+  assert.equal((await request("/api/session-sources", {
+    method: "PUT", body: JSON.stringify({ agentId: "codex", enabled: false }),
+  })).status, 200);
+  assert.equal((await json(selectedUrl)).selected, null);
+  assert.equal((await request(secondUrl)).status, 409);
   await stop(service);
   service = null;
   for (const file of readdirSync(path.join(directory, "data"))) {

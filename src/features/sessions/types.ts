@@ -99,6 +99,23 @@ export interface NativePage<T, Summary = SessionTotals> {
 
 export type SessionSort = "updated" | "tokens" | "calls" | "duration" | "cache";
 
+export interface SessionProject {
+  id: string;
+  name: string;
+  path: string | null;
+}
+
+export interface SessionProjectQuery {
+  query?: string;
+  cursor?: string;
+  selectedId?: string;
+}
+
+export type SessionProjectPage = Omit<
+  NativePage<SessionProject>,
+  "summary" | "missingCounts"
+> & { selected: SessionProject | null };
+
 export interface SessionQuery {
   agent?: string;
   query?: string;

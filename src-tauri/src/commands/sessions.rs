@@ -92,6 +92,19 @@ pub(crate) async fn query_sessions(
         .await
 }
 #[tauri::command]
+pub(crate) async fn query_session_projects(
+    backend: tauri::State<'_, Backend>,
+    query: local_agent_core::sessions::SessionProjectQuery,
+) -> Result<serde_json::Value, String> {
+    backend
+        .request(
+            reqwest::Method::GET,
+            &query_path("/api/sessions/projects", query)?,
+            None,
+        )
+        .await
+}
+#[tauri::command]
 pub(crate) async fn query_calls(
     backend: tauri::State<'_, Backend>,
     query: CallQuery,

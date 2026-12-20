@@ -1,4 +1,4 @@
-use crate::{ApiResult, AppState, error, json_value};
+use crate::{ApiResult, AppState, error};
 use axum::{
     Json,
     extract::{Query, State},
@@ -482,6 +482,28 @@ pub(super) fn stale(message: String) -> (StatusCode, Json<Value>) {
         Json(json!({"code":"stale_snapshot","message":message})),
     )
 }
+// A frozen request snapshot can outlive the project's visibility setting.
+// Keep the record and its metrics, but do not offer a filter for a hidden ID.
+fn apply_project_visibility(state: &AppState, mut response: Value) -> ApiResult {
+    let hidden = crate::projects::hidden(state)?;
+    if !hidden.is_empty() {
+        let ids: HashSet<_> = hidden.iter().map(|p| p.id.as_str()).collect();
+        let mask = |row: &mut Value| {
+            if row["projectId"].as_str().is_some_and(|id| ids.contains(id)) {
+                row["projectId"] = Value::Null;
+                row["projectName"] = json!("项目已隐藏");
+            }
+        };
+        if let Some(items) = response.get_mut("items").and_then(Value::as_array_mut) {
+            items.iter_mut().for_each(mask);
+        }
+        if let Some(request) = response.get_mut("request") {
+            mask(request);
+        }
+    }
+    Ok(Json(response))
+}
+
 pub async fn dashboard(
     State(state): State<AppState>,
     Query(query): Query<requests::Query>,
@@ -492,7 +514,7 @@ pub async fn dashboard(
         .map_err(error)?;
     crate::blocking::query(state.query_capacity.clone(), move || {
         if let Some(id) = &query.snapshot {
-            return state
+            let result = state
                 .observation
                 .hub
                 .cached_query(|history| {
@@ -504,8 +526,8 @@ pub async fn dashboard(
                     check_consent(&state, &report)?;
                     Ok(page)
                 })
-                .map(Json)
-                .map_err(stale);
+                .map_err(stale)?;
+            return apply_project_visibility(&state, result);
         }
         let result = state
             .observation
@@ -525,7 +547,7 @@ pub async fn dashboard(
                 Ok(page)
             })
             .map_err(error)?;
-        json_value(result)
+        apply_project_visibility(&state, result)
     })
     .await
 }
@@ -557,6 +579,6 @@ pub async fn detail(State(state): State<AppState>, Query(query): Query<DetailQue
             }
             Ok(detail)
         }).map_err(error)?;
-        json_value(result)
+        apply_project_visibility(&state, result)
     }).await
 }

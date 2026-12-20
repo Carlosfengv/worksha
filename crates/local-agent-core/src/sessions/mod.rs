@@ -45,6 +45,7 @@ mod opencode_messages;
 #[cfg(test)]
 mod opencode_tests;
 mod parser;
+mod project_choices;
 #[cfg(test)]
 mod scan_bench_tests;
 mod skills;
@@ -81,6 +82,7 @@ pub use opencode_mcp::{install_reader_worker, read_config_worker};
 pub use opencode_messages::RoutingBoundaries;
 pub use parser::{Event, SessionSummary, Usage};
 pub use parser::{Window as TranscriptWindow, parse_snapshot as read_transcript_snapshot};
+pub use project_choices::{SessionProjectPage, SessionProjectQuery};
 pub use skills::SkillQuery;
 pub use source_plugins::{NativeSourceDefinitions, NativeSourcePlugins};
 
@@ -968,6 +970,11 @@ impl NativeSessions {
                 let identity = || crate::projects::session_identity(session);
                 if project == "unassigned" {
                     session.project_id.is_none() && identity().is_none()
+                } else if crate::projects::visibility::valid_id(project)
+                    || project.starts_with("domain:")
+                {
+                    // A picker selection is an identity, even if another directory has that name.
+                    session.project_id.as_deref() == Some(project)
                 } else {
                     session.project_id.as_deref() == Some(project)
                         || session.project_name.as_deref() == Some(project)

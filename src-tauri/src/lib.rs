@@ -189,6 +189,7 @@ pub fn run() {
             commands::providers::provider_switch_action,
             commands::provider_restart::restart_agent_provider,
             commands::sessions::query_sessions,
+            commands::sessions::query_session_projects,
             commands::sessions::query_associated_costs,
             commands::sessions::query_calls,
             commands::sessions::query_mcp,

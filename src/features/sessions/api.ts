@@ -5,6 +5,8 @@ import type {
   NativePage,
   NativeSession,
   NativeTelemetrySample,
+  SessionProjectPage,
+  SessionProjectQuery,
   SessionQuery,
 } from "@/features/sessions/types";
 import { command } from "@/shared/lib/desktop-command";
@@ -19,6 +21,9 @@ export const sessionsApi = {
   },
   sessions(query: SessionQuery): Promise<NativePage<NativeSession>> {
     return command("query_sessions", { query });
+  },
+  projects(query: SessionProjectQuery): Promise<SessionProjectPage> {
+    return command("query_session_projects", { query });
   },
   calls(query: CallQuery): Promise<NativePage<NativeCall>> {
     return command("query_calls", { query });
