@@ -1,7 +1,7 @@
 {
   "name": "worksha",
   "private": true,
-  "version": "0.1.2612201431",
+  "version": "0.1.2612202330",
   "type": "module",
   "scripts": {
     "dev": "vite",
