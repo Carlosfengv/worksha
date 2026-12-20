@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   MetricCard,
   type MetricChartContent,
@@ -13,6 +14,15 @@ import type { useCurrentActivities } from "./current-activities";
 
 type CurrentActivityState = ReturnType<typeof useCurrentActivities>;
 
+function callDetailCount(value: number | null | undefined) {
+  if (value == null) return "—";
+  if (value < 1_000_000) return compactNumber(value);
+  return value.toLocaleString("zh-CN", {
+    notation: "compact",
+    maximumSignificantDigits: 3,
+  });
+}
+
 export function OverviewLiveMetrics({
   activity,
   overview,
@@ -20,7 +30,6 @@ export function OverviewLiveMetrics({
   periodNotice,
   periodUsage,
   periodRangeLabel = "24h",
-  trendSparkline,
   onOpenRequests,
   onOpenSessions,
 }: {
@@ -30,13 +39,51 @@ export function OverviewLiveMetrics({
   periodNotice: string | null;
   periodUsage?: CallAnalysis;
   periodRangeLabel?: string;
-  trendSparkline?: number[];
   onOpenRequests: () => void;
   onOpenSessions?: () => void;
 }) {
   const Pulse = useIcon("doc-motion");
   const Tokens = useIcon("doc-semantic-tokens");
-  const periodSamples = periodUsage?.samples;
+  const modelCalls = periodUsage?.samples;
+  const mcpCalls = periodUsage?.mcpCalls;
+  const observedCalls =
+    modelCalls == null ? null : modelCalls + (mcpCalls ?? 0);
+  const sparkline = useMemo<MetricChartContent | undefined>(() => {
+    if (periodUsage?.query.metric !== "calls") return;
+    const data = periodUsage.buckets.map((bucket) => bucket.value);
+    if (
+      data.length < 24 ||
+      !data.every(
+        (value): value is number => value != null && Number.isFinite(value),
+      )
+    )
+      return;
+    return {
+      type: "visualization",
+      chart: "area",
+      data,
+      accessibleLabel: "周期模型调用趋势",
+    };
+  }, [periodUsage]);
+  const callDetails = [
+    { label: "会话数", value: periodUsage?.sessionCount },
+    { label: "模型调用", value: modelCalls },
+    { label: "MCP 调用", value: mcpCalls },
+  ];
+  const denseCounts = callDetails.some(
+    ({ value }) => (value ?? 0) >= 1_000_000,
+  );
+  const callSummary = [
+    `观测调用 ${observedCalls?.toLocaleString("zh-CN") ?? "—"} 次`,
+    ...callDetails.map(
+      ({ label, value }) => `${label} ${value?.toLocaleString("zh-CN") ?? "—"}`,
+    ),
+    "会话按所选周期内有调用的已识别会话去重",
+    mcpCalls == null
+      ? "当前范围无法统计 MCP 调用，合计仅含模型调用"
+      : "合计为模型调用与 MCP 调用之和",
+    ...(sparkline ? ["折线图显示模型调用趋势"] : []),
+  ];
   const periodTokens = periodUsage?.knownTokens;
   const cacheRatio = periodUsage?.cacheRatio;
   const hitRate =
@@ -97,16 +144,6 @@ export function OverviewLiveMetrics({
     .map(({ label, value }) => `${label} ${value}`)
     .join(" · ");
 
-  const sparklineContent: MetricChartContent | undefined =
-    trendSparkline && trendSparkline.length >= 24
-      ? {
-          type: "visualization",
-          chart: "area",
-          data: trendSparkline,
-          accessibleLabel: "周期请求波动趋势",
-        }
-      : undefined;
-
   return (
     <section aria-label="实时核心指标" className="min-w-0 space-y-2">
       <div
@@ -128,21 +165,39 @@ export function OverviewLiveMetrics({
       <div className="grid min-w-0 grid-cols-1 gap-3 @md:grid-cols-2 @4xl:grid-cols-5">
         <MetricCard
           label={`${periodRangeLabel} 观测调用`}
+          role="group"
+          aria-label="周期观测调用"
+          title={
+            periodUsage ? callSummary.join("\n") : (periodNotice ?? undefined)
+          }
           leading={<Pulse size={14} className="text-fg-muted" />}
-          className="self-stretch bg-card shadow-xs"
+          className="self-stretch bg-card shadow-xs @4xl:px-2 @5xl:px-3"
           tone={activeCount > 0 ? "positive" : "default"}
-          value={periodSamples != null ? compactNumber(periodSamples) : "—"}
-          unit={periodSamples != null ? "次" : undefined}
-          meta={activeCount > 0 ? `进行中 ${activeCount}` : "当前空闲"}
-          content={sparklineContent}
+          value={observedCalls == null ? "—" : compactNumber(observedCalls)}
+          unit={observedCalls == null ? undefined : "次"}
+          meta={
+            activeCount > 0
+              ? `进行中 ${activeCount}`
+              : state === "ready"
+                ? "当前空闲"
+                : undefined
+          }
+          content={sparkline}
           onClick={onOpenSessions ?? onOpenRequests}
           actionLabel="查看会话与任务列表"
           footer={
-            <p className="text-label text-fg-subtle">
-              {sourceSummary
-                ? `实时在途：${sourceSummary}`
-                : `已观测会话活动 ${activity.rows.length} 条`}
-            </p>
+            <dl className="mt-1 flex justify-between gap-0.5 text-center whitespace-nowrap tabular-nums">
+              {callDetails.map(({ label, value }) => (
+                <div key={label}>
+                  <dt className="text-fg-muted">{label}</dt>
+                  <dd
+                    className={`font-medium text-fg-default ${denseCounts ? "text-label" : "text-body"}`}
+                  >
+                    {callDetailCount(value)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
           }
         />
 

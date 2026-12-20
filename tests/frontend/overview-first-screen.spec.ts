@@ -1,6 +1,62 @@
 import { expect, test } from "@playwright/test";
 import type {} from "./activity-fixture";
 
+test("period counts separate distinct sessions from model and MCP executions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1170, height: 860 });
+  await page.goto(
+    "/tests/frontend/tables.html?mode=activity&callCounts#/overview",
+  );
+  const card = page.getByRole("group", { name: "周期观测调用" });
+  const details = card.getByRole("definition");
+  await expect(card).toContainText(/4,000\s*次/);
+  await expect(card.getByRole("term")).toHaveText([
+    "会话数",
+    "模型调用",
+    "MCP 调用",
+  ]);
+  await expect(details).toHaveText(["32", "3,874", "126"]);
+  await expect(card).not.toContainText(/实时在途|已观测会话活动/);
+  const trend = card.getByRole("img", { name: "周期模型调用趋势" });
+  await expect(trend).toBeVisible();
+  expect(
+    await card.locator("dl").evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  const columns = await card
+    .locator("dl > div")
+    .evaluateAll((nodes) =>
+      nodes.map((node) => node.getBoundingClientRect().toJSON()),
+    );
+  expect(columns).toHaveLength(3);
+  const chartTop = await trend.evaluate(
+    (node) => node.getBoundingClientRect().top,
+  );
+  for (const [i, column] of columns.entries()) {
+    expect(column.top).toBe(columns[0].top);
+    expect(column.bottom).toBeLessThanOrEqual(chartTop);
+    if (i > 0) expect(column.left).toBeGreaterThan(columns[i - 1].right);
+  }
+  await page.getByRole("tab", { name: "费用", exact: true }).click();
+  await expect(details).toHaveText(["32", "3,874", "126"]);
+  await expect(trend).toHaveCount(0);
+  await page.getByRole("tab", { name: "30d", exact: true }).click();
+  await expect(details).toHaveText(["1010万", "1230万", "1110万"]);
+  await expect(card).toHaveAttribute("title", /模型调用 12,345,678/);
+  expect(
+    await card.locator("dl").evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await page.getByRole("tab", { name: "6h", exact: true }).click();
+  await expect(card).toContainText(/3\s*次/);
+  await expect(details).toHaveText(["1", "0", "3"]);
+  await page.getByRole("tab", { name: "模型服务分发", exact: true }).click();
+  await expect(card).toContainText(/7\s*次/);
+  await expect(details).toHaveText(["—", "7", "—"]);
+  await expect(card).toHaveAttribute("title", /合计仅含模型调用/);
+  await card.getByRole("button", { name: "查看会话与任务列表" }).press("Enter");
+  await expect(page).toHaveURL(/#\/sessions$/);
+});
+
 test("overview puts trends and live model activity alongside the four-column task table", async ({
   page,
 }) => {

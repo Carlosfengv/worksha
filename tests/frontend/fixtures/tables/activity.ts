@@ -292,6 +292,38 @@ export function installTableActivity({
           window.timelineStep === "complete" ? [added, b, a] : [added, b];
       }
     }
+    if (params.has("callCounts")) {
+      const [sessions, models, mcp]: [number | null, number, number | null] =
+        query.source === "gateway"
+          ? [null, 7, null]
+          : query.range === 6
+            ? [1, 0, 3]
+            : query.range === 720
+              ? [10_103_456, 12_345_678, 11_111_111]
+              : [32, 3874, 126];
+      data.analysis.sessionCount = sessions;
+      data.analysis.samples = models;
+      data.analysis.mcpCalls = mcp;
+      if (
+        query.metric === "calls" &&
+        query.range === 24 &&
+        query.source !== "gateway"
+      ) {
+        const start = Date.parse(data.analysis.windowStart);
+        const hour = (i: number) =>
+          new Date(start + i * 3_600_000).toISOString();
+        data.analysis.buckets = [
+          24, 12, 6, 0, 0, 10, 30, 138, 310, 420, 362, 248, 128, 205, 426, 354,
+          289, 317, 140, 109, 80, 68, 120, 78,
+        ].map((value, i) => ({
+          start: hour(i),
+          end: hour(i + 1),
+          value,
+          missing: 0,
+          groups: [],
+        }));
+      }
+    }
     if (params.has("providerTrend")) {
       const [total, input, output, cached] =
         query.provider === "fixture-a"

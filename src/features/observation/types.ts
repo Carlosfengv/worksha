@@ -206,6 +206,10 @@ export interface AnalysisValue {
 }
 
 export interface CallAnalysis {
+  /** Distinct identified sessions across the observed model and MCP calls. */
+  sessionCount?: number | null;
+  /** Unavailable for gateway-only or provider-filtered queries. */
+  mcpCalls?: number | null;
   knownTokens?: number | null;
   /** Positive totals by routed model, independent of the chart's metric and dimension. */
   modelTokens?: { id: string; tokens: number }[];

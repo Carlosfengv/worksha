@@ -277,17 +277,6 @@ export function OverviewPage({
             ? "来源不完整，暂无可核实的用量"
             : null;
   const periodUsage = periodNotice ? undefined : overview?.analysis;
-  const trendSparkline = useMemo(() => {
-    const buckets =
-      periodUsage?.query.metric === "calls" ? periodUsage.buckets : undefined;
-    if (!buckets || buckets.length < 24) return undefined;
-    const nums = buckets
-      .map((bucket) => bucket.value)
-      .filter(
-        (value): value is number => value != null && Number.isFinite(value),
-      );
-    return nums.length >= 24 ? nums : undefined;
-  }, [periodUsage]);
 
   return (
     <>
@@ -406,7 +395,6 @@ export function OverviewPage({
                   periodNotice={periodNotice}
                   periodUsage={periodUsage}
                   periodRangeLabel={periodRangeLabel}
-                  trendSparkline={trendSparkline}
                   onOpenRequests={() => navigate("requests")}
                   onOpenSessions={() => navigate("sessions")}
                 />
