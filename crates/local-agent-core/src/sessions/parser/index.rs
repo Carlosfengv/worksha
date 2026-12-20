@@ -285,7 +285,7 @@ fn parse_indexed(
         ));
     }
     let mut fingerprint = Sha256::new();
-    let mut line = Vec::new();
+
     let mut line_number = 0;
     let mut bytes_read = 0;
     if let Some(previous) = continuation.as_ref().and_then(|state| state.as_ref()) {
@@ -323,76 +323,19 @@ fn parse_indexed(
     }
     #[cfg(test)]
     let prior_lines = line_number;
-    let mut reader = BufReader::new(file.take(snapshot_bytes - bytes_read));
-    let mut malformed = 0;
-    let mut oversized = 0;
-    let mut incomplete = false;
-    loop {
-        line.clear();
-        let n = std::io::Read::by_ref(&mut reader)
-            .take(MAX_LINE + 1)
-            .read_until(b'\n', &mut line)
-            .map_err(|_| NativeError::new("unavailable", "读取会话内容失败"))?;
-        if n == 0 {
-            break;
-        }
-        bytes_read += n as u64;
-        fingerprint.update(&line);
-        line_number += 1;
-        if bytes_read > MAX_FILE {
-            oversized += 1;
-            break;
-        }
-        if line.len() as u64 > MAX_LINE {
-            oversized += 1;
-            while !line.ends_with(b"\n") {
-                line.clear();
-                if std::io::Read::by_ref(&mut reader)
-                    .take(MAX_LINE)
-                    .read_until(b'\n', &mut line)
-                    .unwrap_or(0)
-                    == 0
-                {
-                    break;
-                }
-                bytes_read += line.len() as u64;
-                fingerprint.update(&line);
-                if bytes_read > MAX_FILE {
-                    break;
-                }
-            }
-            continue;
-        }
-        if !line.ends_with(b"\n") {
-            incomplete = true;
-            break;
-        }
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        match serde_json::from_slice::<Value>(&line) {
-            Ok(v) if v.is_object() => builder.consume(v, line_number),
-            _ => malformed += 1,
-        }
-    }
-    let mut warnings = vec![];
-    if malformed > 0 {
-        warnings.push(format!("有 {malformed} 行无法解析，其余记录仍可阅读。"));
-    }
-    if oversized > 0 {
-        warnings.push(format!(
-            "跳过 {oversized} 条超出读取限制的记录，内容并非完整。"
-        ));
-    }
-    if incomplete {
-        warnings.push("文件末尾尚未写完，已保留完整记录；刷新后继续读取。".into());
-    }
-    if builder.foreign_records > 0 {
-        warnings.push(format!(
-            "跳过 {} 条会话身份不一致的记录，未合并到当前对话。",
-            builder.foreign_records
-        ));
-    }
+    let mut records = Records {
+        lines: line_number,
+        warnings: vec![],
+    };
+    records.read(
+        &mut file,
+        snapshot_bytes - bytes_read,
+        &mut fingerprint,
+        &mut builder,
+        |_, _| false,
+    )?;
+    let warnings = records.warnings;
+    let line_number = records.lines;
     if builder.native_id.is_none() {
         return Err(NativeError::new("unsupported", "未识别出有效原生会话身份"));
     }
@@ -403,23 +346,17 @@ fn parse_indexed(
     };
     #[cfg(not(unix))]
     let allocated = None;
-    if bytes_read != snapshot_bytes {
-        return Err(NativeError::new(
-            "stale_snapshot",
-            "读取期间会话历史内容已变化，请刷新后重试",
-        ));
-    }
+
     if let Some(state) = continuation.as_mut() {
-        **state = (!incomplete && malformed == 0 && oversized == 0 && builder.weight() <= 32768)
-            .then(|| Continuation {
-                builder: builder.clone(),
-                metadata: metadata.clone(),
-                offset: snapshot_bytes,
-                lines: line_number,
-                digest: fingerprint.clone(),
-                #[cfg(test)]
-                decoded: line_number - prior_lines,
-            });
+        **state = (warnings.is_empty() && builder.weight() <= 32768).then(|| Continuation {
+            builder: builder.clone(),
+            metadata: metadata.clone(),
+            offset: snapshot_bytes,
+            lines: line_number,
+            digest: fingerprint.clone(),
+            #[cfg(test)]
+            decoded: line_number - prior_lines,
+        });
     }
     let mut parsed = builder.finish(
         path,
@@ -432,4 +369,109 @@ fn parse_indexed(
     parsed.snapshot_bytes = snapshot_bytes;
     parsed.fingerprint = format!("{:x}", fingerprint.finalize());
     Ok(parsed)
+}
+
+/// Keep the same bounded JSONL reader for incremental scans, detail pages and
+/// split sessions. An unterminated final line never consumes the next file.
+#[derive(Default)]
+pub(super) struct Records {
+    pub lines: usize,
+    pub warnings: Vec<String>,
+}
+
+impl Records {
+    pub fn read(
+        &mut self,
+        file: &mut File,
+        bytes: u64,
+        fingerprint: &mut Sha256,
+        builder: &mut Builder,
+        mut replayed: impl FnMut(&[u8], &Value) -> bool,
+    ) -> NativeResult<()> {
+        let mut reader = BufReader::new(file.take(bytes));
+        let mut line = Vec::new();
+        let mut consumed = 0;
+        let foreign_before = builder.foreign_records;
+        let mut malformed = 0;
+        let mut oversized = 0;
+        let mut incomplete = false;
+        loop {
+            line.clear();
+            let n = std::io::Read::by_ref(&mut reader)
+                .take(MAX_LINE + 1)
+                .read_until(b'\n', &mut line)
+                .map_err(|_| NativeError::new("unavailable", "读取会话内容失败"))?;
+            if n == 0 {
+                break;
+            }
+            consumed += n as u64;
+            fingerprint.update(&line);
+            self.lines += 1;
+            if consumed > MAX_FILE {
+                oversized += 1;
+                break;
+            }
+            if line.len() as u64 > MAX_LINE {
+                oversized += 1;
+                while !line.ends_with(b"\n") {
+                    line.clear();
+                    if std::io::Read::by_ref(&mut reader)
+                        .take(MAX_LINE)
+                        .read_until(b'\n', &mut line)
+                        .unwrap_or(0)
+                        == 0
+                    {
+                        break;
+                    }
+                    consumed += line.len() as u64;
+                    fingerprint.update(&line);
+                    if consumed > MAX_FILE {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if !line.ends_with(b"\n") {
+                incomplete = true;
+                break;
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            match serde_json::from_slice::<Value>(&line) {
+                Ok(v) if v.is_object() => {
+                    if !replayed(&line, &v) {
+                        builder.consume(v, self.lines);
+                    }
+                }
+                _ => malformed += 1,
+            }
+        }
+        let warnings = &mut self.warnings;
+        if malformed > 0 {
+            warnings.push(format!("有 {malformed} 行无法解析，其余记录仍可阅读。"));
+        }
+        if oversized > 0 {
+            warnings.push(format!(
+                "跳过 {oversized} 条超出读取限制的记录，内容并非完整。"
+            ));
+        }
+        if incomplete {
+            warnings.push("文件末尾尚未写完，已保留完整记录；刷新后继续读取。".into());
+        }
+        if builder.foreign_records > foreign_before {
+            warnings.push(format!(
+                "跳过 {} 条会话身份不一致的记录，未合并到当前对话。",
+                builder.foreign_records - foreign_before
+            ));
+        }
+
+        if consumed != bytes {
+            return Err(NativeError::new(
+                "stale_snapshot",
+                "读取期间会话历史内容已变化，请刷新后重试",
+            ));
+        }
+        Ok(())
+    }
 }

@@ -33,18 +33,36 @@ pub(in crate::sessions) enum Lookup {
 fn key(path: &Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
-fn version(stamp: FileStamp, subs: &jsonl::SubagentFiles, revision: Option<&str>) -> String {
+fn version(
+    agent: &str,
+    stamp: FileStamp,
+    subs: &jsonl::SubagentFiles,
+    revision: Option<&str>,
+) -> String {
+    // Rebuild the Codex projection once from authorized files on upgrade.
+    let schema = if agent == "codex" { 2 } else { 1 };
     format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(1, stamp, subs, revision)).unwrap_or_default())
+        Sha256::digest(serde_json::to_vec(&(schema, stamp, subs, revision)).unwrap_or_default())
     )
 }
 fn generation(file: &IndexedFile) -> String {
     let mut generation = version(
+        &file.agent,
         file.stamp,
         &file.subagents,
         file.database_revision.as_deref(),
     );
+    // A merged snapshot must never be restored as a single transcript.
+    if !file.segments.is_empty() {
+        generation = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(b"codex-segments-v1")
+                .chain_update(serde_json::to_vec(file.segments.as_ref()).unwrap_or_default())
+                .finalize()
+        );
+    }
     if let Some(title) = file.title_stamp {
         generation.push(':');
         generation.push_str(&format!(
@@ -133,7 +151,7 @@ impl Cache {
             return Lookup::Miss;
         };
         let key = key(index_path);
-        let content = version(stamp, subs, revision);
+        let content = version(agent, stamp, subs, revision);
         // The first digest covers transcript content. The second covers an
         // optional title index, so renaming only needs a metadata refresh.
         let Ok((generation, payload, hash)) = db.query_row(
@@ -240,6 +258,22 @@ impl Cache {
                     .execute([&key])?;
                 if file.summary.partial {
                     continue;
+                }
+                // A previous scan may have cached a segment under its old
+                // path. Retire only proven members of this logical session,
+                // including when a different transcript is partially readable.
+                for segment in file.segments.iter().filter(|s| s.path != *path) {
+                    let old_key = self::key(&segment.path);
+                    let old: Option<(i64,i64)> = tx.query_row(
+                        "SELECT id,size FROM entries WHERE key=?1 AND agent=?2 AND session=?3 AND payload IS NOT NULL",
+                        params![old_key, agent, file.summary.id], |r| Ok((r.get(0)?, r.get(1)?)),
+                    ).optional()?;
+                    if let Some((row, size)) = old {
+                        remove(&tx, row, false)?;
+                        occupied -= size;
+                        count -= 1;
+                        written += size as u64;
+                    }
                 }
                 let generation = generation(file);
                 let old = tx

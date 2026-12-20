@@ -56,6 +56,7 @@ fn fingerprint(file: &IndexedFile) -> Option<Vec<u8>> {
         let generation = serde_json::to_vec(&(
             file.stamp,
             &file.subagents,
+            file.segments.as_ref(),
             &file.summary.id,
             &file.summary.usage,
             file.calls.len(),

@@ -4,6 +4,14 @@ use super::text::{
 use super::{Builder, MAX_TEXT, Usage};
 use serde_json::Value;
 
+fn cumulative_usage(value: &Value) -> Usage {
+    let mut usage = Usage::parse(value, false);
+    usage.total_tokens = usage
+        .total_tokens
+        .or_else(|| value["total_tokens"].as_u64());
+    usage
+}
+
 impl Builder {
     pub(super) fn codex(&mut self, v: &Value, ts: Option<&str>, line: usize) {
         let p = &v["payload"];
@@ -116,7 +124,7 @@ impl Builder {
             }
             "token_usage_record" => {
                 if p["thread_token_usage"].is_object() {
-                    self.total_usage = Some(Usage::parse(&p["thread_token_usage"], false));
+                    self.total_usage = Some(cumulative_usage(&p["thread_token_usage"]));
                     self.usage_priority = 2;
                 }
                 if let Some(response) = str_at(p, "response_id") {
@@ -212,7 +220,7 @@ impl Builder {
             "token_count"
                 if self.usage_priority < 2 && p["info"]["total_token_usage"].is_object() =>
             {
-                self.total_usage = Some(Usage::parse(&p["info"]["total_token_usage"], false));
+                self.total_usage = Some(cumulative_usage(&p["info"]["total_token_usage"]));
                 self.usage_priority = 1;
             }
             "item_completed" => {
@@ -251,9 +259,11 @@ impl Builder {
                     None
                 };
                 if let Some(index) = index {
-                    self.events[index].agent_product_id = self.product.clone();
-                    self.events[index].agent_attribution =
-                        self.product.as_ref().map(|_| "native_record");
+                    // A replay without attribution cannot erase explicit native evidence.
+                    if let Some(product) = &self.product {
+                        self.events[index].agent_product_id = Some(product.clone());
+                        self.events[index].agent_attribution = Some("native_record");
+                    }
                     if let Some(turn) = str_at(p, "turn_id") {
                         self.events[index].turn_id = turn.into();
                     }

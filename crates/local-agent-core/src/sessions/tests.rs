@@ -1731,6 +1731,136 @@ fn conversation_paging_anchor_and_partial_tail_are_explicit() {
     );
 }
 #[test]
+fn codex_rollouts_merge_across_files_and_rebuild_after_restart_and_removal() {
+    let home = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let open = || {
+        NativeSessions::new(home.path().into(), &["codex".into(), "hermes".into()])
+            .with_usage_cache(db.path())
+    };
+    let start = "2026-12-20T08:00:00Z";
+    let end = "2026-12-20T12:00:00Z";
+    let meta = |ts: &str| json!({"type":"session_meta","timestamp":ts,"payload":{"id":"split","cwd":"/projects/golf"}});
+    let usage = |id: &str, ts: &str, input: u64, total: u64| json!({"type":"token_usage_record","timestamp":ts,"payload":{"response_id":id,"usage":{"input_tokens":input,"output_tokens":1},"thread_token_usage":{"input_tokens":total-1,"output_tokens":1}}});
+    let mut old = vec![
+        meta(start),
+        json!({"type":"turn_context","timestamp":start,"payload":{"turn_id":"t1","model":"old"}}),
+        json!({"type":"response_item","timestamp":start,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}),
+        usage("a", start, 10, 11),
+        json!({"type":"response_item","timestamp":start,"payload":{"type":"function_call","name":"mcp__demo__find","call_id":"across"}}),
+    ];
+    for i in 0..45 {
+        old.push(json!({"type":"response_item","timestamp":start,"payload":{"type":"function_call","name":"exec","call_id":format!("tool{i}")}}));
+    }
+    let early = write_rows(home.path(), "codex", "z-early", &old);
+    let new = vec![
+        meta(end),
+        old[2].clone(),
+        old[3].clone(),
+        old[4].clone(),
+        json!({"type":"response_item","timestamp":end,"payload":{"type":"function_call_output","call_id":"across","output":"done"}}),
+        json!({"type":"turn_context","timestamp":end,"payload":{"turn_id":"t2","model":"new"}}),
+        usage("b", end, 20, 32),
+    ];
+    let late = write_rows(home.path(), "codex", "a-late", &new);
+    let sessions = open();
+    let status = sessions.storage_status().unwrap();
+    sessions
+        .save_storage(
+            status["storeId"].as_str().unwrap(),
+            status["revision"].as_u64().unwrap(),
+            storage::Settings {
+                enabled: true,
+                local_warehouse: true,
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    let verify = |svc: &NativeSessions| {
+        svc.refresh().unwrap();
+        let page = svc.query(Default::default()).unwrap();
+        assert_eq!(page.total, 1);
+        let s = &page.items[0];
+        assert_eq!(
+            (
+                s.model_calls,
+                s.tool_calls,
+                s.mcp_calls,
+                s.turn_count,
+                s.message_count
+            ),
+            (2, 45, 1, Some(2), 1)
+        );
+        assert_eq!(s.usage.total_tokens, Some(32));
+        assert_eq!(s.created_at.as_deref().unwrap()[..19], start[..19]);
+        assert_eq!(s.updated_at.as_deref().unwrap()[..19], end[..19]);
+        assert_eq!(
+            s.disk_bytes,
+            early.metadata().unwrap().len() + late.metadata().unwrap().len()
+        );
+        let calls = svc
+            .calls(CallQuery {
+                project: s.project_id.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(calls.coverage, "native_history");
+        assert_eq!(calls.total, 48);
+        let first = svc.conversation(&s.id, None, None).unwrap();
+        assert_eq!(first.total, 49);
+        let tool = first
+            .items
+            .iter()
+            .find(|e| e.native_id == "call:across")
+            .unwrap();
+        assert_eq!(tool.output.as_deref(), Some("done"));
+        let last = svc
+            .conversation(&s.id, first.next_cursor.as_deref(), None)
+            .unwrap();
+        assert_eq!(last.items.len(), 9);
+        assert_eq!(last.items.last().unwrap().native_id, "model:b");
+        let anchor = svc
+            .conversation(&s.id, None, Some("codex:split:model:a"))
+            .unwrap();
+        assert!(anchor.items.iter().any(|e| e.native_id == "model:a"));
+        assert_eq!(svc.storage_status().unwrap()["count"], 1);
+        first.next_cursor.unwrap()
+    };
+    let cursor = verify(&sessions);
+    let revision = sessions.revision().unwrap();
+    verify(&sessions);
+    assert_eq!(sessions.revision().unwrap(), revision);
+    drop(sessions);
+    let sessions = open();
+    verify(&sessions);
+    // Change only the first file, leaving the latest snapshot untouched.
+    old.push(usage("c", start, 8, 20));
+    write_rows(home.path(), "codex", "z-early", &old);
+    sessions.refresh().unwrap();
+    let summary = sessions.query(Default::default()).unwrap().items.remove(0);
+    assert_eq!(
+        (summary.model_calls, summary.usage.total_tokens),
+        (3, Some(41))
+    );
+    assert!(
+        sessions
+            .conversation(&summary.id, Some(&cursor), None)
+            .is_err()
+    );
+    fs::remove_file(&early).unwrap();
+    sessions.refresh().unwrap();
+    assert_eq!(
+        sessions.query(Default::default()).unwrap().items[0].tool_calls,
+        0
+    );
+    assert_eq!(sessions.calls(Default::default()).unwrap().total, 3);
+    sessions.set_enabled("codex", false).unwrap();
+    assert_eq!(sessions.query(Default::default()).unwrap().total, 0);
+}
+
+#[test]
 fn duplicate_files_share_identity_and_deleted_files_leave_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let a = write_rows(dir.path(), "claude", "a", &claude_rows());

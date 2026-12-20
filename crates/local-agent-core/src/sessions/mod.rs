@@ -406,6 +406,7 @@ struct IndexedFile {
     stamp: FileStamp,
     title_stamp: Option<FileStamp>,
     subagents: jsonl::SubagentFiles,
+    segments: Arc<[jsonl::Segment]>,
     database_revision: Option<String>,
     summary: SessionSummary,
     calls: Arc<Vec<CallSummary>>,

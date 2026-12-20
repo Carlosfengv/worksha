@@ -756,6 +756,7 @@ fn scan_checked(
                 stamp: (bytes, 0, 0, 0, 0),
                 title_stamp: None,
                 database_revision: Some(revision),
+                segments: Default::default(),
                 summary: parsed.summary,
                 calls: std::sync::Arc::new(parsed.calls),
                 writes: parsed.writes,

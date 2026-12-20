@@ -207,6 +207,7 @@ pub(super) fn unpack(
         title_stamp: v.title_stamp,
         subagents,
         database_revision: revision.map(str::to_owned),
+        segments: Default::default(),
         model_usage: None,
         fact_calls: domain_facts::CallIndex::new(&v.calls),
         calls: v.calls.into(),

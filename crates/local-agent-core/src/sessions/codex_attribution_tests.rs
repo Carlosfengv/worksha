@@ -170,7 +170,8 @@ fn desktop_execution_is_call_scoped_revocable_and_consistent_in_every_native_vie
         sessions.calls(call_query("codex-desktop")).unwrap().total,
         1
     );
-    // An older paginated copy may contain extra IDs; source counters use visible versions.
+    // Inject an older catalog projection explicitly. Two physical rollouts
+    // now produce a single merged projection before attribution.
     let original_log = fs::read_to_string(&log).unwrap();
     fs::write(
         &log,
@@ -186,11 +187,15 @@ fn desktop_execution_is_call_scoped_revocable_and_consistent_in_every_native_vie
     .unwrap();
     {
         let mut state = sessions.lock().unwrap();
-        let file = state.files.get_mut(&source).unwrap();
+        assert_eq!(state.files.len(), 1);
+        let mut file = state.files.values().next().unwrap().clone();
         let mut hidden = file.calls.iter().find(|c| c.kind == "mcp").unwrap().clone();
         hidden.id = hidden.id.replace("call-one", "hidden-call");
         std::sync::Arc::make_mut(&mut file.calls).push(hidden);
         file.stamp.1 = 0;
+        let stale = source.with_file_name("stale.jsonl");
+        file.path.clone_from(&stale);
+        state.files.insert(stale.clone(), file);
         let evidence = codex_attribution::EvidenceCache::default().snapshot(home.path(), true);
         codex_attribution::apply(&mut state, evidence);
         assert_eq!(
@@ -205,6 +210,7 @@ fn desktop_execution_is_call_scoped_revocable_and_consistent_in_every_native_vie
                 .matched_calls,
             1
         );
+        state.files.remove(&stale);
     }
     fs::write(&log, original_log).unwrap();
     sessions.refresh().unwrap();

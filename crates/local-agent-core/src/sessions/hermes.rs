@@ -508,6 +508,7 @@ impl SessionRow {
             subagents: Default::default(),
             title_stamp: None,
             database_revision: Some(format!("{:x}", Sha256::digest(revision))),
+            segments: Default::default(),
             fact_calls: super::domain_facts::CallIndex::new(&[]),
             activity_messages: Default::default(),
             context: Default::default(),

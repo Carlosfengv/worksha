@@ -2,8 +2,42 @@
 use super::source_plugins::{ConversationWindow, ReadOnlySessionSource, SourceContext, SourceScan};
 use super::*;
 use crate::plugin::{BuiltinPlugin, PluginDescriptor, PluginError, PluginResources};
+mod segments;
 mod subagents;
+pub(super) use segments::Segment;
 pub(super) use subagents::SubagentFiles;
+
+fn indexed_jsonl(
+    agent: &str,
+    path: &Path,
+    stamp: FileStamp,
+    title_stamp: Option<FileStamp>,
+    subagents: SubagentFiles,
+    parsed: parser::Parsed,
+) -> IndexedFile {
+    IndexedFile {
+        model_usage: None,
+        fact_calls: super::domain_facts::CallIndex::new(&parsed.calls),
+        activity_messages: parsed.activity_messages.into(),
+        context: parsed.context.usage_summary(),
+        native_products: parsed.summary.agent_products.clone(),
+        native_unknown_non_calls: parsed.unknown_non_calls,
+        agent: agent.into(),
+        path: path.into(),
+        stamp,
+        title_stamp,
+        subagents,
+        database_revision: None,
+        segments: Default::default(),
+        summary: parsed.summary,
+        calls: Arc::new(parsed.calls),
+        writes: parsed.writes,
+        output_images: parsed.output_images,
+        skill_index: parsed.skill_index.into(),
+        deliveries: parsed.deliveries,
+        deliverable_writes: parsed.deliverable_writes,
+    }
+}
 
 pub(super) struct JsonlSource(pub &'static str);
 impl BuiltinPlugin for JsonlSource {
@@ -114,9 +148,16 @@ impl ReadOnlySessionSource for JsonlSource {
         let mut revision_delta = 0;
         let mut scanned = 0;
         let mut subagent_budget = 10_000;
+        let retained = segments::retain_unchanged(context, &paths, &mut files);
+        revision_delta += u64::from(previous.len() != files.len());
         for path in &paths {
             context.check()?;
             seen.insert(path.clone());
+            if retained.contains(path) {
+                scanned += 1;
+                context.progress(paths.len(), scanned)?;
+                continue;
+            }
             let Some(stamp) = stamp(path) else {
                 read_error = true;
                 continue;
@@ -212,27 +253,7 @@ impl ReadOnlySessionSource for JsonlSource {
                         }
                         files.insert(
                             path.clone(),
-                            IndexedFile {
-                                model_usage: None,
-                                fact_calls: super::domain_facts::CallIndex::new(&parsed.calls),
-                                activity_messages: parsed.activity_messages.into(),
-                                context: parsed.context.usage_summary(),
-                                native_products: parsed.summary.agent_products.clone(),
-                                native_unknown_non_calls: parsed.unknown_non_calls,
-                                agent: agent.into(),
-                                path: path.clone(),
-                                stamp,
-                                title_stamp,
-                                subagents,
-                                database_revision: None,
-                                summary: parsed.summary,
-                                calls: Arc::new(parsed.calls),
-                                writes: parsed.writes,
-                                output_images: parsed.output_images,
-                                skill_index: parsed.skill_index.into(),
-                                deliveries: parsed.deliveries,
-                                deliverable_writes: parsed.deliverable_writes,
-                            },
+                            indexed_jsonl(agent, path, stamp, title_stamp, subagents, parsed),
                         );
                         revision_delta += 1;
                     }
@@ -283,6 +304,11 @@ impl ReadOnlySessionSource for JsonlSource {
             let before = files.len();
             files.retain(|path, _| seen.contains(path));
             revision_delta += u64::from(before != files.len());
+        }
+        if agent == "codex" {
+            let failures = segments::merge(context, &mut files)?;
+            skipped += failures;
+            read_error |= failures > 0;
         }
         let catalog = Catalog {
             sources: vec![],
@@ -358,7 +384,7 @@ fn read_conversation(
         if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(NativeError::new("invalid_input", "分页位置无效"));
         }
-        if size > current_stamp.0 {
+        if indexed.segments.is_empty() && size > current_stamp.0 {
             return Err(NativeError::new(
                 "stale_snapshot",
                 "会话文件已缩短，请刷新后继续阅读",
@@ -368,7 +394,15 @@ fn read_conversation(
     } else {
         (current_stamp.0, None, 0)
     };
-    let mut parsed = if let ConversationWindow::Journal(range) = &context.window {
+    let mut parsed = if !indexed.segments.is_empty() {
+        parser::parse_segments(
+            context,
+            &indexed.segments,
+            &indexed.summary.native_id,
+            Some(parser::Window { offset, anchor }),
+            expected_hash.map(|_| snapshot_bytes),
+        )?
+    } else if let ConversationWindow::Journal(range) = &context.window {
         let mut parsed = parser::parse_journal(
             context.home,
             &indexed.path,
@@ -427,8 +461,9 @@ fn read_conversation(
         parsed.summary.title_source = "native_title".into();
     }
     context.check()?;
-    let changed =
-        stamp(&indexed.path).is_none_or(|after| after != current_stamp || after.0 > snapshot_bytes);
+    let changed = stamp(&indexed.path)
+        .is_none_or(|after| after != current_stamp || after.0 > snapshot_bytes)
+        || (!indexed.segments.is_empty() && parsed.snapshot_bytes < indexed.summary.disk_bytes);
     let mut warnings = parsed.warnings;
     if changed {
         warnings.push("原文件仍在更新，分页保持当前快照；刷新对话后查看新增记录。".into());
