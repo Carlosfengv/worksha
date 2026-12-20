@@ -1001,6 +1001,10 @@ pub(crate) fn routes() -> crate::routes::Routes {
     )
     .route("/api/accounts", get(billing::list))
     .route(
+        "/api/accounts/{id}/automatic",
+        axum::routing::put(billing::set_automatic),
+    )
+    .route(
         "/api/account-collectors/codex/consent",
         axum::routing::put(billing::codex_read_consent),
     )

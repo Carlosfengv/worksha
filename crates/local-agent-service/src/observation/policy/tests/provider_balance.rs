@@ -232,7 +232,7 @@ async fn official_provider_balance_rejections_fall_back_and_probe_after_refresh(
     let display = async |index: usize, expected: serde_json::Value| {
         let before = seen.lock().unwrap().len();
         let provider = &providers[index].0;
-        let Json(billing) = crate::billing::list(State(fixture.state.clone()))
+        let Json(billing) = crate::billing::list(State(fixture.state.clone()), Default::default())
             .await
             .unwrap();
         let rows: Vec<_> = billing["accounts"]

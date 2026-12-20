@@ -112,6 +112,26 @@ try {
   });
   assert.equal(grant.status, 200);
   assert.deepEqual(await grant.json(), { authorized: true });
+  const automatic = (enabled) =>
+    request("/api/accounts/native-codex/automatic", "PUT", {
+      expectedRevision: codex.sourceRevision,
+      enabled,
+    });
+  const currentCodex = async () =>
+    (await (await request("/api/accounts")).json()).accounts.find(
+      (row) => row.id === codex.id,
+    );
+  assert.equal((await currentCodex()).automatic, undefined);
+  assert.equal((await automatic(true)).status, 200);
+  const autoGrant = (await currentCodex()).automatic;
+  assert.ok(autoGrant);
+  assert.equal((await automatic(false)).status, 200);
+  const retired = await request("/api/accounts/native-codex/refresh", "POST", {
+    expectedRevision: codex.sourceRevision,
+    automatic: autoGrant,
+  });
+  assert.equal(retired.status, 400);
+  assert.match((await retired.json()).message, /自动更新授权已变化/);
   const refused = await request("/api/accounts/native-codex/refresh", "POST", {
     expectedRevision: codex.sourceRevision,
   });
@@ -165,10 +185,28 @@ try {
     readFileSync(path.join(home, ".claude/settings.json"), "utf8"),
     original,
   );
-  assert.deepEqual(readdirSync(collector).sort(), [
-    "claude-quota.json",
-    "codex-read-consent.json",
-  ]);
+  const history = "subscription-quota.sqlite3";
+  const files = readdirSync(collector);
+  assert.ok(files.includes(history));
+  assert.equal(
+    files.filter((name) => /^automatic-[a-f0-9]{64}\.json$/.test(name)).length,
+    1,
+  );
+  for (const name of files) {
+    assert.ok(
+      [
+        history,
+        history + "-shm",
+        history + "-wal",
+        "claude-quota.json",
+        "codex-read-consent.json",
+      ].includes(name) || /^automatic-[a-f0-9]{64}\.json$/.test(name),
+      name,
+    );
+    const file = path.join(collector, name);
+    assert.equal(statSync(file).mode & 0o077, 0);
+    assert.ok(!readFileSync(file).includes("sentinel"));
+  }
   const statusLine = async (action) => {
     const result = await request(
       "/api/account-collectors/claude/statusline",
@@ -213,6 +251,30 @@ try {
   assert.equal(managedCapture.status, 0, managedCapture.stderr);
   line = await statusLine({ kind: "status" });
   assert.equal(line.received, true);
+  const standalone = spawnSync(binary, ["--claude-quota-stdin", collector], {
+    input: JSON.stringify({
+      rate_limits: {
+        five_hour: { used_percentage: 23, resets_at: 2000000000 },
+      },
+    }),
+    encoding: "utf8",
+  });
+  assert.equal(standalone.status, 0, standalone.stderr);
+  const latestClaude = async () =>
+    (await (await request("/api/accounts")).json()).accounts.find(
+      (a) => a.id === "native-claude",
+    );
+  assert.equal((await latestClaude()).snapshot.windows[0].remainingPercent, 77);
+  const expired = spawnSync(binary, ["--claude-quota-stdin", collector], {
+    input: JSON.stringify({
+      rate_limits: {
+        five_hour: { used_percentage: 95, resets_at: 1000000000 },
+      },
+    }),
+    encoding: "utf8",
+  });
+  assert.equal(expired.status, 0, expired.stderr);
+  assert.equal((await latestClaude()).state, "stale");
   const managedFile = path.join(collector, "claude-quota-managed.json");
   const managedHistory = readFileSync(managedFile, "utf8");
   assert.ok(!managedHistory.includes("sentinel"));

@@ -310,7 +310,7 @@ assert.equal(
 const root = fs.realpathSync(
   fs.mkdtempSync(path.join(os.tmpdir(), "worksha-antigravity-plugin-")),
 );
-const exportDir = path.join(root, "export");
+const exportDir = path.join(root, "home/.local/share/local-agent/antigravity");
 const fakeHome = path.join(root, "home");
 const dataDir = path.join(root, "data");
 fs.mkdirSync(fakeHome, { recursive: true });
@@ -407,11 +407,13 @@ async function api(
   body,
   status = 200,
   method = body === undefined ? "GET" : "POST",
+  run,
 ) {
   const response = await fetch(base + route, {
     method,
     headers: {
       authorization: `Bearer ${token}`,
+      ...(run ? { "x-worksha-run": run } : {}),
       "content-type": "application/json",
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -569,6 +571,31 @@ try {
   }
   await startService();
 
+  const bridgeApi = "/api/agents/antigravity/bridge";
+  const cliApi = "/api/agents/antigravity/cli";
+  const desktop = randomUUID();
+  const findQuota = async (run = desktop) =>
+    (await api("/api/accounts", undefined, 200, "GET", run)).accounts.find(
+      (a) => a.id === "native-antigravity",
+    );
+  const action = {
+    action: "install",
+    digest: bundledSources["net.worksha.antigravity.source"].digest,
+  };
+  const bridgeDir = path.join(
+    fakeHome,
+    ".gemini/config/plugins/worksha-readonly-bridge",
+  );
+  assert.equal(
+    (await api(bridgeApi, { action: "inspect" })).canInstallBridge,
+    true,
+  );
+  await api(bridgeApi, action, 400);
+  await api("/api/agents/codex/bridge", action, 400);
+  assert.equal(fs.existsSync(bridgeDir), false);
+  assert.equal(await findQuota(), undefined);
+  await api(cliApi, { kind: "quota" }, 400);
+
   // Install DSH first to prove Antigravity's publisher namespace does not collide
   // with net.worksha's pinned signing key.
   const dshReview = await api("/api/plugin-sources/inspect", {
@@ -598,6 +625,44 @@ try {
     package: { pluginId: review.manifest.id, digest: review.digest },
     action: "enable",
   });
+  await api(bridgeApi, { ...action, digest: "untrusted" }, 400);
+  assert.equal(fs.existsSync(bridgeDir), false);
+  const installed = await api(bridgeApi, action);
+  assert.equal(installed, bridgeDir);
+  const pluginManifest = path.join(installed, "plugin.json");
+  const bundled = fs.readFileSync(path.join(bridgeRoot, "plugin.json"), "utf8");
+  const previous = { ...JSON.parse(bundled), version: "1.3.0" };
+  fs.writeFileSync(pluginManifest, JSON.stringify(previous));
+  const inspected = await api(bridgeApi, { action: "inspect" });
+  assert.ok(
+    inspected.paths
+      .find((p) => p.id === "antigravity-bridge")
+      .detail.includes("1.3.0"),
+  );
+  await api(bridgeApi, action);
+  assert.equal(fs.readFileSync(pluginManifest, "utf8"), bundled);
+  assert.deepEqual(
+    await api(bridgeApi, { ...action, action: "initializeSnapshot" }),
+    [factsPath, false],
+  );
+  assert.equal(fs.statSync(factsPath).ino, initialStat.ino);
+  assert.equal(await findQuota(), undefined);
+  const sample = {
+    observedAtMs: Date.now() - 1000,
+    buckets: [
+      {
+        id: "daily",
+        remaining: 0.77,
+        reset: "2030-01-01T00:00:00Z",
+        disabled: false,
+      },
+      { id: "count", amount: 0, disabled: false },
+      { id: "disabled", remaining: 0.8, amount: 22, disabled: true },
+    ],
+  };
+  const quotaFile = path.join(exportDir, "cli-quota.json");
+  fs.writeFileSync(quotaFile, JSON.stringify(sample), { mode: 0o600 });
+  assert.equal(await findQuota(), undefined);
   await api("/api/domain/source-authorize", {
     pluginId: review.manifest.id,
     digest: review.digest,
@@ -607,6 +672,62 @@ try {
     pluginId: review.manifest.id,
     digest: review.digest,
   });
+  const row = await findQuota();
+  assert.equal(row.state, "ready");
+  assert.equal(row.automatic, undefined);
+  assert.equal(row.snapshot.windows[0].remainingPercent, 77);
+  assert.equal(row.snapshot.windows[0].resetsAt, 1893456000);
+  assert.equal(row.snapshot.windows[1].remainingAmount, 0);
+  assert.equal(row.snapshot.windows[2].disabled, true);
+  assert.equal(row.snapshot.windows[2].remainingPercent, null);
+  assert.equal(row.snapshot.windows[2].remainingAmount, undefined);
+  assert.equal(row.snapshot.resetCredits.accessMode, "unsupported");
+  fs.chmodSync(quotaFile, 0o644);
+  assert.equal((await findQuota()).snapshot, null);
+  fs.chmodSync(quotaFile, 0o600);
+  const automatic = "/api/accounts/native-antigravity/automatic";
+  const refresh = "/api/accounts/native-antigravity/refresh";
+  const enable = { expectedRevision: row.sourceRevision, enabled: true };
+  await api(automatic, enable, 400, "PUT");
+  await api(automatic, enable, 200, "PUT", desktop);
+  const firstGrant = (await findQuota()).automatic;
+  assert.ok(firstGrant);
+  const otherRun = randomUUID();
+  assert.equal((await findQuota(otherRun)).automatic, undefined);
+  const update = {
+    expectedRevision: row.sourceRevision,
+    automatic: firstGrant,
+  };
+  await api(refresh, update, 400, "POST", otherRun);
+  await api(automatic, { ...enable, enabled: false }, 200, "PUT", desktop);
+  await api(refresh, update, 400, "POST", desktop);
+  await api(automatic, enable, 200, "PUT", desktop);
+  const latest = (await findQuota()).automatic;
+  assert.ok(latest && latest !== firstGrant);
+  // Unsigned, isolated executable must be rejected before even --version.
+  const fakeCli = path.join(fakeHome, ".local/bin/agy");
+  fs.mkdirSync(path.dirname(fakeCli), { recursive: true });
+  fs.writeFileSync(fakeCli, '#!/bin/sh\\necho ran > "$HOME/ran-cli"\\n', {
+    mode: 0o700,
+  });
+  const refused = await api(
+    refresh,
+    { ...update, automatic: latest },
+    400,
+    "POST",
+    desktop,
+  );
+  assert.match(refused.message, /签名/);
+  assert.equal(fs.existsSync(path.join(fakeHome, "ran-cli")), false);
+  assert.equal((await findQuota()).state, "refresh_failed");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  fs.writeFileSync(
+    quotaFile,
+    JSON.stringify({ ...sample, observedAtMs: Date.now() }),
+  );
+  const recovered = await findQuota();
+  assert.equal(recovered.state, "ready");
+  assert.equal(recovered.error, null);
   const consentReview = await api("/api/domain/consent-review", {
     pluginId: review.manifest.id,
     digest: review.digest,
@@ -621,6 +742,14 @@ try {
     reviewRef: consentReview.reviewRef,
   });
 
+  const changed = await findQuota();
+  assert.notEqual(changed.sourceRevision, row.sourceRevision);
+  assert.equal(changed.automatic, undefined);
+  assert.equal(changed.state, "ready");
+  await api(refresh, { ...update, automatic: latest }, 400, "POST", desktop);
+  console.log(
+    "通过：受管桥接安装与升级、授权额度目录、桌面运行隔离、撤权和 CLI 验签拒绝。",
+  );
   // Consent rotates the lease. Read live evidence from a post-consent frame,
   // just as the source watcher does on its next tick.
   await api("/api/domain/source-refresh", {
@@ -1276,6 +1405,12 @@ try {
     targetKind: "provider",
     targetId,
   });
+  await api("/api/plugin-sources/state", {
+    package: source,
+    action: "disable",
+  });
+  assert.equal(await findQuota(), undefined);
+  await api(cliApi, { kind: "status" }, 400);
   await api("/api/runtime/shutdown", {});
   assert.equal((await exited)[0], 0);
   await startService();

@@ -12,8 +12,10 @@ use std::{
     sync::{Arc, OnceLock},
 };
 mod domain;
+use crate::agent_adapters::antigravity;
 
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
+    antigravity::KIND,
     "codex",
     "claude",
     "deepseek",
@@ -33,6 +35,10 @@ fn codex_capacity() -> Arc<tokio::sync::Semaphore> {
 type ReadFuture<'a> = Pin<Box<dyn Future<Output = Result<AccountSnapshot, ReadError>> + Send + 'a>>;
 enum ReadRequest<'a> {
     Codex,
+    Antigravity {
+        state: &'a crate::AppState,
+        revision: &'a str,
+    },
     Api {
         client: &'a reqwest::Client,
         url: &'a str,
@@ -57,6 +63,7 @@ fn key(kind: &'static str) -> CapabilityKey {
 impl BuiltinPlugin for NativeSource {
     fn display_name(&self) -> String {
         let name = match self.0 {
+            antigravity::KIND => "Antigravity CLI",
             "codex" => "Codex",
             "claude" => "Claude",
             "deepseek" => "DeepSeek",
@@ -99,6 +106,11 @@ impl AccountSource for NativeSource {
     fn read<'a>(&'a self, request: ReadRequest<'a>) -> ReadFuture<'a> {
         Box::pin(async move {
             match (self.0, request) {
+                (antigravity::KIND, ReadRequest::Antigravity { state, revision }) => {
+                    antigravity::query_quota(state, revision)
+                        .await
+                        .map_err(Into::into)
+                }
                 ("codex", ReadRequest::Codex) => {
                     crate::blocking::run_with(codex_capacity(), super::codex::read)
                         .await
@@ -121,7 +133,9 @@ impl AccountSource for NativeSource {
         })
     }
     fn collected(&self, directory: &Path) -> Result<Option<AccountSnapshot>, &'static str> {
-        if self.0 == "claude" {
+        if self.0 == antigravity::KIND {
+            Ok(antigravity::collected(directory))
+        } else if self.0 == "claude" {
             super::read_collected(directory)
         } else {
             Ok(None)
@@ -245,6 +259,32 @@ impl AccountSources {
             .ensure_active()
             .map_err(|_| "读取期间额度插件已停止，已丢弃结果")?;
         result
+    }
+    pub(super) async fn antigravity(
+        &self,
+        state: &crate::AppState,
+        revision: &str,
+        epoch: Option<u64>,
+    ) -> Result<AccountSnapshot, ReadError> {
+        self.read(
+            antigravity::KIND,
+            ReadRequest::Antigravity { state, revision },
+            epoch,
+        )
+        .await
+    }
+    pub(super) fn bridge_quota(
+        &self,
+        home: &Path,
+    ) -> Option<(local_agent_core::plugin::PluginLease, AccountSnapshot)> {
+        let lease = self.lease(antigravity::KIND).ok()?;
+        let result = self
+            .sources
+            .get(antigravity::KIND)?
+            .collected(home)
+            .ok()??;
+        // The catalog must validate this exact activation after assembling all accounts.
+        Some((lease, result))
     }
     pub(super) async fn codex(
         &self,

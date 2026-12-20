@@ -144,6 +144,8 @@ mod tests {
             used_percent: None,
             remaining_percent: Some(remaining),
             resets_at: Some(reset),
+            remaining_amount: None,
+            disabled: false,
             duration_mins: Some(minutes),
         };
         let now = 50;
@@ -254,6 +256,8 @@ mod tests {
             used_percent: None,
             remaining_percent: Some(remaining),
             resets_at: reset,
+            remaining_amount: None,
+            disabled: false,
             duration_mins: duration,
         };
         let now = 3600;

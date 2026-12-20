@@ -83,7 +83,7 @@ async function start() {
   base = "http://127.0.0.1:" + JSON.parse(line).port;
 }
 
-async function api(route, body, ok = true) {
+async function api(route, body, ok = true, allowStale = false) {
   const res = await fetch(base + route, {
     method: body === undefined ? "GET" : "POST",
     headers: {
@@ -94,6 +94,7 @@ async function api(route, body, ok = true) {
     signal: AbortSignal.timeout(35000),
   });
   const value = await res.json();
+  if (allowStale && !res.ok && value.code === "stale_snapshot") return null;
   assert.equal(res.ok, ok, route + " " + JSON.stringify(value).slice(0, 420));
   return value;
 }
@@ -119,15 +120,20 @@ async function install(resource) {
   });
   return { pluginId: review.manifest.id, digest: review.digest };
 }
-async function sessions(q) {
+async function sessions(q, allowStale = false) {
   const id =
     q.pluginId + (q.pluginId.endsWith("desktop") ? ":desktop" : ":antigravity");
-  return api("/api/domain/sessions", {
-    scope: { kind: "external", sourceIds: [id] },
-    filter: { query: null, productId: null, days: null },
-    snapshotToken: null,
-    cursor: null,
-  });
+  return api(
+    "/api/domain/sessions",
+    {
+      scope: { kind: "external", sourceIds: [id] },
+      filter: { query: null, productId: null, days: null },
+      snapshotToken: null,
+      cursor: null,
+    },
+    true,
+    allowStale,
+  );
 }
 async function conversation(page) {
   const reply = await api("/api/domain/conversation", {
@@ -299,6 +305,34 @@ async function testAdapters() {
   assert.equal(oldStatus.nativeHistory ?? false, false);
   assert.equal(oldStatus.factSummary.sessions.records, "0");
 
+  // Opting into a custom facts file does not authorize the default status directory.
+  const bridgeDir = path.join(
+    sourceHome,
+    ".local/share/local-agent/antigravity",
+  );
+  fs.mkdirSync(bridgeDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(bridgeDir, 0o700);
+  fs.writeFileSync(
+    path.join(bridgeDir, "cli-quota.json"),
+    JSON.stringify({
+      observedAtMs: Date.now(),
+      buckets: [{ id: "private", remaining: 0.5, disabled: false }],
+    }),
+    { mode: 0o600 },
+  );
+  await api("/api/plugin-sources/state", { package: agy, action: "enable" });
+  const custom = write(
+    "exports/custom.jsonl",
+    line({ snapshot: "custom", records: 0 }) + line({ commit: "custom" }),
+  );
+  await api("/api/plugin-sources/source", { package: agy, path: custom });
+  const cliAccount = async () =>
+    (await api("/api/accounts")).accounts.find(
+      (a) => a.id === "native-antigravity",
+    );
+  const scoped = await cliAccount();
+  assert.equal(scoped.snapshot, null);
+  await api("/api/agents/antigravity/cli", { kind: "status" }, false);
   for (const q of [dsh, agy]) {
     await api(connect, q);
     const item = await status(q);
@@ -307,6 +341,15 @@ async function testAdapters() {
     assert.equal(item.grokConnected ?? false, false);
     assert.equal(item.freshness, "current");
   }
+  assert.equal(await cliAccount(), undefined);
+  for (const kind of ["access", "status", "quota", "history"]) {
+    await api("/api/agents/antigravity/cli", { kind }, false);
+  }
+  await api(
+    "/api/accounts/native-antigravity/refresh",
+    { expectedRevision: scoped.sourceRevision },
+    false,
+  );
   const ds = await sessions(dsh);
   assert.equal(ds.items.length, 1);
   assert.equal(ds.items[0].record.title, "原生 DSH 会话");
@@ -333,8 +376,10 @@ async function testAdapters() {
     }),
   );
   fs.appendFileSync(log, appended);
+  // The old snapshot is invalid while the watcher rebuilds the new one.
   for (let i = 0; i < 60; i++) {
-    if ((await sessions(dsh)).items[0]?.record.title === "已追加的标题") break;
+    if ((await sessions(dsh, true))?.items[0]?.record.title === "已追加的标题")
+      break;
     await wait(250);
   }
   assert.equal((await sessions(dsh)).items[0].record.title, "已追加的标题");
@@ -353,7 +398,9 @@ async function testAdapters() {
       const item = await status(q);
       const restored =
         item?.nativeHistory === true && item.freshness === "current";
-      const count = restored ? (await sessions(q)).items.length : 0;
+      const count = restored
+        ? ((await sessions(q, true))?.items.length ?? 0)
+        : 0;
       if (restored && count === expected) {
         console.log(q.pluginId, "restored", item.freshness, count);
         break;

@@ -47,8 +47,10 @@ async fn codex_keeps_history_across_restart_and_rejects_publication_after_scope_
             state,
             "native-codex".into(),
             Refresh {
+                automatic: None,
                 expected_revision: account().source_revision,
             },
+            None,
         )
     };
     let read = || match prepare_read().ok().unwrap() {
@@ -72,6 +74,45 @@ async fn codex_keeps_history_across_restart_and_rejects_publication_after_scope_
     assert!(account().declared_for.contains(&"codex".into()));
     assert!(prepare_read().is_err());
     let _ = change(true).await.unwrap();
+    let automatic = |enabled| {
+        automatic::set_automatic(
+            State(state.clone()),
+            Path("native-codex".to_owned()),
+            Default::default(),
+            Json(
+                serde_json::from_value(
+                    json!({"expectedRevision":account().source_revision, "enabled":enabled}),
+                )
+                .unwrap(),
+            ),
+        )
+    };
+    let schedule = |generation: String| {
+        prepare(
+            state,
+            "native-codex".to_owned(),
+            Refresh {
+                expected_revision: account().source_revision,
+                automatic: Some(generation),
+            },
+            None,
+        )
+    };
+    assert!(account().automatic.is_none());
+    assert!(schedule("unapproved".into()).is_err());
+    let _ = automatic(true).await.unwrap();
+    let generation = account().automatic.unwrap();
+    restart();
+    assert_eq!(account().automatic.as_ref(), Some(&generation));
+    let Prepared::Read(pending) = schedule(generation.clone()).unwrap() else {
+        panic!()
+    };
+    let _ = automatic(false).await.unwrap();
+    assert!(result(*pending, Ok(snapshot("revoked-auto"))).is_err());
+    assert!(account().snapshot.is_none());
+    assert!(schedule(generation.clone()).is_err());
+    let _ = automatic(true).await.unwrap();
+    assert!(schedule(generation).is_err());
     let _ = result(read(), Ok(snapshot("pro"))).unwrap();
     assert!(!account().codex_read.unwrap().historical);
 
@@ -89,8 +130,11 @@ async fn codex_keeps_history_across_restart_and_rejects_publication_after_scope_
     // A switch under the same source revision must still read immediately.
     let _ = result(read(), Ok(snapshot("plus"))).unwrap();
     assert_eq!(account().snapshot.unwrap().plan.as_deref(), Some("plus"));
-    assert!(result(read(), Err("账户已退出登录".into())).is_err());
+    assert!(result(read(), Err(codex::ACCESS_DENIED.into())).is_err());
     let logged_out = account();
+    assert_eq!(logged_out.state, "subscription_authorization_failed");
+    state.billing.lock().unwrap().attempted.clear();
+    assert!(schedule(logged_out.automatic.unwrap()).is_err());
     assert!(logged_out.codex_read.unwrap().historical);
     assert_eq!(logged_out.snapshot.unwrap().plan.as_deref(), Some("plus"));
 
@@ -101,6 +145,10 @@ async fn codex_keeps_history_across_restart_and_rejects_publication_after_scope_
     assert!(prepare_read().is_err());
     restart();
     let _ = change(true).await.unwrap();
+    assert!(
+        account().automatic.is_none(),
+        "manual reauthorization must not restore scheduling"
+    );
     let pending = read();
     std::fs::create_dir_all(home.join(".codex")).unwrap();
     std::fs::write(home.join(".codex/config.toml"), "model = \"offline\"\n").unwrap();
@@ -241,7 +289,9 @@ impl Fixture {
         tokio::spawn(refresh(
             State(self.state.clone()),
             Path(account_id.into()),
+            Default::default(),
             Json(Refresh {
+                automatic: None,
                 expected_revision: revision.into(),
             }),
         ))
@@ -264,7 +314,7 @@ impl Fixture {
             .clone()
     }
     async fn list(&self) -> Value {
-        super::super::list(State(self.state.clone()))
+        super::super::list(State(self.state.clone()), Default::default())
             .await
             .unwrap()
             .0
@@ -647,7 +697,9 @@ async fn upstream_refresh_and_routing_use_the_exact_account_version() {
         tokio::spawn(refresh(
             State(state.clone()),
             Path(a_id.clone()),
+            Default::default(),
             Json(Refresh {
+                automatic: None,
                 expected_revision: a_row.source_revision.clone(),
             }),
         ))
@@ -1180,7 +1232,9 @@ async fn upstream_refresh_publication_serializes_with_account_revocation() {
     let request = tokio::spawn(refresh(
         State(state.clone()),
         Path(id.clone()),
+        Default::default(),
         Json(Refresh {
+            automatic: None,
             expected_revision: revision,
         }),
     ));
@@ -1451,7 +1505,7 @@ async fn subscription_refresh_persists_each_confirmed_hold_for_the_credential() 
     let fixture = Fixture::with_source(Arc::new(MemoryVault::default()), MINIMAX_PLAN).await;
     let now = chrono::Utc::now();
     let reset = now.timestamp() + 3600;
-    let refresh = async |value| {
+    let refresh = async |value, expected_state: &'static str| {
         fixture.state.billing.lock().unwrap().attempted.clear();
         *fixture.source.budget_response.lock().unwrap() = Some(json!({
             "base_resp":{"status_code":0}, "model_remains":[value],
@@ -1460,16 +1514,21 @@ async fn subscription_refresh_persists_each_confirmed_hold_for_the_credential() 
         fixture.entered().await;
         fixture.source.resume.notify_one();
         let response = read.await.unwrap().unwrap().0;
-        assert_eq!(account(&response, &fixture.account_id)["state"], "ready");
+        assert_eq!(
+            account(&response, &fixture.account_id)["state"],
+            expected_state
+        );
     };
     refresh(
         json!({"model_name":"general", "current_interval_status":2, "end_time":reset,
         "current_weekly_status":2}),
+        "ready",
     )
     .await;
     refresh(
         json!({"model_name":"general", "current_interval_remaining_percent":99,
         "end_time":now.timestamp()-1}),
+        "stale",
     )
     .await;
     let data = fixture._root.path().join("data");
@@ -1491,12 +1550,17 @@ async fn subscription_refresh_persists_each_confirmed_hold_for_the_credential() 
     };
     assert!(!cold.route_budget(&store, &rotated, now).exhausted);
 
-    refresh(json!({"model_name":"general", "current_weekly_remaining_percent":12})).await;
+    refresh(
+        json!({"model_name":"general", "current_weekly_remaining_percent":12}),
+        "ready",
+    )
+    .await;
     assert!(cold.route_budget(&store, &provider, now).exhausted);
     let due = cold.route_budget(&store, &provider, now + chrono::Duration::hours(1));
     assert!(!due.exhausted && due.track_recovery);
     refresh(
         json!({"model_name":"general", "current_interval_remaining_percent":12, "end_time":reset}),
+        "ready",
     )
     .await;
     let stale = local_agent_core::billing::api_at(MINIMAX_PLAN, &json!({
@@ -1719,8 +1783,10 @@ async fn a_completed_read_cannot_publish_into_a_new_activation_of_the_same_accou
         &fixture.state,
         fixture.account_id.clone(),
         Refresh {
+            automatic: None,
             expected_revision: fixture.revision.clone(),
         },
+        None,
     )
     .unwrap() else {
         panic!("fresh fixture must read")

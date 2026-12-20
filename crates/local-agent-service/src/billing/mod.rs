@@ -1,4 +1,9 @@
 mod api;
+mod bridge;
+use crate::agent_adapters::antigravity;
+pub(crate) use bridge::refresh_cli;
+mod automatic;
+pub(crate) use automatic::set_automatic;
 mod claude;
 pub(crate) use claude::{capture_managed_stdin, statusline};
 mod codex;
@@ -69,6 +74,12 @@ struct Account {
     quota_history: Option<quota_history::History>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_read: Option<codex::ReadState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    automatic: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    automatic_paused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_at: Option<i64>,
 }
 struct Cached {
     revision: String,
@@ -107,6 +118,7 @@ fn read_scope(provider: &Provider, kind: &str) -> Option<String> {
     Some(files::hash(format!("{kind}:{reference}").as_bytes()))
 }
 pub struct Billing {
+    run_grant: Option<(uuid::Uuid, automatic::Grant)>,
     pub(crate) sources: Arc<sources::AccountSources>,
     home: PathBuf,
     directory: PathBuf,
@@ -116,7 +128,7 @@ pub struct Billing {
     unavailable_budget_epoch: Option<u64>,
     in_flight: HashMap<RefreshKey, Arc<AtomicBool>>,
     attempted: HashMap<RefreshKey, Instant>,
-    failures: HashMap<String, (RefreshKey, ReadError)>,
+    failures: HashMap<String, (RefreshKey, ReadError, i64)>,
 }
 impl Billing {
     #[cfg(test)]
@@ -133,6 +145,7 @@ impl Billing {
         sources: Arc<sources::AccountSources>,
     ) -> Self {
         Self {
+            run_grant: None,
             sources,
             home,
             directory: data.join("billing"),
@@ -196,6 +209,9 @@ impl Billing {
                 snapshot: None,
                 quota_history: None,
                 codex_read: None,
+                automatic: None,
+                automatic_paused: false,
+                retry_at: None,
             });
         }
         for p in providers
@@ -229,6 +245,9 @@ impl Billing {
                 snapshot: None,
                 quota_history: None,
                 codex_read: None,
+                automatic: None,
+                automatic_paused: false,
+                retry_at: None,
             });
         }
         // A native inline key is used only for a pinned provider origin, on explicit refresh.
@@ -258,6 +277,9 @@ impl Billing {
                 snapshot: None,
                 quota_history: None,
                 codex_read: None,
+                automatic: None,
+                automatic_paused: false,
+                retry_at: None,
             });
         }
         accounts.extend(upstream);
@@ -277,10 +299,16 @@ impl Billing {
             let epoch = lease.as_ref().map(|lease| lease.epoch);
             if a.source_kind.is_some() && epoch.is_none() {
                 a.readable = false;
+                a.snapshot = None;
                 a.state = "not_available".into();
                 a.error = Some("只读额度插件已停止".into());
                 continue;
             }
+            let capture = if a.id == antigravity::ACCOUNT {
+                a.snapshot.take()
+            } else {
+                None
+            };
             if let Some(c) = self.cached(a, epoch) {
                 a.snapshot = Some(c.snapshot.clone());
                 a.error = c.error.clone();
@@ -291,7 +319,7 @@ impl Billing {
                     "refresh_failed"
                 } else if (a.read_scope.is_some() && c.current_read_scope.is_none())
                     || age < 0
-                    || age > c.snapshot.valid_for_seconds as i64
+                    || age >= c.snapshot.valid_for_seconds as i64
                 {
                     "stale"
                 } else {
@@ -310,8 +338,10 @@ impl Billing {
                 .into();
                 a.snapshot = Some(snapshot);
             } else if a.id == "native-claude"
-                && let Some(s) = claude::read_managed(&self.directory, &self.home)
-                    .or_else(|| self.sources.collected(&self.directory).ok().flatten())
+                && let Some(s) = claude::latest(
+                    claude::read_managed(&self.directory, &self.home),
+                    self.sources.collected(&self.directory).ok().flatten(),
+                )
             {
                 a.state = if is_stale(&s) {
                     "stale"
@@ -323,6 +353,21 @@ impl Billing {
                 .into();
                 a.snapshot = Some(s);
             }
+            if a.id == antigravity::ACCOUNT {
+                bridge::merge_capture(capture, a);
+            }
+            if a.state == "ready"
+                && a.account_type == "subscription"
+                && let Some(snapshot) = &a.snapshot
+                && !snapshot.windows.is_empty()
+                && snapshot
+                    .windows
+                    .iter()
+                    .all(|w| w.resets_at.is_some_and(|end| end <= now.timestamp()))
+            {
+                a.state = "stale".into();
+            }
+            a.automatic = automatic::generation(self, a);
             if a.snapshot.is_none() && !a.readable && a.id != "native-claude" {
                 a.state = "unsupported".into();
                 a.error = Some(
@@ -336,11 +381,23 @@ impl Billing {
                 .any(|(other, active)| key.same_read(other) && active.load(Ordering::Acquire))
             {
                 a.state = "refreshing".into();
-            } else if let Some((_, reason)) = self
+            } else if let Some((_, reason, failed_at)) = self
                 .failures
                 .get(&a.id)
-                .filter(|(failed, _)| failed == &key)
+                .filter(|(failed, _, _)| failed == &key)
             {
+                if a.id == antigravity::ACCOUNT
+                    && a.snapshot.as_ref().is_some_and(|s| {
+                        chrono::DateTime::parse_from_rfc3339(&s.as_of)
+                            .is_ok_and(|t| t.timestamp_millis() > *failed_at)
+                    })
+                {
+                    // A newer status-line export supersedes a failed read, but cannot renew CLI login.
+                    a.automatic_paused =
+                        reason.state() == Some("subscription_authorization_failed");
+                    a.error = None;
+                    continue;
+                }
                 a.state = reason
                     .state()
                     .unwrap_or(if a.snapshot.is_some() {
@@ -350,6 +407,9 @@ impl Billing {
                     })
                     .into();
                 a.error = Some(reason.message().into());
+                if let ReadError::RetryAt(at) = reason {
+                    a.retry_at = Some(*at);
+                }
             }
             if let Some(read) = &mut a.codex_read
                 && a.snapshot.is_some()
@@ -358,12 +418,14 @@ impl Billing {
                     "stale",
                     "failed",
                     "subscription_unconfirmed",
+                    "subscription_authorization_failed",
                 ]
                 .contains(&a.state.as_str())
             {
                 read.historical = true;
             }
             if a.account_type == "subscription"
+                && a.id != antigravity::ACCOUNT
                 && a.codex_read.as_ref().is_none_or(|read| read.authorized)
                 && let (Some(kind), Some(lease)) = (a.source_kind, lease)
                 && lease.ensure_active().is_ok()
@@ -388,7 +450,7 @@ impl Billing {
 fn is_stale(s: &AccountSnapshot) -> bool {
     chrono::DateTime::parse_from_rfc3339(&s.as_of)
         .map(|d| chrono::Utc::now().signed_duration_since(d).num_seconds())
-        .map_or(true, |age| age < 0 || age > s.valid_for_seconds as i64)
+        .map_or(true, |age| age < 0 || age >= s.valid_for_seconds as i64)
 }
 fn native_provider(endpoint: &str) -> Provider {
     Provider {
@@ -473,6 +535,20 @@ pub(crate) fn subscription_usage_scopes(
 }
 
 fn catalog(state: &AppState) -> Result<Vec<Account>, (StatusCode, Json<Value>)> {
+    catalog_for(state, None)
+}
+
+fn catalog_for(
+    state: &AppState,
+    run: Option<uuid::Uuid>,
+) -> Result<Vec<Account>, (StatusCode, Json<Value>)> {
+    let bridge = antigravity::grant(state).ok();
+    let (capture_lease, capture) = if matches!(bridge, Some((_, true))) {
+        state.readonly.accounts.bridge_quota(state.sessions.home())
+    } else {
+        None
+    }
+    .unzip();
     let configs = state
         .providers
         .lock()
@@ -483,12 +559,37 @@ fn catalog(state: &AppState) -> Result<Vec<Account>, (StatusCode, Json<Value>)> 
     let store = state.store.lock().map_err(|_| err("账户目录暂不可用"))?;
     let providers = store.providers().map_err(crate::error)?;
     let billing = state.billing.lock().map_err(|_| err("账户缓存暂不可用"))?;
-    let upstream = upstream::rows(&store, &providers, &billing).map_err(crate::providers::error)?;
-    Ok(billing.catalog(Some(&store), &providers, &configs, upstream))
+    let mut upstream =
+        upstream::rows(&store, &providers, &billing).map_err(crate::providers::error)?;
+    if let Some((revision, _)) = &bridge {
+        upstream.push(bridge::account(revision, capture));
+    }
+    let mut accounts = billing.catalog(Some(&store), &providers, &configs, upstream);
+    let owns_grant = billing
+        .run_grant
+        .as_ref()
+        .is_some_and(|(owner, _)| Some(*owner) == run);
+    drop(billing);
+    drop(store);
+    if let Some(grant) = bridge {
+        if antigravity::grant(state).as_ref() != Ok(&grant)
+            || capture_lease.is_some_and(|lease| lease.ensure_active().is_err())
+        {
+            accounts.retain(|a| a.id != antigravity::ACCOUNT);
+        } else if !owns_grant
+            && let Some(a) = accounts.iter_mut().find(|a| a.id == antigravity::ACCOUNT)
+        {
+            a.automatic = None;
+        }
+    }
+    Ok(accounts)
 }
-pub async fn list(State(state): State<AppState>) -> ApiResult {
+fn desktop_run(headers: &axum::http::HeaderMap) -> Option<uuid::Uuid> {
+    headers.get("x-worksha-run")?.to_str().ok()?.parse().ok()
+}
+pub async fn list(State(state): State<AppState>, headers: axum::http::HeaderMap) -> ApiResult {
     crate::blocking::query(state.query_capacity.clone(), move || {
-        json_value(json!({"accounts":catalog(&state)?,"asOf":chrono::Utc::now().to_rfc3339()}))
+        json_value(json!({"accounts":catalog_for(&state,desktop_run(&headers))?,"asOf":chrono::Utc::now().to_rfc3339()}))
     })
     .await
 }
@@ -642,10 +743,12 @@ struct Collected {
     snapshot: AccountSnapshot,
 }
 fn read_collected(directory: &FsPath) -> Result<Option<AccountSnapshot>, &'static str> {
-    let bytes = files::read(&directory.join("claude-quota.json"))
-        .map_err(|_| "采集快照不可安全读取")?
-        .bytes;
-    bytes
+    let file =
+        files::read(&directory.join("claude-quota.json")).map_err(|_| "采集快照不可安全读取")?;
+    if file.bytes.is_some() && file.stamp.mode != 0o600 {
+        return Err("采集快照权限不安全");
+    }
+    file.bytes
         .map(|b| {
             serde_json::from_slice::<Collected>(&b)
                 .map(|v| v.snapshot)
@@ -693,10 +796,17 @@ fn parse_claude_capture(bytes: &[u8]) -> Result<(AccountSnapshot, String), &'sta
         snapshot.notes.push(reason.into());
         snapshot
     });
+    let now = chrono::Utc::now().timestamp();
     let text = snapshot
         .windows
         .iter()
-        .filter_map(|w| w.used_percent.map(|p| format!("{} {p:.0}%", w.label)))
+        .filter_map(|w| {
+            if w.resets_at.is_some_and(|end| end <= now) {
+                Some(format!("{} 待更新", w.label))
+            } else {
+                w.used_percent.map(|p| format!("{} 已用 {p:.0}%", w.label))
+            }
+        })
         .collect::<Vec<_>>()
         .join(" · ");
     Ok((
@@ -786,8 +896,10 @@ mod tests {
                 .iter()
                 .any(|account| account.id == "native-claude" && account.quota_history.is_some())
         );
+        // A bridge observation may already be in hand when its reader is stopped.
+        let captured = bridge::account("active", Some(quota));
         billing.sources.stop_all();
-        for account in billing.catalog(None, &[], &[], vec![]) {
+        for account in billing.catalog(None, &[], &[], vec![captured]) {
             assert_eq!(account.state, "not_available");
             assert!(!account.readable);
             assert!(account.snapshot.is_none());
@@ -795,6 +907,11 @@ mod tests {
         }
         assert_eq!(billing.cache.len(), 1);
         assert!(billing.directory.join("claude-quota.json").exists());
+    }
+    #[test]
+    fn claude_status_line_does_not_present_elapsed_windows_as_current() {
+        let (_, text) = parse_claude_capture(br#"{"rate_limits":{"five_hour":{"used_percentage":88,"resets_at":1},"seven_day":{"used_percentage":23}}}"#).unwrap();
+        assert_eq!(text, "5 小时窗口 待更新 · 7 天窗口 已用 23%");
     }
     #[test]
     fn statusline_snapshot_keeps_only_quota_and_marks_missing_instead_of_reusing_old_account() {
@@ -862,7 +979,8 @@ mod tests {
         assert_eq!(b.catalog(None, &[], &[], vec![])[0].state, "stale");
         let current = b.catalog(None, &[], &[], vec![]).remove(0);
         let key = RefreshKey::new(&current, Some(b.sources.lease("codex").unwrap().epoch));
-        b.failures.insert(current.id, (key, "read denied".into()));
+        b.failures
+            .insert(current.id, (key, "read denied".into(), 0));
         assert_eq!(b.catalog(None, &[], &[], vec![])[0].state, "refresh_failed");
         b.cache.get_mut("native-codex").unwrap().revision = "changed".into();
         assert!(b.catalog(None, &[], &[], vec![])[0].snapshot.is_none());

@@ -94,6 +94,8 @@ impl BudgetFact {
                 used_percent: None,
                 remaining_percent: self.exhausted.then_some(0.0),
                 resets_at: self.reset,
+                remaining_amount: None,
+                disabled: false,
                 duration_mins: None,
             },
             observation,

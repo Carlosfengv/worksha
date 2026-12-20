@@ -544,6 +544,8 @@ impl Billing {
                 used_percent: Some(100.0),
                 remaining_percent: Some(0.0),
                 resets_at: Some(reset),
+                remaining_amount: None,
+                disabled: false,
                 duration_mins: Some(1440),
             });
         self.cache_snapshot(
@@ -586,6 +588,9 @@ fn row(target: &Provider, reference: AccountRef, label: &str) -> Option<Account>
     Some(Account {
         source_kind: Some(kind),
         codex_read: None,
+        automatic: None,
+        automatic_paused: false,
+        retry_at: None,
         read_scope: read_scope(target, kind),
         source_revision: source_revision(target, &reference),
         id: format!("upstream-{}", reference.id),

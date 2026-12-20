@@ -3,6 +3,27 @@ use local_agent_core::providers::ConfigError;
 
 const MANAGED_QUOTA: &str = "claude-quota-managed.json";
 
+// An explicitly empty newer capture must also supersede older account data.
+pub(super) fn latest(
+    managed: Option<AccountSnapshot>,
+    standalone: Option<AccountSnapshot>,
+) -> Option<AccountSnapshot> {
+    let now = chrono::Utc::now();
+    [("用户级状态栏", managed), ("独立启动入口", standalone)]
+        .into_iter()
+        .filter_map(|(label, snapshot)| {
+            let mut snapshot = snapshot?;
+            let at = chrono::DateTime::parse_from_rfc3339(&snapshot.as_of).ok()?;
+            if at > now {
+                return None;
+            }
+            snapshot.source = format!("{} · {label}", snapshot.source);
+            Some((at, snapshot))
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, snapshot)| snapshot)
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",

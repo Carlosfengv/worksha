@@ -90,6 +90,26 @@ pub(super) fn record(
         if used.is_none() && remaining.is_none() {
             continue;
         }
+        // Claude may invoke its status line several times for a single response.
+        // Keep changes and distinct windows, but at most one identical point per minute.
+        if source == "claude" {
+            let since = at
+                .to_utc()
+                .checked_sub_signed(chrono::Duration::seconds(60))
+                .ok_or(UNAVAILABLE)?
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+            let duplicate: bool = tx.query_row(
+                "SELECT coalesce((SELECT resets_at IS ?4 AND used_percent IS ?5 AND remaining_percent IS ?6 AND observed_at > ?7
+                  FROM subscription_quota_samples
+                  WHERE account_id=?1 AND source_kind=?2 AND window_id=?3
+                  ORDER BY observed_at DESC, rowid DESC LIMIT 1), 0)",
+                params![account,source,window.id,reset,used,remaining,since],
+                |row| row.get(0),
+            ).map_err(|_| UNAVAILABLE)?;
+            if duplicate {
+                continue;
+            }
+        }
         tx.execute(
             "INSERT INTO subscription_quota_samples VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT DO NOTHING",
             params![account, source, scope, verified, window.id, window.label, reset, instant, used, remaining, snapshot.plan],
@@ -210,6 +230,8 @@ mod tests {
             used_percent: Some(20.0),
             remaining_percent: Some(80.0),
             resets_at,
+            remaining_amount: None,
+            disabled: false,
             duration_mins: Some(300),
         });
         snapshot
@@ -284,6 +306,14 @@ mod tests {
         for _ in 0..2 {
             record(directory, "native-claude", "claude", None, &claude).unwrap();
         }
+        record(
+            directory,
+            "native-claude",
+            "claude",
+            None,
+            &snapshot(start + 5, None, None),
+        )
+        .unwrap();
         let claude = History::read(directory, "native-claude", "claude");
         assert_eq!(claude.samples.len(), 1);
         assert_eq!(claude.samples[0].scope, "source");

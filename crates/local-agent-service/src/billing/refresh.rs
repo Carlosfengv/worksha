@@ -7,13 +7,16 @@ mod tests;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Refresh {
-    expected_revision: String,
+    pub(super) expected_revision: String,
+    pub(super) automatic: Option<String>,
 }
 
 struct Flight {
+    run: Option<uuid::Uuid>,
     key: RefreshKey,
     active: Arc<AtomicBool>,
     codex_generation: Option<String>,
+    automatic: Option<String>,
 }
 impl Flight {
     fn finish(&self) {
@@ -57,8 +60,9 @@ fn prepare(
     state: &AppState,
     id: String,
     input: Refresh,
+    run: Option<uuid::Uuid>,
 ) -> Result<Prepared, (StatusCode, Json<Value>)> {
-    let accounts = catalog(state)?;
+    let accounts = catalog_for(state, run)?;
     let account = accounts
         .iter()
         .find(|a| a.id == id)
@@ -70,9 +74,24 @@ fn prepare(
     if !account.readable {
         return Err(err("此来源需通过官方入口或 Claude 额度采集入口更新"));
     }
+    if account
+        .retry_at
+        .is_some_and(|at| at > chrono::Utc::now().timestamp())
+    {
+        return Err(err("服务商限制查询频率，请稍后刷新"));
+    }
     let mut billing = state.billing.lock().map_err(|_| err("账户服务暂不可用"))?;
-    let manual_codex_read = account.id == "native-codex";
-    let codex_generation = if manual_codex_read {
+    if input.automatic.is_some()
+        && (account.automatic_paused
+            || account.state == "subscription_authorization_failed"
+            || account.automatic != input.automatic
+            || automatic::generation(&billing, &account) != input.automatic)
+    {
+        return Err(err("自动更新授权已变化，请重新读取目录"));
+    }
+    let is_codex = account.id == "native-codex";
+    let manual_codex_read = is_codex && input.automatic.is_none();
+    let codex_generation = if is_codex {
         Some(
             codex::authorized_generation(
                 &billing.directory,
@@ -112,19 +131,19 @@ fn prepare(
     if recent {
         drop(billing);
         return Ok(Prepared::Cached(json_value(
-            json!({"accounts":catalog(state)?,"asOf":chrono::Utc::now().to_rfc3339()}),
+            json!({"accounts":catalog_for(state,run)?,"asOf":chrono::Utc::now().to_rfc3339()}),
         )?));
     }
     let active = Arc::new(AtomicBool::new(true));
     let flight = Flight {
+        run,
         key: key.clone(),
         active: active.clone(),
         codex_generation,
+        automatic: input.automatic,
     };
     billing.in_flight.insert(key.clone(), active);
-    if !manual_codex_read {
-        billing.attempted.insert(key, Instant::now());
-    }
+    billing.attempted.insert(key, Instant::now());
     // Construct the owner inside the worker. A cancelled receiver drops it
     // here, rather than leaving registration without a cancellation guard.
     Ok(Prepared::Read(Box::new(Reading {
@@ -192,6 +211,9 @@ fn publish(
     };
     let source_epoch = lease.as_ref().map(|lease| lease.epoch);
     let mut billing = state.billing.lock().map_err(|_| err("账户缓存暂不可用"))?;
+    if flight.automatic.is_some() && automatic::generation(&billing, &account) != flight.automatic {
+        return Err(err("自动更新授权已变化，已丢弃本次结果"));
+    }
     if let Some(generation) = &flight.codex_generation
         && codex::authorized_generation(&billing.directory, &billing.home, &account.source_revision)
             .as_ref()
@@ -270,6 +292,7 @@ fn publish(
             }
         }
         if account.account_type == "subscription"
+            && account.id != antigravity::ACCOUNT
             && let Some(source) = account.source_kind
             && lease
                 .as_ref()
@@ -291,9 +314,14 @@ fn publish(
             billing.failures.remove(&account.id);
         }
         Err(reason) => {
-            billing
-                .failures
-                .insert(account.id.clone(), (flight.key.clone(), reason));
+            billing.failures.insert(
+                account.id.clone(),
+                (
+                    flight.key.clone(),
+                    reason,
+                    chrono::Utc::now().timestamp_millis(),
+                ),
+            );
             if let Some(cached) = billing
                 .cache
                 .get_mut(&account.id)
@@ -305,6 +333,7 @@ fn publish(
         }
     }
     // Ownership stays with this worker if its HTTP waiter was cancelled.
+    let run = flight.run;
     flight.finish();
     drop(billing);
     drop(store);
@@ -312,17 +341,18 @@ fn publish(
     drop(codex_manager);
     // Resolve again: the catalog only attaches cache entries with the current
     // source revision, including a configuration edited during publication.
-    json_value(json!({"accounts":catalog(state)?,"asOf":chrono::Utc::now().to_rfc3339()}))
+    json_value(json!({"accounts":catalog_for(state,run)?,"asOf":chrono::Utc::now().to_rfc3339()}))
 }
 
 pub(crate) async fn refresh(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<Refresh>,
 ) -> ApiResult {
     let worker_state = state.clone();
     let prepared = crate::blocking::run_with(state.query_capacity.clone(), move || {
-        prepare(&worker_state, id, input)
+        prepare(&worker_state, id, input, desktop_run(&headers))
     })
     .await
     .map_err(worker_error)??;
@@ -339,7 +369,11 @@ pub(crate) async fn refresh(
             (account, home, sources, flight, lease)
         }
     };
-    let outcome = if account.id == "native-codex" {
+    let outcome = if account.id == antigravity::ACCOUNT {
+        sources
+            .antigravity(&state, &account.source_revision, flight.key.epoch)
+            .await
+    } else if account.id == "native-codex" {
         if Some(&home) != dirs::home_dir().as_ref() {
             Err("隔离来源不读取本机真实登录账户".into())
         } else {

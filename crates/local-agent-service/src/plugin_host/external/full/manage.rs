@@ -116,6 +116,18 @@ impl Manager {
         }
         Ok(status)
     }
+    /// A custom facts file must not implicitly grant access to files in a different directory.
+    pub(crate) fn matches_snapshot(&self, status: &f::Status, expected: &Path) -> bool {
+        self.full.lock().is_ok_and(|host| {
+            host.grants.get(&status.manifest.id).is_some_and(|grant| {
+                !grant.directory()
+                    && grant.path == expected
+                    && grant.lease.digest == status.digest
+                    && grant.lease.epoch == status.activation_epoch.value()
+                    && grant.lease.revision == status.grant_revision.value()
+            })
+        })
+    }
 
     pub(super) fn full_status(&self, query: &f::PackageQuery) -> Result<f::Status> {
         self.ensure_running()?;

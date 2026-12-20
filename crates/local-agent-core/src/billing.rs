@@ -12,6 +12,10 @@ pub struct QuotaWindow {
     pub remaining_percent: Option<f64>,
     pub resets_at: Option<i64>,
     pub duration_mins: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_amount: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
 }
 
 pub const OPENROUTER_KEY_BUDGET: &str = "openrouter-key-budget";
@@ -80,6 +84,8 @@ fn minimax_plan(value: &Value, observed: DateTime<Utc>) -> Result<AccountSnapsho
             used_percent: Some(100.0 - remaining),
             remaining_percent: Some(remaining),
             resets_at,
+            remaining_amount: None,
+            disabled: false,
             duration_mins,
         });
     }
@@ -130,6 +136,8 @@ fn openrouter_key_budget(data: &Value, observed: DateTime<Utc>) -> Option<QuotaW
             end.and_hms_opt(0, 0, 0)
                 .map(|time| time.and_utc().timestamp())
         }),
+        remaining_amount: None,
+        disabled: false,
         duration_mins: period
             .map(|(start, end)| end.signed_duration_since(start).num_minutes() as u64),
     })
@@ -233,6 +241,8 @@ fn openrouter_budget_layer(data: &Value, layer: &Value) -> Option<OpenRouterBudg
             used_percent: Some(100.0 - remaining_percent),
             remaining_percent: Some(remaining_percent),
             resets_at: reset,
+            remaining_amount: None,
+            disabled: false,
             duration_mins,
         },
     })
@@ -320,12 +330,16 @@ fn window(id: String, label: String, v: &Value, percent: &str, reset: &str) -> Q
         used_percent: used,
         remaining_percent: used.map(|n| 100.0 - n),
         resets_at: unix(&v[reset]),
+        remaining_amount: None,
+        disabled: false,
         duration_mins: v["windowDurationMins"].as_u64().filter(|n| *n > 0),
     }
 }
+pub const CODEX_SUBSCRIPTION_REQUIRED: &str = "当前 Codex 登录不是 ChatGPT 订阅账户";
+
 pub fn codex(account: &Value, limits: &Value) -> Result<AccountSnapshot, &'static str> {
     if account["type"] != "chatgpt" {
-        return Err("当前 Codex 登录不是 ChatGPT 订阅账户");
+        return Err(CODEX_SUBSCRIPTION_REQUIRED);
     }
     let mut result = AccountSnapshot::new("subscription", "Codex 官方账户接口");
     result.identity = account["email"]

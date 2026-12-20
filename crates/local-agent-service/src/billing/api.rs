@@ -11,6 +11,7 @@ pub(crate) enum ReadError {
     SubscriptionKeyRequired,
     SubscriptionAuthorization,
     SubscriptionUnconfirmed,
+    RetryAt(i64),
 }
 
 impl From<&'static str> for ReadError {
@@ -23,6 +24,7 @@ impl ReadError {
     pub(super) fn message(self) -> &'static str {
         match self {
             Self::Other(message) => message,
+            Self::RetryAt(_) => "服务商限制查询频率，将按返回的时间重试",
             Self::SubscriptionKeyRequired => "读取 M Plan 额度需要 MiniMax 控制台签发的订阅 Key。",
             Self::SubscriptionAuthorization => {
                 "MiniMax 未授权读取 M Plan 额度，请在官方控制台核对订阅和订阅 Key。"
@@ -35,7 +37,13 @@ impl ReadError {
 
     pub(super) fn state(self) -> Option<&'static str> {
         match self {
-            Self::Other(_) => None,
+            Self::Other(
+                super::codex::ACCESS_DENIED
+                | billing::CODEX_SUBSCRIPTION_REQUIRED
+                | super::antigravity::CLI_FAILED
+                | super::antigravity::QUOTA_DENIED,
+            ) => Some("subscription_authorization_failed"),
+            Self::Other(_) | Self::RetryAt(_) => None,
             Self::SubscriptionKeyRequired | Self::SubscriptionAuthorization => {
                 Some("subscription_authorization_failed")
             }
@@ -130,7 +138,17 @@ async fn fetch(
             return Err(ReadError::SubscriptionAuthorization);
         }
         401 | 403 => return Err("账户查询未获授权，请检查此服务商凭据和账单读取权限".into()),
-        429 => return Err("服务商限制查询频率，请稍后刷新".into()),
+        429 => {
+            if let Some(value) = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                && let Some(at) = retry_at(value, chrono::Utc::now().timestamp())
+            {
+                return Err(ReadError::RetryAt(at));
+            }
+            return Err("服务商限制查询频率，请稍后刷新".into());
+        }
         200 => (),
         _ => return Err("账户接口未成功返回；未跟随跳转或记录服务商错误正文".into()),
     }
@@ -143,10 +161,35 @@ async fn fetch(
     }
     serde_json::from_slice(&body).map_err(|_| "账户响应格式不支持".into())
 }
+
+fn retry_at(value: &str, now: i64) -> Option<i64> {
+    let at = value
+        .parse::<i64>()
+        .ok()
+        .and_then(|seconds| now.checked_add(seconds))
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc2822(value)
+                .ok()
+                .map(|at| at.timestamp())
+        })?;
+    (at > now && at < 32_503_680_000).then_some(at)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+    #[test]
+    fn respects_retry_after_seconds_and_http_dates() {
+        let now = 1_445_412_420;
+        assert_eq!(retry_at("60", now), Some(now + 60));
+        assert_eq!(
+            retry_at("Wed, 21 Oct 2015 07:28:00 GMT", now),
+            Some(now + 60)
+        );
+        for invalid in ["-20", "0", "yesterday", "9223372036854775807"] {
+            assert_eq!(retry_at(invalid, now), None);
+        }
+    }
     #[test]
     fn pinned_origins_and_paths_only() {
         let p = |url: &str| Provider {

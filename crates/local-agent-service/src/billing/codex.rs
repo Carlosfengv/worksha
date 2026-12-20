@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const ACCESS_DENIED: &str = "Codex 未授权或当前版本不支持账户查询，请在官方客户端核查";
+
 struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
@@ -98,7 +100,7 @@ fn read_binary(binary: &std::path::Path) -> Result<AccountSnapshot, &'static str
                 continue;
             }
             if value["error"].is_object() {
-                return Err("Codex 未授权或当前版本不支持账户查询，请在官方客户端核查");
+                return Err(ACCESS_DENIED);
             }
             return Ok(value["result"].clone());
         }
