@@ -147,6 +147,10 @@ pub(crate) fn management(state: AppState) -> Router {
             "/api/agents/versions",
             axum::routing::post(crate::providers::versions::manage),
         )
+        .route(
+            "/api/agents/{agent}/bridge",
+            axum::routing::post(crate::agent_adapters::bridge::manage),
+        )
         .merge(crate::agent_connections::routes())
         .merge(crate::agent_connections::gateway_routes())
         .merge(crate::model_services::routes())

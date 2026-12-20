@@ -34,7 +34,16 @@ pub(crate) enum Feed {
 }
 use Feed::*;
 
+pub(crate) mod antigravity;
+pub(crate) mod bridge;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bridge {
+    Antigravity,
+}
+
 pub(crate) struct Adapter {
+    pub bridge: Option<Bridge>,
     pub id: &'static str,
     pub name: &'static str,
     pub cli: Option<&'static str>,
@@ -56,6 +65,7 @@ pub(crate) const CODEX_BINARIES: &[&str] = &[
 pub(crate) const ADAPTERS: &[Adapter] = &[
     Adapter {
         id: "claude",
+        bridge: None,
         feeds: &[Native("@anthropic-ai/claude-code", 2)],
         config: true,
         task_cli: true,
@@ -68,6 +78,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         id: "claude-desktop",
+        bridge: None,
         feeds: &[Cask("claude")],
         config: true,
         task_cli: false,
@@ -80,6 +91,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         id: "codex",
+        bridge: None,
         feeds: &[Codex, Cask("codex-app")],
         config: true,
         task_cli: false,
@@ -92,6 +104,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         id: "opencode",
+        bridge: None,
         feeds: &[
             Native("opencode", 1),
             Native("@opencode/cli", 2),
@@ -108,6 +121,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         id: "hermes",
+        bridge: None,
         feeds: &[Hermes],
         config: true,
         task_cli: false,
@@ -120,6 +134,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         id: "dsh",
+        bridge: None,
         feeds: &[Cask("deepseek-harness")],
         config: false,
         task_cli: false,
@@ -132,6 +147,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         id: "antigravity",
+        bridge: Some(Bridge::Antigravity),
         feeds: &[Cask("antigravity"), AntigravityCli],
         config: false,
         task_cli: false,
@@ -144,6 +160,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         id: "grok",
+        bridge: None,
         feeds: &[Cask("grok-build")],
         config: false,
         task_cli: false,

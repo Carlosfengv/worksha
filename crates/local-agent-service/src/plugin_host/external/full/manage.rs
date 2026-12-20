@@ -89,6 +89,34 @@ impl Manager {
             .as_ref()
             == Some(&installed.signing_key))
     }
+    /// Check a single bundled source without scanning or starting other packages.
+    pub(crate) fn bundled_status(&self, id: &str) -> Result<f::Status> {
+        let digest = self
+            .full
+            .lock()
+            .checked("unavailable")?
+            .active
+            .get(id)
+            .ok_or(fail("permission_denied"))?
+            .digest
+            .clone();
+        if super::runtime::bundled_source(&digest) != Some(id) {
+            return Err(fail("permission_denied"));
+        }
+        let status = self.full_status(&f::PackageQuery {
+            plugin_id: id.into(),
+            digest,
+        })?;
+        if !status.enabled
+            || !status.runtime_active
+            || !status.publisher_trusted
+            || !super::runtime::bundled_signer(id, &status.signing_key)
+        {
+            return Err(fail("permission_denied"));
+        }
+        Ok(status)
+    }
+
     pub(super) fn full_status(&self, query: &f::PackageQuery) -> Result<f::Status> {
         self.ensure_running()?;
         let (p, s, active, grant, freshness, projection, failure) = {

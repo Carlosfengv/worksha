@@ -20,15 +20,21 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 pub(in crate::plugin_host::external) const BASE_FUEL: u64 = 100_000_000;
 
 // Both host optimizations require a byte-for-byte match with a bundled package.
+pub(super) fn bundled_signer(id: &str, key: &str) -> bool {
+    SOURCES
+        .get(id)
+        .is_some_and(|source| source["signingKey"] == key)
+}
+
+static SOURCES: std::sync::LazyLock<serde_json::Map<String, Value>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../sdk/plugins/bundled-sources.json"
+        )))
+        .unwrap_or_default()
+    });
 pub(super) fn bundled_source(digest: &str) -> Option<&'static str> {
-    static SOURCES: std::sync::LazyLock<serde_json::Map<String, Value>> =
-        std::sync::LazyLock::new(|| {
-            serde_json::from_str(include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../sdk/plugins/bundled-sources.json"
-            )))
-            .unwrap_or_default()
-        });
     SOURCES
         .iter()
         .find_map(|(id, source)| (source["digest"].as_str() == Some(digest)).then_some(id.as_str()))
