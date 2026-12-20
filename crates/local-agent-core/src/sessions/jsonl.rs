@@ -294,6 +294,7 @@ impl ReadOnlySessionSource for JsonlSource {
         let unique = unique_files(&catalog);
         let count = unique.len();
         let partial = unique.iter().filter(|f| f.summary.partial).count();
+        let partial_sessions_only = partial > 0 && !read_error && skipped == 0;
         read_error |= partial > 0;
         skipped = skipped.max(partial);
         let mut versions: Vec<_> = unique
@@ -308,8 +309,15 @@ impl ReadOnlySessionSource for JsonlSource {
             scanned,
             count,
             skipped,
+            partial_sessions_only,
             error: read_error.then(|| {
-                "部分来源不可读或超出读取限制，已保留可读取的会话；未扫描其他位置。".into()
+                if partial_sessions_only {
+                    format!(
+                        "有 {partial} 个会话仅部分读取，已保留其余记录。打开对应会话可查看原因。"
+                    )
+                } else {
+                    "部分来源不可读或超出读取限制，已保留可读取的会话；未扫描其他位置。".into()
+                }
             }),
             versions,
             revision_delta,

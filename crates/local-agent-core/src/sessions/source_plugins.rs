@@ -116,6 +116,7 @@ pub(super) struct SourceScan {
     pub files: HashMap<PathBuf, IndexedFile>,
     pub total: usize,
     pub skipped: usize,
+    pub partial_sessions_only: bool,
     pub error: Option<String>,
     pub scanned: usize,
     pub count: usize,
@@ -144,6 +145,7 @@ impl SourceScan {
             files,
             total,
             skipped,
+            partial_sessions_only: false,
             error,
             versions: vec![],
             revision_delta: u64::from(changed),
@@ -442,6 +444,7 @@ impl NativeSessions {
         {
             changed |= source.error.as_deref() != Some("后台会话采集已停止，可手动重新检查");
             source.status = "partial".into();
+            source.partial_sessions_only = false;
             source.error = Some("后台会话采集已停止，可手动重新检查".into());
         }
         if changed {
@@ -681,6 +684,7 @@ impl NativeSessions {
                         source.error = Some(error.message);
                         source.scanned_files = 0;
                         source.skipped_files = 0;
+                        source.partial_sessions_only = false;
                         source.last_scan = Some(super::now());
                         state.as_of = super::now();
                         return Ok(());
@@ -699,6 +703,7 @@ impl NativeSessions {
                 source.total_files = result.total;
                 source.scanned_files = result.scanned;
                 source.skipped_files = result.skipped;
+                source.partial_sessions_only = result.partial_sessions_only;
                 source.versions = result.versions;
                 source.last_scan = Some(super::now());
                 source.status = if result.error.is_some() || result.skipped > 0 {
@@ -799,6 +804,7 @@ impl NativeSessions {
                     || source.error.as_deref() != Some("只读来源插件已停止")
                     || source.session_count != 0;
                 source.status = "partial".into();
+                source.partial_sessions_only = false;
                 source.error = Some("只读来源插件已停止".into());
                 source.session_count = 0;
             }

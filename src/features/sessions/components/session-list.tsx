@@ -46,6 +46,7 @@ export function SessionList({
               <span className="flex flex-wrap gap-x-2 gap-y-1 text-label text-fg-muted">
                 <span>{sessionAgentLabel(session, agentNames)}</span>
                 <span>{projectLabel(session)}</span>
+                {session.partial && <span>部分读取</span>}
                 {session.modelErrorCount > 0 && (
                   <span>异常 {session.modelErrorCount} 条</span>
                 )}

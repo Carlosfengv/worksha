@@ -9,6 +9,7 @@ export function SessionPagination({
   count,
   total,
   partial = false,
+  missingCounts = 0,
   onPrevious,
   onNext,
   onFirst,
@@ -20,6 +21,7 @@ export function SessionPagination({
   count: number;
   total?: number;
   partial?: boolean;
+  missingCounts?: number;
   onPrevious: () => void;
   onNext: () => void;
   onFirst: () => void;
@@ -66,7 +68,9 @@ export function SessionPagination({
       </span>
       {partial && (
         <p role="status" className="text-label text-fg-muted">
-          部分来源尚未完成核查，数量仅含已读取记录。
+          {missingCounts > 0
+            ? `当前筛选中有 ${number(missingCounts)} 个会话仅部分读取，统计仅含已读取记录。`
+            : "部分来源尚未完成核查，数量仅含已读取记录。"}
         </p>
       )}
     </nav>

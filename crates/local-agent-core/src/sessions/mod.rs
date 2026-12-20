@@ -128,6 +128,8 @@ pub struct SourceStatus {
     pub versions: Vec<String>,
     pub capabilities: Vec<Capability>,
     pub skipped_files: usize,
+    #[serde(skip)]
+    partial_sessions_only: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -724,6 +726,7 @@ impl NativeSessions {
                 error: None,
                 versions: vec![],
                 skipped_files: 0,
+                partial_sessions_only: false,
                 capabilities: plugins
                     .sources
                     .get(agent)
@@ -1105,7 +1108,13 @@ impl NativeSessions {
                 summary.usage_unknown_sessions += 1;
             }
         }
-        let mut coverage = coverage(state);
+        let mut coverage = history_coverage(
+            state,
+            project_filter,
+            None,
+            query.agent.as_deref(),
+            self.directory(),
+        );
         let mut revision = state.revision.to_string();
         let include_gateway = gateway.is_some();
         if let Some((gateway, partial)) = gateway {
@@ -1449,7 +1458,13 @@ impl NativeSessions {
             next_cursor: (offset + 40 < total).then(|| format!("{revision}:{}", offset + 40)),
             first_cursor: Some(format!("{revision}:0")),
             as_of: state.as_of.clone(),
-            coverage: coverage(&state),
+            coverage: history_coverage(
+                &state,
+                query.project.as_deref(),
+                query.session_id.as_deref(),
+                query.agent.as_deref(),
+                self.directory(),
+            ),
             applied_filter: query,
             missing_counts,
             summary: None,
@@ -1513,6 +1528,56 @@ impl NativeSessions {
         result.session.project_id = indexed.summary.project_id;
         result.session.project_root = indexed.summary.project_root;
         Ok(result)
+    }
+}
+
+// Only narrow a warning when its provenance is known. A failed scan or an
+// unreadable file without a session identity may still affect any project.
+fn history_coverage(
+    state: &Catalog,
+    project: Option<&str>,
+    session: Option<&str>,
+    agent: Option<&str>,
+    directory: &crate::agents::AgentDirectory,
+) -> &'static str {
+    if project.is_none() && session.is_none() && agent.is_none() {
+        return coverage(state);
+    }
+    let family = agent.and_then(|a| directory.family(a));
+    let mut connected = false;
+    for source in state
+        .sources
+        .iter()
+        .filter(|s| s.enabled && family.is_none_or(|a| a == s.agent_id))
+    {
+        if source.error.as_deref() == Some(hermes::MISSING_DATABASE)
+            && source.agent_id == "hermes"
+            && source.session_count == 0
+            && family.is_none()
+        {
+            continue;
+        }
+        connected = true;
+        if matches!(source.status.as_str(), "pending" | "scanning") {
+            return "partial";
+        }
+        if source.status == "partial"
+            && (!source.partial_sessions_only
+                || state.files.values().any(|file| {
+                    let s = &file.summary;
+                    s.agent_id == source.agent_id
+                        && s.partial
+                        && session.is_none_or(|id| id == s.id)
+                        && project.is_none_or(|id| s.project_id.as_deref().is_none_or(|p| p == id))
+                }))
+        {
+            return "partial";
+        }
+    }
+    if connected {
+        "native_history"
+    } else {
+        "not_connected"
     }
 }
 

@@ -114,6 +114,11 @@ export function SessionRecords({
                       {session.title}
                     </a>
                   </InfoItemTitle>
+                  {session.partial && (
+                    <Badge size="sm" title="部分记录无法读取，打开会话查看详情">
+                      部分读取
+                    </Badge>
+                  )}
                   {compact && (
                     <InfoItemTrailing>
                       {session.activityStatus ? (

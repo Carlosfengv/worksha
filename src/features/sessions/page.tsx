@@ -770,6 +770,7 @@ function SessionWorkspace({
         count={items.length}
         total={sessions.scopeInvalid ? undefined : sessions.data?.total}
         partial={sessions.data?.coverage === "partial"}
+        missingCounts={sessions.data?.missingCounts}
         onNext={() => turn("next")}
         onPrevious={() => turn("previous")}
         onFirst={() => turn("first")}
