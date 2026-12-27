@@ -183,10 +183,14 @@ impl NativeSessions {
             span: query.days.map(|d| Duration::days(d.into())),
             expires: DateTime::<Utc>::MAX_UTC,
         };
-        let start = window.span.map(|span| now - span);
+        let (start, end) = query
+            .window
+            .map_or((window.span.map(|span| now - span), now), |w| {
+                (Some(w.start), w.end.min(now))
+            });
         let rows = batches
             .iter()
-            .flat_map(|batch| batch.rows(start, now))
+            .flat_map(|batch| batch.rows(start, end))
             .filter(|(call, _)| {
                 self.directory().matches(
                     Some(&query.agent),

@@ -15,6 +15,8 @@ pub struct Query {
     pub id: String,
     pub agent: Option<String>,
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub cursor: Option<String>,
@@ -33,7 +35,8 @@ impl Query {
             || self.provider.as_ref().is_some_and(|v| v.len() > 1024)
             || self.model.as_ref().is_some_and(|v| v.len() > 1024)
             || self.cursor.as_ref().is_some_and(|v| v.len() > 100)
-            || (self.scope == "session" && (self.agent.is_some() || self.days.is_some()))
+            || (self.scope == "session"
+                && (self.agent.is_some() || self.days.is_some() || self.window.is_some()))
         {
             return Err(NativeError::new("invalid_input", "费用筛选条件无效"));
         }
@@ -41,6 +44,7 @@ impl Query {
             &projects::ProjectQuery {
                 agent: self.agent.clone(),
                 days: self.days,
+                window: self.window,
                 ..Default::default()
             },
             directory,

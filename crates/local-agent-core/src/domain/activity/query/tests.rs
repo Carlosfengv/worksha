@@ -99,6 +99,7 @@ fn activity_query_rejects_arbitrary_methods_unbounded_ranges_and_invalid_scopes(
             source_ids: vec!["claude".into()],
         },
         range_seconds: 10800,
+        window: None,
         product_id: None,
         session_id: None,
         include_gateway: true,

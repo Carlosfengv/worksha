@@ -305,18 +305,10 @@ impl History {
         if let Some(result) = self.cached_analysis(q, now)? {
             return Ok(result);
         }
-        let seconds = match q.range {
-            6 | 12 => 1800,
-            24 => 3600,
-            720 => 86400,
-            _ => 21600,
-        };
+        let (start, end, seconds, n) = q.layout(now);
         if q.provider.is_some() || q.dimension == "provider" {
             return self.provider_analysis(q, now, seconds);
         }
-        let n = i64::from(q.range) * 3600 / seconds;
-        let end = now.timestamp_millis();
-        let start = end - i64::from(q.range) * 3600000;
         let agent = q
             .agent
             .as_ref()
@@ -536,7 +528,7 @@ impl History {
         let mut buckets = vec![];
         for i in 0..n {
             let at = start + i * seconds * 1000;
-            let next = at + seconds * 1000;
+            let next = (at + seconds * 1000).min(end);
             let total = bucket_totals.get(&i).unwrap_or(&empty);
             let groups: Vec<_> = keys
                 .iter()
@@ -687,8 +679,9 @@ impl History {
         now: DateTime<Utc>,
         seconds: i64,
     ) -> Result<Value, String> {
-        let end = DateTime::from_timestamp_millis(now.timestamp_millis()).ok_or("统计日期越界")?;
-        let start = end - Duration::hours(q.range.into());
+        let (start, end) = q.bounds(now);
+        let start = DateTime::from_timestamp_millis(start).ok_or("统计日期越界")?;
+        let end = DateTime::from_timestamp_millis(end).ok_or("统计日期越界")?;
         let request = requests::Query {
             source: Some(q.source.clone()),
             agent: q.agent.clone(),
@@ -699,7 +692,7 @@ impl History {
             dimension: Some(q.dimension.clone()),
             ..Default::default()
         };
-        let predicate = dashboard::filter(&request, end, true);
+        let predicate = dashboard::filter(&request, now, true);
         let gateway = dashboard::base("gateway", &predicate);
         let selected = match q.source.as_str() {
             "unified" => format!(
@@ -732,7 +725,7 @@ impl History {
                 quote(all)
             )
         };
-        let no_dates = dashboard::filter(&request, end, false);
+        let no_dates = dashboard::filter(&request, now, false);
         let missing_scope = match q.source.as_str() {
             "unified" => format!(
                 "(SELECT time FROM {} UNION ALL SELECT time FROM {})",
@@ -779,7 +772,7 @@ impl History {
             }
         }
         let empty = (summary.requests == 0).then_some(0);
-        let mut result = json!({"query":q,"asOf":end.to_rfc3339(),"windowStart":start.to_rfc3339(),
+        let mut result = json!({"query":q,"asOf":now.to_rfc3339(),"windowStart":start.to_rfc3339(),
             "total":metric(summary.metric(&q.metric,"USD")),"missing":missed,"reported":summary.requests.saturating_sub(missed),
             "samples":summary.requests,"missingTime":missing_time,"provisional":summary.provisional,"coverage":"partial",
             "unit":match q.metric.as_str(){"tokens"=>"Token","cost"=>"USD",_ if q.source=="unified"=>"条",_=>"次"},
@@ -821,8 +814,7 @@ impl History {
         if let Some(result) = self.cached_timing(q, now)? {
             return Ok(result);
         }
-        let start = (now - Duration::hours(q.range.into())).timestamp_millis();
-        let end = now.timestamp_millis();
+        let (start, end) = q.bounds(now);
         let a = q
             .agent
             .as_ref()
@@ -860,7 +852,11 @@ impl History {
             .as_ref()
             .map(|s| format!("agent_group_matches({},agent)", quote(s)))
             .unwrap_or("1".into());
-        let retries:usize=self.db.query_row(&format!("SELECT count(*) FROM analyses WHERE kind='gateway' AND attempts>1 AND {group_filter}"),[],|r|sql_count(r,0)).map_err(fail)?;
+        let retries: usize = self.db.query_row(
+            &format!("SELECT count(*) FROM analyses WHERE kind='gateway' AND attempts>1 AND time>=?1 AND time<?2 AND {group_filter}"),
+            params![start, end],
+            |r| sql_count(r, 0),
+        ).map_err(fail)?;
         let result = json!({"success":success,"ttftSamples":n,"ttftP50Ms":p50,"ttftP95Ms":p95,"throughputSamples":s,"throughputP50":speed,"retryGroupsUnmeasurable":retries});
         self.remember_timing(q, now, &result)?;
         Ok(result)

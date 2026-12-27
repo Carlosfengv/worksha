@@ -57,6 +57,12 @@
         "string",
         "null"
       ]
+    },
+    "window": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

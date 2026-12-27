@@ -72,6 +72,7 @@ fn input() -> a::UnifiedActivityQuery {
             source_ids: vec!["claude".into()],
         },
         range_seconds: 10800,
+        window: None,
         product_id: None,
         session_id: None,
         include_gateway: false,

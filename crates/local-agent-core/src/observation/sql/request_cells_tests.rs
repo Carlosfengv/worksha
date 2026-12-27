@@ -157,6 +157,7 @@ fn provider_filter_measures_its_attempts_and_freezes_the_complete_retry_chain() 
         dimension: "provider".into(),
         metric: "tokens".into(),
         range: 720,
+        window: None,
     };
     let overview = history.analysis(&overview_query, now()).unwrap();
     assert_eq!(overview["knownTokens"], 100);
@@ -256,6 +257,7 @@ fn provider_filter_measures_its_attempts_and_freezes_the_complete_retry_chain() 
                 dimension: "provider".into(),
                 metric: "tokens".into(),
                 range: 720,
+                window: None,
             },
             now(),
         )
@@ -270,6 +272,7 @@ fn provider_filter_measures_its_attempts_and_freezes_the_complete_retry_chain() 
                 dimension: "provider".into(),
                 metric: "tokens".into(),
                 range: 720,
+                window: None,
             },
             now(),
         )
@@ -645,6 +648,7 @@ fn unified_requests_filter_each_side_before_folding_and_freeze_the_result() {
         agent: None,
         provider: None,
         range: 6,
+        window: None,
         source: "unified".into(),
         dimension: "model".into(),
         metric: "tokens".into(),
@@ -682,6 +686,7 @@ fn unified_requests_filter_each_side_before_folding_and_freeze_the_result() {
         agent: gateway.agent_id.clone(),
         source: "unified".into(),
         days: None,
+        window: None,
         provider: None,
         model: None,
         cursor: None,
@@ -1277,6 +1282,7 @@ fn native_file_append_only_mutates_changed_response_rows_and_preserves_progress_
         source: "native".into(),
         agent: "claude".into(),
         days: None,
+        window: None,
         provider: None,
         model: None,
         cursor: None,
@@ -1286,6 +1292,7 @@ fn native_file_append_only_mutates_changed_response_rows_and_preserves_progress_
         provider: None,
         agent: Some("claude".into()),
         range: 24,
+        window: None,
         metric: "tokens".into(),
         dimension: "agent".into(),
     };

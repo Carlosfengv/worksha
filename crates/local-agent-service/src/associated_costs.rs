@@ -104,6 +104,7 @@ pub(crate) async fn details(
                 &local_agent_core::projects::ProjectQuery {
                     agent: query.agent.clone(),
                     days: query.days,
+                    window: query.window,
                     ..Default::default()
                 },
                 &local_agent_core::projects::listeners::ListenerSnapshot::default(),

@@ -24,7 +24,7 @@ impl History {
         q: &super::super::OverviewQuery,
         now: DateTime<Utc>,
     ) -> Result<Option<Value>, String> {
-        let key = encode(&(q.range, &q.agent))?;
+        let key = encode(&(q.range, q.window, &q.agent))?;
         let epoch = self.timing_epoch()?;
         Ok(self
             .timing_cache
@@ -66,7 +66,7 @@ impl History {
                 |r| r.get(0),
             )
             .map_err(fail)?;
-        let key = encode(&(q.range, &q.agent))?;
+        let key = encode(&(q.range, q.window, &q.agent))?;
         let entry = Cached {
             key: key.clone(),
             epoch: self.timing_epoch()?,
@@ -123,8 +123,11 @@ impl History {
             return Ok(None);
         };
         let mut result = entry.value.clone();
-        let delta = now.timestamp_millis() - entry.created.timestamp_millis();
         result["asOf"] = json!(now.to_rfc3339());
+        if q.window.is_some() {
+            return Ok(Some(result));
+        }
+        let delta = now.timestamp_millis() - entry.created.timestamp_millis();
         for bucket in result["buckets"].as_array_mut().ok_or("总览统计快照无效")? {
             for field in ["start", "end"] {
                 bucket[field] = json!(shift(&bucket[field], delta)?);
@@ -145,8 +148,7 @@ impl History {
         if result.to_string().len() > 1024 * 1024 {
             return Ok(());
         }
-        let end = now.timestamp_millis();
-        let start = end - i64::from(q.range) * 3_600_000;
+        let (start, end) = q.bounds(now);
         let future: Option<i64> = self
             .db
             .query_row(
@@ -184,13 +186,17 @@ impl History {
             key: encode(q)?,
             epoch: self.analysis_epoch(q)?,
             created: now,
-            expires: future
-                .and_then(|t| t.checked_add(1))
-                .into_iter()
-                .chain(transition)
-                .chain(mcp_transition)
-                .min()
-                .unwrap_or(i64::MAX),
+            expires: if q.window.is_some() {
+                i64::MAX
+            } else {
+                future
+                    .and_then(|t| t.checked_add(1))
+                    .into_iter()
+                    .chain(transition)
+                    .chain(mcp_transition)
+                    .min()
+                    .unwrap_or(i64::MAX)
+            },
             value: result.clone(),
         };
         let mut cache = self.analysis_cache.borrow_mut();

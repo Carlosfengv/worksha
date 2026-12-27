@@ -227,6 +227,7 @@ fn added_descriptor_flows_through_storage_directory_sessions_and_all_read_models
                 agent: AGENT.into(),
                 source: "gateway".into(),
                 days: None,
+                window: None,
                 provider: None,
                 model: None,
                 cursor: None
@@ -261,6 +262,7 @@ fn added_descriptor_flows_through_storage_directory_sessions_and_all_read_models
                 agent: AGENT.into(),
                 source: "native".into(),
                 days: None,
+                window: None,
                 provider: None,
                 model: None,
                 cursor: None,
@@ -278,6 +280,7 @@ fn added_descriptor_flows_through_storage_directory_sessions_and_all_read_models
                 agent: Some(AGENT.into()),
                 provider: None,
                 range: 168,
+                window: None,
                 metric: "tokens".into(),
                 dimension: "agent".into(),
                 source: "native".into(),

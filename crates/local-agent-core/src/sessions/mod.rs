@@ -147,6 +147,8 @@ pub struct SessionQuery {
     pub agent: Option<String>,
     pub query: Option<String>,
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub status: Option<String>,
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,6 +175,8 @@ pub struct CallQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -935,7 +939,9 @@ impl NativeSessions {
             .query
             .as_ref()
             .is_some_and(|q| q.chars().count() > 300)
-            || query.days.is_some_and(|d| ![1, 7, 30].contains(&d))
+            || query
+                .days
+                .is_some_and(|d| query.window.is_some() || ![1, 7, 30].contains(&d))
             || query
                 .status
                 .as_deref()
@@ -999,6 +1005,19 @@ impl NativeSessions {
                 Utc::now().timestamp() - i64::from(d) * 86400
             }
         });
+        let in_period = |session: &SessionSummary| {
+            if let Some(window) = query.window {
+                return window.matches(session.created_at.as_deref());
+            }
+            start.is_none_or(|cutoff| {
+                session
+                    .updated_at
+                    .as_deref()
+                    .or(session.created_at.as_deref())
+                    .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                    .is_some_and(|t| t.timestamp() >= cutoff)
+            })
+        };
         let matches_index = self
             .storage
             .as_ref()
@@ -1028,14 +1047,7 @@ impl NativeSessions {
                             .as_ref()
                             .and_then(|hits| hits.matches(f))
                             .unwrap_or_else(|| storage::search_text(&f.summary).contains(&needle)))
-                    && start.is_none_or(|s| {
-                        f.summary
-                            .updated_at
-                            .as_deref()
-                            .or(f.summary.created_at.as_deref())
-                            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                            .is_some_and(|t| t.timestamp() >= s)
-                    })
+                    && in_period(&f.summary)
             })
             .map(|f| f.summary.clone())
             .collect();
@@ -1147,14 +1159,7 @@ impl NativeSessions {
                     && (needle.is_empty()
                         || title.to_lowercase().contains(&needle)
                         || observed.native_id.to_lowercase().contains(&needle))
-                    && start.is_none_or(|cutoff| {
-                        observed
-                            .updated_at
-                            .as_deref()
-                            .or(observed.created_at.as_deref())
-                            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                            .is_some_and(|t| t.timestamp() >= cutoff)
-                    })
+                    && in_period(native.map_or(&observed, |file| &file.summary))
                 {
                     if let Some(native) = native {
                         let mut session = native.summary.clone();
@@ -1196,13 +1201,7 @@ impl NativeSessions {
                         )
                         .to_lowercase()
                         .contains(&needle))
-                    && start.is_none_or(|cutoff| {
-                        ext.updated_at
-                            .as_deref()
-                            .or(ext.created_at.as_deref())
-                            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                            .is_some_and(|t| t.timestamp() >= cutoff)
-                    })
+                    && in_period(&ext)
                 {
                     items.push(ext);
                 }
@@ -1270,6 +1269,7 @@ impl NativeSessions {
             _ => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id))),
         }
         if include_gateway
+            || query.window.is_some()
             || external_revision.is_some()
             || query.project.is_some()
             || query.model.is_some()
@@ -1281,6 +1281,7 @@ impl NativeSessions {
                 &query.project,
                 &query.model,
                 &query.sort,
+                query.window,
                 &query.status,
                 external_revision,
             )
@@ -1314,6 +1315,7 @@ impl NativeSessions {
         self.validate_agent(query.agent.as_deref())?;
         crate::projects::validate(&crate::projects::ProjectQuery {
             days: query.days,
+            window: query.window,
             provider: query.provider.clone(),
             ..Default::default()
         })?;
@@ -1374,6 +1376,9 @@ impl NativeSessions {
             })
             .filter(|(_, c)| query.kind.as_ref().is_none_or(|k| k == &c.kind))
             .filter(|(_, c)| {
+                if let Some(window) = query.window {
+                    return window.matches(c.timestamp.as_deref());
+                }
                 query.project.is_none()
                     || crate::projects::in_range_at(c.timestamp.as_deref(), query.days, now)
             })
@@ -1429,7 +1434,7 @@ impl NativeSessions {
                 query.agent,
                 query.kind,
                 query.project,
-                query.days,
+                crate::time_window::period_key(query.days, query.window),
                 query.session_id,
                 query.query,
                 query.status,

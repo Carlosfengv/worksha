@@ -17,6 +17,8 @@ pub struct Query {
     pub source: String,
     pub agent: Option<String>,
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub cursor: Option<String>,
@@ -36,6 +38,7 @@ impl Query {
                 .agent
                 .as_deref()
                 .is_some_and(|a| !directory.valid_filter(a))
+            || (self.window.is_some() && self.days.is_some())
             || self.days.is_some_and(|d| ![1, 7, 30].contains(&d))
             || self
                 .provider_id
@@ -417,7 +420,12 @@ pub fn aggregate(
         {
             missing_time += 1;
         }
-        if time.is_some_and(|t| t > now) || start.is_some_and(|s| time.is_none_or(|t| t < s)) {
+        if query
+            .window
+            .is_some_and(|window| time.is_none_or(|t| !window.contains(t)))
+            || time.is_some_and(|t| t > now)
+            || start.is_some_and(|s| time.is_none_or(|t| t < s))
+        {
             continue;
         }
         summary.add(&row);
@@ -462,7 +470,7 @@ pub fn aggregate(
                 &source_state,
                 &query.source,
                 &query.agent,
-                query.days,
+                crate::time_window::period_key(query.days, query.window),
                 &query.provider_id,
                 &query.model
             ))

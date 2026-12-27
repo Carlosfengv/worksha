@@ -7,6 +7,7 @@ fn query() -> OverviewQuery {
         agent: Some("claude".into()),
         provider: None,
         range: 24,
+        window: None,
         metric: "tokens".into(),
         dimension: "agent".into(),
         source: "native".into(),
@@ -16,6 +17,100 @@ fn at() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-10-24T08:00:00Z")
         .unwrap()
         .with_timezone(&Utc)
+}
+
+#[test]
+fn custom_time_window_is_half_open_and_stays_fixed_across_reads_and_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    store
+        .save_batch(&(0..5).map(row).collect::<Vec<_>>())
+        .unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    history.refresh(&[]).unwrap();
+    let window = Some(
+        crate::time_window::TimeWindow::try_from(
+            "2026-10-21T10:01:00+08:00/2026-10-21T10:03:00+08:00".to_owned(),
+        )
+        .unwrap(),
+    );
+    let mut q = OverviewQuery {
+        source: "gateway".into(),
+        range: 0,
+        window,
+        ..query()
+    };
+    for dimension in ["agent", "model", "provider"] {
+        q.dimension = dimension.into();
+        let first = history.analysis(&q, now()).unwrap();
+        assert_eq!(first["samples"], 2, "{dimension}");
+        assert_eq!(first["knownTokens"], 220.0);
+        let latest = history.analysis(&q, now() + Duration::days(5)).unwrap();
+        assert_eq!(first["buckets"], latest["buckets"]);
+        assert_eq!(latest["windowStart"], "2026-10-21T02:01:00+00:00");
+        assert_eq!(
+            latest["buckets"].as_array().unwrap().last().unwrap()["end"],
+            "2026-10-21T02:03:00+00:00"
+        );
+    }
+    assert_eq!(history.timing_stats(&q, now()).unwrap()["success"], 2);
+    let other = OverviewQuery {
+        window: Some(
+            crate::time_window::TimeWindow::try_from(
+                "2026-10-21T02:03:00Z/2026-10-21T02:04:00.001Z".to_owned(),
+            )
+            .unwrap(),
+        ),
+        ..q.clone()
+    };
+    let other_result = history.analysis(&other, now()).unwrap();
+    assert_eq!(
+        other_result["buckets"].as_array().unwrap().last().unwrap()["end"],
+        "2026-10-21T02:04:00.001+00:00"
+    );
+    for (period, expected) in [
+        (window, 2),
+        (
+            Some(crate::time_window::TimeWindow {
+                start: now() - Duration::minutes(60),
+                end: now() - Duration::minutes(59),
+            }),
+            1,
+        ),
+    ] {
+        let usage = history
+            .model_usage(
+                crate::model_usage::UsageQuery {
+                    agent: "claude".into(),
+                    source: "gateway".into(),
+                    window: period,
+                    days: None,
+                    model: None,
+                    provider: None,
+                    cursor: None,
+                },
+                "asof".into(),
+                "ready".into(),
+                now(),
+            )
+            .unwrap();
+        assert_eq!(usage["summary"]["attempts"], expected);
+        let calls = history
+            .provider_usage(
+                provider_usage::Query {
+                    source: "gateway".into(),
+                    window: period,
+                    provider_id: Some("_unknown".into()),
+                    ..Default::default()
+                },
+                &[],
+                "asof".into(),
+                "ready".into(),
+                now(),
+            )
+            .unwrap();
+        assert_eq!(calls["totalCalls"], expected);
+    }
 }
 
 #[test]
@@ -317,6 +412,7 @@ fn compact_native_overview_matches_raw_queries_for_unknowns_large_integers_and_m
                     for agent in [None, Some("claude".into())] {
                         let q = OverviewQuery {
                             range,
+                            window: None,
                             metric: metric.into(),
                             dimension: dimension.into(),
                             agent,
@@ -561,6 +657,7 @@ fn overview_cached_windows_match_rebuilt_results_at_bucket_future_and_departure_
                     for agent in [None, Some("claude".into())] {
                         let q = OverviewQuery {
                             range,
+                            window: None,
                             metric: metric.into(),
                             dimension: dimension.into(),
                             agent,

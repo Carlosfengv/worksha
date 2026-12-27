@@ -16,6 +16,9 @@ mod tests;
 pub struct UnifiedActivityQuery {
     pub scope: QueryScope,
     pub range_seconds: u32,
+    #[schemars(with = "Option<String>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub product_id: Option<String>,
     pub session_id: Option<String>,
     /// Host gateway observations for selected built-in Agent families only.
@@ -26,7 +29,11 @@ pub struct UnifiedActivityQuery {
 impl UnifiedActivityQuery {
     pub fn validate(&self) -> Result<()> {
         self.scope.validate()?;
-        if !(1..=86400).contains(&self.range_seconds)
+        let valid_period = match self.window {
+            Some(_) => self.range_seconds == 0,
+            None => (1..=86400).contains(&self.range_seconds),
+        };
+        if !valid_period
             || self
                 .product_id
                 .as_ref()
@@ -50,6 +57,9 @@ impl UnifiedActivityQuery {
                 .as_ref()
                 .is_none_or(|s| row.session_id.as_ref() == Some(s))
             && row.occurred_at.as_deref().is_none_or(|t| {
+                if let Some(window) = self.window {
+                    return window.matches(Some(t));
+                }
                 timestamp(t).is_some_and(|t| {
                     t >= now_ms.saturating_sub(i64::from(self.range_seconds) * 1000)
                         && t <= now_ms + 1000

@@ -26,18 +26,18 @@ fn membership(
         catalog
             .sessions
             .iter()
-            .map(|s| in_range_at(s.created_at.as_deref(), query.days, now))
+            .map(|s| query.matches_time(s.created_at.as_deref(), now))
             .collect(),
         catalog
             .writes
             .iter()
-            .map(|w| in_range_at(w.occurred_at.as_deref(), query.days, now))
+            .map(|w| query.matches_time(w.occurred_at.as_deref(), now))
             .collect(),
-        if query.days.is_some() {
+        if query.days.is_some() || query.window.is_some() {
             catalog
                 .calls
                 .iter()
-                .map(|call| in_range_at(call.timestamp.as_deref(), query.days, now))
+                .map(|call| query.matches_time(call.timestamp.as_deref(), now))
                 .collect()
         } else {
             Vec::new()

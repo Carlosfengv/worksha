@@ -72,15 +72,26 @@ fn stats_column(
     }
     Ok(result)
 }
-fn time_range(time: &str, days: Option<u16>, now: DateTime<Utc>, inclusive: bool) -> String {
-    let end = now.timestamp_millis();
+fn time_range(
+    time: &str,
+    days: Option<u16>,
+    window: Option<crate::time_window::TimeWindow>,
+    now: DateTime<Utc>,
+    inclusive: bool,
+) -> String {
+    let start = window
+        .map(|w| w.start)
+        .or_else(|| days.map(|d| now - Duration::days(d.into())));
+    let (until, inclusive) = window
+        .filter(|w| w.end <= now)
+        .map_or((now, inclusive), |w| (w.end, false));
+    let end = until.timestamp_millis();
     let cmp = if inclusive { "<=" } else { "<" };
     let mut sql = format!(
         "({time} IS NULL OR ({time}<={end} AND ({time}<>{end} OR instant_cmp(time_text,{}){cmp}0)))",
-        quote(&now.to_rfc3339())
+        quote(&until.to_rfc3339())
     );
-    if let Some(days) = days {
-        let start = now - Duration::days(days.into());
+    if let Some(start) = start {
         let at = start.timestamp_millis();
         sql.push_str(&format!(
             " AND {time}>={at} AND ({time}<>{at} OR instant_cmp(time_text,{})>=0)",
@@ -409,7 +420,13 @@ impl History {
             .then(|| self.usage_kind_clock("provider", true))
             .transpose()?;
         let relation_clock = unified.then(|| self.request_epoch()).transpose()?;
-        let cache_key = encode(&(&q.source, &q.agent, q.days, &q.provider_id, &q.model))?;
+        let cache_key = encode(&(
+            &q.source,
+            &q.agent,
+            crate::time_window::period_key(q.days, q.window),
+            &q.provider_id,
+            &q.model,
+        ))?;
         let fingerprint = format!(
             "{:x}",
             Sha256::digest(encode(&(
@@ -484,7 +501,7 @@ impl History {
         };
         self.db.execute_batch(&format!("DROP VIEW IF EXISTS provider_work;CREATE TEMP VIEW provider_work AS SELECT * FROM {work};")).map_err(fail)?;
         let time = "time";
-        let in_time = time_range(time, q.days, now, true);
+        let in_time = time_range(time, q.days, q.window, now, true);
         let selected_work = |in_time: &str, predicate: &str| {
             let fold = if unified {
                 format!(
@@ -519,7 +536,7 @@ impl History {
                 &in_time,
                 &encode(&(
                     &q.agent,
-                    q.days,
+                    crate::time_window::period_key(q.days, q.window),
                     configured.iter().map(|p| &p.id).collect::<Vec<_>>(),
                 ))?,
                 BlockWindow {
@@ -685,7 +702,7 @@ impl History {
         let key = encode(&(
             &q.source,
             &q.agent,
-            q.days,
+            crate::time_window::period_key(q.days, q.window),
             &q.provider_id,
             &q.model,
             &source_state,
@@ -810,7 +827,7 @@ impl History {
             return Ok(json!({"connections":[],"accounts":[]}));
         }
         let keys = ids.iter().map(|id| quote(id)).collect::<Vec<_>>().join(",");
-        let range = time_range("instant_ms(time_text)", Some(7), now, true);
+        let range = time_range("instant_ms(time_text)", Some(7), None, now, true);
         let groups = aggregates::list(&self.db, &format!(
             "WITH candidates AS (
                 SELECT json_extract(a.raw,'$.providerId') provider,
@@ -888,7 +905,7 @@ impl History {
         let key = encode(&(
             &q.agent,
             &q.source,
-            q.days,
+            crate::time_window::period_key(q.days, q.window),
             &q.provider,
             &q.model,
             &source_state,
@@ -903,7 +920,13 @@ impl History {
         } else {
             clock.to_string()
         };
-        let cache_key = encode(&(&q.agent, &q.source, q.days, &q.provider, &q.model))?;
+        let cache_key = encode(&(
+            &q.agent,
+            &q.source,
+            crate::time_window::period_key(q.days, q.window),
+            &q.provider,
+            &q.model,
+        ))?;
         let fingerprint = format!("{:x}", Sha256::digest(format!("{cache_key}\0{clock}")));
         if let Some(cache) = self
             .model_cache
@@ -948,7 +971,7 @@ impl History {
             }
         }
         let facts = self.usage_facts("model", native)?;
-        let in_time = time_range(time, q.days, now, false);
+        let in_time = time_range(time, q.days, q.window, now, false);
         let provider = q
             .provider
             .as_ref()
@@ -1007,7 +1030,7 @@ impl History {
                 "model",
                 &full,
                 &in_time,
-                &encode(&(&q.agent, q.days))?,
+                &encode(&(&q.agent, crate::time_window::period_key(q.days, q.window)))?,
                 BlockWindow {
                     days: q.days,
                     now,
@@ -1023,7 +1046,13 @@ impl History {
                 "model",
                 &native_rows,
                 &format!("{in_time} AND {provider} AND {model} {fold}"),
-                &encode(&("unified", &q.agent, q.days, &q.provider, &q.model))?,
+                &encode(&(
+                    "unified",
+                    &q.agent,
+                    crate::time_window::period_key(q.days, q.window),
+                    &q.provider,
+                    &q.model,
+                ))?,
                 BlockWindow {
                     days: q.days,
                     now,

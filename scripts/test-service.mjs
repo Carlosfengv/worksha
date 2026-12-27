@@ -225,7 +225,10 @@ try {
   assert.equal((await request("/api/provider-usage?source=all")).status, 400);
   let initialSnapshot = await (await request("/api/snapshot")).json();
   assert.deepEqual(
-    initialSnapshot.sessionSources.filter((source) => source.enabled).map((source) => source.agentId).sort(),
+    initialSnapshot.sessionSources
+      .filter((source) => source.enabled)
+      .map((source) => source.agentId)
+      .sort(),
     ["claude", "codex", "hermes", "opencode"],
   );
   // Explicitly opt out all built-in native sources to verify disabled/revoked behavior.
@@ -456,6 +459,52 @@ try {
   ).json();
   assert.equal(calls.total, 1);
   assert.equal(calls.items[0].id, mcp.id);
+  // Session start and the calls inside that session straddle this boundary.
+  const instant = (offset) => new Date(fixtureStart + offset).toISOString();
+  const sessionPeriod = instant(0) + "/" + instant(1000);
+  const callPeriod = instant(1000) + "/" + instant(3000);
+  for (const [period, starts, attempts] of [
+    [sessionPeriod, 1, 0],
+    [callPeriod, 0, 1],
+  ]) {
+    const queryPeriod = async (route) => {
+      const response = await request(
+        "/api/" + route + "&window=" + encodeURIComponent(period),
+      );
+      assert.equal(response.status, 200, route);
+      return response.json();
+    };
+    const scoped = await queryPeriod("sessions?agent=claude");
+    assert.equal(scoped.appliedFilter.window, period);
+    assert.equal(scoped.total, starts);
+    assert.equal(
+      (await queryPeriod("calls?agent=claude&kind=mcp")).total,
+      attempts,
+    );
+    assert.equal(
+      (await queryPeriod("agent-usage?agent=claude&source=native")).summary
+        .attempts,
+      attempts,
+    );
+    assert.equal(
+      (await queryPeriod("provider-usage?agent=claude&source=native")).summary
+        .calls,
+      attempts,
+    );
+    const overview = await queryPeriod(
+      "overview?range=0&metric=calls&dimension=agent&source=native&agent=claude",
+    );
+    assert.equal(overview.analysis.samples, attempts);
+  }
+  assert.equal(
+    (
+      await request(
+        "/api/sessions?days=7&window=" + encodeURIComponent(callPeriod),
+      )
+    ).status,
+    400,
+  );
+  assert.equal((await request("/api/sessions?window=invalid")).status, 400);
   assert.equal(
     data.sessionSources.find((s) => s.agentId === "opencode").enabled,
     false,
@@ -650,42 +699,89 @@ try {
     (
       await request("/api/settings", {
         method: "PUT",
-        body: JSON.stringify({ ...settingsUpdate, operationId: randomUUID(), value: { ...settings, retentionDays: 1 } }),
+        body: JSON.stringify({
+          ...settingsUpdate,
+          operationId: randomUUID(),
+          value: { ...settings, retentionDays: 1 },
+        }),
       })
     ).status,
     400,
   );
   const staleSettings = await request("/api/settings", {
-    method: "PUT", body: JSON.stringify({ ...settingsUpdate, operationId: randomUUID() }),
+    method: "PUT",
+    body: JSON.stringify({ ...settingsUpdate, operationId: randomUUID() }),
   });
   assert.equal(staleSettings.status, 409);
   assert.equal((await staleSettings.json()).code, "conflict");
-  const retrySettings = await request("/api/settings", { method: "PUT", body: JSON.stringify(settingsUpdate) });
+  const retrySettings = await request("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify(settingsUpdate),
+  });
   assert.equal(retrySettings.status, 200);
   const savedSettings = await retrySettings.json();
   assert.equal(savedSettings.operationId, settingsUpdate.operationId);
   assert.equal(savedSettings.revision, settingsUpdate.expectedRevision + 1);
   assert.deepEqual(savedSettings.value, settings);
   assert.equal(savedSettings.storeId, settingsUpdate.storeId);
-  assert.deepEqual(await (await request(`/api/settings/scoped/operations/${settingsUpdate.operationId}?storeId=${settingsUpdate.storeId}`)).json(), savedSettings);
-  const wrongStore = await request(`/api/settings/scoped/operations/${settingsUpdate.operationId}?storeId=${randomUUID()}`);
+  assert.deepEqual(
+    await (
+      await request(
+        `/api/settings/scoped/operations/${settingsUpdate.operationId}?storeId=${settingsUpdate.storeId}`,
+      )
+    ).json(),
+    savedSettings,
+  );
+  const wrongStore = await request(
+    `/api/settings/scoped/operations/${settingsUpdate.operationId}?storeId=${randomUUID()}`,
+  );
   assert.equal(wrongStore.status, 409);
   assert.equal((await wrongStore.json()).code, "operation_store_changed");
-  const unscopedSettings = {...settingsUpdate}; delete unscopedSettings.storeId;
-  const unscopedResponse = await request("/api/settings", {method:"PUT",body:JSON.stringify(unscopedSettings)});
+  const unscopedSettings = { ...settingsUpdate };
+  delete unscopedSettings.storeId;
+  const unscopedResponse = await request("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify(unscopedSettings),
+  });
   assert.equal(unscopedResponse.status, 400);
-  assert.equal((await unscopedResponse.json()).code, "write_protocol_unavailable");
-  assert.deepEqual(await (await request(`/api/settings/operations/${settingsUpdate.operationId}`)).json(), savedSettings);
-  assert.equal((await request("/api/settings", { method: "PUT", body: JSON.stringify(settings) })).status, 422,
-    "legacy writes without a revision must fail closed");
-  const interruptedSettings = { ...settingsUpdate,
-    expectedRevision: savedSettings.revision, operationId: randomUUID() };
-  const settingsLock = new DatabaseSync(path.join(directory, "local-agent.sqlite3"));
+  assert.equal(
+    (await unscopedResponse.json()).code,
+    "write_protocol_unavailable",
+  );
+  assert.deepEqual(
+    await (
+      await request(`/api/settings/operations/${settingsUpdate.operationId}`)
+    ).json(),
+    savedSettings,
+  );
+  assert.equal(
+    (
+      await request("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify(settings),
+      })
+    ).status,
+    422,
+    "legacy writes without a revision must fail closed",
+  );
+  const interruptedSettings = {
+    ...settingsUpdate,
+    expectedRevision: savedSettings.revision,
+    operationId: randomUUID(),
+  };
+  const settingsLock = new DatabaseSync(
+    path.join(directory, "local-agent.sqlite3"),
+  );
   settingsLock.exec("BEGIN IMMEDIATE");
   try {
-    await assert.rejects(request("/api/settings", { method: "PUT",
-      body: JSON.stringify(interruptedSettings), signal: AbortSignal.timeout(200) }),
-    (reason) => reason.name === "TimeoutError");
+    await assert.rejects(
+      request("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify(interruptedSettings),
+        signal: AbortSignal.timeout(200),
+      }),
+      (reason) => reason.name === "TimeoutError",
+    );
   } finally {
     settingsLock.exec("ROLLBACK");
     settingsLock.close();
@@ -693,17 +789,32 @@ try {
   let interruptedReceipt;
   const settingsDeadline = Date.now() + 5000;
   while (Date.now() < settingsDeadline) {
-    const response = await request(`/api/settings/operations/${interruptedSettings.operationId}`);
-    if (response.ok) { interruptedReceipt = await response.json(); break; }
+    const response = await request(
+      `/api/settings/operations/${interruptedSettings.operationId}`,
+    );
+    if (response.ok) {
+      interruptedReceipt = await response.json();
+      break;
+    }
     assert.equal(response.status, 404);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  assert.equal(interruptedReceipt?.revision, savedSettings.revision + 1,
-    "a disconnected write must have an authoritative queryable receipt");
+  assert.equal(
+    interruptedReceipt?.revision,
+    savedSettings.revision + 1,
+    "a disconnected write must have an authoritative queryable receipt",
+  );
   assert.deepEqual(interruptedReceipt.value, settings);
   const operationPath = `/api/settings/operations/${interruptedSettings.operationId}`;
   assert.equal((await fetch(base + operationPath)).status, 401);
-  assert.equal((await request(operationPath, { headers: { Origin: "https://example.com" } })).status, 401);
+  assert.equal(
+    (
+      await request(operationPath, {
+        headers: { Origin: "https://example.com" },
+      })
+    ).status,
+    401,
+  );
   const provider = { ...data.providers[0], model: "service-test-model" };
   assert.equal(
     (
@@ -764,8 +875,16 @@ try {
   data = await (await request("/api/snapshot")).json();
   assert.deepEqual(data.settings, settings);
   assert.equal(data.settingsRevision, interruptedReceipt.revision);
-  assert.deepEqual(await (await request(`/api/settings/operations/${settingsUpdate.operationId}`)).json(), savedSettings);
-  assert.deepEqual(await (await request(operationPath)).json(), interruptedReceipt);
+  assert.deepEqual(
+    await (
+      await request(`/api/settings/operations/${settingsUpdate.operationId}`)
+    ).json(),
+    savedSettings,
+  );
+  assert.deepEqual(
+    await (await request(operationPath)).json(),
+    interruptedReceipt,
+  );
   assert.equal(data.providers[0].model, "service-test-model");
   assert.equal(
     data.sessionSources.find((source) => source.agentId === "claude").enabled,
@@ -865,7 +984,11 @@ try {
       },
     }),
   });
-  assert.equal(enabledProjects.status, 200, await enabledProjects.clone().text());
+  assert.equal(
+    enabledProjects.status,
+    200,
+    await enabledProjects.clone().text(),
+  );
   const feeProjectResponse = await request(
     "/api/projects/" + encodeURIComponent(feeConversation.session.projectId),
   );

@@ -11,6 +11,7 @@ fn query(agent: &str) -> UsageQuery {
         agent: agent.into(),
         source: "native".into(),
         days: None,
+        window: None,
         model: None,
         provider: None,
         cursor: None,

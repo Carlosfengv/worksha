@@ -23,6 +23,7 @@ pub mod routing;
 pub mod runtime;
 pub mod sessions;
 pub mod settings;
+pub mod time_window;
 pub mod usage;
 
 mod discovery;

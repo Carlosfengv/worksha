@@ -12,6 +12,8 @@ pub struct UsageQuery {
     pub agent: String,
     pub source: String,
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub cursor: Option<String>,
@@ -26,6 +28,7 @@ impl UsageQuery {
     ) -> Result<(), &'static str> {
         if !directory.valid_filter(&self.agent)
             || !["native", "gateway", "unified"].contains(&self.source.as_str())
+            || (self.window.is_some() && self.days.is_some())
             || self.days.is_some_and(|days| ![1, 7, 30].contains(&days))
             || self
                 .provider
@@ -232,7 +235,10 @@ pub(crate) fn aggregate_groups<'a>(
     let needle = query.model.as_deref().map(str::to_lowercase);
     for row in rows {
         let time = row.time;
-        let in_range = time.is_none_or(|time| time < now)
+        let in_range = query
+            .window
+            .is_none_or(|window| time.is_some_and(|t| window.contains(t)))
+            && time.is_none_or(|time| time < now)
             && start.is_none_or(|start| time.is_some_and(|time| time >= start));
         let id = row.provider_id;
         if in_range && !providers.contains_key(id.as_ref()) {
@@ -309,7 +315,7 @@ pub(crate) fn aggregate_groups<'a>(
         &items,
         &query.agent,
         &query.source,
-        query.days,
+        crate::time_window::period_key(query.days, query.window),
         &query.provider,
         &query.model,
     ))
@@ -371,6 +377,7 @@ mod tests {
             agent: "codex".into(),
             source: "native".into(),
             days: None,
+            window: None,
             provider: None,
             model: None,
             cursor: None,

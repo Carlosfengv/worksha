@@ -169,6 +169,8 @@ pub struct ProjectQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub query: Option<String>,
     pub cursor: Option<String>,
 }
@@ -264,7 +266,9 @@ pub fn validate_with_directory(
             .agent
             .as_deref()
             .is_some_and(|a| !directory.valid_filter(a))
-        || query.days.is_some_and(|d| ![1, 7, 30].contains(&d))
+        || query
+            .days
+            .is_some_and(|d| query.window.is_some() || ![1, 7, 30].contains(&d))
         || query
             .provider
             .as_ref()
@@ -277,6 +281,14 @@ pub fn validate_with_directory(
         return Err(NativeError::new("invalid_input", "项目筛选条件无效"));
     }
     Ok(())
+}
+impl ProjectQuery {
+    fn matches_time(&self, time: Option<&str>, now: DateTime<Utc>) -> bool {
+        match self.window {
+            Some(window) => window.matches(time),
+            None => in_range_at(time, self.days, now),
+        }
+    }
 }
 pub fn in_range(time: Option<&str>, days: Option<u16>) -> bool {
     in_range_at(time, days, Utc::now())
@@ -371,7 +383,7 @@ fn selected_sessions(catalog: &ProjectCatalog, query: &ProjectQuery) -> Vec<Sess
         .iter()
         .filter(|s| {
             seen.insert(&s.id)
-                && in_range(s.created_at.as_deref(), query.days)
+                && query.matches_time(s.created_at.as_deref(), Utc::now())
                 && session_matches(query.agent.as_deref(), s)
         })
         .cloned()
@@ -384,7 +396,7 @@ fn selected_writes(catalog: &ProjectCatalog, query: &ProjectQuery) -> Vec<writes
         .iter()
         .filter(|w| {
             seen.insert(&w.id)
-                && in_range(w.occurred_at.as_deref(), query.days)
+                && query.matches_time(w.occurred_at.as_deref(), Utc::now())
                 && catalog.calls.directory().matches(
                     query.agent.as_deref(),
                     &w.agent_id,
@@ -407,7 +419,7 @@ fn selected_calls<'a>(
         .iter()
         .filter(|c| {
             ids.contains(c.session_id.as_str())
-                && in_range_at(c.timestamp.as_deref(), query.days, now)
+                && query.matches_time(c.timestamp.as_deref(), now)
                 && catalog.calls.directory().matches(
                     query.agent.as_deref(),
                     &c.agent_id,
@@ -521,7 +533,7 @@ fn groups_from_calls(
             let sessions: Vec<_> = all_sessions
                 .iter()
                 .filter(|s| {
-                    in_range(s.created_at.as_deref(), query.days)
+                    query.matches_time(s.created_at.as_deref(), Utc::now())
                         && session_matches(query.agent.as_deref(), s)
                 })
                 .cloned()
@@ -681,7 +693,7 @@ pub fn query(
     let rev = hash(
         &serde_json::json!([
             catalog.revision,
-            query.days,
+            crate::time_window::period_key(query.days, query.window),
             query.agent,
             query.query,
             query.scope,
@@ -715,7 +727,8 @@ pub fn query(
     let writes: Vec<_> = selected_writes(catalog, &query)
         .into_iter()
         .filter(|w| {
-            ids.contains(w.project_id.as_str()) && in_range(w.occurred_at.as_deref(), query.days)
+            ids.contains(w.project_id.as_str())
+                && query.matches_time(w.occurred_at.as_deref(), Utc::now())
         })
         .collect();
     // Reuse only exactly the same Session set. A project/search/date filter may
@@ -744,7 +757,9 @@ pub fn query(
     let total = items.len();
     let unassigned_sessions = selected_sessions(catalog, &query)
         .into_iter()
-        .filter(|s| session_identity(s).is_none() && in_range(s.created_at.as_deref(), query.days))
+        .filter(|s| {
+            session_identity(s).is_none() && query.matches_time(s.created_at.as_deref(), Utc::now())
+        })
         .count();
     let mut listener_summary = snapshot.clone();
     listener_summary.items.clear();
@@ -760,7 +775,7 @@ pub fn query(
         missing_counts: summary.usage_missing_calls,
         summary,
         unassigned_sessions,
-        date_unknown_excluded: if query.days.is_some() {
+        date_unknown_excluded: if query.days.is_some() || query.window.is_some() {
             catalog
                 .sessions
                 .iter()
@@ -808,13 +823,13 @@ fn detail_with_git(
         .into_iter()
         .filter(|s| {
             session_identity(s).is_some_and(|p| p.id == id)
-                && in_range(s.created_at.as_deref(), query.days)
+                && query.matches_time(s.created_at.as_deref(), Utc::now())
         })
         .collect();
     sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
     let mut writes: Vec<_> = selected_writes(catalog, &query)
         .into_iter()
-        .filter(|w| w.project_id == id && in_range(w.occurred_at.as_deref(), query.days))
+        .filter(|w| w.project_id == id && query.matches_time(w.occurred_at.as_deref(), Utc::now()))
         .collect();
     writes.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at).then(a.id.cmp(&b.id)));
     let git = read_git(&project.identity);

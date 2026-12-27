@@ -364,11 +364,40 @@ pub struct OverviewQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     pub range: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub metric: String,
     pub dimension: String,
     pub source: String,
 }
 impl OverviewQuery {
+    fn bounds(&self, now: DateTime<Utc>) -> (i64, i64) {
+        let end = now.timestamp_millis();
+        self.window
+            .map_or((end - i64::from(self.range) * 3_600_000, end), |w| {
+                (w.start.timestamp_millis(), w.end.timestamp_millis())
+            })
+    }
+    // At most 96 points, including a partial last bucket for an arbitrary end.
+    fn layout(&self, now: DateTime<Utc>) -> (i64, i64, i64, i64) {
+        let (start, end) = self.bounds(now);
+        let span = end - start;
+        let seconds = match self.range {
+            6 | 12 => 1800,
+            24 => 3600,
+            72 | 168 => 21600,
+            720 => 86400,
+            _ => [
+                1, 5, 15, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400, 604800,
+            ]
+            .into_iter()
+            .find(|step| span <= step * 48_000)
+            .unwrap_or_else(|| (span + 95_999) / 96_000),
+        };
+        let step = seconds * 1000;
+        (start, end, seconds, (span + step - 1) / step)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.validate_with_directory(crate::agents::builtin_directory())
     }
@@ -391,7 +420,10 @@ impl OverviewQuery {
                 .provider
                 .as_ref()
                 .is_some_and(|key| key.is_empty() || key.len() > 1024)
-            || ![6, 12, 24, 168, 720].contains(&self.range)
+            || match self.window {
+                Some(_) => self.range != 0,
+                None => ![6, 12, 24, 72, 168, 720].contains(&self.range),
+            }
             || !["calls", "tokens", "cost"].contains(&self.metric.as_str())
             || !["agent", "model", "provider"].contains(&self.dimension.as_str())
             || !["native", "gateway", "unified"].contains(&self.source.as_str())
@@ -527,16 +559,8 @@ pub fn analyze(
     as_of: DateTime<Utc>,
 ) -> Result<Analysis, String> {
     query.validate()?;
-    let seconds = match query.range {
-        6 | 12 => 1800,
-        24 => 3600,
-        720 => 86400,
-        _ => 21600,
-    };
-    let end = as_of.timestamp_millis();
-    let start = end - i64::from(query.range) * 3600 * 1000;
-    let n = (i64::from(query.range) * 3600 / seconds) as usize;
-    let mut buckets = vec![BTreeMap::<String, Sum>::new(); n];
+    let (start, end, seconds, n) = query.layout(as_of);
+    let mut buckets = vec![BTreeMap::<String, Sum>::new(); n as usize];
     let mut totals = Sum::default();
     let mut cost = AnalysisCost::default();
     let mut agents = BTreeMap::<String, Sum>::new();
@@ -632,7 +656,7 @@ pub fn analyze(
                 .collect();
             AnalysisBucket {
                 start: iso(start + i as i64 * seconds * 1000),
-                end: iso(start + (i + 1) as i64 * seconds * 1000),
+                end: iso((start + (i + 1) as i64 * seconds * 1000).min(end)),
                 groups,
                 value: sum.value(),
                 missing: sum.missing,
@@ -686,7 +710,10 @@ pub fn timing_stats(
     query: &OverviewQuery,
     as_of: DateTime<Utc>,
 ) -> TimingStats {
-    let start = as_of - chrono::Duration::hours(query.range.into());
+    let (start, as_of) = query.window.map_or(
+        (as_of - chrono::Duration::hours(query.range.into()), as_of),
+        |w| (w.start, w.end),
+    );
     let mut attempts = BTreeMap::<String, (String, usize)>::new();
     for r in rows {
         let group = crate::agents::group(&r.agent_id, r.agent_product_id.as_deref());
@@ -761,6 +788,7 @@ mod tests {
             agent: Some("claude-code-cli".into()),
             provider: None,
             range: 24,
+            window: None,
             metric: "calls".into(),
             dimension: "agent".into(),
             source: "gateway".into(),
@@ -905,6 +933,7 @@ mod tests {
             agent: None,
             provider: None,
             range: 24,
+            window: None,
             metric: "calls".into(),
             dimension: "agent".into(),
             source: "gateway".into(),
@@ -978,6 +1007,7 @@ mod tests {
             agent: None,
             provider: None,
             range: 24,
+            window: None,
             metric: "tokens".into(),
             dimension: "model".into(),
             source: "native".into(),
@@ -1014,6 +1044,7 @@ mod tests {
                 agent: None,
                 provider: None,
                 range: 24,
+                window: None,
                 metric: "tokens".into(),
                 dimension: "agent".into(),
                 source: "gateway".into(),
