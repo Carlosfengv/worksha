@@ -1958,6 +1958,8 @@ async function automation(projectId) {
     console.log(
       "PASS project memory • durable agreement, temporary override, resumption and receipt isolation",
     );
+    const primaryRule = (snapshot) =>
+      snapshot.data.rules.find((r) => r.projectId === projectId);
     let pauseScope = view.scope;
     if (!dynamic) {
       const journal = openSessionDatabase();
@@ -2007,7 +2009,7 @@ async function automation(projectId) {
       await start();
       pauseScope = (await sources(10)).scope;
       const afterRestart = await get();
-      assert.equal(afterRestart.data.rules[0].active, false);
+      assert.equal(primaryRule(afterRestart).active, false);
       assert(afterRestart.data.pendingSources.some((s) => s.id === op.id));
       const queue = (await activity()).pending;
       assert.equal(queue.length, 1);
@@ -2022,7 +2024,7 @@ async function automation(projectId) {
       await memory(retry, view.scope, 409);
       await memory({ ...retry, token: original.token }, pauseScope, 409);
       assert.match((await memory(retry, pauseScope)).status, /已补存/);
-      assert.equal((await get()).data.rules[0].active, false);
+      assert.equal(primaryRule(await get()).active, false);
       assert.deepEqual((await activity()).pending, []);
       const saved = (await list())[0];
       await memory(
@@ -2047,7 +2049,7 @@ async function automation(projectId) {
       );
     }
     if (dynamic) {
-      assert.equal((await get()).data.rules[0].active, true);
+      assert.equal(primaryRule(await get()).active, true);
       await api(
         "/api/model-services",
         {
@@ -2061,7 +2063,7 @@ async function automation(projectId) {
         200,
         "PUT",
       );
-      assert.equal((await get()).data.rules[0].active, false);
+      assert.equal(primaryRule(await get()).active, false);
       await memory(
         { action: "check", projectId, expected: smart.id },
         view.scope,
@@ -2083,6 +2085,81 @@ async function automation(projectId) {
     ])
       renameSync(path.join(claude, file), path.join(root, file));
     await sources();
+    // A fresh process has no runtime grants. Recover only explicit consent,
+    // never a removed project or a one-time rescan request.
+    {
+      const consent = async (snapshot) => {
+        const request = {
+          action: "configure",
+          expected: primaryRule(snapshot).id,
+          persistent: true,
+          config: {
+            projectId,
+            agents: ["claude"],
+            organizer: snapshot.data.services[0].id,
+            recipients: [],
+            futureOnly: true,
+            confirmedOnly: true,
+          },
+        };
+        await memory(request, snapshot.scope);
+        const saved = primaryRule(await get());
+        assert(saved.active && saved.persistent);
+        await memory(request, snapshot.scope, 409);
+        return saved;
+      };
+      const saved = await consent(await get());
+      const sent = prompts.length;
+      await stop();
+      await start();
+      const restarted = await sources();
+      let resumed;
+      for (let i = 0; i < 80; i++) {
+        resumed = primaryRule(await get());
+        if (resumed.active) break;
+        assert(resumed.restoring && resumed.persistent);
+        assert.equal(resumed.status, "正在恢复自动记忆");
+        await delay(150);
+      }
+      assert(resumed.active && resumed.persistent, "renew project consent");
+      assert.equal(resumed.restoring, false);
+      assert.equal(resumed.id, saved.id);
+      assert.equal(resumed.since, saved.since);
+      assert.deepEqual(resumed.config, saved.config);
+      assert.equal(prompts.length, sent);
+      const pause = { action: "pause", projectId, expected: saved.id };
+      await memory(pause, view.scope, 409);
+      await memory(pause, restarted.scope);
+      const paused = primaryRule(await get());
+      assert(!paused.persistent && !paused.restoring);
+      await stop();
+      await start();
+      await sources();
+      assert.equal(primaryRule(await get()).active, false);
+      await consent(await get());
+      await api(
+        "/api/project-visibility",
+        { projectId, hidden: true },
+        200,
+        "PUT",
+      );
+      await api(
+        "/api/project-visibility",
+        { projectId, hidden: false },
+        200,
+        "PUT",
+      );
+      const hidden = primaryRule(await get());
+      assert(!hidden.persistent && !hidden.active);
+      await consent(await get());
+      await enable(false);
+      await enable(true);
+      const disabled = primaryRule(await get());
+      assert(!disabled.persistent && !disabled.active);
+      console.log(
+        "PASS persistent memory restart, exact scope, pause, project hide and plugin disable",
+      );
+    }
     console.log(
       "PASS automatic memory • isolated model service, source attribution, OpenCode and Hermes gateways, relevance, decision review, replacement, withdrawal, pause and malformed output",
     );

@@ -1,4 +1,4 @@
-//! Automatic access is a live capability. Local recovery markers cannot reactivate it.
+//! Each run requires a fresh live capability. Only separate, explicit project consent can renew it.
 use super::*;
 use local_agent_core::{
     Provider,
@@ -9,6 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use std::{sync::Mutex, time::Duration};
 use tokio::sync::Notify;
 
+mod continuity;
 mod generation;
 mod routing;
 mod scheduler;
@@ -18,6 +19,8 @@ const AGENTS: [&str; 4] = ["claude", "opencode", "codex", "hermes"];
 
 #[derive(Default)]
 pub(crate) struct Automation {
+    renewal: continuity::Restorer,
+    pub(super) restored: Notify,
     pub(super) recovery: commands::recovery::Queue,
     pub(super) library: hybrid::Index,
     grants: Mutex<HashMap<String, Grant>>,
@@ -34,7 +37,28 @@ pub(super) struct Grant {
     pub scope: String,
     pub owner: Option<[u8; 32]>,
     service_epoch: u64,
+    persistent: bool,
     config: Config,
+}
+
+impl Grant {
+    fn issue(
+        ctx: &Context<'_>,
+        rule: &Rule,
+        owner: Option<[u8; 32]>,
+        persistent: bool,
+    ) -> Result<Self> {
+        Ok(Self {
+            vectors: Default::default(),
+            resident: Default::default(),
+            id: rule.id.clone(),
+            owner,
+            scope: ctx.scope.clone(),
+            config: rule.config.clone(),
+            service_epoch: service_epoch(ctx.state).ok_or_else(changed)?,
+            persistent,
+        })
+    }
 }
 fn service_epoch(state: &AppState) -> Option<u64> {
     state
@@ -281,12 +305,13 @@ pub(super) fn current_with_services(
             .readonly
             .memory_automation
             .grant(project)
-            .is_none_or(|g| g.id != grant.id)
+            .is_none_or(|g| g.id != grant.id || g.owner != grant.owner || g.scope != grant.scope)
+        || grant.persistent && !continuity::recorded(ctx.state, project, &grant.id)?
     {
         return Err(changed());
     }
     let rule = load(ctx.state, project)?
-        .filter(|r| r.id == grant.id && r.config.project_id == project)
+        .filter(|r| r.id == grant.id && r.config.project_id == project && r.config == grant.config)
         .ok_or_else(changed)?;
     let available = services(ctx.state)?;
     if !valid(&rule.config, &available) {
@@ -435,35 +460,55 @@ pub(super) fn options(
     }
     let db = store::open(ctx.state)?;
     let mut stmt = db
-        .prepare("SELECT document FROM task_memory_rules")
+        .prepare(
+            "SELECT r.document,c.rule_id,c.stamp FROM task_memory_rules r
+                  LEFT JOIN task_memory_continuity c ON c.project=r.project",
+        )
         .map_err(|_| unavailable())?;
     let mut rules = Vec::new();
     for raw in stmt
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
         .map_err(|_| unavailable())?
     {
-        let r: Rule =
-            serde_json::from_str(&raw.map_err(|_| unavailable())?).map_err(|_| unavailable())?;
+        let (document, saved, stamp) = raw.map_err(|_| unavailable())?;
+        let r: Rule = serde_json::from_str(&document).map_err(|_| unavailable())?;
+        let persistent = saved.as_ref() == Some(&r.id);
         let visible = projects.contains_key(&r.config.project_id);
-        let active = visible
-            && valid(&r.config, &available)
-            && ctx
-                .state
-                .readonly
-                .memory_automation
-                .grant(&r.config.project_id)
-                .is_some_and(|g| {
-                    g.scope == ctx.scope
-                        && g.id == r.id
-                        && g.owner == owner
-                        && service_epoch(ctx.state) == Some(g.service_epoch)
-                });
+        let ready = visible && valid(&r.config, &available);
+        let grant = ctx
+            .state
+            .readonly
+            .memory_automation
+            .grant(&r.config.project_id);
+        let active = ready
+            && grant.as_ref().is_some_and(|g| {
+                g.scope == ctx.scope
+                    && g.id == r.id
+                    && g.persistent == persistent
+                    && g.config == r.config
+                    && g.owner == owner
+                    && service_epoch(ctx.state) == Some(g.service_epoch)
+            });
+        // The project can appear before the startup worker issues its grant.
+        // A stale live grant, new owner or changed service still needs consent.
+        let restoring = ready
+            && persistent
+            && grant.as_ref().is_none_or(|g| g.owner != owner)
+            && r.config.agents.iter().all(|a| agents.contains(a))
+            && stamp.is_some_and(|s| continuity::stamp(ctx.state, &r, owner).is_ok_and(|v| s == v));
         let last_command = r
             .last_command
             .as_ref()
             .filter(|c| active && c.visible(ctx, &r.config));
         rules.push(json!({"lastCommand":last_command.map(|c| c.summary(ctx)), "id":r.id,"projectId":r.config.project_id,"active":active,"config":visible.then_some(&r.config),
-            "status":if active{&r.status}else{"授权已暂停，请重新确认"},"since":r.since,"lastRun":r.last_run,
+            "persistent":visible && persistent,"restoring":restoring,
+            "status":if active{&r.status}else if restoring{"正在恢复自动记忆"}else{"授权已暂停，请重新确认"},"since":r.since,"lastRun":r.last_run,
             "lastSuccess":r.last_success,"coverage":r.last_scope,
             "injections":r.injections,"lastInjection":r.last_injection}));
     }
@@ -492,6 +537,7 @@ pub(super) fn configure(
     owner: Option<[u8; 32]>,
     mut config: Config,
     expected: Option<String>,
+    persistent: bool,
 ) -> ApiResult {
     let project = &config.project_id;
     let previous = load(ctx.state, project)?;
@@ -555,25 +601,16 @@ pub(super) fn configure(
         injections: 0,
         last_injection: None,
     };
+    let grant = Grant::issue(ctx, &rule, owner, persistent)?;
     {
         let db = store::open(ctx.state)?;
         let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
         commands::pending::retain(&tx, &rule.config, true)?;
+        continuity::replace(ctx, &tx, &rule, owner, persistent)?;
         write(ctx.state, &rule)?;
         tx.commit().map_err(|_| unavailable())?;
     }
-    grants.insert(
-        rule.config.project_id.clone(),
-        Grant {
-            vectors: Default::default(),
-            resident: Default::default(),
-            id: rule.id.clone(),
-            owner,
-            scope: ctx.scope.clone(),
-            config: rule.config.clone(),
-            service_epoch: service_epoch(ctx.state).ok_or_else(changed)?,
-        },
-    );
+    grants.insert(rule.config.project_id.clone(), grant);
     runtime.refresh();
     runtime.enqueue(&rule.config.project_id, &rule.id)?;
     json_value(json!({"enabled":true}))
@@ -594,6 +631,7 @@ pub(super) fn pause(ctx: &Context<'_>, project: &str, expected: &str) -> ApiResu
     let db = store::open(ctx.state)?;
     let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
     commands::pending::retain(&tx, &rule.config, false)?;
+    continuity::remove(&tx, project)?;
     write(ctx.state, &rule)?;
     tx.commit().map_err(|_| unavailable())?;
     json_value(json!({"paused":true}))
@@ -602,6 +640,7 @@ pub(super) fn pause(ctx: &Context<'_>, project: &str, expected: &str) -> ApiResu
 pub(crate) async fn run(state: AppState, lifecycle: crate::runtime::Runtime) {
     tokio::select! {
         _=lifecycle.stopped()=>{},
+        _=continuity::run(&state)=>{},
         _=state.readonly.memory_automation.recovery.run(&state)=>{},
         _=refresh_indexes(&state)=>{},
         _=scheduler::run(&state)=>{},

@@ -387,6 +387,28 @@ pub(crate) async fn memory_reader(
     Ok(guard)
 }
 
+// Called under the existing owner admission gate. No session material goes
+// into a project consent record, and a changed account requires new consent.
+pub(crate) fn memory_principal(
+    state: &AppState,
+    digest: Option<[u8; 32]>,
+) -> Result<Option<(String, u32)>, Failure> {
+    let store = state.store.lock().map_err(|_| unavailable())?;
+    if !enabled(&store)? {
+        return if digest.is_none() {
+            Ok(None)
+        } else {
+            Err(denied())
+        };
+    }
+    require_plugin(state)?;
+    let account = state.iam.authenticate(&store, digest)?;
+    if account.role != Role::Owner {
+        return Err(denied());
+    }
+    Ok(Some((account.id, account.auth_revision)))
+}
+
 pub(crate) fn hold_response<P: Send + Unpin + 'static>(
     reply: impl IntoResponse,
     permit: P,
@@ -687,6 +709,7 @@ async fn login(
     // the account before publishing its session under the mutation gate.
     let _permit = state.iam.write_gate().await?;
     let iam = state.iam.clone();
+    let readonly = state.readonly.clone();
     with_store(state, move |store| {
         match iam.authenticate(store, digest) {
             Ok(_) => {
@@ -701,6 +724,11 @@ async fn login(
         }
         let account = verified_account(store, &id, revision)?;
         let token = iam.create_session(&account)?;
+        if account.role == Role::Owner {
+            readonly
+                .memory_automation
+                .owner_signed_in(Sha256::digest(token.as_bytes()).into());
+        }
         Ok(Json(json!({"account":account,"session":token.as_str()})))
     })
     .await

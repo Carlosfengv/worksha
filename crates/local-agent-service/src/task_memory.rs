@@ -111,6 +111,8 @@ enum Action {
     Configure {
         config: automatic::Config,
         expected: Option<String>,
+        #[serde(default)]
+        persistent: bool,
     },
     Pause {
         project_id: String,
@@ -577,8 +579,13 @@ impl<'a> Context<'a> {
                 project_id,
                 expected,
             } => return self.publish(|| automatic::check(self, &project_id, &expected, owner)),
-            Action::Configure { config, expected } => {
-                return self.publish(|| automatic::configure(self, owner, config, expected));
+            Action::Configure {
+                config,
+                expected,
+                persistent,
+            } => {
+                return self
+                    .publish(|| automatic::configure(self, owner, config, expected, persistent));
             }
             Action::Pause {
                 project_id,

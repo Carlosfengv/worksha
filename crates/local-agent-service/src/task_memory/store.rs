@@ -60,6 +60,10 @@ pub(super) fn open(state: &AppState) -> Result<StoreConnection<'_>> {
         CREATE TABLE IF NOT EXISTS task_memory_rules(
             project TEXT PRIMARY KEY NOT NULL, document TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS task_memory_continuity(
+            project TEXT PRIMARY KEY NOT NULL, rule_id TEXT NOT NULL, stamp TEXT NOT NULL,
+            plugins TEXT NOT NULL CHECK(json_valid(plugins))
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS task_memory_automatic_use(
             task_id TEXT PRIMARY KEY NOT NULL, paused INTEGER NOT NULL CHECK(paused IN (0,1)),
             stamp TEXT NOT NULL
