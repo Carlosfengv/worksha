@@ -449,7 +449,7 @@ pub(super) fn slot_status(
     let mut summary = status_summary(state, db, plugin_id, selection, def)?;
     let config = load_config(db, plugin_id, selection, def)?;
     let scope = Scope::capture(state)?;
-    summary.sources = scope.sources();
+    summary.sources = scope.journal_sources.clone();
     summary.session_access = Some(scope.journal_access.clone());
     if let Some(directory) = directory::load(
         db,
@@ -457,25 +457,40 @@ pub(super) fn slot_status(
         selection,
         local_agent_core::plugin::platform::DirectoryPurpose::JournalImages,
     )? {
-        summary.additional_image_directories = directory::additional_images(db, plugin_id)?
-            .into_iter()
-            .map(|grant| grant.path)
-            .collect();
-        if images::available(&directory) {
+        let extra = directory::additional_images(db, plugin_id)?;
+        if let Some(handle) = images::verified(&directory) {
+            directory.remember_identity(db, plugin_id, selection, &handle, true);
+            for folder in &extra {
+                if folder.needs_identity()
+                    && let Some(handle) = images::verified(folder)
+                {
+                    folder.remember_identity(db, plugin_id, selection, &handle, false);
+                }
+            }
             summary.image_access = Some(scope.journal_access.clone());
-            summary.snapshot_enabled = images::enabled(db, plugin_id, selection);
         }
+        // Keeping a local preview is independent of live filesystem access.
+        summary.snapshot_enabled = images::enabled(db, plugin_id, selection);
+        summary.additional_image_directories = extra.into_iter().map(|grant| grant.path).collect();
         summary.image_directory = Some(directory.path);
     }
-    summary.send_review = target_hash(state, &config, &scope).ok();
+    let review = target_review(state, &config, &scope).ok();
     let consent = consent(db, plugin_id, selection)?;
     if let Some(approved) = consent
-        && summary.send_review.as_ref() == Some(&approved.target)
+        && let Some(ref review) = review
+        && review.matches(&approved.target)
     {
         summary.send_authorized = true;
         summary.excerpts = approved.excerpts;
         summary.diagnostics = approved.diagnostics;
+        // Only migrate a legacy receipt which still matches exactly. Never
+        // infer permission from an old target ID or an unchanged model name.
+        if approved.target != review.current && !summary.running {
+            db.execute("UPDATE ext_journal_consents SET target_hash=?5 WHERE plugin_id=?1 AND digest=?2 AND host_revision=?3 AND target_hash=?4",
+                params![plugin_id,selection.digest,selection.revision.to_string(),approved.target,review.current]).checked("unavailable")?;
+        }
     }
+    summary.send_review = review.map(|r| r.current);
     let pending:Option<String>=db.query_row("SELECT stage FROM ext_journal_runs WHERE plugin_id=?1 AND stage IN ('sending','returned','publishing') ORDER BY window_end DESC LIMIT 1",[plugin_id],|r|r.get(0)).optional().checked("unavailable")?;
     // A normal request can span several slot polls. Its receipt is only
     // missing if the run has actually stopped.
@@ -591,7 +606,37 @@ fn consent(db: &Connection, plugin: &str, selection: &Selection) -> Result<Optio
         .optional().checked("unavailable")
 }
 
-fn target_hash(state: &AppState, config: &SavedConfig, scope: &Scope) -> Result<String> {
+struct TargetReview {
+    current: String,
+    legacy: String,
+}
+
+impl TargetReview {
+    // Model catalogs, display labels, and refresh dates do not identify
+    // the receiver. Bind the actual route, model and credential reference.
+    fn new(kind: JournalTargetKind, id: &str, target: &Value, grants: &str) -> Self {
+        let hash = local_agent_core::projects::hash;
+        let legacy = hash(&json!([kind, id, target, grants]).to_string());
+        let recipient = match kind {
+            JournalTargetKind::LocalAgent => target.clone(),
+            _ => json!([
+                target["id"],
+                target["endpoint"],
+                target["protocol"],
+                target["model"],
+                target["credentialRef"]
+            ]),
+        };
+        let current =
+            hash(&json!(["journal-recipient/v2", kind, id, recipient, grants]).to_string());
+        Self { current, legacy }
+    }
+    fn matches(&self, receipt: &str) -> bool {
+        receipt == self.current || receipt == self.legacy
+    }
+}
+
+fn target_review(state: &AppState, config: &SavedConfig, scope: &Scope) -> Result<TargetReview> {
     let kind = config.target_kind.ok_or(fail("invalid_input"))?;
     let id = config.target_id.as_deref().ok_or(fail("invalid_input"))?;
     let target = match kind {
@@ -601,9 +646,7 @@ fn target_hash(state: &AppState, config: &SavedConfig, scope: &Scope) -> Result<
         JournalTargetKind::LocalAgent => return Err(fail("permission_denied")),
         _ => json!(resolve_provider_for_target(state, kind, id)?.0),
     };
-    Ok(local_agent_core::projects::hash(
-        &json!([kind, id, target, scope.source_grants]).to_string(),
-    ))
+    Ok(TargetReview::new(kind, id, &target, &scope.source_grants))
 }
 
 pub(super) fn authorize(
@@ -619,7 +662,7 @@ pub(super) fn authorize(
         return Err(fail("busy"));
     }
     let config = load_config(db, plugin, selection, def)?;
-    let hash = target_hash(state, &config, &Scope::capture(state)?)?;
+    let hash = target_review(state, &config, &Scope::capture(state)?)?.current;
     if hash != review_ref {
         return Err(fail("stale_snapshot"));
     }
@@ -1977,7 +2020,8 @@ impl RunLease {
                 .is_some_and(|g| g.open().is_err())
             || self.approved != consent(db, &self.plugin, &self.selection)?
             || self.approved.as_ref().is_some_and(|c| {
-                !target_hash(state, &self.config, &scope).is_ok_and(|hash| hash == c.target)
+                !target_review(state, &self.config, &scope)
+                    .is_ok_and(|review| review.matches(&c.target))
             })
         {
             return Err(fail("grant_revoked"));
@@ -1999,16 +2043,17 @@ impl RunLease {
                 .checked("unavailable")?;
             lease.ensure(&state, &tx)?;
             let approved = lease.approved.as_ref().ok_or(fail("permission_denied"))?;
-            let actual = local_agent_core::projects::hash(
-                &json!([
-                    lease.config.target_kind,
-                    lease.config.target_id,
-                    recipient,
-                    Scope::capture(&state)?.source_grants
-                ])
-                .to_string(),
+            let actual = TargetReview::new(
+                lease.config.target_kind.ok_or(fail("permission_denied"))?,
+                lease
+                    .config
+                    .target_id
+                    .as_deref()
+                    .ok_or(fail("permission_denied"))?,
+                &recipient,
+                &Scope::capture(&state)?.source_grants,
             );
-            if actual != approved.target {
+            if !actual.matches(&approved.target) {
                 return Err(fail("grant_revoked"));
             }
             tx.execute(

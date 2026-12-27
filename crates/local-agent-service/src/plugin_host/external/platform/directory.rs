@@ -14,6 +14,7 @@ use std::{
 use local_agent_core::plugin::platform::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use super::super::volume;
 use super::{Checked, DirectorySelection, PlatformStore, Result, Selection, fail, open_store};
 use crate::AppState;
 
@@ -71,16 +72,53 @@ pub(super) struct Grant {
     pub path: String,
     device: i64,
     inode: i64,
+    file_identity: Option<String>,
 }
 
 impl Grant {
     pub fn open(&self) -> Result<File> {
         let handle = open(Path::new(&self.path))?;
         let meta = handle.metadata().checked("permission_denied")?;
-        if (meta.dev() as i64, meta.ino() as i64) != (self.device, self.inode) {
+        let same_volume = match &self.file_identity {
+            Some(id) => volume::identity(&handle).as_ref() == Some(id),
+            None => meta.dev() as i64 == self.device,
+        };
+        if !same_volume || meta.ino() as i64 != self.inode {
             return Err(fail("grant_revoked"));
         }
         Ok(handle)
+    }
+
+    pub(super) fn needs_identity(&self) -> bool {
+        cfg!(target_os = "macos") && self.file_identity.is_none()
+    }
+
+    // Enrich only a legacy grant verified by open(). Never recreate a removed grant.
+    pub(super) fn remember_identity(
+        &self,
+        db: &Connection,
+        plugin: &str,
+        active: &Selection,
+        file: &File,
+        primary: bool,
+    ) {
+        if !self.needs_identity() {
+            return;
+        }
+        let Some(identity) = volume::identity(file) else {
+            return;
+        };
+        let table = if primary {
+            "ext_journal_image_directories"
+        } else {
+            "ext_journal_image_folders"
+        };
+        let _ = db.execute(
+            &format!("UPDATE {table} SET file_identity=?1 WHERE plugin_id=?2 AND dir_path=?3 AND device=?4 AND inode=?5
+                AND file_identity IS NULL AND EXISTS (SELECT 1 FROM ext_journal_image_directories
+                    WHERE plugin_id=?2 AND digest=?6 AND host_revision=?7)"),
+            params![identity,plugin,self.path,self.device,self.inode,active.digest,active.revision.to_string()]
+        );
     }
 }
 
@@ -90,15 +128,20 @@ pub(super) fn load(
     selection: &Selection,
     purpose: DirectoryPurpose,
 ) -> Result<Option<Grant>> {
-    db.query_row(&format!("SELECT dir_path,device,inode FROM {} WHERE plugin_id=?1 AND digest=?2 AND host_revision=?3",table(purpose)),
+    let identity = if matches!(purpose, DirectoryPurpose::JournalImages) {
+        "file_identity"
+    } else {
+        "NULL"
+    };
+    db.query_row(&format!("SELECT dir_path,device,inode,{identity} FROM {} WHERE plugin_id=?1 AND digest=?2 AND host_revision=?3",table(purpose)),
         params![plugin,selection.digest,selection.revision.to_string()],
-        |row|Ok(Grant{path:row.get(0)?,device:row.get(1)?,inode:row.get(2)?}))
+        |row|Ok(Grant{path:row.get(0)?,device:row.get(1)?,inode:row.get(2)?,file_identity:row.get(3)?}))
         .optional().checked("invalid_record")
 }
 
 // Callers first verify the parent journal grant against the active selection.
 pub(super) fn additional_images(db: &Connection, plugin: &str) -> Result<Vec<Grant>> {
-    let mut query = db.prepare("SELECT dir_path, device, inode FROM ext_journal_image_folders WHERE plugin_id=?1 ORDER BY dir_path")
+    let mut query = db.prepare("SELECT dir_path, device, inode,file_identity FROM ext_journal_image_folders WHERE plugin_id=?1 ORDER BY dir_path")
         .checked("unavailable")?;
     query
         .query_map([plugin], |r| {
@@ -106,6 +149,7 @@ pub(super) fn additional_images(db: &Connection, plugin: &str) -> Result<Vec<Gra
                 path: r.get(0)?,
                 device: r.get(1)?,
                 inode: r.get(2)?,
+                file_identity: r.get(3)?,
             })
         })
         .checked("unavailable")?
@@ -291,30 +335,37 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
                 .ok_or(fail("permission_denied"))?;
             parent.open()?;
             let folders = additional_images(&tx, plugin)?;
-            if folders.len() >= 7 {
+            let renew = folders.iter().any(|f| {
+                f.path == path && f.device != meta.dev() as i64 && f.inode == meta.ino() as i64
+            });
+            if !renew && folders.len() >= 7 {
                 return Err(fail("resource_limit"));
             }
             if std::iter::once(&parent).chain(&folders).any(|existing| {
-                selection.path.starts_with(&existing.path)
-                    || Path::new(&existing.path).starts_with(&selection.path)
+                !(renew && existing.path == path)
+                    && (selection.path.starts_with(&existing.path)
+                        || Path::new(&existing.path).starts_with(&selection.path))
             }) {
                 return Err(fail("invalid_input"));
             }
             tx.execute(
-                "INSERT INTO ext_journal_image_folders VALUES (?1,?2,?3,?4)",
-                params![plugin, path, meta.dev() as i64, meta.ino() as i64],
+                "INSERT INTO ext_journal_image_folders VALUES (?1,?2,?3,?4,?5)
+                    ON CONFLICT(plugin_id,dir_path) DO UPDATE SET device=excluded.device,file_identity=excluded.file_identity",
+                params![plugin, path, meta.dev() as i64, meta.ino() as i64, volume::identity(&directory)],
             )
             .checked("unavailable")?;
         }
         DirectoryPurpose::JournalImages => {
-            // Changing the folder also removes previews for the previous grant.
-            // Re-selecting the same authorized directory preserves existing history.
+            // An explicit re-selection can repair a legacy grant after renumbering.
+            // REPLACE would cascade to every saved preview and additional folder.
+            let identity = volume::identity(&directory);
             tx.execute("DELETE FROM ext_journal_image_directories WHERE plugin_id=?1 AND NOT
-                (digest=?2 AND host_revision=?3 AND dir_path=?4 AND device=?5 AND inode=?6 AND save_snapshots=?7)",
+                (digest=?2 AND host_revision=?3 AND dir_path=?4 AND (file_identity IS NULL OR file_identity IS ?5) AND inode=?6 AND save_snapshots=?7)",
                 params![plugin, request.digest, active.revision.to_string(), path,
-                    meta.dev() as i64, meta.ino() as i64, request.save_snapshots]).checked("unavailable")?;
+                    identity, meta.ino() as i64, request.save_snapshots]).checked("unavailable")?;
             tx.execute(
-                "INSERT OR IGNORE INTO ext_journal_image_directories VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO ext_journal_image_directories VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                    ON CONFLICT(plugin_id) DO UPDATE SET device=excluded.device,file_identity=excluded.file_identity",
                 params![
                     plugin,
                     request.digest,
@@ -322,7 +373,7 @@ pub(super) fn grant(state: &AppState, selection: DirectorySelection) -> Result<s
                     path,
                     meta.dev() as i64,
                     meta.ino() as i64,
-                    request.save_snapshots
+                    request.save_snapshots,identity
                 ],
             )
             .checked("unavailable")?;

@@ -72,6 +72,8 @@ pub(super) struct SavedWatch {
     pub revision: u64,
     pub path: PathBuf,
     pub device: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_identity: Option<String>,
     pub inode: u64,
     pub created: std::time::SystemTime,
     pub publisher_ticket: String,

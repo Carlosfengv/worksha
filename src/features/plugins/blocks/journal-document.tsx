@@ -95,7 +95,9 @@ export function JournalDocument({
     }
     return staticDocument(
       selected.document,
-      imageAccess ? selected.sessionImages : [],
+      imageAccess || (sessionAccess && result.journal?.snapshotEnabled)
+        ? selected.sessionImages
+        : [],
       sessionAccess ? selected.sessionDeliveries : [],
     );
   }, [

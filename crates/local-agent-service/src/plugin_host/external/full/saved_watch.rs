@@ -8,6 +8,49 @@ use local_agent_core::plugin::full as f;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::Arc;
 
+// Only a verified persistent grant can be rebound across a reboot. The
+// running lease still pins a concrete device and inode for every read.
+pub(super) fn watch_identity(grant: &Grant) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&grant.path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        if meta.dev() != grant.device
+            || meta.ino() != grant.inode
+            || meta.created().ok() != grant.created
+            || meta.uid() != unsafe { libc::geteuid() }
+        {
+            return None;
+        }
+        super::super::volume::identity(&file)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = grant;
+        None
+    }
+}
+
+fn restore_identity(saved: &SavedWatch, grant: &mut Grant) -> Result<Option<String>> {
+    use std::os::unix::fs::MetadataExt;
+    if saved.file_identity.is_some() {
+        grant.device = std::fs::symlink_metadata(&grant.path)
+            .checked("permission_denied")?
+            .dev();
+    }
+    runtime::stamp(grant)?;
+    let identity = watch_identity(grant);
+    if saved.file_identity.is_some() && saved.file_identity != identity {
+        return Err(fail("grant_revoked"));
+    }
+    Ok(identity)
+}
+
 // The shared writer has a shorter acquisition timeout than some startup jobs.
 // Retry only the unfinished step, never replay an already activated source.
 async fn retry_restore<T, F: Future<Output = Result<T>>>(
@@ -232,7 +275,7 @@ impl Manager {
             revision: selected.revision,
             publisher_revision: self.full_publisher_revision(&saved.publisher)?,
         };
-        let grant = Grant {
+        let mut grant = Grant {
             grok: saved.grok,
             native: saved.native,
             lease: lease.clone(),
@@ -266,7 +309,16 @@ impl Manager {
         {
             return Err(fail("grant_revoked"));
         }
-        runtime::stamp(&grant)?;
+        let identity = restore_identity(saved, &mut grant)?;
+        if saved.file_identity.is_none() && identity.is_some() {
+            let mut verified = saved.clone();
+            verified.file_identity = identity;
+            db.execute(
+                "UPDATE ext_source_full_saved_sources SET record=?2 WHERE plugin_id=?1",
+                params![id, super::store::encode(&verified)?],
+            )
+            .checked("unavailable")?;
+        }
         host.active.insert(id.into(), lease);
         host.grants.insert(id.into(), grant);
         Ok(query)
@@ -277,6 +329,63 @@ impl Manager {
 mod tests {
     use super::*;
     use local_agent_core::{Store, StoreWriter, providers::vault::MemoryVault};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn journal_source_restore_requires_the_original_file_on_the_same_volume() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().canonicalize().unwrap().join("fixture.jsonl");
+        std::fs::write(&path, "{}").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let mut grant = Grant {
+            grok: false,
+            native: None,
+            lease: Lease {
+                id: "test".into(),
+                digest: "test".into(),
+                publisher: "test".into(),
+                epoch: 1,
+                revision: 1,
+                publisher_revision: 1,
+            },
+            path: path.clone(),
+            device: meta.dev(),
+            inode: meta.ino(),
+            created: Some(meta.created().unwrap()),
+            unified: true,
+            persist_watch: true,
+            connection: None,
+        };
+        let mut saved = SavedWatch {
+            persist_watch: true,
+            publisher: "test".into(),
+            digest: "test".into(),
+            epoch: 1,
+            revision: 1,
+            path: path.clone(),
+            device: meta.dev(),
+            file_identity: None,
+            inode: meta.ino(),
+            created: meta.created().unwrap(),
+            publisher_ticket: "test".into(),
+            grok: false,
+            native: None,
+            connection: None,
+        };
+        let identity = restore_identity(&saved, &mut grant).unwrap().unwrap();
+        grant.device += 1;
+        assert!(restore_identity(&saved, &mut grant).is_err());
+        saved.file_identity = Some(identity);
+        restore_identity(&saved, &mut grant).unwrap();
+        assert_eq!(grant.device, meta.dev());
+        saved.file_identity = Some("wrong-volume".into());
+        assert!(restore_identity(&saved, &mut grant).is_err());
+        saved.file_identity = watch_identity(&grant);
+        std::fs::rename(&path, path.with_extension("old")).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        assert!(restore_identity(&saved, &mut grant).is_err());
+    }
 
     #[tokio::test]
     async fn startup_recovers_when_the_shared_writer_outlasts_the_first_attempt() {

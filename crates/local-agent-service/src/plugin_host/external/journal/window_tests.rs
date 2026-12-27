@@ -2,6 +2,61 @@ use super::super::authorization_tests::{JOURNAL, install, register_receiver};
 use super::*;
 use axum::{Json, Router, routing::post};
 
+#[test]
+fn journal_review_tracks_receiver_not_catalog_refresh() {
+    let provider = json!({
+        "id":"test","endpoint":"https://example.invalid","protocol":"responses",
+        "model":"demo","credentialRef":"ref","name":"Display","revision":2
+    });
+    let review = |target: &Value, grants: &str| {
+        TargetReview::new(JournalTargetKind::Provider, "test", target, grants)
+    };
+    let approved = review(&provider, "scope");
+    let old = local_agent_core::projects::hash(
+        &json!(["provider", "test", provider, "scope"]).to_string(),
+    );
+    assert!(approved.matches(&old));
+    let mut changed = provider.clone();
+    changed["modelCatalog"] = json!({"fetchedAt":"later"});
+    changed["revision"] = json!(3);
+    changed["name"] = json!("Renamed");
+    assert!(review(&changed, "scope").matches(&approved.current));
+    assert!(!review(&changed, "scope").matches(&old));
+    for field in ["id", "endpoint", "protocol", "model", "credentialRef"] {
+        let mut other = provider.clone();
+        other[field] = json!("changed");
+        assert!(!review(&other, "scope").matches(&approved.current));
+    }
+    assert!(!review(&provider, "regranted").matches(&approved.current));
+}
+
+#[tokio::test]
+async fn journal_grants_survive_scans_but_not_source_revocation() {
+    let mut fixture = crate::domain::Fixture::new().await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".claude/projects")).unwrap();
+    fixture.state.sessions = std::sync::Arc::new(local_agent_core::sessions::NativeSessions::new(
+        home.path().into(),
+        &["claude".into()],
+    ));
+    let state = &fixture.state;
+    let unread = Scope::capture(state).unwrap();
+    assert!(unread.journal_sources.iter().any(|s| s == "claude"));
+    assert!(!unread.native.contains("claude"));
+    state.sessions.refresh().unwrap();
+    let ready = Scope::capture(state).unwrap();
+    assert!(ready.native.contains("claude"));
+    assert_eq!(unread.source_grants, ready.source_grants);
+    assert_eq!(unread.journal_access, ready.journal_access);
+    state.sessions.set_enabled("claude", false).unwrap();
+    let revoked = Scope::capture(state).unwrap();
+    assert_ne!(ready.source_grants, revoked.source_grants);
+    assert_ne!(ready.journal_access, revoked.journal_access);
+    state.sessions.set_enabled("claude", true).unwrap();
+    let renewed = Scope::capture(state).unwrap();
+    assert_ne!(ready.source_grants, renewed.source_grants);
+}
+
 #[tokio::test]
 async fn failed_requests_keep_authorization_and_only_the_successful_retry_is_published() {
     use axum::http::StatusCode;

@@ -372,7 +372,7 @@ schemaVersion = 1
   await query(board, "board", undefined, 400);
   await change(board, "enable");
   assert.equal((await query(board)).records[0].recordId, recordId);
-  assert.equal(version(store), 8);
+  assert.equal(version(store), 10);
   assert.equal(fs.statSync(store).mode & 0o777, 0o600);
   sql(store, (db) => {
     assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
@@ -1285,7 +1285,7 @@ schemaVersion = 1
                '示例笔记','本地夹具',0,'private-source.md',?,?,1)`,
     ).run(legacyNotes.pluginId, noteId, markdown, timestamp),
   );
-  const renderedNotes = await install("activity-journal-renderer/package");
+  let renderedNotes = await install("activity-journal-renderer/package");
   const journal = (await query(renderedNotes, "journal-notes")).journal;
   assert.equal(journal.storagePath, output);
   assert.equal(journal.selectedNote.markdown, markdown);
@@ -1397,6 +1397,53 @@ schemaVersion = 1
   }
   const stored = () => sql(store, db => db.prepare("SELECT COUNT(*) AS n FROM ext_journal_snapshots").get().n);
   assert.equal(stored(),1);
+  // A local preview stays with the note while the authorized drive is offline.
+  fs.renameSync(primary, primary + "-offline");
+  assert.deepEqual((await retainedStage("note")).sessionImages, [original]);
+  assert.equal((await query(renderedNotes, "journal-notes")).journal.imageAccess, undefined);
+  fs.renameSync(primary + "-offline", primary);
+  // A changed source scope must still withhold an old snapshot.
+  const access = sql(store, db => db.prepare("SELECT access_hash FROM ext_journal_snapshots").get().access_hash);
+  sql(store, db => db.prepare("UPDATE ext_journal_snapshots SET access_hash='another-grant'").run());
+  assert.equal((await retainedStage("note")).sessionImages, undefined);
+  sql(store, db => db.prepare("UPDATE ext_journal_snapshots SET access_hash=?").run(access));
+  if (process.platform === "darwin") {
+    // Mount numbers can change across boots. A different volume must fail closed.
+    sql(store, db => db.prepare("UPDATE ext_journal_image_directories SET device=device+1").run());
+    assert((await query(renderedNotes,"journal-notes")).journal.imageAccess);
+    sql(store, db => db.prepare("UPDATE ext_journal_image_directories SET file_identity='changed'").run());
+    assert(!(await query(renderedNotes,"journal-notes")).journal.imageAccess);
+  }
+  // Explicitly selecting the same two legacy folders repairs their identities
+  // without dropping the grant row (or cascading to the retained preview).
+  sql(store, db => db.prepare("UPDATE ext_journal_image_directories SET device=-1,file_identity=NULL").run());
+  sql(store, db => db.prepare("UPDATE ext_journal_image_folders SET device=-1,file_identity=NULL").run());
+  assert(!(await query(renderedNotes,"journal-notes")).journal.imageAccess);
+  await directory(renderedNotes,"journal-images",primary,200,true);
+  await directory(renderedNotes,"journal-images",album,200,true,true);
+  const repaired=(await query(renderedNotes,"journal-notes")).journal;
+  assert(repaired.imageAccess && repaired.sendAuthorized && repaired.snapshotEnabled);
+  assert.deepEqual(repaired.additionalImageDirectories, [album]);
+  assert.deepEqual((await retainedStage("report")).sessionImages,[original]);
+  assert.equal(stored(),1);
+  // Install a newer signed renderer, then use its new digest for every
+  // subsequent query and action. No new authorization or selection of folders.
+  const previousDigest = renderedNotes.digest;
+  renderedNotes = await install("activity-journal-renderer/package", (yaml) =>
+    yaml.replace(/^(  version: \d+\.\d+\.)(\d+)$/m, (_, prefix, patch) =>
+      prefix + (Number(patch) + 1)));
+  assert.notEqual(renderedNotes.digest, previousDigest);
+  const updated = (await query(renderedNotes, "journal-notes")).journal;
+  assert(updated.sendAuthorized && updated.excerpts && !updated.diagnostics);
+  assert.equal(updated.sendReview, repaired.sendReview);
+  assert.equal(updated.storagePath, output);
+  assert.equal(updated.imageDirectory, primary);
+  assert.deepEqual(updated.additionalImageDirectories, [album]);
+  assert(updated.snapshotEnabled && updated.imageAccess === repaired.imageAccess);
+  for (const mode of ["note", "report"]) {
+    assert.deepEqual((await retainedStage(mode)).sessionImages, [original]);
+  }
+  console.log("通过：同一发布者更新图文插件后保留发送范围、两个图片目录及原始快照");
   // The live preview is gone. Only a replay of its owner may reuse this
   // snapshot. The model still gets text alone and no other note gains it.
   journalPrompt = undefined;
@@ -1514,7 +1561,7 @@ schemaVersion = 1
       (item) => item.digest === board.digest && item.diagnostic === null,
     ),
   );
-  assert.equal(version(store), 8);
+  assert.equal(version(store), 10);
   console.log(
     "通过：签名、隔离、授权、CRUD、配额、引用索引、两种日志格式、目录项目与活动、正文分页与撤权、复合 Provider 目录与协议往返、主库身份校验",
   );

@@ -25,6 +25,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transport;
+mod volume;
 pub(crate) mod worker;
 
 use local_agent_core::plugin::external::*;

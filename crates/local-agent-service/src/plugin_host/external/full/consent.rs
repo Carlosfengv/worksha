@@ -21,6 +21,7 @@ pub(super) fn save_watch(
         revision: selected.revision,
         path: grant.path.clone(),
         device: grant.device,
+        file_identity: super::saved_watch::watch_identity(grant),
         inode: grant.inode,
         created: grant.created.ok_or(fail("permission_denied"))?,
         publisher_ticket: super::saved_watch::publisher_ticket(tx, package, true)?

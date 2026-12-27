@@ -21,6 +21,7 @@ pub(crate) struct Scope {
     pub signature: String,
     pub authorization: String,
     pub source_grants: String,
+    pub journal_sources: Vec<String>,
     pub journal_access: String,
     pub partial: bool,
     pub native: BTreeSet<String>,
@@ -103,7 +104,13 @@ impl Scope {
         // the projection without changing the selected recipients.
         let mut grants = std::collections::BTreeMap::new();
         for source in &catalog.sources {
-            if native.contains(&source.id) {
+            // A scan can momentarily have no readable records. That must not
+            // change the approval or hide stored pictures. Actual reads still
+            // use the narrower set of currently available native sources.
+            if source.status.enabled
+                && source.status.runtime_active
+                && source.status.authorization == d::Authorization::Authorized
+            {
                 grants.insert(
                     &source.id,
                     serde_json::json!([source.provider_key, source.status.grant_revision]),
@@ -126,6 +133,7 @@ impl Scope {
                 ]),
             );
         }
+        let journal_sources = grants.keys().map(|id| (*id).clone()).collect();
         let source_grants = hash(&serde_json::json!(grants).to_string());
         let journal_access =
             hash(&serde_json::json!([source_grants, hidden, hidden_paths, problem]).to_string());
@@ -136,6 +144,7 @@ impl Scope {
             signature,
             authorization,
             source_grants,
+            journal_sources,
             journal_access,
             partial,
             native,

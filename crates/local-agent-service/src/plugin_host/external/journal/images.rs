@@ -80,9 +80,13 @@ fn bounded<T: Send + 'static>(
 
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1200);
 
-pub(super) fn available(grant: &directory::Grant) -> bool {
+pub(super) fn verified(grant: &directory::Grant) -> Option<File> {
     let dir = grant.clone();
-    bounded(&grant.path, READ_TIMEOUT, move |_| dir.open().ok()).is_some()
+    bounded(&grant.path, READ_TIMEOUT, move |_| dir.open().ok())
+}
+
+fn available(grant: &directory::Grant) -> bool {
+    verified(grant).is_some()
 }
 
 // Walk relative to the already verified directory handle, refusing symlinks
@@ -457,14 +461,14 @@ pub(in crate::plugin_host::external::platform) fn attach(
     status: &mut JournalStatus,
     scope: &Scope,
 ) -> Option<()> {
-    let access = status.image_access.as_ref()?;
+    let access = status.session_access.as_ref()?;
     let detail = status.selected_note.as_mut()?;
     let insights = detail.insights.as_ref()?;
     let note = status.notes.iter().find(|n| n.note_id == detail.note_id)?;
     let window =
         parse_rfc3339_utc(Some(&note.window_start))?..parse_rfc3339_utc(Some(&note.window_end))?;
     let grant = directory::load(db, plugin, selection, DirectoryPurpose::JournalImages).ok()??;
-    if &scope.journal_access != access || !available(&grant) {
+    if &scope.journal_access != access {
         return None;
     }
     let stored = if status.snapshot_enabled {
@@ -481,6 +485,13 @@ pub(in crate::plugin_host::external::platform) fn attach(
     } else {
         vec![]
     };
+    // A temporarily detached volume must not hide already saved pictures.
+    // A real revoke deletes the grant and cached rows together. No new
+    // file may be read here without validating the live directory again.
+    if status.image_access.as_ref() != Some(access) || !available(&grant) {
+        detail.session_images = retained;
+        return Some(());
+    }
     let mut directories = vec![grant];
     if status.snapshot_enabled {
         directories.extend(directory::additional_images(db, plugin).ok()?);
