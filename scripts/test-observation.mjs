@@ -331,7 +331,27 @@ try {
     ).status,
     400,
   );
-  const claudePromise = run(claude, "claude-fixture", {
+  for (const url of [
+    codex + "?beta=true",
+    claude + "?beta=false",
+    claude + "?beta=true&beta=true",
+    claude + "?beta=true&target=other",
+    claude.replace("/v1/messages", "/v1/responses?beta=true"),
+    claude.replace(/capture\/claude\/[^/]+/, "capture/claude/invalid") +
+      "?beta=true",
+  ]) {
+    assert.equal((await run(url, "blocked")).status, 401);
+  }
+  assert.equal(
+    (
+      await run(claude + "?beta=true", "blocked", {
+        Origin: "https://example.com",
+      })
+    ).status,
+    401,
+  );
+  assert.ok(!seen.some((r) => r.body.model === "blocked"));
+  const claudePromise = run(claude + "?beta=true", "claude-fixture", {
     "x-local-agent-session-id": claudeSession,
   }).then(async (res) => {
     assert.equal(res.headers.get("set-cookie"), null);
@@ -611,6 +631,10 @@ try {
   );
   assert.equal(records.find((r) => r.model === "nonstream").ttftMs, null);
   assert.ok(!seen.some((r) => r.path === "/credential-trap"));
+  assert.deepEqual(
+    seen.filter((r) => r.body.model === "claude-fixture").map((r) => r.path),
+    ["/v1/messages"],
+  );
   assert.ok(
     seen
       .filter((r) => r.body.model.endsWith("fixture"))

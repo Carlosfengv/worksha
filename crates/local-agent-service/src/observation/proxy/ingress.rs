@@ -159,9 +159,15 @@ pub async fn capture(
     Path((agent, secret, path)): Path<(String, String, String)>,
     request: Request,
 ) -> Response {
-    if request.headers().get("host").and_then(|v| v.to_str().ok()) != Some(state.host.as_str())
+    // Claude Code adds this exact flag to Messages. As in the managed gateway,
+    // accept the flag locally without forwarding any client query string.
+    if request.headers().get_all("host").iter().count() != 1
+        || request.headers().get("host").and_then(|v| v.to_str().ok()) != Some(state.host.as_str())
         || request.headers().contains_key("origin")
-        || request.uri().query().is_some()
+        || request
+            .uri()
+            .query()
+            .is_some_and(|q| agent != "claude" || path != "v1/messages" || q != "beta=true")
     {
         return reject(StatusCode::UNAUTHORIZED, "未授权的本地观测请求");
     }
