@@ -90,6 +90,42 @@ const fixture = "/tests/frontend/tables.html?mode=workspace&platform";
 const board = "#/extensions/org.example.platform-fixture/board";
 const archive = "#/extensions/org.example.platform-fixture/archive";
 
+test("后台安装、启用和卸载会同步侧栏，过期目录不能恢复旧入口", async ({
+  page,
+}) => {
+  await page.goto(fixture + "&externalInstall#/overview");
+  const nav = page.getByRole("navigation", { name: "观测" });
+  const original = nav.getByRole("link", { name: "测试任务看板" });
+  const added = nav.getByRole("link", { name: "新装活动笔记" });
+  const reads = () => page.evaluate(() => window.platformCatalogReads);
+  const change = (state: "installed" | "active" | "removed", hold = false) =>
+    page.evaluate(
+      ({ state, hold }) => window.changeInstalledPlatform!(state, hold),
+      { state, hold },
+    );
+  await expect(original).toBeVisible();
+  const initial = (await reads())!;
+  await change("installed");
+  await expect.poll(reads).toBe(initial + 1);
+  await expect(added).toHaveCount(0);
+  await change("active");
+  await expect(added).toHaveAttribute(
+    "href",
+    "#/extensions/org.example.installed/notes",
+  );
+  await expect(original).toBeVisible();
+  await change("installed");
+  await expect.poll(reads).toBe(initial + 3);
+  await expect(added).toHaveCount(0);
+  await change("active", true);
+  await expect.poll(reads).toBe(initial + 4);
+  await change("removed");
+  await expect.poll(reads).toBe(initial + 5);
+  await page.evaluate(() => window.finishPlatformCatalog!());
+  await expect(original).toBeVisible();
+  await expect(added).toHaveCount(0);
+});
+
 test("Skill 基准只比较同条件已判定组，保留大整数差值与缺测", () => {
   const point = (
     group: string,

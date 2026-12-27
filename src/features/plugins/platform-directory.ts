@@ -1,13 +1,15 @@
 import type { ComponentType } from "react";
 import { createContext } from "react";
-import { useSharedRead } from "@/shared/hooks/use-shared-read";
-import { createReadResource } from "@/shared/lib/read-resource";
+import { useSharedQuery } from "@/shared/hooks/use-shared-read";
+import { createReadResourceFamily } from "@/shared/lib/read-resource";
 import type {
   PlatformContext,
   PlatformContribution,
+  PlatformContributionList,
   SlotPoint,
 } from "../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "./api";
+import { pluginDirectoryResource } from "./queries";
 import type { PluginList } from "./types";
 
 export type BuiltinSlotContribution = {
@@ -21,19 +23,40 @@ export const ExtensionSlotContext = createContext<{
   platform: readonly PlatformContribution[];
 }>({ builtin: [], platform: [] });
 
-const platformDirectory = createReadResource(() => platformPluginsApi.list(), {
-  interval: false,
-});
+// The plugin list already polls while visible. Only refetch contributions
+// when a platform package changes, including installation before activation.
+function platformPackages(directory?: PluginList | null) {
+  return (directory?.items ?? [])
+    .filter((item) => item.manifest.capabilities.includes("ui.platform@1"))
+    .map(
+      (item) =>
+        [
+          item.manifest.id,
+          item.digest,
+          item.enabled,
+          item.runtimeStatus,
+          item.activationEpoch,
+          item.grantRevision,
+          item.errorCode,
+        ] as const,
+    )
+    .sort((a, b) => a[1].localeCompare(b[1]));
+}
 
-export const refreshPlatformDirectory = () => platformDirectory.invalidate();
+const platformDirectory = createReadResourceFamily<
+  ReturnType<typeof platformPackages>,
+  PlatformContributionList
+>(() => platformPluginsApi.list(), { interval: false });
 
-export const usePlatformDirectory = (directory?: PluginList | null) =>
-  useSharedRead(
-    platformDirectory,
-    directory?.items.some((item) =>
-      item.manifest.capabilities.includes("ui.platform@1"),
-    ) ?? false,
-  );
+export function refreshPlatformDirectory() {
+  const packages = platformPackages(pluginDirectoryResource.getSnapshot().data);
+  return platformDirectory.bind(platformDirectory.key(packages)).invalidate();
+}
+
+export function usePlatformDirectory(directory?: PluginList | null) {
+  const packages = platformPackages(directory);
+  return useSharedQuery(platformDirectory, packages, packages.length > 0);
+}
 
 export function platformEntry(
   items: readonly PlatformContribution[],

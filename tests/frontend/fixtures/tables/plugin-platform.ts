@@ -4,6 +4,7 @@ import { invalidateCapabilityAccess } from "@/shared/lib/capability-access";
 import { appApi } from "@/app/api";
 import { sessionsApi } from "@/features/sessions/api";
 import { platformPluginsApi, pluginsApi } from "@/features/plugins/api";
+import { pluginDirectoryResource } from "@/features/plugins/queries";
 import { invalidateBackendReads } from "@/shared/lib/backend-recovery";
 import type {
   SkillFeedback,
@@ -34,6 +35,12 @@ declare global {
     openedDeliveries?: string[];
     regenerationIds?: string[];
     journalDocumentReads?: number;
+    platformCatalogReads?: number;
+    changeInstalledPlatform?: (
+      state: "installed" | "active" | "removed",
+      hold?: boolean,
+    ) => Promise<void>;
+    finishPlatformCatalog?: () => void;
   }
 }
 
@@ -520,6 +527,63 @@ export function installPlatformFixture() {
       } satisfies PlatformContribution,
     ],
   });
+  if (new URLSearchParams(location.search).has("externalInstall")) {
+    const list = pluginsApi.list;
+    const catalog = platformPluginsApi.list;
+    let state = "removed";
+    let activation = 0;
+    let pending: Promise<void> | undefined;
+    window.platformCatalogReads = 0;
+    window.changeInstalledPlatform = async (next, hold) => {
+      state = next;
+      activation++;
+      if (hold) {
+        pending = new Promise<void>((resolve) => {
+          window.finishPlatformCatalog = resolve;
+        });
+      }
+      // Simulate a directory refresh without the desktop mutation event.
+      await pluginDirectoryResource.invalidate();
+    };
+    pluginsApi.list = async () => {
+      const directory = await list();
+      if (state !== "removed") {
+        directory.items.push({
+          ...status(),
+          manifest: { ...status().manifest, id: "org.example.installed" },
+          digest: "a".repeat(64),
+          enabled: state === "active",
+          runtimeStatus: state === "active" ? "active" : "installed",
+          activationEpoch: String(activation),
+        });
+      }
+      return directory;
+    };
+    platformPluginsApi.list = async () => {
+      window.platformCatalogReads!++;
+      const reply = await catalog();
+      if (state !== "removed") {
+        reply.items.push({
+          ...reply.items[0],
+          pluginId: "org.example.installed",
+          digest: "a".repeat(64),
+          enabled: state === "active",
+          epoch: String(activation),
+          definition: {
+            schemaVersion: 1,
+            views: { notes: { kind: "detail-list", title: "新装活动笔记" } },
+            slots: [
+              { id: "new-nav", point: "nav.home-sidebar", viewId: "notes" },
+            ],
+          },
+        });
+      }
+      const held = pending;
+      pending = undefined;
+      if (held) await held;
+      return reply;
+    };
+  }
   platformPluginsApi.setJournalCadence = async (identity, journal, next) => {
     if (
       identity.expectedGrantRevision !== grantRevision ||

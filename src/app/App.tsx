@@ -143,6 +143,7 @@ function Workspace() {
           (plugin) =>
             plugin.manifest.id === entry.pluginId &&
             plugin.digest === entry.digest &&
+            plugin.activationEpoch === entry.epoch &&
             plugin.enabled &&
             plugin.runtimeStatus === "active",
         ),
