@@ -7,10 +7,7 @@ use local_agent_core::plugin::{
 };
 use std::sync::Arc;
 
-// Legacy composition records and receipts can still contain these IDs.
-pub(super) fn deferred(id: &str) -> bool {
-    id == "builtin.workbench"
-}
+pub(crate) const WORKBENCH: &str = "builtin.workbench";
 
 fn key(id: &'static str) -> CapabilityKey {
     CapabilityKey {
@@ -93,6 +90,12 @@ pub(crate) fn definitions() -> Vec<Arc<dyn BuiltinPlugin>> {
             title: "总览",
             requires: &["builtin.sessions", "builtin.requests"],
             opt_in: false,
+        },
+        Feature {
+            id: WORKBENCH,
+            title: "Agent 对话",
+            requires: &["builtin.sessions"],
+            opt_in: true,
         },
         Feature {
             id: crate::task_memory::PLUGIN,

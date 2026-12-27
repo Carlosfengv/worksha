@@ -154,7 +154,7 @@ fn schedule(
     Ok(())
 }
 
-pub(super) fn refresh(state: &AppState) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+pub(crate) fn refresh(state: &AppState) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     schedule(state, None, false)
 }
 

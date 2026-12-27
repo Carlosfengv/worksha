@@ -204,6 +204,7 @@ pub(super) enum Kind {
     Send,
     SharedCreate,
     LiveSend,
+    Conversation,
 }
 impl Kind {
     fn name(self) -> &'static str {
@@ -212,6 +213,7 @@ impl Kind {
             Self::Send => "send",
             Self::SharedCreate => "sharedCreate",
             Self::LiveSend => "liveSend",
+            Self::Conversation => "conversation",
         }
     }
 }
@@ -423,6 +425,39 @@ mod tests {
         let before = fs::read(&path).unwrap();
         assert!(open(&root).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn conversation_receipt_survives_restart_without_message_body() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let op = Operation::new(
+            Kind::Conversation,
+            &id,
+            "ses_test",
+            json!(["private fixture text"]),
+        );
+        let (db, _) = open(&root).unwrap();
+        op.save(&db, false, Some(0), Some("ses_test")).unwrap();
+        drop(db);
+        let (db, _) = open(&root).unwrap();
+        assert!(!op.prior(&db).unwrap().unwrap().accepted);
+        assert!(
+            Operation::new(Kind::Conversation, &id, "ses_test", json!(["other"]))
+                .prior(&db)
+                .is_err()
+        );
+        op.save(&db, true, Some(1), Some("ses_test")).unwrap();
+        assert_eq!(op.prior(&db).unwrap().unwrap().committed_revision, Some(1));
+        let value: String = db
+            .query_row(
+                "SELECT result FROM workbench_operations WHERE id=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!value.contains("private fixture text"));
     }
 
     #[test]

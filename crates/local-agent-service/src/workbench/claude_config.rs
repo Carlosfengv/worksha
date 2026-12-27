@@ -44,7 +44,7 @@ pub(super) fn scope(home: &Path, host: &str) -> Scope {
 
 const AUTH_REQUIRED: &str = "Claude Code 需要用户级配置中的 API 凭据或 Worksha 凭据助手";
 
-fn source(home: &Path) -> Result<Value, &'static str> {
+pub(super) fn source(home: &Path) -> Result<Value, &'static str> {
     let path = config::path(home, "claude").map_err(|_| "无法定位 Claude Code 用户配置")?;
     let bytes = files::read(&path)
         .map_err(|_| "无法读取 Claude Code 用户配置")?
@@ -53,7 +53,7 @@ fn source(home: &Path) -> Result<Value, &'static str> {
     serde_json::from_slice(&bytes).map_err(|_| "Claude Code 用户配置不是有效的 JSON")
 }
 
-fn model(doc: &Value) -> Result<&str, &'static str> {
+pub(super) fn model(doc: &Value) -> Result<&str, &'static str> {
     let env = &doc["env"];
     let missing = "请先在 Claude Code 用户配置中指定模型路由";
     let selected = env["ANTHROPIC_MODEL"]
@@ -123,7 +123,7 @@ pub(super) fn runtime(home: &Path, route: &str) -> Result<Config, &'static str> 
     load(&source(home)?, home, route)
 }
 
-fn load(doc: &Value, home: &Path, route: &str) -> Result<Config, &'static str> {
+pub(super) fn load(doc: &Value, home: &Path, route: &str) -> Result<Config, &'static str> {
     if model(doc)? != route {
         return Err("所选 Claude Code 模型已从当前配置移除，原任务不会切换路由");
     }

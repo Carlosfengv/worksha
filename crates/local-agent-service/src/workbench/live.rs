@@ -16,6 +16,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+pub(super) mod dialogue;
 mod gateway;
 mod shared;
 mod v2;
@@ -161,7 +162,12 @@ impl Server {
             .request(method, format!("{}{path}", self.base))
             .basic_auth(&self.user, Some(self.password.as_str()));
         if let Some(directory) = &self.directory {
-            request.query(&[("directory", directory)])
+            let key = if self.v2.is_some() {
+                "location[directory]"
+            } else {
+                "directory"
+            };
+            request.query(&[(key, directory)])
         } else {
             request
         }

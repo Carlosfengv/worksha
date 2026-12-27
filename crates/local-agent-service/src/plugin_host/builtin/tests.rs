@@ -369,11 +369,17 @@ fn profiles_select_one_shared_graph_and_registration_never_grants_source_access(
         let sessions = NativeSessions::with_source_plugins(root.path().into(), &[], sources);
         assert!(Arc::ptr_eq(&runtime.host, &sessions.builtin_host()));
         let catalog = runtime.host.snapshot().unwrap();
+        let conversations = catalog
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == super::super::features::WORKBENCH)
+            .expect("conversation plugin registered");
+        assert!(conversations.opt_in && !conversations.runtime_active);
         assert!(
-            catalog
-                .plugins
+            conversations
+                .requires
                 .iter()
-                .all(|plugin| !super::super::features::deferred(&plugin.id))
+                .any(|dep| dep.instance == "builtin.sessions")
         );
         assert_eq!(
             sessions.source_active("codex"),
@@ -415,7 +421,10 @@ fn profiles_select_one_shared_graph_and_registration_never_grants_source_access(
                             .any(|requirement| requirement.instance == projects);
                     assert_eq!(
                         plugin.runtime_active,
-                        !project_scope && plugin.id != iam.id && plugin.id != memory.id,
+                        !project_scope
+                            && plugin.id != iam.id
+                            && plugin.id != memory.id
+                            && plugin.id != conversations.id,
                         "{}",
                         plugin.id
                     );

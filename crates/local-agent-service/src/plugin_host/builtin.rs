@@ -32,9 +32,7 @@ pub(super) fn selected(
     .any(|list| {
         list.len() > 256
             || list.windows(2).any(|pair| pair[0] >= pair[1])
-            || list
-                .iter()
-                .any(|id| !ids.contains(id) && !super::features::deferred(id))
+            || list.iter().any(|id| !ids.contains(id))
     }) {
         return Err(PluginError::new(
             "invalid_input",
@@ -459,14 +457,12 @@ pub(crate) async fn guard_owned(
         .into_response();
     };
     if let Some(owner) = owner {
-        if super::features::deferred(owner) {
-            return error(PluginError::new(
-                "plugin_disabled",
-                "此功能待接入普通插件，当前不可用。历史数据和配置仍保留",
-            ))
-            .into_response();
-        }
-        if !super::features::active(&state, owner) {
+        // Legacy board endpoints predate per-conversation consent, including
+        // arbitrary live connections. Never admit them under the new grant.
+        if !super::features::active(&state, owner)
+            || (owner == super::features::WORKBENCH
+                && request.uri().path() != crate::workbench::CONVERSATION_PATH)
+        {
             return error(PluginError::new(
                 "plugin_disabled",
                 "此功能的插件已停用或卸载，请在插件中心恢复；历史数据和配置仍保留",

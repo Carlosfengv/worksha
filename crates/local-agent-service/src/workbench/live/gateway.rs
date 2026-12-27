@@ -10,14 +10,19 @@ pub(super) fn classify(provider: &Value, host: &str) -> Scope {
     super::super::gateway::classify(provider["settings"]["baseURL"].as_str(), managed, host)
 }
 
+pub(super) fn valid_provider(id: &str) -> bool {
+    !id.is_empty()
+        && !matches!(id, "." | "..")
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
 pub(super) async fn inspect(state: &AppState, server: &Server, route: &str) -> Scope {
     let Some((provider, _)) = route.split_once('/') else {
         return Scope::Unknown;
     };
-    if !provider
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-    {
+    if !valid_provider(provider) {
         return Scope::Unknown;
     }
     match server.session_data(&format!("/provider/{provider}")).await {
@@ -31,7 +36,11 @@ pub(super) async fn require_current(
     server: &Server,
     route: &str,
 ) -> Result<(), Error> {
-    match inspect(state, server, route).await {
+    require_scope(inspect(state, server, route).await)
+}
+
+pub(super) fn require_scope(scope: Scope) -> Result<(), Error> {
+    match scope {
         Scope::Current | Scope::External => Ok(()),
         Scope::Other => Err(conflict(
             "OpenCode 的模型入口连接了另一个 App 网关。请在 Agents 中连接当前 App 后重试；未切换模型或发送消息。",

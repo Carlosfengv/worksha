@@ -242,7 +242,7 @@ pub(super) async fn parse_ingress(
     };
     let client = admission.as_ref().map(|a| a.client.clone());
     let permit = (local_permit, admission);
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let classifier = parts
         .extensions
         .get::<crate::observation::policy::intent::ClassifyRequest>()
@@ -358,6 +358,20 @@ pub(super) async fn parse_ingress(
             .as_ref()
             .map_or_else(|| session.clone(), |c| format!("lan:{}:{session}", c.id))
     });
+    if parts
+        .extensions
+        .get::<crate::workbench::Delivery>()
+        .is_none()
+        && let Some(d) = crate::workbench::delivery(
+            state,
+            &agent,
+            session_id.as_deref(),
+            requested_model.as_deref(),
+        )
+        .map_err(|e| reject(StatusCode::CONFLICT, e))?
+    {
+        parts.extensions.insert(d);
+    }
     Ok(IngressData {
         agent,
         client,

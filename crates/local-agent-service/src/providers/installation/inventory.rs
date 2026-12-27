@@ -452,12 +452,30 @@ pub(crate) fn managed_path(
 }
 
 pub(crate) fn resolve(root: &Path, agent: &str) -> Result<Option<PathBuf>, &'static str> {
+    resolve_with(root, agent, || super::binary(agent))
+}
+
+// Conversation preparation must verify the publisher before even --version.
+pub(crate) fn conversation_cli(root: &Path, agent: &str) -> Result<Option<PathBuf>, &'static str> {
+    resolve_with(root, agent, || {
+        Locations::current()
+            .cli_candidates(agent)
+            .into_iter()
+            .next()
+    })
+}
+
+fn resolve_with(
+    root: &Path,
+    agent: &str,
+    fallback: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, &'static str> {
     let book = managed::Book::load(root, agent)?;
     match book.current {
         Some(id) => match book.copies.iter().find(|c| c.id == id) {
             Some(copy) => copy.path(root, agent).map(Some),
             None => selected(&Locations::current(), agent, &id).map(Some),
         },
-        None => Ok(super::binary(agent)),
+        None => Ok(fallback()),
     }
 }

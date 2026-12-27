@@ -16,7 +16,8 @@ const STORAGE: &str = "无法保存任务记录，已结束执行连接，请先
 const MAX_FRAME: usize = 1024 * 1024;
 
 mod history;
-pub(super) use history::{checkpoint, native_busy, refresh_native};
+pub(super) use history::{checkpoint, native_busy, occupied, refresh_native};
+pub(super) mod dialogue;
 
 pub(crate) fn supervise() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(2);

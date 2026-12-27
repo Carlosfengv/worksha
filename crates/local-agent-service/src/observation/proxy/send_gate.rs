@@ -17,6 +17,23 @@ pub(super) async fn admit_send(
     routing: Option<&local_agent_core::observation::RouteEvidence>,
     classifier_size: Option<local_agent_core::model_services::ContextBudget>,
 ) -> Result<SendGateOutcome, Response> {
+    if ingress
+        .parts
+        .extensions
+        .get::<crate::workbench::Delivery>()
+        .is_some_and(|d| {
+            !d.allows(
+                routing,
+                &binding.provider,
+                binding.credential.as_ref().map(|v| v.as_slice()),
+            )
+        })
+    {
+        return Err(reject(
+            StatusCode::CONFLICT,
+            "对话已停止或网关模型与授权不符，未发送请求",
+        ));
+    }
     // Keychain and protocol workers can wait. Recheck the account and routing
     // authority after that work and before admitting the HTTP send.
     let account = routing

@@ -734,7 +734,7 @@ pub async fn overview(
             state.sessions.sources().map_err(crate::native_error)?
         };
         let mut native=state.observation.native.lock().map_err(|_|error("原生活动不可用".into()))?.rows.iter().filter(|a|state.sessions.directory().matches(query.agent.as_deref(),&a.agent_id,a.agent_product_id.as_deref())&&state.observation.native_collecting.load(std::sync::atomic::Ordering::Acquire)&&state.sessions.source_active(&a.agent_id)&&sources.iter().any(|s|s.agent_id==a.agent_id&&s.enabled)).cloned().collect::<Vec<_>>();
-        if let Some(bench) = &state.workbench {
+        if let Some(bench) = state.workbench.as_ref().and_then(|runtime| runtime.current()) {
             bench.annotate_approvals(&mut native);
         }
         let activities=state.observation.hub.activities().into_iter().filter(|a|state.sessions.directory().matches(query.agent.as_deref(),&a.request.agent_id,a.request.agent_product_id.as_deref())).collect::<Vec<_>>();

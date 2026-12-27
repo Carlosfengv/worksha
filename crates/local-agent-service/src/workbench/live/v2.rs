@@ -48,6 +48,9 @@ fn private_file(metadata: &Metadata) -> bool {
 }
 
 impl Identity {
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
+    }
     pub(super) fn scope(&self) -> String {
         self.path.to_string_lossy().into_owned()
     }

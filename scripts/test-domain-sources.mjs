@@ -460,6 +460,7 @@ try {
     ),
     {
       "domain.account-source": [
+        "antigravity",
         "claude",
         "codex",
         "deepseek",

@@ -227,19 +227,8 @@ async fn service_main() -> Result<(), Box<dyn std::error::Error>> {
         billing::Billing::with_sources(source_home.clone(), &directory, readonly.accounts.clone());
     billing.restore_openrouter(&store);
     let billing = Arc::new(Mutex::new(billing));
-    let workbench = if options.persistent
-        || !plugin_host::features::mounted(&readonly.host, "builtin.workbench")
-    {
-        None
-    } else {
-        match workbench::Workbench::open(&directory, source_home.clone()) {
-            Ok(bench) => Some(bench),
-            Err(problem) => {
-                eprintln!("工作台无法打开: {problem}");
-                None
-            }
-        }
-    };
+    let workbench = (!options.persistent)
+        .then(|| workbench::Runtime::new(directory.clone(), source_home.clone()));
     let sessions = Arc::new(
         local_agent_core::sessions::NativeSessions::with_source_plugins(
             source_home.clone(),

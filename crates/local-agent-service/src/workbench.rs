@@ -1,4 +1,6 @@
 mod approval_history;
+mod conversation;
+pub(crate) const CONVERSATION_PATH: &str = "/api/workbench/conversation";
 mod claude;
 mod claude_config;
 mod config;
@@ -7,6 +9,8 @@ mod gateway;
 mod live;
 mod opencode;
 mod operations;
+mod recipient;
+pub(crate) use conversation::{Delivery, delivery};
 pub(crate) mod versions;
 
 use crate::{AppState, api};
@@ -356,7 +360,41 @@ impl Storage {
     }
 }
 
+/// Optional desktop feature. Lazy initialization keeps disabled profiles from
+/// even opening the workbench database, and supports activation after startup.
+pub(crate) struct Runtime {
+    data: PathBuf,
+    home: PathBuf,
+    bench: std::sync::OnceLock<Result<Arc<Workbench>, String>>,
+}
+impl Runtime {
+    pub(crate) fn new(data: PathBuf, home: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            data,
+            home,
+            bench: Default::default(),
+        })
+    }
+    pub(crate) fn current(&self) -> Option<&Arc<Workbench>> {
+        self.bench.get()?.as_ref().ok()
+    }
+    pub(crate) fn has_active_task(&self) -> bool {
+        self.current().is_some_and(|b| b.has_active_task())
+    }
+    pub(crate) fn stop(&self) {
+        if let Some(b) = self.current() {
+            b.stop()
+        }
+    }
+    pub(crate) async fn drain(&self, budget: Duration) {
+        if let Some(b) = self.current() {
+            b.drain(budget).await
+        }
+    }
+}
+
 pub(crate) struct Workbench {
+    conversations: conversation::Conversations,
     storage: Mutex<Storage>,
     store_id: String,
     root: PathBuf,
@@ -367,7 +405,7 @@ pub(crate) struct Workbench {
 
 impl Workbench {
     pub(crate) fn has_active_task(&self) -> bool {
-        self.lock().map_or(true, |storage| storage.active.is_some())
+        self.conversations.busy() || self.lock().map_or(true, |storage| storage.active.is_some())
     }
     pub(crate) fn open(data: &Path, source_home: PathBuf) -> Result<Arc<Self>, String> {
         let root = data.join("workbench");
@@ -402,6 +440,7 @@ impl Workbench {
         };
         restore().map_err(|_| "任务恢复失败".to_string())?;
         Ok(Arc::new(Self {
+            conversations: Default::default(),
             storage: Mutex::new(storage),
             store_id,
             root,
@@ -446,6 +485,7 @@ impl Workbench {
     pub(crate) fn stop(&self) {
         if let Ok(mut storage) = self.lock() {
             storage.closing = true;
+            self.conversations.cancel();
             if let Some(active) = &storage.active {
                 active.stop.send_replace(true);
             }
@@ -456,7 +496,7 @@ impl Workbench {
         let _ = tokio::time::timeout(budget, async {
             loop {
                 let notified = self.drained.notified();
-                if self.lock().map_or(true, |storage| storage.active.is_none()) {
+                if !self.has_active_task() {
                     return;
                 }
                 notified.await;
@@ -468,6 +508,7 @@ impl Workbench {
 
 pub(crate) fn routes() -> crate::routes::Routes {
     crate::routes::Routes::owned("builtin.workbench", &["/api/workbench"])
+        .route(CONVERSATION_PATH, post(conversation::act))
         .route("/api/workbench/routes", get(read_routes))
         .route("/api/workbench/tasks", get(read).post(create))
         .route("/api/workbench/session", get(find_session))
@@ -485,13 +526,23 @@ pub(crate) fn routes() -> crate::routes::Routes {
 }
 
 fn workbench(state: &AppState) -> Result<&Arc<Workbench>, Error> {
-    state.workbench.as_ref().ok_or_else(|| {
-        failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "workbench_unavailable",
-            "当前本地服务无法运行任务工作台",
-        )
-    })
+    state
+        .workbench
+        .as_ref()
+        .and_then(|runtime| {
+            runtime
+                .bench
+                .get_or_init(|| Workbench::open(&runtime.data, runtime.home.clone()))
+                .as_ref()
+                .ok()
+        })
+        .ok_or_else(|| {
+            failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "workbench_unavailable",
+                "当前本地服务无法运行任务工作台",
+            )
+        })
 }
 #[derive(Deserialize)]
 struct RoutesQuery {

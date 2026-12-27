@@ -11,7 +11,7 @@ pub(super) struct Route {
     pub(super) is_default: bool,
 }
 
-fn config(home: &Path) -> Result<Value, &'static str> {
+pub(super) fn config(home: &Path) -> Result<Value, &'static str> {
     let path = native_config::path(home, "opencode")
         .map_err(|_| "任务工作台需要 OpenCode 的用户级 JSON 配置")?;
     let bytes = files::read(&path)

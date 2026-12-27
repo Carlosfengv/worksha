@@ -36,6 +36,10 @@ pub(in super::super) fn native_busy(bench: &Workbench, task: &Task) -> Result<bo
     else {
         return Ok(false);
     };
+    occupied(bench, id)
+}
+
+pub(in super::super) fn occupied(bench: &Workbench, id: &str) -> Result<bool, Error> {
     let entries = match fs::read_dir(bench.source_home.join(".claude/sessions")) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
