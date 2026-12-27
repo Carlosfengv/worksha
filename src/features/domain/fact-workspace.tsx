@@ -17,6 +17,7 @@ import type {
   FactQuery,
   FactKind,
   FactRecord,
+  SourceState,
 } from "../../../contracts/domain/facts/types";
 import type { QueryScope } from "./types";
 import { domainApi } from "./api";
@@ -25,6 +26,16 @@ const numbers = (value: string | null | undefined) =>
   value == null ? "未知" : BigInt(value).toLocaleString("zh-CN");
 const rowIdentity = (record: FactRecord) =>
   JSON.stringify([record.identity.sourceId, record.id]);
+function mcpReadProblem(state: SourceState) {
+  if (state.authorization === "revoked") return "读取授权已撤销";
+  if (state.authorization === "required") return "需要授权读取";
+  if (state.freshness === "failed") return "读取失败，请检查插件状态";
+  if (state.freshness === "unread") return "尚未读取";
+  if (state.coverage === "partial" || state.freshness === "stale")
+    return "记录不完整或已过期";
+  if (state.problem || state.coverage !== "complete")
+    return "暂时无法读取，请检查插件状态和读取授权";
+}
 const kinds: Record<FactKind, string> = {
   project: "项目证据",
   session: "会话",
@@ -109,6 +120,7 @@ export function FactWorkspace({
   onClose,
   returnLabel = "返回会话列表",
   initialKind = "project",
+  mcpDirectory = false,
 }: {
   scope: QueryScope;
   sessionId?: string | null;
@@ -117,6 +129,7 @@ export function FactWorkspace({
   onClose: () => void;
   returnLabel?: string;
   initialKind?: FactKind;
+  mcpDirectory?: boolean;
 }) {
   const [history, setHistory] = useState<FactView[]>([
     initialView({
@@ -146,58 +159,72 @@ export function FactWorkspace({
     });
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label="统一来源事实">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-2">
-        <span className="text-label text-fg-muted">
-          {selection.responseId
-            ? "单个响应关联范围"
-            : selection.sessionId
-              ? "单个会话关联范围"
-              : selection.projectId
-                ? "单个项目关联范围"
-                : "所选来源全部事实"}
-        </span>
-        <Button variant="tertiary" size="sm" onClick={onClose}>
-          {returnLabel}
-        </Button>
-        <Button
-          variant="tertiary"
-          size="sm"
-          disabled={history.length < 2}
-          onClick={() => setHistory((old) => old.slice(0, -1))}
-        >
-          返回上个事实范围
-        </Button>
-        <Select
-          value={selection.kind}
-          onValueChange={(kind) => {
-            if (kind in kinds)
-              navigate({ ...selection, kind: kind as FactKind });
-          }}
-        >
-          <SelectTrigger aria-label="事实种类" />
-          <SelectContent>
-            {Object.entries(kinds).map(([kind, title]) => (
-              <SelectItem key={kind} value={kind}>
-                {title}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Button
-          variant="tertiary"
-          size="sm"
-          onClick={() =>
-            navigate({
-              kind: selection.kind,
-              sessionId: null,
-              projectId: null,
-              responseId: null,
-            })
-          }
-        >
-          查看所选来源全部事实
-        </Button>
-      </div>
+      {mcpDirectory ? (
+        history.length > 1 && (
+          <div>
+            <Button
+              variant="tertiary"
+              size="sm"
+              onClick={() => setHistory((old) => old.slice(0, -1))}
+            >
+              返回上一级
+            </Button>
+          </div>
+        )
+      ) : (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-2">
+          <span className="text-label text-fg-muted">
+            {selection.responseId
+              ? "单个响应关联范围"
+              : selection.sessionId
+                ? "单个会话关联范围"
+                : selection.projectId
+                  ? "单个项目关联范围"
+                  : "所选来源全部事实"}
+          </span>
+          <Button variant="tertiary" size="sm" onClick={onClose}>
+            {returnLabel}
+          </Button>
+          <Button
+            variant="tertiary"
+            size="sm"
+            disabled={history.length < 2}
+            onClick={() => setHistory((old) => old.slice(0, -1))}
+          >
+            返回上个事实范围
+          </Button>
+          <Select
+            value={selection.kind}
+            onValueChange={(kind) => {
+              if (kind in kinds)
+                navigate({ ...selection, kind: kind as FactKind });
+            }}
+          >
+            <SelectTrigger aria-label="事实种类" />
+            <SelectContent>
+              {Object.entries(kinds).map(([kind, title]) => (
+                <SelectItem key={kind} value={kind}>
+                  {title}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            variant="tertiary"
+            size="sm"
+            onClick={() =>
+              navigate({
+                kind: selection.kind,
+                sessionId: null,
+                projectId: null,
+                responseId: null,
+              })
+            }
+          >
+            查看所选来源全部事实
+          </Button>
+        </div>
+      )}
       <FactPane
         key={JSON.stringify([scope, selection, history.length])}
         scope={scope}
@@ -210,6 +237,7 @@ export function FactWorkspace({
         }
         names={names}
         navigate={navigate}
+        mcpDirectory={mcpDirectory}
       />
     </section>
   );
@@ -220,12 +248,14 @@ function FactPane({
   onChange,
   names,
   navigate,
+  mcpDirectory,
 }: {
   scope: QueryScope;
   view: FactView;
   onChange: (change: Partial<Omit<FactView, "selection">>) => void;
   names: Record<string, string>;
   navigate: (selection: Selection) => void;
+  mcpDirectory: boolean;
 }) {
   const { pages, selected, selection } = view;
   const pane = useRef<HTMLDivElement>(null);
@@ -287,146 +317,191 @@ function FactPane({
     });
     void resource.invalidate();
   };
+  const mcpLabel = selection.kind === "mcp-execution" ? "工具调用" : "服务清单";
+  const mcpRoot =
+    mcpDirectory &&
+    (selection.kind === "mcp-execution" || selection.kind === "mcp-catalog");
+  const complete =
+    page?.sourceStates.length &&
+    page.sourceStates.every((s) => !mcpReadProblem(s));
   return (
     <div ref={pane} className="flex min-h-0 flex-1 flex-col">
-      <div
-        tabIndex={0}
-        aria-label="完整事实范围摘要"
-        className="max-h-32 shrink-0 space-y-2 overflow-y-auto border-b border-border p-2 text-label"
-      >
-        <p>
-          各来源保留独立小计。会话累计量和逐响应量分别计算，外部自报响应 ID
-          不建立网关关联。
-        </p>
-        {page?.sourceStates.map((s) => (
-          <p key={s.sourceId} className="break-words text-fg-muted">
-            {names[s.sourceId] ?? s.sourceId} ·{" "}
-            {s.coverage === "complete"
-              ? "当前范围已核查"
-              : s.coverage === "partial"
-                ? "范围不完整或已过期"
-                : "此类事实不可用"}
-            {s.problem ? " · 需要核查来源能力或授权" : ""}
+      {mcpDirectory ? (
+        <div className="space-y-2 py-2 text-label text-fg-muted">
+          {page?.sourceStates.map((s) => (
+            <p key={s.sourceId} className="wrap-anywhere">
+              {names[s.sourceId] ?? s.sourceId} ·{" "}
+              {mcpReadProblem(s) ?? "已读取"}
+            </p>
+          ))}
+        </div>
+      ) : (
+        <div
+          tabIndex={0}
+          aria-label="完整事实范围摘要"
+          className="max-h-32 shrink-0 space-y-2 overflow-y-auto border-b border-border p-2 text-label"
+        >
+          <p>
+            各来源保留独立小计。会话累计量和逐响应量分别计算，外部自报响应 ID
+            不建立网关关联。
           </p>
-        ))}
-        {page?.sourceSummaries.map((s) => (
-          <p key={s.sourceId} className="break-words">
-            {names[s.sourceId] ?? s.sourceId}：项目 {numbers(s.projects)} · 会话{" "}
-            {numbers(s.sessions.records)}（累计{" "}
-            {numbers(s.sessions.usage.totalTokens)} Token） · 模型响应{" "}
-            {numbers(s.responses.records)}（逐响应{" "}
-            {numbers(s.responses.usage.totalTokens)} Token） · 历史活动{" "}
-            {numbers(s.activities)} · 成功写入报告{" "}
-            {numbers(s.successfulWriteReports)} · MCP 目录{" "}
-            {numbers(s.mcpCatalogs)} / 执行 {numbers(s.mcpExecutions)}
-            。缺少用量字段时只汇总已知值。
-          </p>
-        ))}
-        {!!page?.hiddenProjects.length && (
-          <div className="space-y-1">
-            <p>当前来源已隐藏的项目：</p>
-            {page.hiddenProjects.map((project) => (
-              <ProjectVisibilityButton
-                key={project.id}
-                sourceId={project.sourceId}
-                projectId={project.id}
-                hidden={false}
-                title={`恢复显示 ${project.name}`}
-                onChanged={reset}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+          {page?.sourceStates.map((s) => (
+            <p key={s.sourceId} className="break-words text-fg-muted">
+              {names[s.sourceId] ?? s.sourceId} ·{" "}
+              {s.coverage === "complete"
+                ? "当前范围已核查"
+                : s.coverage === "partial"
+                  ? "范围不完整或已过期"
+                  : "此类事实不可用"}
+              {s.problem ? " · 需要核查来源能力或授权" : ""}
+            </p>
+          ))}
+          {page?.sourceSummaries.map((s) => (
+            <p key={s.sourceId} className="break-words">
+              {names[s.sourceId] ?? s.sourceId}：项目 {numbers(s.projects)} ·
+              会话 {numbers(s.sessions.records)}（累计{" "}
+              {numbers(s.sessions.usage.totalTokens)} Token） · 模型响应{" "}
+              {numbers(s.responses.records)}（逐响应{" "}
+              {numbers(s.responses.usage.totalTokens)} Token） · 历史活动{" "}
+              {numbers(s.activities)} · 成功写入报告{" "}
+              {numbers(s.successfulWriteReports)} · MCP 目录{" "}
+              {numbers(s.mcpCatalogs)} / 执行 {numbers(s.mcpExecutions)}
+              。缺少用量字段时只汇总已知值。
+            </p>
+          ))}
+          {!!page?.hiddenProjects.length && (
+            <div className="space-y-1">
+              <p>当前来源已隐藏的项目：</p>
+              {page.hiddenProjects.map((project) => (
+                <ProjectVisibilityButton
+                  key={project.id}
+                  sourceId={project.sourceId}
+                  projectId={project.id}
+                  hidden={false}
+                  title={`恢复显示 ${project.name}`}
+                  onChanged={reset}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {resource.error && (
         <div role="alert" className="shrink-0 p-2 text-label">
           <p>{resource.error}</p>
           <Button variant="tertiary" onClick={reset}>
-            重新查询事实范围
+            {mcpDirectory ? "重新读取" : "重新查询事实范围"}
           </Button>
         </div>
       )}
-      <div className="grid min-h-0 flex-1 grid-cols-2 overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-col border-r border-border">
-          <DataTable
-            table={table}
-            showPagination={false}
-            className="min-h-0 flex-1"
-            isLoading={resource.loading}
-            aria-label="来源事实记录"
-            emptyMessage={
-              page?.sourceStates.every((s) => s.coverage === "complete")
-                ? "当前范围没有此类事实"
-                : "当前范围尚无可读事实"
-            }
-            activeRowId={active ? rowIdentity(active) : undefined}
-            onRowActivate={(row) =>
-              onChange({ selected: rowIdentity(row.original) })
-            }
-          />
-          <div className="flex shrink-0 flex-wrap gap-2 border-t border-border p-2">
-            <Button
-              variant="tertiary"
-              size="sm"
-              disabled={resource.loading || pages.length < 2}
-              onClick={() => {
-                onChange({ pages: pages.slice(0, -1), selected: null });
-              }}
-            >
-              上一页事实
-            </Button>
-            <Button
-              variant="tertiary"
-              size="sm"
-              disabled={resource.loading || !page?.nextCursor}
-              onClick={() => {
-                const next = page?.nextCursor;
-                if (page && next) {
-                  onChange({
-                    pages: [
-                      ...pages.map((p) => ({
-                        ...p,
-                        snapshotToken: page.snapshotToken,
-                      })),
-                      {
-                        snapshotToken: page.snapshotToken,
-                        cursor: next,
-                      },
-                    ],
-                    selected: null,
-                  });
-                }
-              }}
-            >
-              下一页事实
-            </Button>
-            <Button variant="tertiary" size="sm" onClick={reset}>
-              重查事实
-            </Button>
+      {mcpRoot && !rows.length && pages.length === 1 && !page?.nextCursor ? (
+        !resource.error && (
+          <div className="flex flex-wrap items-center gap-3 py-4">
+            <p role="status" className="text-body">
+              {resource.loading || !page
+                ? "正在读取插件记录…"
+                : complete
+                  ? `所选插件没有报告${mcpLabel}`
+                  : `暂时没有可读的${mcpLabel}，无法确认实际数量。`}
+            </p>
+            {page && (
+              <Button variant="tertiary" size="sm" onClick={reset}>
+                重新读取
+              </Button>
+            )}
+          </div>
+        )
+      ) : (
+        <div
+          className={
+            mcpDirectory
+              ? "grid min-h-0 min-w-0 gap-3 @3xl:grid-cols-2"
+              : "grid min-h-0 flex-1 grid-cols-2 overflow-hidden"
+          }
+        >
+          <div className="flex min-h-0 min-w-0 flex-col border-r border-border">
+            <DataTable
+              table={table}
+              showPagination={false}
+              className="min-h-0 flex-1"
+              isLoading={resource.loading}
+              aria-label="来源事实记录"
+              emptyMessage={
+                page?.sourceStates.every((s) => s.coverage === "complete")
+                  ? "当前范围没有此类事实"
+                  : "当前范围尚无可读事实"
+              }
+              activeRowId={active ? rowIdentity(active) : undefined}
+              onRowActivate={(row) =>
+                onChange({ selected: rowIdentity(row.original) })
+              }
+            />
+            <div className="flex shrink-0 flex-wrap gap-2 border-t border-border p-2">
+              <Button
+                variant="tertiary"
+                size="sm"
+                disabled={resource.loading || pages.length < 2}
+                onClick={() => {
+                  onChange({ pages: pages.slice(0, -1), selected: null });
+                }}
+              >
+                {mcpDirectory ? "上一页" : "上一页事实"}
+              </Button>
+              <Button
+                variant="tertiary"
+                size="sm"
+                disabled={resource.loading || !page?.nextCursor}
+                onClick={() => {
+                  const next = page?.nextCursor;
+                  if (page && next) {
+                    onChange({
+                      pages: [
+                        ...pages.map((p) => ({
+                          ...p,
+                          snapshotToken: page.snapshotToken,
+                        })),
+                        {
+                          snapshotToken: page.snapshotToken,
+                          cursor: next,
+                        },
+                      ],
+                      selected: null,
+                    });
+                  }
+                }}
+              >
+                {mcpDirectory ? "下一页" : "下一页事实"}
+              </Button>
+              <Button variant="tertiary" size="sm" onClick={reset}>
+                {mcpDirectory ? "重新读取" : "重查事实"}
+              </Button>
+            </div>
+          </div>
+          <div
+            className="min-h-0 min-w-0 overflow-y-auto p-3"
+            tabIndex={0}
+            aria-label="来源事实详情"
+          >
+            {active ? (
+              <FactDetail
+                key={rowIdentity(active)}
+                record={active}
+                scope={scope}
+                selection={selection}
+                snapshotToken={page?.snapshotToken ?? ""}
+                navigate={navigate}
+                onChanged={reset}
+              />
+            ) : (
+              <p className="text-label text-fg-muted">
+                {mcpDirectory
+                  ? "选择一条记录查看详情和关联会话。"
+                  : "选择记录查看证据和关联。普通查询不会读取正文或刷新来源。"}
+              </p>
+            )}
           </div>
         </div>
-        <div
-          className="min-h-0 min-w-0 overflow-y-auto p-3"
-          tabIndex={0}
-          aria-label="来源事实详情"
-        >
-          {active ? (
-            <FactDetail
-              key={rowIdentity(active)}
-              record={active}
-              scope={scope}
-              selection={selection}
-              snapshotToken={page?.snapshotToken ?? ""}
-              navigate={navigate}
-              onChanged={reset}
-            />
-          ) : (
-            <p className="text-label text-fg-muted">
-              选择记录查看证据和关联。普通查询不会读取正文或刷新来源。
-            </p>
-          )}
-        </div>
-      </div>
+      )}
     </div>
   );
 }

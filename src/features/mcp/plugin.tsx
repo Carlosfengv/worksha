@@ -7,6 +7,10 @@ export interface McpPageProps {
   initialDays?: string;
   initialModel?: string;
   initialProject?: string;
+  initialTool?: string;
+  initialOutcome?: string;
+  inactiveSources?: string[];
+  sourceRevision?: string;
   refreshToken?: string | number;
 }
 
@@ -25,16 +29,42 @@ export function createMcpPlugin(
         ownsBody: true,
         refreshInHeader: false,
         resetScrollOnObject: false,
-        render: ({ data, route, pageRefresh }) => (
-          <McpPage
-            selectedId={route.objectId}
-            initialAgent={route.agent}
-            initialDays={route.days}
-            initialModel={route.model}
-            initialProject={route.project}
-            refreshToken={`${pageRefresh}:${JSON.stringify(data?.hiddenProjects ?? [])}`}
-          />
-        ),
+        render: ({ data, route, routeSearch, pageRefresh }) => {
+          const params = new URLSearchParams(routeSearch);
+          return (
+            <McpPage
+              selectedId={route.objectId}
+              initialAgent={route.agent}
+              initialDays={route.days}
+              initialModel={route.model}
+              initialProject={route.project}
+              initialTool={
+                route.objectId ? (params.get("tool") ?? undefined) : undefined
+              }
+              initialOutcome={
+                route.objectId
+                  ? (params.get("outcome") ?? undefined)
+                  : undefined
+              }
+              inactiveSources={data?.sessionSources
+                ?.filter((s) => s.runtimeActive === false)
+                .map((s) => s.agentId)}
+              sourceRevision={JSON.stringify([
+                data?.hiddenProjects,
+                data?.sessionSources?.map((source) => [
+                  source.agentId,
+                  source.enabled,
+                  source.runtimeActive,
+                  source.authorizationRevision,
+                ]),
+              ])}
+              refreshToken={JSON.stringify([
+                pageRefresh,
+                data?.sessionSources?.map((source) => source.status),
+              ])}
+            />
+          );
+        },
       },
     ],
   };

@@ -53,18 +53,18 @@ export function McpUsageComparison({
         <MetricCard
           label="已记录调用"
           value={known.length ? compactNumber(calls) : "未知"}
-          footer={`${rows.length} 个当前匹配分组 · ${rows.length - known.length} 个调用数未知`}
+          footer={`${rows.length} 项匹配 · ${rows.length - known.length} 项调用数未知`}
         />
         <MetricCard
-          label="已记录错误"
+          label="报错次数"
           value={known.length ? compactNumber(results[1].value) : "未知"}
-          footer="仅统计已知调用分组，不推断连接健康"
+          footer="仅统计会话中明确记录的报错"
           tone={results[1].value > 0 ? "warning" : "default"}
         />
         <MetricCard
-          label="可比较耗时的 MCP"
+          label="有耗时记录的服务"
           value={compactNumber(timed.length)}
-          footer="仅包含有真实耗时样本的分组"
+          footer="只计有开始和结束时间的调用"
         />
       </div>
       {known.length > 0 && (
@@ -91,7 +91,7 @@ export function McpUsageComparison({
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         <UsageRanking
           title="MCP 调用排行"
-          description="当前筛选的已记录调用；点击名称查看服务明细"
+          description="点击服务名查看对应的调用记录"
           items={rows.map((group) => ({
             id: group.id,
             label: group.name,
@@ -100,7 +100,7 @@ export function McpUsageComparison({
             detail:
               group.callCount === null
                 ? "尚无可确认的调用记录"
-                : `${group.errorCount} 次已记录错误 · ${group.sessionCount} 个关联 Session`,
+                : `${group.errorCount} 次报错 · ${group.sessionCount} 个会话`,
           }))}
           formatValue={(value) =>
             value === null ? "未知" : `${compactNumber(value)} 次`
@@ -109,7 +109,7 @@ export function McpUsageComparison({
         />
         <UsageRanking
           title="MCP 耗时比较 · P95"
-          description="条形越长耗时越高；不同分组的 P95 不相加"
+          description="约 95% 的调用在标注的时间内结束，条形越长表示耗时越高"
           items={rows.map((group) => ({
             id: group.id,
             label: group.name,

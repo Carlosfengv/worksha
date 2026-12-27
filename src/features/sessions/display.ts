@@ -1,3 +1,4 @@
+import { timeBounds } from "@/shared/lib/time-range";
 import type {
   CallKind,
   NativeSession,
@@ -149,6 +150,15 @@ export function mcpReturnPath(
   for (const [key, entry] of params) {
     if (key === "agent" && validAgent(entry)) continue;
     if (key === "days" && ["7", "30"].includes(entry)) continue;
+    if (key === "window" && timeBounds(entry)) continue;
+    if (path !== "/mcp" && key === "tool" && /^[a-f0-9]{64}$/.test(entry))
+      continue;
+    if (
+      path !== "/mcp" &&
+      key === "outcome" &&
+      ["returned", "error"].includes(entry)
+    )
+      continue;
     if (
       ["model", "project"].includes(key) &&
       (entry === "unknown" || /^[a-f0-9]{64}$/.test(entry))

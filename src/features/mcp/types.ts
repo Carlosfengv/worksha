@@ -5,11 +5,27 @@ import type { Usage } from "@/shared/types/usage";
 export interface McpQuery {
   agent?: string;
   days?: number;
+  window?: string;
   service?: string;
   model?: string;
   project?: string;
+  tool?: string;
+  outcome?: string;
   call?: string;
   cursor?: string;
+}
+
+export type McpFilters = Record<
+  "agent" | "days" | "model" | "project" | "tool" | "outcome",
+  string
+>;
+
+export interface McpTool {
+  groupId: string;
+  id: string;
+  label: string;
+  callCount: number;
+  errorCount: number;
 }
 
 export interface McpService {
@@ -42,6 +58,7 @@ export interface McpSnapshot {
   groups: McpGroup[];
   usageSummary: McpUsage;
   facets: {
+    tools?: McpTool[];
     models: { id: string; label: string }[];
     projects: { id: string; label: string }[];
   };

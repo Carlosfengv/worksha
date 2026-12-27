@@ -240,9 +240,13 @@ test("MCP independent Agent filters retain configuration-only groups and scope d
       ),
     )
     .toBe("codex-cli");
-  await expect(
-    page.getByRole("region", { name: "MCP 聚合列表" }),
-  ).toContainText("配置适用：Codex CLI / Codex 桌面端");
+  const agent = page
+    .getByRole("region", { name: "MCP 聚合列表" })
+    .getByText("Codex CLI", { exact: true });
+  await expect(agent).toHaveAttribute(
+    "title",
+    /配置适用于 Codex CLI \/ Codex 桌面端/,
+  );
   await page.getByRole("link", { name: "Fixture MCP", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "MCP 聚合详情" }),

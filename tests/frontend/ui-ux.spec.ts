@@ -77,7 +77,11 @@ test("long MCP Agent lists stay inside their cells and comparisons open scoped d
   );
   const table = page.getByRole("region", { name: "MCP 聚合列表", exact: true });
   const cell = table.getByRole("row").nth(1).getByRole("cell").nth(1);
-  await expect(cell).toContainText("Claude Code CLI");
+  await expect(cell).toContainText("Claude 等 4 个");
+  await expect(cell.locator("p")).toHaveAttribute(
+    "title",
+    /Claude Code CLI.*OpenCode Desktop/,
+  );
   const overflow = await cell.evaluate((element) =>
     [...element.querySelectorAll("p")].some(
       (p) => p.scrollWidth > p.clientWidth + 1,

@@ -10,6 +10,7 @@ import { installTableShell } from "./shell";
 import { installTableProviders } from "./providers";
 import { installTableActivity } from "./activity";
 import { installTableProjects } from "./projects";
+import { installMcpDirectory } from "./mcp-directory";
 import {
   installProviderLifecycleFixture,
   installWorkspaceFixture,
@@ -409,6 +410,8 @@ export function installTableFixtures() {
   if (context.params.has("loopGuards")) installLoopGuards();
   if (["mcp-page", "projects-page"].includes(context.mode ?? ""))
     installTableProjects(context);
+  if (context.mode === "mcp-page" && context.params.has("directory"))
+    installMcpDirectory(context.params);
   if (context.params.has("platform")) {
     installTableProjects(context);
     installPlatformFixture();

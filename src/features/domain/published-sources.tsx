@@ -29,11 +29,13 @@ export function PublishedSources({
   mode,
   sourceId,
   productId,
+  mcpKind,
   manageHref = "#/plugins?scene=agents",
 }: {
   mode: SourceView;
   sourceId?: string;
   productId?: string;
+  mcpKind?: "mcp-catalog" | "mcp-execution";
   manageHref?: string;
 }) {
   const { agentProducts } = useAgentDirectory();
@@ -67,7 +69,7 @@ export function PublishedSources({
       </Alert>
     );
   if (!sources.length)
-    return sourceId || productId ? (
+    return sourceId || productId || mcpKind ? (
       <p role="status" className="text-body text-fg-muted">
         {directory.loading
           ? "正在读取来源…"
@@ -101,11 +103,15 @@ export function PublishedSources({
   };
   return (
     <section aria-label={title} className="space-y-3">
-      <h2 className="text-title font-medium">{title}</h2>
-      <p className="text-label text-fg-muted">
-        {Object.values(names).join("、")} ·
-        数据与活动由来源报告，未提供的指标保持未知。
-      </p>
+      {!mcpKind && (
+        <>
+          <h2 className="text-title font-medium">{title}</h2>
+          <p className="text-label text-fg-muted">
+            {Object.values(names).join("、")} ·
+            数据与活动由来源报告，未提供的指标保持未知。
+          </p>
+        </>
+      )}
       {sources.length > 16 && (
         <Alert status="warning">
           <AlertTitle>当前展示前 16 个来源</AlertTitle>
@@ -143,7 +149,10 @@ export function PublishedSources({
             productId={productId}
             scope={scope}
             names={names}
-            initialKind={mode === "mcp" ? "mcp-execution" : "project"}
+            initialKind={
+              mcpKind ?? (mode === "mcp" ? "mcp-execution" : "project")
+            }
+            mcpDirectory={!!mcpKind}
             returnLabel="管理来源"
             onClose={close}
           />

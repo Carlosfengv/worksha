@@ -160,6 +160,7 @@ export function McpCallDetail({
   row: {
     call: NativeCall;
     projectPath: string | null;
+    association?: "current_configuration" | "unknown";
     relatedUsage?: { totalTokens: number | null } | null;
     relatedUsageState?: string;
     relatedAgentProductId?: string | null;
@@ -209,9 +210,12 @@ export function McpCallDetail({
   return (
     <section aria-label="MCP 调用详情" className="min-w-0 space-y-4 p-4">
       <p className="text-body font-medium">
-        {outcome === "error" ? "原生错误（细分未知）" : status(outcome)} · 耗时{" "}
+        {outcome === "error" ? "工具报错" : status(outcome)} · 耗时{" "}
         {mcpElapsed(event ? event.durationMs : call.durationMs)}
       </p>
+      {call.toolSource?.status === "unknown" && (
+        <p className="text-label text-fg-muted">{call.toolSource.reason}</p>
+      )}
       <Button
         size="sm"
         variant="ghost"
@@ -279,13 +283,19 @@ export function McpCallDetail({
               {[
                 [
                   "MCP 服务 / 工具",
-                  `${call.server ?? "未知"} / ${call.toolName ?? "未知（保留原调用名）"}`,
+                  `${call.server ?? "未确认"} / ${call.toolName ?? call.name}`,
                 ],
                 [
-                  "Agent / Session",
+                  "Agent / 会话",
                   `${agentNames[recordAgentKey(call)]} / ${call.sessionTitle}`,
                 ],
                 ["项目", row.projectPath ?? "未知"],
+                [
+                  "本机配置",
+                  row.association === "current_configuration"
+                    ? "匹配当前配置"
+                    : "未确认对应配置",
+                ],
                 ["模型", call.model ?? "未知"],
                 [
                   "客户端归属依据",

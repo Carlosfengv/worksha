@@ -140,6 +140,30 @@ test("calendar selections include both civil days and survive provider navigatio
     });
 });
 
+test("MCP keeps custom session starts through detail navigation and clears the range", async ({
+  page,
+}) => {
+  await page.goto("/tests/frontend/tables.html?mode=mcp-page#/mcp");
+  await openRange(page, "MCP 会话开始范围");
+  await choosePeriod(page);
+  await expect(page).toHaveURL(/window=/);
+  await page.getByRole("link", { name: "Fixture MCP", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "MCP 聚合详情" }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.scopeQueries.filter((q) => q.feature === "mcp").at(-1)?.query,
+      ),
+    )
+    .toMatchObject({ window: period });
+  await page.getByRole("combobox", { name: "MCP 会话开始范围" }).click();
+  await page.getByRole("option", { name: "全部会话", exact: true }).click();
+  await expect(page).not.toHaveURL(/window=/);
+});
+
 test("session starts use the same Shanghai clock in a different system time zone", async ({
   browser,
 }) => {

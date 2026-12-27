@@ -64,7 +64,8 @@ test("registered pages retain all detail and return parameters", async ({
     initialDays: "7",
     initialModel: "a/b",
     initialProject: "p",
-    refreshToken: "2:[]",
+    refreshToken: JSON.stringify([2, null]),
+    sourceRevision: JSON.stringify([null, null]),
   });
   expect(props.requests.routeSearch).toContain("returnTo=%2Fprojects%2Fp");
   expect(props.projects).toMatchObject({

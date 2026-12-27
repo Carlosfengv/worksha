@@ -179,7 +179,10 @@ export function createUiRegistry(plugins: readonly UiPlugin[]) {
         anchor: params.get("anchor") ?? undefined,
         from: params.get("from") ?? undefined,
         tab,
-        days: params.get("days") ?? undefined,
+        days:
+          (page === "mcp" ? params.get("window") : null) ??
+          params.get("days") ??
+          undefined,
         model: params.get("model") ?? undefined,
         project: params.get("project") ?? undefined,
         returnTo: params.get("returnTo") ?? undefined,

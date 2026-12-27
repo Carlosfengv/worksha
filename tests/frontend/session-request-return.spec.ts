@@ -71,6 +71,33 @@ test("existing MCP origin keeps its own return action", async ({ page }) => {
   ).toHaveCount(0);
 });
 
+test("MCP returns to a filtered tool or error without accepting malformed selectors", async ({
+  page,
+}) => {
+  const route = `/mcp/${"a".repeat(64)}`;
+  const target = `${route}?tool=${"b".repeat(64)}&outcome=error`;
+  const back = page.getByRole("button", {
+    name: "返回 MCP 服务与调用",
+    exact: true,
+  });
+  await page.goto(fixtureUrl(target));
+  await back.click();
+  await expect
+    .poll(() => page.evaluate(() => location.hash))
+    .toBe(`#${target}`);
+  for (const bad of [
+    "/mcp?outcome=error",
+    `${route}?tool=raw`,
+    `${route}?outcome=maybe`,
+  ]) {
+    await page.goto(fixtureUrl(bad));
+    await expect(
+      page.getByRole("heading", { name: "claude:fixture-0", exact: true }),
+    ).toBeVisible();
+    await expect(back).toHaveCount(0);
+  }
+});
+
 for (const target of [
   "https://example.invalid/requests/id",
   "//example.invalid/requests/id",
