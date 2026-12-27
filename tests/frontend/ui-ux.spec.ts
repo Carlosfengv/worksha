@@ -33,11 +33,11 @@ test("overview prioritizes live records and keyboard navigation while keeping hi
   );
   await expect(table.getByRole("row")).toHaveCount(6);
   await expect(table).toContainText("修复登录");
-  const history = page.getByRole("button", {
-    name: "Agent 连接与历史指标",
+  const history = page.getByRole("tab", {
+    name: "Agent 活动",
     exact: true,
   });
-  await expect(history).toHaveAttribute("aria-expanded", "false");
+  await expect(history).toHaveAttribute("aria-selected", "false");
   await expect(
     page.getByRole("article", { name: "Claude Code CLI实时活动", exact: true }),
   ).not.toBeVisible();

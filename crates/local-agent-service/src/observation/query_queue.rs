@@ -6,8 +6,22 @@ use std::{
 };
 
 const MAX_WAITERS: u64 = 32;
-const BUSY: &str = "历史查询正在更新，请稍后刷新";
+pub(super) const BUSY: &str = "历史查询正在更新，请稍后刷新";
 const UNAVAILABLE: &str = "历史查询索引暂不可用";
+
+// Match the admission error from blocking::query. A failed scope or storage
+// check must not ask the desktop to keep showing a previous reading.
+pub(super) fn api_error(
+    message: String,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    if message == BUSY {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"code":"busy","message":message})),
+        );
+    }
+    crate::error(message)
+}
 
 #[derive(Default)]
 struct State {
@@ -88,6 +102,16 @@ impl Drop for Permit<'_> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[test]
+    fn only_waiting_for_history_is_retryable() {
+        let (status, body) = api_error(BUSY.into());
+        assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body.0["code"], "busy");
+        let (status, body) = api_error(UNAVAILABLE.into());
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(body.0.get("code").is_none());
+    }
+
     #[test]
     fn admission_is_fifo_and_timed_out_tickets_do_not_block_followers() {
         let queue = Arc::new(Queue::default());

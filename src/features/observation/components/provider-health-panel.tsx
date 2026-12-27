@@ -1,3 +1,4 @@
+import { DISPLAY_TIME_ZONE } from "@/shared/lib/date-time";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,6 +42,7 @@ function formatRangeTime(ms: number, rangeHours: number): string {
   const date = new Date(ms);
   if (rangeHours >= 48) {
     return new Intl.DateTimeFormat("zh-CN", {
+      timeZone: DISPLAY_TIME_ZONE,
       month: "numeric",
       day: "numeric",
       hour: "2-digit",
@@ -49,6 +51,8 @@ function formatRangeTime(ms: number, rangeHours: number): string {
     }).format(date);
   }
   return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: DISPLAY_TIME_ZONE,
+    ...(rangeHours < 1 ? { second: "2-digit" } : {}),
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -99,12 +103,16 @@ function buildProviderSegments(
     return `${formatRangeTime(from, rangeHours)} – ${formatRangeTime(to, rangeHours)}`;
   };
 
-  const matched = (activities ?? []).filter(
-    ({ request }) =>
-      request.providerId === provider.id ||
-      request.provider === provider.name ||
-      request.provider === provider.id,
-  );
+  const matched = (activities ?? []).filter(({ request }) => {
+    const at = Date.parse(request.startedAt);
+    return (
+      at >= startMs &&
+      at < nowMs &&
+      (request.providerId === provider.id ||
+        request.provider === provider.name ||
+        request.provider === provider.id)
+    );
+  });
 
   if (matched.length === 0) {
     return {
@@ -125,7 +133,7 @@ function buildProviderSegments(
           ),
         };
       }),
-      note: "已配置 · 暂无近期网关样本",
+      note: "该时段暂无网关样本",
     };
   }
 
@@ -244,9 +252,9 @@ function buildProviderSegments(
 
   const note =
     rateLimitCount > 0
-      ? `近期 ${rateLimitCount} 次 429 限流`
+      ? `时段内 ${rateLimitCount} 次 429 限流`
       : errorCount > 0
-        ? `近期 ${errorCount} 次请求错误`
+        ? `时段内 ${errorCount} 次请求错误`
         : `${matched.length} 条实测样本`;
 
   return { status: overallStatus, statusLabel, p50Text, items, note };
@@ -257,16 +265,18 @@ export function ProviderHealthPanel({
   gatewayActivities,
   nowMs,
   rangeHours,
+  customLabel,
   onOpenProviders,
 }: {
   providers: Provider[];
   gatewayActivities?: GatewayActivity[];
   nowMs: number;
   rangeHours: number;
+  customLabel?: string;
   onOpenProviders: () => void;
 }) {
   const Arrow = useIcon("arrow-right");
-  const windowMs = Math.max(1, rangeHours) * 3_600_000;
+  const windowMs = Math.round(rangeHours * 3_600_000);
   const startLabel = formatRangeTime(nowMs - windowMs, rangeHours);
   const activeProviders = providers.filter((provider) => provider.configured);
   const ordered = activeProviders.slice(0, 6);
@@ -283,9 +293,14 @@ export function ProviderHealthPanel({
               供应商健康度
             </h2>
             <p className="text-label text-fg-subtle">
-              已配置 {activeProviders.length} 个 · 近{" "}
-              {rangeHours === 168 ? "7 天" : `${rangeHours} 小时`} ·{" "}
-              {BUCKET_COUNT} 时段网关实测
+              已配置 {activeProviders.length} 个 ·{" "}
+              {customLabel ??
+                "近 " +
+                  (rangeHours >= 72
+                    ? rangeHours / 24 + " 天"
+                    : rangeHours + " 小时")}{" "}
+              · {BUCKET_COUNT} 时段网关采样
+              {customLabel && "（仅含近期保留的样本）"}
             </p>
           </div>
           <Button
@@ -325,7 +340,7 @@ export function ProviderHealthPanel({
                     label={provider.name}
                     rangeLabel={health.p50Text ?? provider.protocol}
                     summary={{
-                      label: "当前状态",
+                      label: customLabel ? "时段状态" : "当前状态",
                       value: health.statusLabel,
                       status: health.status,
                     }}
@@ -342,7 +357,11 @@ export function ProviderHealthPanel({
                               {health.note}
                             </span>
                           )}
-                          <span>现在</span>
+                          <span>
+                            {customLabel
+                              ? formatRangeTime(nowMs, rangeHours)
+                              : "现在"}
+                          </span>
                         </div>
                       ),
                     }}

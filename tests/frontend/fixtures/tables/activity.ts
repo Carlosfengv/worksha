@@ -26,6 +26,7 @@ declare global {
   interface Window {
     timelineStep?: "complete" | "expire";
     holdDailyCost?: boolean;
+    overviewFailure?: "busy" | "unauthorized" | "unavailable";
     dshActivity?: "running" | "idle" | "expired" | "revoked";
     removeReportedSource?: boolean;
     codexTelemetryMode?: "disabled" | "custom" | "waiting";
@@ -187,8 +188,23 @@ export function installTableActivity({
       },
     };
   };
+  if (params.has("holdDirectory")) {
+    const load = appApi.snapshot;
+    const gate = new Promise<void>((resolve) => {
+      window.overviewRelease = () => resolve();
+    });
+    appApi.snapshot = async () => {
+      await gate;
+      return load();
+    };
+  }
   observationApi.overview = async (query) => {
     window.overviewReads.push(query);
+    if (window.overviewFailure)
+      throw new DesktopError({
+        code: window.overviewFailure,
+        message: "测试查询失败",
+      });
     const data = activityOverview(query);
     if (params.has("dailyCost")) {
       const mode = params.get("dailyCost");
@@ -402,6 +418,14 @@ export function installTableActivity({
     }
     if (new URLSearchParams(location.search).has("visuals"))
       data.analysis = visualizationAnalysis(query);
+    if (params.has("emptyFirst") && window.overviewReads.length === 1) {
+      data.analysis.samples = 0;
+      data.analysis.mcpCalls = 0;
+    }
+    if (params.has("lateHeartbeat")) {
+      data.asOf = new Date(Date.now() - 12_000).toISOString();
+      data.analysis.asOf = data.asOf;
+    }
     if (window.overviewHeldAgent && window.overviewHeldAgent === query.agent) {
       await new Promise<void>((resolve) => {
         window.overviewRelease = () => resolve();

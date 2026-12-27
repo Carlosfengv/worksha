@@ -1,25 +1,24 @@
 import { expect, type Page } from "@playwright/test";
 
 export async function openActivityTopology(page: Page) {
-  const trigger = page.getByRole("button", {
-    name: "分发拓扑、流向速率与可用模型快览",
+  const tab = page.getByRole("tab", {
+    name: "分发拓扑",
     exact: true,
   });
-  await expect(trigger).toBeVisible();
-  if ((await trigger.getAttribute("aria-expanded")) !== "true") {
-    await trigger.click();
+  await expect(tab).toBeVisible();
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.click();
   }
-  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
 export async function openAgentHistory(page: Page) {
-  const trigger = page.getByRole("button", {
-    name: "Agent 连接与历史指标",
+  const tab = page.getByRole("tab", {
+    name: "Agent 活动",
     exact: true,
   });
-  await expect(trigger).toBeVisible({ timeout: 10000 });
-  if ((await trigger.getAttribute("aria-expanded")) !== "true")
-    await trigger.click();
+  await expect(tab).toBeVisible({ timeout: 10000 });
+  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
 }
 
 export async function openRecentActivities(page: Page) {

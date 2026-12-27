@@ -5,13 +5,14 @@ import {
   backendReadEpoch,
   subscribeBackendRecovery,
 } from "@/shared/lib/backend-recovery";
-import { isDesktopRuntime } from "@/shared/lib/desktop-command";
+import { DesktopError, isDesktopRuntime } from "@/shared/lib/desktop-command";
 
 function sameQuery(a: OverviewQuery, b: OverviewQuery) {
   return (
     (a.agent ?? undefined) === (b.agent ?? undefined) &&
     a.provider === b.provider &&
     a.range === b.range &&
+    a.window === b.window &&
     a.metric === b.metric &&
     a.dimension === b.dimension &&
     a.source === b.source
@@ -19,11 +20,12 @@ function sameQuery(a: OverviewQuery, b: OverviewQuery) {
 }
 
 export function useOverview(query: OverviewQuery) {
-  const { range, metric, dimension, source, provider } = query;
+  const { range, window: period, metric, dimension, source, provider } = query;
   const agent = query.agent ?? undefined;
   const key = JSON.stringify([
     agent,
     range,
+    period,
     metric,
     dimension,
     source,
@@ -34,6 +36,7 @@ export function useOverview(query: OverviewQuery) {
     agent: string | undefined;
     data: Overview | null;
     error: string | null;
+    busy?: boolean;
     epoch: symbol;
   }>({ key, agent, data: null, error: null, epoch: backendReadEpoch() });
   useEffect(() => {
@@ -50,44 +53,33 @@ export function useOverview(query: OverviewQuery) {
           const data = await observationApi.overview({
             agent,
             range,
+            window: period,
             metric,
             dimension,
             source,
             provider,
           });
+          // The service already caches analysis. A second time-based cache
+          // here hid freshly indexed calls behind the first empty snapshot.
           if (alive && started === version && epoch === backendReadEpoch())
-            setState((old) => ({
-              key,
-              agent,
-              epoch,
-              data: {
-                ...data,
-                analysis:
-                  old.data &&
-                  old.epoch === epoch &&
-                  sameQuery(old.data.analysis.query, {
-                    agent,
-                    range,
-                    metric,
-                    dimension,
-                    source,
-                    provider,
-                  }) &&
-                  Date.now() - Date.parse(old.data.analysis.asOf) < 10000
-                    ? old.data.analysis
-                    : data.analysis,
-              },
-              error: null,
-            }));
+            setState({ key, agent, epoch, data, error: null });
         } catch (reason) {
-          if (alive && started === version && epoch === backendReadEpoch())
+          if (alive && started === version && epoch === backendReadEpoch()) {
+            const code = reason instanceof DesktopError ? reason.code : null;
+            const invalidScope =
+              code === "unauthorized" ||
+              code === "forbidden" ||
+              code === "login_required" ||
+              code === "stale_snapshot";
             setState((old) => ({
               key,
               agent,
               epoch: old.agent === agent && old.data ? old.epoch : epoch,
-              data: old.agent === agent ? old.data : null,
+              data: !invalidScope && old.agent === agent ? old.data : null,
+              busy: code === "busy" && (!old.error || old.busy),
               error: reason instanceof Error ? reason.message : String(reason),
             }));
+          }
         }
       })().finally(() => {
         if (pending === request) pending = null;
@@ -130,7 +122,7 @@ export function useOverview(query: OverviewQuery) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [agent, range, metric, dimension, source, provider, key]);
+  }, [agent, range, period, metric, dimension, source, provider, key]);
   return {
     // Analysis controls must not clear the independent activity cards while
     // their next statistics response is in flight. Agent scopes stay separate.
@@ -139,6 +131,7 @@ export function useOverview(query: OverviewQuery) {
         ? state.data
         : null,
     error: state.key === key ? state.error : null,
+    busy: state.key === key && state.epoch === backendReadEpoch() && state.busy,
     updating:
       state.key !== key ||
       state.epoch !== backendReadEpoch() ||

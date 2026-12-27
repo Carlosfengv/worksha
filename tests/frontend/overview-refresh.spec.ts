@@ -5,6 +5,77 @@ import { openAgentHistory } from "./overview-helpers";
 const url =
   "/tests/frontend/tables.html?mode=activity&connection=official&opencodeProduct=opencode-cli#/overview";
 
+test("总览独立显示统计，Agent 目录加载完成后恢复列表", async ({ page }) => {
+  await page.goto(
+    "/tests/frontend/tables.html?mode=activity&holdDirectory&callCounts#/overview",
+  );
+  await expect(page.getByText("正在读取本机 Agent 和来源")).toBeVisible();
+  await expect(page.getByRole("group", { name: "周期观测调用" })).toContainText(
+    "4,000",
+  );
+  await page.evaluate(() => window.overviewRelease?.());
+  await expect(page.getByText("正在读取本机 Agent 和来源")).toHaveCount(0);
+  await expect(page.getByLabel("当前活动列表")).toBeVisible();
+});
+
+test("总览首次无调用时下一次轮询即可显示新增统计", async ({ page }) => {
+  await page.goto(
+    "/tests/frontend/tables.html?mode=activity&emptyFirst&callCounts#/overview",
+  );
+  const calls = page.getByRole("group", { name: "周期观测调用" });
+  await expect(calls).toContainText("4,000", { timeout: 6000 });
+});
+
+test("历史索引繁忙时仅保留原查询的统计，切换周期后自动恢复", async ({
+  page,
+}) => {
+  await page.goto(url.replace("#/", "&callCounts#/"));
+  const calls = page.getByRole("group", { name: "周期观测调用" });
+  await expect(calls).toContainText("4,000");
+  await page.evaluate(() => {
+    window.overviewFailure = "busy";
+  });
+  await expect(page.getByText(/周期统计更新于/)).toBeVisible();
+  await expect(calls).toContainText("4,000");
+  await page.getByRole("tab", { name: "7d", exact: true }).click();
+  await expect(calls).not.toContainText("4,000");
+  await expect(page.getByText(/周期统计更新于/)).toHaveCount(0);
+  await page.evaluate(() => {
+    window.overviewFailure = undefined;
+  });
+  await expect(calls).toContainText("4,000");
+});
+
+for (const code of ["unauthorized", "unavailable"] as const) {
+  test(`读取失败 ${code} 后繁忙响应不能重新显示旧统计`, async ({ page }) => {
+    await page.goto(url.replace("#/", "&callCounts#/"));
+    const calls = page.getByRole("group", { name: "周期观测调用" });
+    await expect(calls).toContainText("4,000");
+    await page.evaluate((failure) => {
+      window.overviewFailure = failure;
+    }, code);
+    await expect(calls).not.toContainText("4,000");
+    const before = await page.evaluate(() => {
+      window.overviewFailure = "busy";
+      return window.overviewReads.length;
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.overviewReads.length))
+      .toBeGreaterThan(before);
+    await expect(calls).not.toContainText("4,000");
+  });
+}
+
+test("实时心跳延迟时保留带时间的近期统计", async ({ page }) => {
+  await page.goto(
+    "/tests/frontend/tables.html?mode=activity&lateHeartbeat&callCounts#/overview",
+  );
+  await expect(page.getByRole("group", { name: "周期观测调用" })).toContainText(
+    "4,000",
+  );
+  await expect(page.getByText(/周期统计更新于/)).toBeVisible();
+});
+
 for (const [product, name] of [
   ["opencode-cli", "OpenCode CLI"],
   ["opencode-desktop", "OpenCode Desktop"],
@@ -169,12 +240,9 @@ test("changing analysis controls keeps activity and charts mounted until the mat
   page,
 }) => {
   await page.goto(url);
-  await openAgentHistory(page);
-  const card = page.getByRole("article", {
-    name: "Claude Code CLI实时活动",
-    exact: true,
-  });
-  await expect(card).toContainText("2 个活动进行中");
+  await expect(
+    page.getByRole("region", { name: "当前活动列表", exact: true }),
+  ).toBeVisible();
   await page.evaluate(() => {
     window.overviewDelay = 3000;
   });
@@ -185,7 +253,9 @@ test("changing analysis controls keeps activity and charts mounted until the mat
   });
   await expect(analysis).toHaveAttribute("aria-busy", "true");
   await expect(analysis).toContainText("正在更新统计，保留上次结果");
-  await expect(card).toContainText("2 个活动进行中");
+  await expect(
+    page.getByRole("region", { name: "当前活动列表", exact: true }),
+  ).toBeVisible();
   await expect(page.getByText("正在读取调用分析", { exact: true })).toHaveCount(
     0,
   );
@@ -275,7 +345,6 @@ test("a failed analysis change keeps the prior scope labeled and recovery publis
   page,
 }) => {
   await page.goto(url);
-  await openAgentHistory(page);
   const analysis = page.getByRole("region", {
     name: /模型调用趋势$/,
     exact: true,
@@ -342,6 +411,7 @@ test("a slow previous Agent response cannot replace the selected Agent or its an
     .toBe(true);
   await expect(page.getByRole("article")).toHaveCount(1);
   await expect(card).toContainText("3 个活动进行中");
+  await page.getByRole("tab", { name: "活动总览", exact: true }).click();
   await expect(
     page.getByRole("region", { name: /模型调用趋势$/ }),
   ).toHaveAttribute("aria-busy", "false");

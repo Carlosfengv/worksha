@@ -192,6 +192,7 @@ export interface OverviewQuery {
   agent?: string | null;
   provider?: string;
   range: number;
+  window?: string;
   metric: "calls" | "tokens" | "cost";
   dimension: "agent" | "model" | "provider";
   source: "native" | "gateway" | "unified";

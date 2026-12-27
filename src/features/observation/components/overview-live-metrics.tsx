@@ -160,6 +160,12 @@ export function OverviewLiveMetrics({
         )}
         {sourceSummary && <span>{sourceSummary}</span>}
         {stateMessage && <span>{stateMessage}</span>}
+        {periodUsage && (activity.overviewExpired || error) && (
+          <span>
+            周期统计更新于{" "}
+            {new Date(periodUsage.asOf).toLocaleTimeString("zh-CN")}
+          </span>
+        )}
       </div>
 
       <div className="grid min-w-0 grid-cols-1 gap-3 @md:grid-cols-2 @4xl:grid-cols-5">

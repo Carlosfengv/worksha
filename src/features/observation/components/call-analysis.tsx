@@ -1,22 +1,9 @@
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
+import { timeBounds } from "@/shared/lib/time-range";
 import { ChartTooltip, Grid, XAxis, YAxis } from "@/components/ui/chart-core";
 import { Bar, BarChart, BarXAxis } from "@/components/ui/bar-chart";
 import { Line, LineChart } from "@/components/ui/line-chart";
 import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { TabItem, Tabs, TabsList } from "@/components/ui/tabs";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/shared/ui/table";
 import type { AnalysisValue, CallAnalysis } from "@/features/observation/types";
 import { date, number } from "@/features/sessions/display";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
@@ -66,7 +53,7 @@ function groupHref(analysis: CallAnalysis, id: string) {
     dimension,
     range: "custom",
     start: analysis.windowStart,
-    end: analysis.asOf,
+    end: timeBounds(analysis.query.window)?.end ?? analysis.asOf,
     [dimension]: id,
   });
   if (dimension !== "agent" && agent) query.set("agent", agent);
@@ -130,12 +117,16 @@ export const CallAnalysisCharts = memo(function CallAnalysisCharts({
       : dimension === "agent" && Object.hasOwn(agentNames, id)
         ? agentNames[id]
         : (values.find((v) => v.id === id)?.label ?? id);
+  const custom = timeBounds(analysis.query.window);
+  const span = custom
+    ? (Date.parse(custom.end) - Date.parse(custom.start)) / 3_600_000
+    : range;
   const formatBucket = (start: string) =>
     new Date(start).toLocaleString(DISPLAY_LOCALE, {
       timeZone: DISPLAY_TIME_ZONE,
-      ...(range >= 168
-        ? { month: "numeric", day: "numeric" }
-        : { hour: "2-digit", minute: "2-digit" }),
+      ...(span >= 24 ? { month: "numeric", day: "numeric" } : {}),
+      ...(span < 168 ? { hour: "2-digit", minute: "2-digit" } : {}),
+      ...(span < 1 ? { second: "2-digit" } : {}),
     });
   return (
     <div className="space-y-3">
@@ -406,64 +397,6 @@ export const CallAnalysisCharts = memo(function CallAnalysisCharts({
           )}
         </section>
       </div>
-      <Accordion className="w-full" type="multiple">
-        <AccordionItem value="scope">
-          <AccordionTrigger>统计说明</AccordionTrigger>
-          <AccordionContent>
-            <div className="space-y-2 text-label text-fg-muted">
-              <p>
-                {analysis.query.source === "native"
-                  ? "原生记录按响应时间统计，不代表完整请求量。"
-                  : analysis.query.source === "unified"
-                    ? "合并统计网关逻辑请求与已授权原生响应；按响应 ID 精确关联的记录仅计一次。"
-                    : "仅统计经网关的请求，按开始时间统计；重试按已有幂等标识关联。"}
-              </p>
-              <p>
-                来源未知的记录单独列出，共享会话与用量不重复相加。占比按已知总量计算。
-              </p>
-              {analysis.missingTime > 0 && (
-                <p>{analysis.missingTime} 条记录时间未知，未计入趋势。</p>
-              )}
-              <p>
-                费用仅汇总已知 USD，实际与估算分别标明；计价依据与 Providers
-                一致。
-                未知费用不视为零，订阅额度不折算；原生与网关来源分别统计。
-              </p>
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-        <AccordionItem value="details">
-          <AccordionTrigger>查看时段与分组明细</AccordionTrigger>
-          <AccordionContent>
-            <div className="max-h-96 overflow-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>时段 / 分组</TableHead>
-                    <TableHead>{label}</TableHead>
-                    <TableHead>缺失</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {analysis.buckets.flatMap((b) =>
-                    b.groups.map((g) => (
-                      <TableRow key={`${b.start}:${g.id}`}>
-                        <TableCell>
-                          {date(b.start)} · {name(g.id)}
-                        </TableCell>
-                        <TableCell>
-                          {displayValue(g.value, analysis.query.metric)}
-                        </TableCell>
-                        <TableCell>{g.missing}</TableCell>
-                      </TableRow>
-                    )),
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
     </div>
   );
 });

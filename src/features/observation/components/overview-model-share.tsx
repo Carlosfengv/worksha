@@ -1,3 +1,4 @@
+import { timeBounds } from "@/shared/lib/time-range";
 import { Button } from "@/components/ui/button";
 import {
   ChartLegend,
@@ -72,7 +73,7 @@ export function OverviewModelShare({
         metric: "tokens",
         dimension: "model",
         start: analysis.windowStart,
-        end: analysis.asOf,
+        end: timeBounds(analysis.query.window)?.end ?? analysis.asOf,
       },
       "custom",
     );

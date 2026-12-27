@@ -727,7 +727,7 @@ pub async fn overview(
             }
             let now=chrono::Utc::now();
             Ok((history.analysis(&query,now)?,history.timing_stats(&query,now)?,history.today_gateway_cost(now)?,now,source))
-        }).map_err(error)?;
+        }).map_err(query_queue::api_error)?;
         let sources = if let Some(source) = &source {
             source.sources.clone()
         } else {

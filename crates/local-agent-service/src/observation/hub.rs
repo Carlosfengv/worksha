@@ -810,7 +810,7 @@ impl Hub {
                 Err(_) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10))
                 }
-                Err(_) => return Err("历史查询正在更新，请稍后刷新".into()),
+                Err(_) => return Err(super::query_queue::BUSY.into()),
             }
         }
     }

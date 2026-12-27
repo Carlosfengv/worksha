@@ -19,6 +19,44 @@ async function choosePeriod(page: Page) {
   );
 }
 
+test("overview keeps a fixed Shanghai interval during refresh and can switch back to 3d", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
+  const custom = page.getByRole("button", { name: "自定义统计时间范围" });
+  await custom.click();
+  await page.getByLabel("开始时间", { exact: true }).fill("2026-10-20T10:35");
+  await page.getByLabel("结束时间", { exact: true }).fill("2026-10-20T10:35");
+  await expect(
+    page.getByRole("button", { name: "应用", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "结束时间须晚于开始时间" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("tab", { name: "24h", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await custom.click();
+  await choosePeriod(page);
+  await expect(custom).toContainText("07:15");
+  await expect
+    .poll(() => page.evaluate(() => window.overviewReads.at(-1)))
+    .toMatchObject({ range: 0, window: period });
+  await page.getByRole("tab", { name: "费用", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.overviewReads.at(-1)))
+    .toMatchObject({ metric: "cost", window: period });
+  await page.getByRole("tab", { name: "3d", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.overviewReads.at(-1)?.range))
+    .toBe(72);
+  expect(
+    await page.evaluate(() => window.overviewReads.at(-1)?.window),
+  ).toBeUndefined();
+});
+
 test("log and trend views share the same interval and clear both endpoints on preset change", async ({
   page,
 }) => {

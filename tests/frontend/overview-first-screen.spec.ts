@@ -88,9 +88,7 @@ test("overview puts trends and live model activity alongside the four-column tas
   expect((await trend.boundingBox())!.y).toBeLessThan(
     (await table.boundingBox())!.y,
   );
-  await page
-    .getByRole("button", { name: "分发拓扑、流向速率与可用模型快览" })
-    .click();
+  await page.getByRole("tab", { name: "分发拓扑", exact: true }).click();
   const live = page.getByRole("region", { name: "实时模型流向", exact: true });
   await expect(live).toBeVisible();
   await expect(live.getByLabel("最近 30 秒 Token 速率")).toBeVisible();
@@ -123,9 +121,7 @@ test("idle overview shows recent activity without treating unconfirmed work as c
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&activity=recent-history-expired#/overview",
   );
-  await page
-    .getByRole("button", { name: "分发拓扑、流向速率与可用模型快览" })
-    .click();
+  await page.getByRole("tab", { name: "分发拓扑", exact: true }).click();
   const idle = page.getByRole("status", { name: "实时任务汇总" });
   await expect(idle).toContainText("当前无在途");
   await expect(
@@ -138,6 +134,7 @@ test("idle overview shows recent activity without treating unconfirmed work as c
     "aria-selected",
     "true",
   );
+  await page.getByRole("tab", { name: "活动总览", exact: true }).click();
   const metrics = page.getByRole("region", { name: "实时核心指标" });
   await expect(metrics).toContainText("进行中 · 已观测 0 个");
   await expect(page.getByRole("tab", { name: /^最近完成/ })).toHaveCount(0);
@@ -148,9 +145,7 @@ test("the overview link scope filters both activity rows and topology", async ({
 }) => {
   await page.goto("/tests/frontend/tables.html?mode=activity#/overview");
   const table = page.getByRole("region", { name: "当前活动列表", exact: true });
-  await page
-    .getByRole("button", { name: "分发拓扑、流向速率与可用模型快览" })
-    .click();
+  await page.getByRole("tab", { name: "分发拓扑", exact: true }).click();
   const topology = page.getByRole("region", { name: "实时分发拓扑" });
   await page.getByRole("tab", { name: "模型服务分发", exact: true }).click();
   await expect(table.getByText(/ · 网关请求/).first()).toBeVisible();
@@ -172,9 +167,7 @@ test("topology keeps ongoing and recent routes, then hides when the last route e
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&activity=recent-history-topology#/overview",
   );
-  await page
-    .getByRole("button", { name: "分发拓扑、流向速率与可用模型快览" })
-    .click();
+  await page.getByRole("tab", { name: "分发拓扑", exact: true }).click();
   const topology = page.getByRole("region", { name: "实时分发拓扑" });
   await expect(
     topology.getByRole("button", { name: /Claude Code CLI.*进行中/ }),
@@ -202,9 +195,7 @@ test("idle topology shows the configured default and backup health and opens the
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&activity=empty&configuredTopology#/overview",
   );
-  await page
-    .getByRole("button", { name: "分发拓扑、流向速率与可用模型快览" })
-    .click();
+  await page.getByRole("tab", { name: "分发拓扑", exact: true }).click();
   const topology = page.getByRole("region", { name: "实时分发拓扑" });
   const agent = topology.getByRole("button", {
     name: /Claude Code CLI.*已配置/,
@@ -255,9 +246,7 @@ test("an unconfirmed binding never produces a configured route", async ({
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&activity=empty&configuredTopology=unknown#/overview",
   );
-  await page
-    .getByRole("button", { name: "分发拓扑、流向速率与可用模型快览" })
-    .click();
+  await page.getByRole("tab", { name: "分发拓扑", exact: true }).click();
   await expect(
     page.getByRole("status", { name: "实时任务汇总" }),
   ).toContainText("当前无在途");
