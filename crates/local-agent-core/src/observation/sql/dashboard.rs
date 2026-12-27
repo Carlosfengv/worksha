@@ -278,10 +278,10 @@ pub(super) fn base(kind: &str, predicate: &str) -> String {
 }
 
 // The outer native candidate uses `n`; the existing filter applies to the
-// gateway counterpart as `r`. Only globally exact links participate.
+// gateway counterpart as `r`. Both records must pass the active filters.
 fn selected_gateway_for_native(predicate: &str) -> String {
     format!(
-        "CASE WHEN n.association='response_id' THEN EXISTS(
+        "CASE WHEN n.gateway_match IS NOT NULL THEN EXISTS(
             SELECT 1 FROM current g JOIN records r ON r.v=g.v
             WHERE g.kind='gateway' AND g.id=n.gateway_match
               AND {predicate}
@@ -332,7 +332,7 @@ pub(super) fn native_value(v: &Value) -> Result<requests::Request, String> {
         project_id: optional("projectId"),
         project_name: optional("projectName"),
         started_at: text("startedAt"),
-        ended_at: None,
+        ended_at: optional("endedAt"),
         status: text("status"),
         model: optional("model"),
         provider: text("provider"),
@@ -752,6 +752,7 @@ impl History {
                     .map_err(fail)?;
                 }
             }
+            self.refresh_opencode_coverage()?;
             self.db.execute_batch("RELEASE native_delta").map_err(fail)
         })();
         if result.is_err() {
@@ -1261,12 +1262,13 @@ impl History {
         let from = cells.clone().unwrap_or_else(|| base("native", &scope));
         let count_expressions = if cells.is_some() {
             "coalesce(sum(matched),0),coalesce(sum(ambiguous),0),coalesce(sum(conflicts),0),
-             coalesce(sum(missing_response),0),coalesce(sum(no_gateway),0),coalesce(sum(identity_conflict),0)"
+             coalesce(sum(missing_response),0),coalesce(sum(no_gateway),0),coalesce(sum(identity_conflict),0),coalesce(sum(covered),0)"
         } else {
             "count(*) FILTER(WHERE association='response_id'),count(*) FILTER(WHERE association IN ('ambiguous','identity_conflict')),count(*) FILTER(WHERE usage_conflict=1),
              count(*) FILTER(WHERE native_response IS NULL),
              count(*) FILTER(WHERE native_response IS NOT NULL AND association='unlinked'),
-             count(*) FILTER(WHERE association='identity_conflict')"
+             count(*) FILTER(WHERE association='identity_conflict'),
+             count(*) FILTER(WHERE association='unlinked' AND gateway_match IS NOT NULL)"
         };
         let [
             matched,
@@ -1275,6 +1277,7 @@ impl History {
             missing_response,
             no_gateway,
             identity_conflict,
+            covered,
         ] = self
             .db
             .query_row(
@@ -1288,6 +1291,7 @@ impl History {
                         sql_count(r, 3)?,
                         sql_count(r, 4)?,
                         sql_count(r, 5)?,
+                        sql_count(r, 6)?,
                     ])
                 },
             )
@@ -1320,16 +1324,19 @@ impl History {
             let layout = self.request_layout(&full, q, now)?;
             let retained = self.native_request_cells_for(q, now, Some(layout), true)?;
             let count = if let Some(cells) = retained {
-                format!("SELECT coalesce(sum(matched),0) FROM {cells}")
+                format!("SELECT coalesce(sum(matched),0),coalesce(sum(covered),0) FROM {cells}")
             } else {
-                format!("SELECT count(*) FROM {native} WHERE association='response_id'")
+                format!("SELECT count(*) FILTER(WHERE association='response_id'),
+                    count(*) FILTER(WHERE association='unlinked' AND gateway_match IS NOT NULL) FROM {native}")
             };
-            let native_only = self
+            let (native_only, retained_coverage) = self
                 .db
-                .query_row(&count, [], |r| sql_count(r, 0))
+                .query_row(&count, [], |r| Ok((sql_count(r, 0)?, sql_count(r, 1)?)))
                 .map_err(fail)?;
+            let route_usage = covered.saturating_sub(retained_coverage);
             report["unified"] = json!({
-                "foldedNative":matched.saturating_sub(native_only),
+                "foldedNative":matched.saturating_sub(native_only) + route_usage,
+                "foldedOpenCodeUsage":route_usage,
                 "nativeOnlyExact":native_only,
                 "missingResponseId":missing_response,
                 "noGatewayCandidate":no_gateway,

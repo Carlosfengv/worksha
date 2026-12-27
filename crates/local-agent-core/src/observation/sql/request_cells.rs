@@ -13,7 +13,7 @@ pub(super) fn init(db: &Connection) -> Result<(), String> {
       CREATE INDEX temp.native_overview_time ON native_overview_facts(time);
       CREATE TEMP VIEW native_overview_input AS
         SELECT v,id,agent,model,time,instant,CAST(json_extract(stats,'$.usage.totalTokens') AS REAL) tokens,
-          json_extract(stats,'$.usageMissing')>0 partial,CASE WHEN association='response_id' THEN gateway_match END gateway_match,
+          json_extract(stats,'$.usageMissing')>0 partial,gateway_match,
           json_extract(stats,'$.usage.inputTokens') input_tokens,
           json_extract(stats,'$.usage.outputTokens') output_tokens,
           json_extract(stats,'$.usage.cachedInputTokens') cached_input_tokens,cache_in,cache_read
@@ -30,7 +30,7 @@ pub(super) fn init(db: &Connection) -> Result<(), String> {
       END;
       CREATE TEMP TABLE native_request_clock(scope TEXT PRIMARY KEY,created TEXT,expires INTEGER,fallback INTEGER);
       CREATE TEMP TABLE native_request_dirty(scope TEXT,bucket INTEGER,PRIMARY KEY(scope,bucket));
-      CREATE TEMP TABLE native_request_cells(scope TEXT,bucket INTEGER,agent TEXT,model TEXT,provider TEXT,id TEXT,v INTEGER,label TEXT,instant TEXT,stats TEXT,matched INTEGER,ambiguous INTEGER,conflicts INTEGER,unsafe INTEGER,missing_response INTEGER,no_gateway INTEGER,identity_conflict INTEGER,known_tokens INTEGER,missing_tokens INTEGER);
+      CREATE TEMP TABLE native_request_cells(scope TEXT,bucket INTEGER,agent TEXT,model TEXT,provider TEXT,id TEXT,v INTEGER,label TEXT,instant TEXT,stats TEXT,matched INTEGER,covered INTEGER,ambiguous INTEGER,conflicts INTEGER,unsafe INTEGER,missing_response INTEGER,no_gateway INTEGER,identity_conflict INTEGER,known_tokens INTEGER,missing_tokens INTEGER);
       CREATE INDEX temp.native_request_cell_scope ON native_request_cells(scope,bucket);
       CREATE TEMP TRIGGER native_request_insert AFTER INSERT ON current WHEN new.kind='native' BEGIN INSERT INTO native_request_dirty SELECT c.scope,new.v/4096 FROM native_request_clock c WHERE NOT EXISTS(SELECT 1 FROM native_request_dirty d WHERE d.scope=c.scope AND d.bucket=new.v/4096);END;
       CREATE TEMP TRIGGER native_request_delete AFTER DELETE ON current WHEN old.kind='native' BEGIN INSERT INTO native_request_dirty SELECT c.scope,old.v/4096 FROM native_request_clock c WHERE NOT EXISTS(SELECT 1 FROM native_request_dirty d WHERE d.scope=c.scope AND d.bucket=old.v/4096);END;
@@ -154,7 +154,7 @@ impl History {
         };
         let match_blocks = base.as_ref().map(|base| {
             format!(
-                "SELECT DISTINCT bucket FROM native_request_cells WHERE scope={base} AND matched>0"
+                "SELECT DISTINCT bucket FROM native_request_cells WHERE scope={base} AND (matched>0 OR covered>0)"
             )
         });
         let previous: Option<(String, i64, bool)> = self
@@ -259,6 +259,7 @@ impl History {
                   SELECT agent,model,provider,min(id) id,min(instant) instant,
                     {totals} stats,
                     count(*) FILTER(WHERE association='response_id') matched,
+                    count(*) FILTER(WHERE association='unlinked' AND gateway_match IS NOT NULL) covered,
                     count(*) FILTER(WHERE association IN ('ambiguous','identity_conflict')) ambiguous,
                     count(*) FILTER(WHERE usage_conflict=1) conflicts,
                     {unsafe_rows} unsafe,
@@ -269,7 +270,7 @@ impl History {
                     {missing} missing_tokens
                   FROM {block_source} WHERE v>={lo} AND v<{hi}
                   GROUP BY {bin},{dimensions})
-                  INSERT INTO native_request_cells SELECT {key},{bucket},g.agent,g.model,g.provider,g.id,c.v,b.label,g.instant,g.stats,g.matched,g.ambiguous,g.conflicts,g.unsafe,g.missing_response,g.no_gateway,g.identity_conflict,g.known_tokens,g.missing_tokens
+                  INSERT INTO native_request_cells SELECT {key},{bucket},g.agent,g.model,g.provider,g.id,c.v,b.label,g.instant,g.stats,g.matched,g.covered,g.ambiguous,g.conflicts,g.unsafe,g.missing_response,g.no_gateway,g.identity_conflict,g.known_tokens,g.missing_tokens
                   FROM totals g CROSS JOIN current c ON c.kind='native' AND c.id=g.id CROSS JOIN native_base b ON b.id=g.id"),[]).map_err(fail)?;
                 if count > MAX_CELLS {
                     break;
@@ -333,6 +334,6 @@ fn cells(key: &str, base: Option<&str>, match_blocks: Option<&str>) -> String {
         _ => format!("scope={key}"),
     };
     format!(
-        "(SELECT id,v,instant_ms(instant) time,instant started,instant,agent,model,provider,json_object('provider',label) value,stats,json_extract(stats,'$._cacheInput') cache_in,json_extract(stats,'$._cacheRead') cache_read,NULL ttft_sample,NULL duration_sample,NULL throughput_sample,matched,ambiguous,conflicts,missing_response,no_gateway,identity_conflict,known_tokens,missing_tokens FROM native_request_cells WHERE {scope})"
+        "(SELECT id,v,instant_ms(instant) time,instant started,instant,agent,model,provider,json_object('provider',label) value,stats,json_extract(stats,'$._cacheInput') cache_in,json_extract(stats,'$._cacheRead') cache_read,NULL ttft_sample,NULL duration_sample,NULL throughput_sample,matched,covered,ambiguous,conflicts,missing_response,no_gateway,identity_conflict,known_tokens,missing_tokens FROM native_request_cells WHERE {scope})"
     )
 }

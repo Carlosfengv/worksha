@@ -7,6 +7,7 @@ mod dashboard;
 mod export;
 mod fees;
 mod native_usage;
+mod opencode;
 mod overview;
 mod overview_cache;
 pub(super) mod raw_tracking;
@@ -229,6 +230,7 @@ impl History {
           CREATE INDEX temp.positions_version ON positions(v);") .map_err(fail)?;
         unified_requests::init(&db)?;
         request_cells::init(&db)?;
+        opencode::init(&db)?;
         let identity = std::fs::metadata(directory.join("observations.sqlite3")).map_err(fail)?;
         let content_epoch = super::content_epoch::read(&db).map_err(|_| "历史内容版本不可读取")?;
         Ok(Self {
@@ -682,6 +684,13 @@ impl History {
         Ok(())
     }
     pub(super) fn insert_request(&self, row: &requests::Request) -> Result<i64, String> {
+        self.insert_with_coverage(row, None)
+    }
+    fn insert_with_coverage(
+        &self,
+        row: &requests::Request,
+        coverage: Option<(&str, &str)>,
+    ) -> Result<i64, String> {
         let stats = requests::Summary::of([row]);
         let (mut input, mut cached) = (0u128, 0u128);
         for u in row
@@ -720,7 +729,9 @@ impl History {
             params![row.source,row.id,encode(&stats)?,timestamp(&row.started_at),
                 self.directory.group(&row.agent_id,row.agent_product_id.as_deref()),row.agent_id,row.agent_product_id,row.status,row.model,row.provider_key,row.session_id,row.project_id,search,!row.native_links.is_empty(),input.to_string(),cached.to_string(),aggregates::cost_metric(&row.cost,"USD"),stats.ttft.p50,stats.duration.p50,stats.throughput.p50,row.started_at,
                 native.map(|n|n.association.as_str()),native.map(|n|n.usage_conflict),unified_requests::usage_metadata(row),i64::try_from(row.native_links.len()).map_err(fail)?,i64::try_from(row.native_links.iter().filter(|l|l.usage_conflict).count()).map_err(fail)?,row.duration_ms.filter(|v|v.is_finite()),row.ttft_ms.filter(|v|v.is_finite()),
-                native.and_then(|n|n.response_id.as_deref()),native.and_then(|n|n.gateway_request_id.as_deref()),native.and_then(|n|n.matched_attempt_id.as_deref())]).map_err(fail)?;
+                native.and_then(|n|n.response_id.as_deref()),
+                native.and_then(|n|n.gateway_request_id.as_deref()).or(coverage.map(|c| c.0)),
+                native.and_then(|n|n.matched_attempt_id.as_deref()).or(coverage.map(|c| c.1))]).map_err(fail)?;
         let version = self.db.last_insert_rowid();
         execute(
             &self.db,

@@ -296,6 +296,19 @@ try {
   assert(
     observer.events().every((e) => e.phase === "entry" && e.kind === "plugin"),
   );
+  // Built-in read-only sources start enabled. An empty source has a known
+  // count until observation is explicitly disabled for the export below.
+  const readable = await fresh();
+  assert.equal(
+    readable.sourceSummaries.find((s) => s.sourceId === "codex").records,
+    "0",
+  );
+  await api(
+    "/api/session-sources",
+    { agentId: "codex", enabled: false },
+    200,
+    "PUT",
+  );
   let page = await fresh();
   assert.equal(
     page.sourceSummaries.find((s) => s.sourceId === "claude").records,

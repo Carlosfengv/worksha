@@ -7,6 +7,7 @@ pub mod config;
 pub mod credential_operations;
 pub mod credential_scope;
 mod desktop_clients;
+pub(crate) use desktop_clients::opencode_group;
 mod errors;
 pub use errors::{ErrorPolicy, InitialProviderWrite, error_policy};
 mod catalog_operations;

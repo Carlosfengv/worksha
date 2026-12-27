@@ -1,5 +1,5 @@
-//! Native response records retain their transcript identity. An upstream response
-//! ID is the only cross-source join key; timestamps, names and token counts are not.
+//! An upstream response ID is the only exact link. OpenCode route coverage
+//! affects unified statistics separately and never establishes billing evidence.
 use super::*;
 use crate::sessions::{CallSummary, SourceStatus};
 use std::collections::HashSet;
@@ -92,6 +92,10 @@ pub(crate) fn native_provider(family: &str, recorded: Option<&str>) -> (String, 
 }
 fn native_record(c: CallSummary, contexts: &HashMap<String, Context>) -> Request {
     let context = contexts.get(&c.session_id);
+    let ended_at = c
+        .result_at
+        .filter(|_| c.agent_id == "opencode")
+        .map(|t| t.to_rfc3339());
     let usage = c.usage.unwrap_or_default();
     let (provider_key, provider) = native_provider(&c.agent_id, c.provider.as_deref());
     let status = match c.status.as_str() {
@@ -112,7 +116,7 @@ fn native_record(c: CallSummary, contexts: &HashMap<String, Context>) -> Request
             agent_product_id: c.agent_product_id, session_id: Some(c.session_id),
             session_title: Some(c.session_title), project_id: context.and_then(|s| s.project_id.clone()),
             project_name: context.and_then(|s| s.project_name.clone()),
-            started_at: c.timestamp.unwrap_or_default(), ended_at: None, status: status.into(),
+            started_at: c.timestamp.unwrap_or_default(), ended_at, status: status.into(),
             model: c.model, provider, provider_key, usage_missing: usize::from(usage.total_tokens.is_none()), usage,
             cost: { let mut totals = provider_cost::Totals::default(); totals.add(&provider_cost::Cost::unknown("native_price_unconfirmed")); totals },
             duration_ms: None, ttft_ms: None, throughput: None,
@@ -120,7 +124,7 @@ fn native_record(c: CallSummary, contexts: &HashMap<String, Context>) -> Request
             attempts: vec![],
         }
 }
-fn different_usage(a: &Usage, b: &Usage) -> bool {
+pub(crate) fn different_usage(a: &Usage, b: &Usage) -> bool {
     [
         a.input_tokens.zip(b.input_tokens),
         a.output_tokens.zip(b.output_tokens),
@@ -259,7 +263,7 @@ impl SourceReport {
             native_missing_time: native.iter().filter(|r| time(&r.started_at).is_none() && matches(r, &Query { start: None, end: None, ..q.clone() })).count(),
             source_as_of,
             collectors: sources.into_iter().filter(|s| q.agent.as_deref().is_none_or(|a| directory.family(a).is_none_or(|f| f==s.agent_id))).map(|s| Collector {authorization_revision:s.authorization_revision, agent_id:s.agent_id, enabled:s.enabled, status:s.status, as_of:s.last_scan, last_successful_scan:s.last_successful_scan, error:s.error, skipped_files:s.skipped_files}).collect(),
-            scope: "各来源按当前筛选分别统计，单位为网关逻辑请求和原生模型响应记录。跨来源精确匹配按响应 ID 一对一配对，消费与计时采用网关记录，原生字段保留为独立证据。其余原生记录可能与网关重叠，各来源独立计数和计费。".into(),
+            scope: "网关按逻辑请求统计，原生按模型响应统计。全部来源按响应 ID 精确配对，另折叠能由同一 OpenCode 受管路由唯一核对的用量。路由核对不用于费用归属。其他记录可能重叠。".into(),
         }
     }
 }

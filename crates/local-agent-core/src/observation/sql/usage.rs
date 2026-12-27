@@ -494,7 +494,7 @@ impl History {
         let work = if unified {
             let native = self.usage_facts("provider", true)?;
             format!("(SELECT * FROM {gateway} UNION ALL
-                SELECT f.source_order,f.id,'n:'||f.id,{columns},CASE WHEN r.association='response_id' THEN r.attempt_match END
+                SELECT f.source_order,f.id,'n:'||f.id,{columns},r.attempt_match
                 FROM {native} f JOIN current c ON c.kind='native' AND c.id=f.id JOIN record_meta r ON r.v=c.v WHERE {agent})")
         } else {
             format!("(SELECT f.source_order,f.id,{columns} FROM {facts} f WHERE {agent})")
@@ -993,7 +993,7 @@ impl History {
             format!("(
               SELECT 'native' source,f.source_order,f.id,f.time,f.time_text,f.agent,f.product,f.pid,f.model,
                 json_set(f.stats,'$.cost',json_object('actual',json_array(),'estimated',json_array(),'unknownCalls',1)) stats,
-                f.t,f.ord,CASE WHEN r.association='response_id' THEN r.attempt_match END matched_attempt
+                f.t,f.ord,r.attempt_match matched_attempt
               FROM {native_facts} f
               JOIN current c ON c.kind='native' AND c.id=f.id
               JOIN record_meta r ON r.v=c.v

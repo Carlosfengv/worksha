@@ -186,7 +186,7 @@ pub fn render(
     Ok(bytes)
 }
 
-pub(super) fn opencode_group(provider_id: &str) -> String {
+pub(crate) fn opencode_group(provider_id: &str) -> String {
     format!("local_agent_{}", &files::hash(provider_id.as_bytes())[..16])
 }
 

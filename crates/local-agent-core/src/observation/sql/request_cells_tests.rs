@@ -2,6 +2,129 @@ use super::*;
 use crate::sessions::CallCatalog;
 use std::sync::Arc;
 
+#[test]
+fn opencode_managed_usage_folds_only_unique_pairs_in_the_selected_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObservationStore::open(dir.path()).unwrap();
+    let mut history = History::open(dir.path()).unwrap();
+    let mut data = catalog(1, 1);
+    let session = "opencode:ses_Atlas";
+    let call = &mut Arc::make_mut(&mut data.calls.chunks[0])[0];
+    call.agent_id = "opencode".into();
+    call.agent_product_id = None;
+    call.session_id = session.into();
+    call.status = "recorded".into();
+    call.response_id = None;
+    call.model = Some(crate::routing::ALIAS.into());
+    call.provider = Some(crate::providers::opencode_group("dynamic-atlas"));
+    call.result_at = Some(now() - chrono::Duration::minutes(59));
+    let mut gateway = row(0);
+    gateway.session_id = Some(session.into());
+    gateway.agent_id = "opencode".into();
+    gateway.agent_product_id = None;
+    gateway.requested_model = call.model.clone();
+    gateway.response_id = Some("upstream-only".into());
+    call.usage.as_mut().unwrap().reasoning_output_tokens = Some(0);
+    gateway.usage = call.usage.clone().unwrap();
+    gateway.routing = Some(crate::observation::RouteEvidence {
+        binding_id: "atlas".into(),
+        route_version_id: "v1".into(),
+        provider_revision: 1,
+        boundary: "test".into(),
+        service: None,
+        trace: None,
+    });
+    let page = |h: &mut History, source: &str, model: Option<&str>, session: Option<&str>| {
+        let q = requests::Query {
+            source: Some(source.into()),
+            model: model.map(str::to_owned),
+            session: session.map(str::to_owned),
+            ..Default::default()
+        };
+        let report = h.source_report(&q, now(), vec![], None).unwrap();
+        h.request_page(&q, now(), report, None).unwrap()
+    };
+    let sync = |h: &mut History, rev: &str, data: &crate::projects::ProjectCatalog| {
+        h.sync_native_catalog(rev.into(), &HashMap::new(), &data.calls)
+            .unwrap();
+    };
+    history.refresh(&[]).unwrap();
+    sync(&mut history, "native", &data);
+    assert_eq!(page(&mut history, "unified", None, None)["total"], 1);
+    store.save(&gateway).unwrap();
+    history.refresh(&[]).unwrap();
+    history.refresh_native().unwrap();
+    for filter in [None, Some(session)] {
+        let both = page(&mut history, "unified", None, filter);
+        assert_eq!(both["total"], 1);
+        assert_eq!(both["summary"]["usage"]["totalTokens"], 12);
+        assert_eq!(both["sourceReport"]["unified"]["foldedOpenCodeUsage"], 1);
+        assert_eq!(both["sourceReport"]["matchedNative"], 0);
+        assert_eq!(both["items"][0]["source"], "gateway");
+        assert_eq!(page(&mut history, "native", None, filter)["total"], 1);
+        assert_eq!(page(&mut history, "linked", None, filter)["total"], 0);
+        let native = page(&mut history, "unified", Some(crate::routing::ALIAS), filter);
+        assert_eq!(native["items"][0]["source"], "native");
+        assert_eq!(native["sourceReport"]["unified"]["foldedNative"], 0);
+    }
+    history.sync_native_analysis(&data).unwrap();
+    let overview = crate::observation::OverviewQuery {
+        source: "unified".into(),
+        agent: Some("opencode".into()),
+        metric: "tokens".into(),
+        range: 24,
+        window: None,
+        dimension: "agent".into(),
+        provider: None,
+    };
+    assert_eq!(history.analysis(&overview, now()).unwrap()["total"], 12.0);
+    for variant in [
+        "another_route",
+        "different_usage",
+        "reasoning_conflict",
+        "pending",
+        "outside",
+        "conflict",
+        "other_session",
+        "duplicate",
+    ] {
+        let mut changed = data.clone();
+        let calls = Arc::make_mut(&mut changed.calls.chunks[0]);
+        match variant {
+            "another_route" => {
+                calls[0].provider = Some(crate::providers::opencode_group("dynamic-other"))
+            }
+            "different_usage" => calls[0].usage.as_mut().unwrap().input_tokens = Some(1),
+            "reasoning_conflict" => {
+                calls[0].usage.as_mut().unwrap().reasoning_output_tokens = Some(1)
+            }
+            "pending" => calls[0].result_at = None,
+            "outside" => calls[0].timestamp = Some("2026-10-21T02:00:05Z".into()),
+            "conflict" => calls[0].model = Some("other".into()),
+            "other_session" => calls[0].session_id = "opencode:ses_Other".into(),
+            _ => {
+                let mut other = calls[0].clone();
+                other.id.push('2');
+                calls.push(other);
+            }
+        }
+        let count = 1 + calls.len();
+        sync(&mut history, variant, &changed);
+        assert_eq!(
+            page(&mut history, "unified", None, None)["total"],
+            count,
+            "{variant}"
+        );
+    }
+    sync(&mut history, "restored", &data);
+    assert_eq!(page(&mut history, "unified", None, None)["total"], 1);
+    gateway.id = "second".into();
+    store.save(&gateway).unwrap();
+    history.refresh(&[]).unwrap();
+    history.refresh_native().unwrap();
+    assert_eq!(page(&mut history, "unified", None, None)["total"], 3);
+}
+
 pub(super) fn catalog(files: usize, calls: usize) -> crate::projects::ProjectCatalog {
     let mut c = crate::associated_cost_tests::catalog();
     let prototype = c.calls[0].clone();
