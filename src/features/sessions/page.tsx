@@ -1,3 +1,4 @@
+import { periodFields } from "@/shared/lib/time-range";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import type { Page, Snapshot } from "@/app/types";
 import {
@@ -222,7 +223,7 @@ function SessionWorkspace({
       sessionsApi.sessions({
         agent: agent === "all" ? undefined : agent,
         query: deferredSearch || undefined,
-        days: days === "all" ? undefined : Number(days),
+        ...periodFields(days),
         status: status === "all" ? undefined : status,
         project: project ?? undefined,
         model: deferredModel || undefined,
@@ -580,6 +581,10 @@ function SessionWorkspace({
             </div>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <SessionDateFilter
+              value={days}
+              onChange={(value) => changeListView("days", value)}
+            />
             <Select
               size="sm"
               value={sort}
@@ -621,10 +626,6 @@ function SessionWorkspace({
                     <TabItem value="time" label="按时间排序" />
                   </TabsList>
                 </Tabs>
-                <SessionDateFilter
-                  value={days}
-                  onChange={(value) => changeListView("days", value)}
-                />
                 <Button
                   variant="ghost"
                   size="sm"

@@ -94,6 +94,7 @@ pub(super) struct QueryFilter {
     purpose: Option<String>,
     choices: BTreeMap<String, DeliverableChoice>,
     pub days: Option<u16>,
+    pub window: Option<local_agent_core::time_window::TimeWindow>,
     pub agent: Option<String>,
     pub scenario: Option<String>,
     pub category: Option<String>,
@@ -122,6 +123,10 @@ pub(super) fn parse_filter(raw: &Fields) -> Result<QueryFilter> {
                     Some("file") => catalog::Arrangement::File,
                     _ => return Err(fail("invalid_input")),
                 });
+            }
+            "window" => {
+                out.window =
+                    Some(serde_json::from_value(value.clone()).map_err(|_| fail("invalid_input"))?);
             }
             "days" => {
                 let parsed = value
@@ -204,7 +209,8 @@ pub(super) fn parse_filter(raw: &Fields) -> Result<QueryFilter> {
             _ => return Err(fail("invalid_input")),
         }
     }
-    if (out.arrangement.is_none() && out.purpose.is_some())
+    if (out.window.is_some() && out.days.is_some())
+        || (out.arrangement.is_none() && out.purpose.is_some())
         || (out.arrangement.is_some() && out.scenario.is_some())
         || (out.arrangement.is_none()
             && matches!(
@@ -459,7 +465,15 @@ fn parse_rfc3339_utc(value: Option<&str>) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-fn in_days_window(time: Option<&str>, days: u16, now: DateTime<Utc>) -> bool {
+fn in_days_window(
+    time: Option<&str>,
+    days: u16,
+    now: DateTime<Utc>,
+    window: Option<local_agent_core::time_window::TimeWindow>,
+) -> bool {
+    if let Some(w) = window {
+        return w.matches(time);
+    }
     if days == 0 {
         return true;
     }
@@ -903,7 +917,11 @@ fn collect(
     allowed: Option<&ProjectDir<'_>>,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<DeliverablesSnapshot> {
-    let days = filter.days.unwrap_or(def.default_days);
+    let days = if filter.window.is_some() {
+        0
+    } else {
+        filter.days.unwrap_or(def.default_days)
+    };
     #[cfg(test)]
     {
         state.plugins.cache.lock().unwrap().deliverable_collections += 1;
@@ -984,7 +1002,7 @@ fn collect(
     let now = Utc::now();
     let mut options: BTreeMap<String, (String, u64)> = BTreeMap::new();
     for e in &raw_events {
-        if in_days_window(e.occurred_at.as_deref(), days, now) {
+        if in_days_window(e.occurred_at.as_deref(), days, now, filter.window) {
             options
                 .entry(e.agent_id.clone())
                 .or_insert_with(|| (e.agent_label.clone(), 0))
@@ -1015,7 +1033,7 @@ fn collect(
                 continue;
             };
             if write.outcome != local_agent_core::domain::facts::Outcome::Success
-                || !in_days_window(write.occurred_at.as_deref(), days, now)
+                || !in_days_window(write.occurred_at.as_deref(), days, now, filter.window)
             {
                 continue;
             }
@@ -1297,7 +1315,11 @@ fn build_snapshot(
     if sources_partial {
         issues.push("部分来源未就绪或索引不完整".to_owned());
     }
-    let days = filter.days.unwrap_or(def.default_days);
+    let days = if filter.window.is_some() {
+        0
+    } else {
+        filter.days.unwrap_or(def.default_days)
+    };
     let search = filter.query.as_ref().map(|v| v.to_lowercase());
     let moved = filter.arrangement.and_then(|_| purpose::moved(raw_events));
     let raw_events = moved.as_deref().unwrap_or(raw_events);
@@ -1305,7 +1327,7 @@ fn build_snapshot(
     if filter.arrangement.is_some() {
         for event in raw_events
             .iter()
-            .filter(|e| in_days_window(e.occurred_at.as_deref(), days, now))
+            .filter(|e| in_days_window(e.occurred_at.as_deref(), days, now, filter.window))
         {
             identities.entry(&event.path).or_default().add(event);
         }
@@ -1317,7 +1339,7 @@ fn build_snapshot(
     let mut by_path: BTreeMap<String, AggregatedFile> = BTreeMap::new();
     let mut by_path_and_session: BTreeMap<(String, String), AggregatedFile> = BTreeMap::new();
     for ev in raw_events {
-        if !in_days_window(ev.occurred_at.as_deref(), days, now) {
+        if !in_days_window(ev.occurred_at.as_deref(), days, now, filter.window) {
             continue;
         }
         let category = catalog::category(Path::new(&ev.path), filter);
@@ -1668,7 +1690,7 @@ fn build_snapshot(
                                 .is_some_and(|b| b.to_lowercase().contains(q))
                     });
                     commits.retain(|c| {
-                        in_days_window(Some(&c.occurred_at), days, now)
+                        in_days_window(Some(&c.occurred_at), days, now, filter.window)
                             && (catalog.is_some() || commit_matches(c, filter, needle))
                     });
                     if !commits.is_empty() && catalog == Some(catalog::Arrangement::Outcome) {

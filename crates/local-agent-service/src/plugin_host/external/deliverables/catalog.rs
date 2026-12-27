@@ -129,6 +129,7 @@ impl<'a> Index<'a> {
         events: &'a [RawWriteEvent],
         days: u16,
         now: DateTime<Utc>,
+        window: Option<local_agent_core::time_window::TimeWindow>,
         home: Option<&Path>,
         containers: &HashMap<String, ContainerHit>,
     ) -> Self {
@@ -137,7 +138,7 @@ impl<'a> Index<'a> {
         let mut directories = BTreeMap::<_, DirectoryEvidence>::new();
         let mut handoffs = BTreeMap::<_, BTreeSet<&Path>>::new();
         for ev in events {
-            if !in_days_window(ev.occurred_at.as_deref(), days, now) {
+            if !in_days_window(ev.occurred_at.as_deref(), days, now, window) {
                 continue;
             }
             let path = Path::new(&ev.path);
@@ -447,11 +448,11 @@ pub(super) fn project(
     disk_info: &mut impl FnMut(&str) -> (DeliverableDiskState, Option<u64>, Option<String>),
     check: &dyn Fn() -> Result<()>,
 ) -> Result<Projection> {
-    let index = Index::new(events, days, now, home, containers);
+    let index = Index::new(events, days, now, filter.window, home, containers);
     let mut comparisons = BTreeMap::<_, u8>::new();
     for event in events {
         let path = Path::new(&event.path);
-        if in_days_window(event.occurred_at.as_deref(), days, now)
+        if in_days_window(event.occurred_at.as_deref(), days, now, filter.window)
             && let Some((dir, signal)) = comparison_signal(path)
         {
             *comparisons.entry((dir, session(event))).or_default() |= signal;

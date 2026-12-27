@@ -116,6 +116,7 @@ export interface AgentUsageQuery {
   agent: string;
   source: "native" | "gateway" | "unified";
   days?: number;
+  window?: string;
   provider?: string;
   model?: string;
   cursor?: string;

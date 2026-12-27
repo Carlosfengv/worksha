@@ -310,7 +310,7 @@ pub(super) fn assess(
         }
         if hit.at.is_none() {
             snapshot.undated += 1;
-            if filter.days.unwrap_or(0) > 0 {
+            if filter.window.is_some() || filter.days.unwrap_or(0) > 0 {
                 return false;
             }
         }

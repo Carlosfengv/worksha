@@ -1,3 +1,4 @@
+import { periodFields } from "@/shared/lib/time-range";
 import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +32,7 @@ export function ProjectCalls({
     const query = {
       project: projectId,
       agent: agent === "all" ? undefined : agent,
-      days: days === "all" ? undefined : Number(days),
+      ...periodFields(days),
       provider,
       kind: provider
         ? ("model" as const)

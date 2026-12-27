@@ -1,14 +1,10 @@
+import { usagePresets, TimeRangeFilter } from "@/shared/ui/time-range-filter";
+import { periodFields } from "@/shared/lib/time-range";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { CostTotalsView } from "@/shared/ui/associated-costs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import {
   Dialog,
   DialogContent,
@@ -69,7 +65,7 @@ export function AgentModelUsage({ agentId }: { agentId: AgentProductId }) {
       agentsApi.agentUsage({
         agent: queryAgent,
         source,
-        days: days === "all" ? undefined : Number(days),
+        ...periodFields(days),
         provider: provider === "all" ? undefined : provider,
         model: model.trim() || undefined,
         cursor,
@@ -143,22 +139,17 @@ export function AgentModelUsage({ agentId }: { agentId: AgentProductId }) {
             <SelectItem value="gateway">本地网关 · 上游服务</SelectItem>
           </SelectContent>
         </Select>
-        <Select
+        <TimeRangeFilter
+          label="模型调用日期范围"
+          size="md"
+          presets={usagePresets}
           value={days}
-          onValueChange={(value) => {
+          onChange={(value) => {
             setDays(value);
             setProvider("all");
             changeFilter();
           }}
-        >
-          <SelectTrigger aria-label="模型调用日期范围" />
-          <SelectContent>
-            <SelectItem value="all">全部调用日期</SelectItem>
-            <SelectItem value="1">最近 24 小时</SelectItem>
-            <SelectItem value="7">最近 7 天</SelectItem>
-            <SelectItem value="30">最近 30 天</SelectItem>
-          </SelectContent>
-        </Select>
+        />
         <Select
           value={provider}
           onValueChange={(value) => {
@@ -330,31 +321,13 @@ export function AgentModelUsage({ agentId }: { agentId: AgentProductId }) {
           从第一页重新读取
         </Button>
       )}
-      <Accordion className="w-full">
-        <AccordionItem value="scope">
-          <AccordionTrigger>统计说明</AccordionTrigger>
-          <AccordionContent>
-            <div className="space-y-2 text-label text-fg-muted">
-              <p>
-                {source === "unified"
-                  ? "已按当前筛选折叠精确关联的原生响应。网关按尝试计数，原生按响应计数。"
-                  : source === "native"
-                    ? "按模型响应时间统计，历史登录方式可能未知。"
-                    : "按网关请求开始时间统计，包含重试与已报告用量的失败请求。"}
-              </p>
-              <p>
-                只计入来源明确的调用；无法归属的记录可切换“同家客户端来源未知”查看。当前配置不用于分配历史用量。
-              </p>
-              <p>
-                {source === "unified"
-                  ? "网关费用按入选尝试统计，原生代表记录的费用保留未知。"
-                  : "原生来源仅包含已精确关联的网关费用。两种单源统计可能重叠。"}
-              </p>
-              <p>模型用量与账户额度分开统计，订阅不折算 API 费用。</p>
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
+      <p className="text-label text-fg-muted">
+        {source === "unified"
+          ? "精确关联的用量只计一次，订阅不折算 API 费用。"
+          : source === "native"
+            ? "按响应时间统计，仅含已关联的网关费用。"
+            : "按网关开始时间统计，含重试与已知用量失败请求。"}
+      </p>
       <Dialog
         open={Boolean(selected)}
         onOpenChange={(open) => {

@@ -21,7 +21,14 @@ pub(super) fn query(
 ) -> Result<(SkillObservation, String, Option<String>)> {
     let mut filter: SkillFilter =
         serde_json::from_value(serde_json::json!(request.filter)).checked("invalid_input")?;
-    let days = *filter.days.get_or_insert(def.default_days);
+    let days = if filter.window.is_some() {
+        if filter.days.is_some() || filter.benchmark {
+            return Err(fail("invalid_input"));
+        }
+        0
+    } else {
+        *filter.days.get_or_insert(def.default_days)
+    };
     if request.context.is_some()
         || !matches!(days, 0 | 1 | 7 | 30)
         || filter

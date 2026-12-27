@@ -1,3 +1,5 @@
+import { usagePresets, TimeRangeFilter } from "@/shared/ui/time-range-filter";
+import { periodFields, timeBounds } from "@/shared/lib/time-range";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import {
   Select,
@@ -10,7 +12,7 @@ import type { ProviderUsageQuery } from "../types";
 
 export type UsageFilters = Pick<
   ProviderUsageQuery,
-  "source" | "agent" | "days"
+  "source" | "agent" | "days" | "window"
 >;
 export function providerHistoryHref(id: string, filters: UsageFilters) {
   const params = new URLSearchParams();
@@ -22,10 +24,12 @@ export function providerHistoryHref(id: string, filters: UsageFilters) {
 export function readUsageFilters(params: URLSearchParams): UsageFilters {
   const source = params.get("source");
   const days = Number(params.get("days"));
+  const period = params.get("window");
   return {
     source: source === "native" || source === "unified" ? source : "gateway",
     agent: params.get("agent") ?? undefined,
-    days: [1, 7, 30].includes(days) ? days : undefined,
+    days: !period && [1, 7, 30].includes(days) ? days : undefined,
+    window: period && timeBounds(period) ? period : undefined,
   };
 }
 
@@ -37,6 +41,7 @@ export function writeUsageFilters(
     source: filters.source,
     agent: filters.agent,
     days: filters.days,
+    window: filters.window,
   })) {
     if (value == null) params.delete(key);
     else params.set(key, String(value));
@@ -65,23 +70,13 @@ export function ProviderUsageFilters({
           <SelectItem value="unified">统一来源</SelectItem>
         </SelectContent>
       </Select>
-      <Select
-        value={value.days?.toString() ?? "all"}
-        onValueChange={(days) =>
-          onChange({
-            ...value,
-            days: days === "all" ? undefined : Number(days),
-          })
-        }
-      >
-        <SelectTrigger aria-label="供应商调用日期" />
-        <SelectContent>
-          <SelectItem value="all">全部调用日期</SelectItem>
-          <SelectItem value="1">最近 24 小时</SelectItem>
-          <SelectItem value="7">最近 7 天</SelectItem>
-          <SelectItem value="30">最近 30 天</SelectItem>
-        </SelectContent>
-      </Select>
+      <TimeRangeFilter
+        label="供应商调用日期"
+        size="md"
+        presets={usagePresets}
+        value={value.window ?? value.days?.toString() ?? "all"}
+        onChange={(next) => onChange({ ...value, ...periodFields(next) })}
+      />
       <Select
         value={value.agent ?? "all"}
         onValueChange={(agent) =>

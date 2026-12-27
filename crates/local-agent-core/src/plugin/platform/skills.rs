@@ -36,6 +36,8 @@ pub enum SkillResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillFilter {
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub query: Option<String>,
     pub agent: Option<String>,
     pub skill_id: Option<String>,

@@ -5,14 +5,10 @@ async function openHistory(page: import("@playwright/test").Page, url: string) {
   await page.goto(url);
   await page
     .getByRole("tab", {
-      name: url.endsWith("/providers") ? "额度与费用" : "调用与用量",
+      name: url.endsWith("/providers") ? "调用统计" : "调用与用量",
       exact: true,
     })
     .click();
-  if (url.endsWith("/providers"))
-    await page
-      .getByRole("button", { name: "供应商调用统计", exact: true })
-      .click();
 }
 
 test("costs keep actual zero, estimates and unknown separate, with per-call evidence and model scopes", async ({

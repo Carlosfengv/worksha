@@ -427,6 +427,12 @@ fn observe(
             if at.is_none() && quality.is_none() {
                 undated += 1;
             }
+            if filter
+                .window
+                .is_some_and(|window| at.map_or(quality.is_none(), |t| !window.contains(t)))
+            {
+                continue;
+            }
             if let Some(days) = filter.days.filter(|&days| days > 0)
                 && at.map_or(quality.is_none(), |t| {
                     let age = (q.today - SkillQuery::day(t)).num_days();

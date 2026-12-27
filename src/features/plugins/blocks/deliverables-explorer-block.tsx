@@ -1,3 +1,5 @@
+import { pluginPresets, TimeRangeFilter } from "@/shared/ui/time-range-filter";
+import { timeBounds } from "@/shared/lib/time-range";
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -34,7 +36,7 @@ import type { GitRequest } from "./deliverables-git";
 
 export type DeliverablesFilterState = {
   purpose?: Scope;
-  days: number;
+  days: number | string;
   agent: string;
   arrangement: "outcome" | "directory" | "file";
   category: "all" | "project" | DeliverableFileCategory;
@@ -43,8 +45,10 @@ export type DeliverablesFilterState = {
 };
 
 export function deliveryFilters(filter: DeliverablesFilterState) {
+  const { days, ...fields } = filter;
   return {
-    ...filter,
+    ...fields,
+    ...(typeof days === "string" ? { window: days } : { days }),
     purpose:
       filter.purpose ??
       (filter.arrangement === "outcome" && !filter.query ? "main" : "all"),
@@ -343,22 +347,14 @@ export function DeliverablesExplorerBlock({
             ))}
           </SelectContent>
         </Select>
-        <Select
-          size="sm"
+        <TimeRangeFilter
+          label="时间范围"
+          presets={pluginPresets}
           value={String(filter.days)}
-          onValueChange={(value) => {
-            if (value) apply({ days: Number(value) });
-          }}
-        >
-          <SelectTrigger aria-label="时间范围" contentSized />
-          <SelectContent>
-            {[1, 7, 30, 0].map((d) => (
-              <SelectItem key={d} value={String(d)}>
-                {d === 0 ? "全部时间" : d === 1 ? "今天" : `近 ${d} 天`}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          onChange={(value) =>
+            apply({ days: timeBounds(value) ? value : Number(value) })
+          }
+        />
         <Select
           size="sm"
           value={filter.agent}

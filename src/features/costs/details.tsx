@@ -127,7 +127,8 @@ export function CostDetails({
   id,
   agent,
   days,
-}: Pick<CostQuery, "scope" | "id" | "agent" | "days">) {
+  window: period,
+}: Pick<CostQuery, "scope" | "id" | "agent" | "days" | "window">) {
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
   const [groupBy, setGroupBy] = useState("provider");
@@ -139,10 +140,11 @@ export function CostDetails({
       id,
       agent,
       days,
+      window: period,
       provider: provider || undefined,
       model: model || undefined,
     }),
-    [scope, id, agent, days, provider, model],
+    [scope, id, agent, days, period, provider, model],
   );
   const key = JSON.stringify(query);
   const [state, setState] = useState<{
@@ -345,9 +347,6 @@ export function CostDetails({
           加载更多费用调用
         </Button>
       )}
-      <p className="text-label text-fg-muted">
-        每次网关尝试计量一次，重试分别记录。原生响应不重复计费；未关联和缺少计价依据的保留未知。
-      </p>
     </section>
   );
 }

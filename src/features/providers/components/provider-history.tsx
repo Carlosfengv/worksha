@@ -2,12 +2,6 @@ import { useMemo, useState } from "react";
 import { recordAgentKey } from "@/shared/types/agent";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import type { ColumnDef } from "@tanstack/react-table";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -264,39 +258,9 @@ export function ProviderUsageStatus({
 }
 export function ProviderUsageNotes() {
   return (
-    <Accordion className="w-full min-w-0">
-      <AccordionItem value="scope">
-        <AccordionTrigger>统计说明</AccordionTrigger>
-        <AccordionContent>
-          <div className="space-y-2 text-label text-fg-muted">
-            <p>
-              汇总覆盖当前筛选下的全部已保留记录。统一来源中，范围内一对一关联的响应采用网关尝试用量。关联有歧义或身份冲突时保留各自记录。
-            </p>
-            <p>
-              按请求连接
-              ID、保存的路由快照或明确的原生专用标识归属；不按当前模型、名称或
-              Endpoint 猜测历史连接。缺少证据的记录进入“未归属调用”。
-            </p>
-            <p>
-              包含失败和重试尝试；缓存与推理 Token 已包含在输入 /
-              输出中。未报告用量保留未知，部分报告标为“部分”。实际费用仅取服务商返回的扣费字段；估算费用按真实
-              Token
-              和对应价格计算，两者分别汇总，每次调用只计一类。缺少价格或必要用量的费用为未知，账户余额不当作调用费用。
-            </p>
-            <p>
-              估算仅含模型 Token
-              费用；不含税、充值手续费及独立搜索等费用。价格有适用期，高峰 /
-              非高峰按 UTC
-              判断；超出已核实范围保留未知。不同币种分别展示，不自动换算。
-            </p>
-            <p>
-              原生范围取决于会话来源授权和索引状态；网关保留集上限为 100,000
-              条，不代表服务商全部账单。
-            </p>
-          </div>
-        </AccordionContent>
-      </AccordionItem>
-    </Accordion>
+    <p className="text-label text-fg-muted">
+      按请求证据归属并区分实际与估算费用，未知不补零，不同币种不相加；原生覆盖取决于授权与索引状态。
+    </p>
   );
 }
 export function ProviderHistory({

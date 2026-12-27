@@ -3,12 +3,8 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
+import { TimeRangeFilter } from "@/shared/ui/time-range-filter";
+import { timeBounds } from "@/shared/lib/time-range";
 import { elapsedLabel } from "@/features/observation/activity-performance";
 import { phaseLabels } from "@/features/observation/published-activities";
 import { useSharedQuery } from "@/shared/hooks/use-shared-read";
@@ -94,7 +90,7 @@ export function ActivityWorkspace({
   onClose: () => void;
   closeLabel?: string;
 }) {
-  const [range, setRange] = useState(10800);
+  const [range, setRange] = useState("10800");
   const [gateway, setGateway] = useState(false);
   const [historical, setHistorical] = useState(true);
   const [session, setSession] = useState(sessionId);
@@ -107,7 +103,9 @@ export function ActivityWorkspace({
   }, []);
   const input: UnifiedActivityQuery = {
     scope,
-    rangeSeconds: range,
+    ...(timeBounds(range)
+      ? { rangeSeconds: 0, window: range }
+      : { rangeSeconds: Number(range) }),
     productId,
     sessionId: session,
     includeGateway: scope.kind !== "external" && gateway,
@@ -191,18 +189,18 @@ export function ActivityWorkspace({
         <Button variant="tertiary" size="sm" onClick={onClose}>
           {closeLabel}
         </Button>
-        <Select
-          value={String(range)}
-          onValueChange={(v) => setRange(Number(v))}
-        >
-          <SelectTrigger aria-label="活动时间范围" />
-          <SelectContent>
-            <SelectItem value="300">最近 5 分钟</SelectItem>
-            <SelectItem value="3600">最近 1 小时</SelectItem>
-            <SelectItem value="10800">最近 3 小时</SelectItem>
-            <SelectItem value="86400">最近 24 小时</SelectItem>
-          </SelectContent>
-        </Select>
+        <TimeRangeFilter
+          label="活动时间范围"
+          size="md"
+          value={range}
+          onChange={setRange}
+          presets={[
+            ["300", "最近 5 分钟"],
+            ["3600", "最近 1 小时"],
+            ["10800", "最近 3 小时"],
+            ["86400", "最近 24 小时"],
+          ]}
+        />
         <label className="flex items-center gap-2 text-label">
           <Checkbox
             checked={gateway && scope.kind !== "external"}

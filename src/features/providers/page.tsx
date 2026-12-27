@@ -6,12 +6,6 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { useIcon } from "@/lib/icon-context";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
@@ -112,15 +106,18 @@ export function ProvidersPage({
   const Plus = useIcon("plus");
   const workspace = useWorkspaceNavigation();
   const status = useSharedRead(providerStatusResource, !!data);
-  const listTab =
-    selectedTab === "quotas"
-      ? "quotas"
-      : selectedTab === "connections" ||
-          selectedTab === "sources" ||
-          selectedTab === "iam-client"
-        ? "connections"
-        : "models";
   const listSearch = new URLSearchParams(routeSearch);
+  const listTab =
+    selectedTab === "usage" ||
+    (selectedTab === "quotas" && listSearch.has("source"))
+      ? "usage"
+      : selectedTab === "quotas"
+        ? "quotas"
+        : selectedTab === "connections" ||
+            selectedTab === "sources" ||
+            selectedTab === "iam-client"
+          ? "connections"
+          : "models";
   const savedKind = listSearch.get("connectionKind");
   const connectionKind =
     savedKind === "api" || savedKind === "iam" || savedKind === "all"
@@ -131,14 +128,12 @@ export function ProvidersPage({
   const openList = (tab: string, kind = connectionKind) => {
     const params = new URLSearchParams(routeSearch);
     params.set("tab", tab);
+    if (tab !== "usage") params.delete("source");
     if (kind === "all") params.delete("connectionKind");
     else params.set("connectionKind", kind);
     workspace.open(`#/providers?${params}`);
   };
 
-  const [usageSection, setUsageSection] = useState(() =>
-    listSearch.has("source") ? "usage" : "",
-  );
   const usageFilters = readUsageFilters(listSearch);
   const setUsageFilters = (filters: UsageFilters) => {
     const params = new URLSearchParams(routeSearch);
@@ -146,13 +141,13 @@ export function ProvidersPage({
     const path = selectedId
       ? `/providers/${encodeURIComponent(selectedId)}`
       : "/providers";
-    if (!selectedId && listTab === "quotas") params.set("tab", "quotas");
+    if (!selectedId) params.set("tab", "usage");
     workspace.open(`#${path}?${params}`);
   };
   const usage = useSharedQuery(
     providerUsageResource,
     usageFilters,
-    !!data && !selectedId && listTab === "quotas" && usageSection === "usage",
+    !!data && !selectedId && listTab === "usage",
   );
   const setupReturn =
     selectedId === "_new" ? modelServiceSetupReturn(routeSearch) : null;
@@ -410,6 +405,7 @@ export function ProvidersPage({
               <TabItem value="models" label="模型目录" />
               <TabItem value="connections" label="供应商连接" />
               <TabItem value="quotas" label="额度与费用" />
+              <TabItem value="usage" label="调用统计" />
             </TabsList>
             <TabPanel value="models" keepMounted className="pt-3">
               <ProviderModelInventory
@@ -491,67 +487,53 @@ export function ProvidersPage({
                 providers={data.providers}
                 dshConnectionHref={`#/agents/${encodeURIComponent(bundledDshAgent.id)}?tab=connection`}
               />
-              <Accordion
-                className="w-full"
-                value={usageSection}
-                onValueChange={setUsageSection}
-              >
-                <AccordionItem value="usage">
-                  <AccordionTrigger>供应商调用统计</AccordionTrigger>
-                  <AccordionContent className="min-w-0 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <ProviderUsageFilters
-                        value={usageFilters}
-                        onChange={setUsageFilters}
-                      />
-                      <Button
-                        variant="tertiary"
-                        size="sm"
-                        loading={usage.loading}
-                        onClick={usage.reload}
-                      >
-                        刷新调用统计
-                      </Button>
-                    </div>
-                    <ProviderUsageStatus
-                      data={usage.data}
-                      error={usage.error}
-                      reload={usage.reload}
-                    />
-                    <ProviderTable
-                      providers={configured}
-                      usageFilters={usageFilters}
-                      status={freshStatus}
-                      onEdit={edit}
-                      onVerify={requestVerification}
-                      usage={
-                        usage.data?.sourceState === "disabled"
-                          ? null
-                          : usage.data
-                      }
-                    />
-                    <ProviderUsageSummary
-                      totals={
-                        usage.data?.sourceState === "disabled"
-                          ? null
-                          : usage.data?.summary
-                      }
-                    />
-                    {usage.data && usage.data.unattributed.calls > 0 && (
-                      <Button variant="link" size="sm" asChild>
-                        <a href={providerHistoryHref("_unknown", usageFilters)}>
-                          未归属调用 ·{" "}
-                          {usage.data.unattributed.calls.toLocaleString(
-                            "zh-CN",
-                          )}{" "}
-                          次
-                        </a>
-                      </Button>
-                    )}
-                    <ProviderUsageNotes />
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
+            </TabPanel>
+            <TabPanel value="usage" className="min-w-0 space-y-3 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <ProviderUsageFilters
+                  value={usageFilters}
+                  onChange={setUsageFilters}
+                />
+                <Button
+                  variant="tertiary"
+                  size="sm"
+                  loading={usage.loading}
+                  onClick={usage.reload}
+                >
+                  刷新调用统计
+                </Button>
+              </div>
+              <ProviderUsageStatus
+                data={usage.data}
+                error={usage.error}
+                reload={usage.reload}
+              />
+              <ProviderTable
+                providers={configured}
+                usageFilters={usageFilters}
+                status={freshStatus}
+                onEdit={edit}
+                onVerify={requestVerification}
+                usage={
+                  usage.data?.sourceState === "disabled" ? null : usage.data
+                }
+              />
+              <ProviderUsageSummary
+                totals={
+                  usage.data?.sourceState === "disabled"
+                    ? null
+                    : usage.data?.summary
+                }
+              />
+              {usage.data && usage.data.unattributed.calls > 0 && (
+                <Button variant="link" size="sm" asChild>
+                  <a href={providerHistoryHref("_unknown", usageFilters)}>
+                    未归属调用 ·{" "}
+                    {usage.data.unattributed.calls.toLocaleString("zh-CN")} 次
+                  </a>
+                </Button>
+              )}
+              <ProviderUsageNotes />
             </TabPanel>
           </Tabs>
           <PluginEntries kind="providers" />

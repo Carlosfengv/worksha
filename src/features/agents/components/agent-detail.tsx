@@ -1,3 +1,4 @@
+import { periodFields } from "@/shared/lib/time-range";
 import { connectionProfile } from "@/shared/types/agent-connection";
 import { AssociatedCostsView } from "@/shared/ui/associated-costs";
 import type { Snapshot } from "@/app/types";
@@ -95,7 +96,7 @@ export function AgentDetail({
     (cursor?: string) =>
       sessionsApi.sessions({
         agent: agent.id,
-        days: days === "all" ? undefined : Number(days),
+        ...periodFields(days),
         cursor,
       }),
     [agent.id, days],

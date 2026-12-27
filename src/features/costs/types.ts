@@ -6,6 +6,7 @@ export interface CostQuery {
   id: string;
   agent?: string;
   days?: number;
+  window?: string;
   provider?: string;
   model?: string;
   cursor?: string;

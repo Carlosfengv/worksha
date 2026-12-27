@@ -1,3 +1,5 @@
+import { pluginPresets, TimeRangeFilter } from "@/shared/ui/time-range-filter";
+import { timeBounds } from "@/shared/lib/time-range";
 import {
   useCallback,
   useEffect,
@@ -57,7 +59,7 @@ type Filters = {
   verdict: string;
   benchmark: boolean;
   targetId?: string;
-  days: number;
+  days: number | string;
   agent: string;
   result: string;
   query: string;
@@ -67,7 +69,9 @@ type Filters = {
 };
 function queryFields(filter: Filters) {
   return {
-    days: filter.days,
+    ...(typeof filter.days === "string"
+      ? { window: filter.days }
+      : { days: filter.days }),
     calls: filter.calls,
     ...(filter.tasks ? { tasks: true } : {}),
     ...(filter.benchmark ? { benchmark: true } : {}),
@@ -766,26 +770,14 @@ export function SkillExplorerBlock(props: ExplorerProps) {
             )}
           </>
         )}
-        <Select
-          size="sm"
+        <TimeRangeFilter
+          label="时间范围"
+          presets={pluginPresets}
           value={String(filter.days)}
-          onValueChange={(days) => {
-            if (days) apply({ days: Number(days) });
-          }}
-        >
-          <SelectTrigger
-            aria-label="时间范围"
-            className="min-w-24"
-            contentSized
-          />
-          <SelectContent>
-            {[1, 7, 30, 0].map((d) => (
-              <SelectItem key={d} value={String(d)}>
-                {d === 0 ? "全部时间" : d === 1 ? "今天" : `近 ${d} 天`}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          onChange={(value) =>
+            apply({ days: timeBounds(value) ? value : Number(value) })
+          }
+        />
         <Button
           size="sm"
           variant="tertiary"
@@ -933,7 +925,7 @@ export function SkillExplorerBlock(props: ExplorerProps) {
                   ? "已读取的会话中没有符合条件的 Skill 记录。"
                   : "当前来源没有可用索引，请检查会话来源的授权与读取状态。"}
               </p>
-              {available && filter.days > 0 && (
+              {available && filter.days !== 0 && (
                 <Button
                   size="sm"
                   variant="secondary"
@@ -944,52 +936,15 @@ export function SkillExplorerBlock(props: ExplorerProps) {
               )}
             </div>
           )}
-          <details className="space-y-1 text-label text-fg-muted">
-            <summary className="cursor-pointer">统计口径与来源</summary>
-            <p>
-              {snapshot.sources
-                .filter((s) => s.readable && s.status === "ready")
-                .map((s) => agentName(s.agent) + " · " + sourceState(s))
-                .join("，")}
-            </p>
-            {definition.quality && (
-              <p>
-                {taskMode
-                  ? "按已配置的规则核对交付证据。任务评价不参与单个 Skill 的判定。"
-                  : "规则只检查已记录的交付条件和本次贡献反馈。"}
-                待判定表示证据不足。通过规则不代表内容正确。
-              </p>
-            )}
-            {definition.insights ? (
-              <>
-                <p>
-                  显式调用包括 Claude Code、OpenCode 的 Skill 工具及 Hermes 的
-                  skill_view 主文档请求。Codex
-                  按同回合、同文档合并指令注入和有成功回执的读取，单列观测，不计入结果覆盖率和报错率。
-                </p>
-              </>
-            ) : (
-              <p>
-                只统计显式 Skill
-                工具调用，已返回表示工具已响应。报错率仅统计结果已知的调用。
-              </p>
-            )}
-            {definition.includeWrites && (
-              <p>
-                关联文件来自同回合内取得调用回执或观测证据后开始的成功写入。文件按路径去重。
-                {taskMode
-                  ? "任务只保留最后一条可定位的回复和未被删除的文件记录。"
-                  : "反馈按每次写入的文件及原回复去重。"}
-              </p>
-            )}
+          <p className="text-label text-fg-muted">
+            {snapshot.sources
+              .filter((s) => s.readable && s.status === "ready")
+              .map((s) => agentName(s.agent) + " · " + sourceState(s))
+              .join("，")}
             {(snapshot.totals.unnamed > 0 ||
-              snapshot.totals.unknownTurns > 0) && (
-              <p>
-                其中 {snapshot.totals.unnamed} 次名称未知，
-                {snapshot.totals.unknownTurns} 次缺少回合标识。
-              </p>
-            )}
-          </details>
+              snapshot.totals.unknownTurns > 0) &&
+              ` · ${snapshot.totals.unnamed} 次名称未知 · ${snapshot.totals.unknownTurns} 次缺少回合标识`}
+          </p>
           {call && (
             <SkillDetails
               key={call.id}

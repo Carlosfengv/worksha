@@ -120,6 +120,7 @@ export interface SessionQuery {
   agent?: string;
   query?: string;
   days?: number;
+  window?: string;
   status?: string;
   cursor?: string;
   includeGateway?: boolean;
@@ -134,6 +135,7 @@ export type CallQuery = {
   project?: string;
   provider?: string;
   days?: number;
+  window?: string;
   cursor?: string;
   sessionId?: string;
   query?: string;

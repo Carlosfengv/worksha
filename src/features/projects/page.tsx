@@ -1,3 +1,5 @@
+import { datePresets, TimeRangeFilter } from "@/shared/ui/time-range-filter";
+import { periodFields } from "@/shared/lib/time-range";
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { CostDetails } from "@/features/costs/details";
@@ -5,12 +7,6 @@ import { ProjectRecords } from "./components/project-records";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
 import { useIcon } from "@/lib/icon-context";
 import {
@@ -107,7 +103,7 @@ export function ProjectsPage({
       scope,
       agent: agent === "all" ? undefined : agent,
       provider,
-      days: days === "all" ? undefined : Number(days),
+      ...periodFields(days),
     };
     let result = await projectsApi.projects(filter);
     while (result.nextCursor && (selectedId || result.items.length < limit)) {
@@ -139,7 +135,7 @@ export function ProjectsPage({
         scope,
         agent: agent === "all" ? undefined : agent,
         provider,
-        days: days === "all" ? undefined : Number(days),
+        ...periodFields(days),
       }),
     [selectedId, days, provider, agent, scope],
   );
@@ -331,24 +327,16 @@ export function ProjectsPage({
               <SelectItem value="codex-unknown">Codex · 客户端未知</SelectItem>
             </SelectContent>
           </Select>
-          <Select
+          <TimeRangeFilter
+            label="项目历史日期"
+            size="md"
+            presets={datePresets}
             value={days}
-            onValueChange={(value) => {
+            onChange={(value) => {
               setDays(value);
               setLimit(40);
             }}
-          >
-            <SelectTrigger
-              aria-label="项目历史日期"
-              wrapperClassName="max-w-52"
-            />
-            <SelectContent>
-              <SelectItem value="all">全部日期</SelectItem>
-              <SelectItem value="1">今天</SelectItem>
-              <SelectItem value="7">近 7 天</SelectItem>
-              <SelectItem value="30">近 30 天</SelectItem>
-            </SelectContent>
-          </Select>
+          />
         </div>
         <HiddenProjects items={hidden} onChanged={visibilityChanged} />
         <Button
@@ -453,7 +441,7 @@ export function ProjectsPage({
                     scope="project"
                     id={selectedId}
                     agent={agent === "all" ? undefined : agent}
-                    days={days === "all" ? undefined : Number(days)}
+                    {...periodFields(days)}
                   />
                 )}
               </TabPanel>
@@ -711,26 +699,9 @@ export function ProjectsPage({
           )}
         </>
       )}
-      <Accordion className="w-full">
-        <AccordionItem value="scope">
-          <AccordionTrigger>统计说明</AccordionTrigger>
-          <AccordionContent>
-            <div className="space-y-2 text-label text-fg-muted">
-              <p>
-                项目来自会话工作目录。常规项目不含临时与验证目录；原始会话仍保留。
-              </p>
-              <p>
-                会话按开始时间筛选。逐响应 Token
-                按模型调用时间筛选并去重。修改按发生时间筛选。
-              </p>
-              <p>
-                Git 与端口显示项目当前状态，不按历史日期筛选，也不归属某个
-                Agent。仅采集当前用户可见的 TCP 监听端口。
-              </p>
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
+      <p className="text-label text-fg-muted">
+        常规项目不含临时与验证目录；Git 与端口反映当前本机状态。
+      </p>
     </div>
   );
 }

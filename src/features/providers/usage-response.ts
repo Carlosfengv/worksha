@@ -86,9 +86,10 @@ const totals: Decoder<ProviderUsageTotals> = shape({
   ttftSamples: count,
 });
 const query: Decoder<ProviderUsageQuery> = shape({
-  source: oneOf("gateway", "native"),
+  source: oneOf("gateway", "native", "unified"),
   agent: omitted(text()),
   days: omitted(count),
+  window: omitted(text()),
   providerId: omitted(text()),
   model: omitted(text(800)),
   cursor: omitted(text()),
@@ -144,6 +145,7 @@ export function providerUsage(
         "source",
         "agent",
         "days",
+        "window",
         "providerId",
         "model",
         "cursor",

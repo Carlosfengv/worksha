@@ -292,7 +292,7 @@ export function ProviderModelInventory({
                     <p className="text-label text-fg-muted">
                       {usage.data.missingTime.toLocaleString("zh-CN")}{" "}
                       次调用缺少可靠时间
-                      {filters.days
+                      {filters.days || filters.window
                         ? "，未计入所选日期范围。"
                         : "，保留在全部日期统计中。"}
                     </p>

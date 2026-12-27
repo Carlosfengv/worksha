@@ -7,6 +7,7 @@ export interface ProviderUsageQuery {
   source: "gateway" | "native" | "unified";
   agent?: string;
   days?: number;
+  window?: string;
   providerId?: string;
   model?: string;
   cursor?: string;

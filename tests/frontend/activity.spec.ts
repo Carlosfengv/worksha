@@ -105,7 +105,7 @@ test("native activity opens the selected Session and outside click dismisses the
   await trigger.press("Space");
   const popover = page.getByRole("dialog", { name: "Codex 桌面端活动明细" });
   await expect(popover).toBeVisible();
-  await page.getByRole("region", { name: /模型调用趋势$/ }).click();
+  await page.getByRole("heading", { level: 1 }).click();
   await expect(popover).toBeHidden();
   await trigger.press("Enter");
   const link = popover.getByRole("link", { name: /核对文档/ });

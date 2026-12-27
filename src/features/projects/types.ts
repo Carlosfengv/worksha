@@ -12,6 +12,7 @@ export interface ProjectQuery {
   agent?: string;
   provider?: string;
   days?: number;
+  window?: string;
   query?: string;
   cursor?: string;
 }
