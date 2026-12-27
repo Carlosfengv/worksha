@@ -119,6 +119,7 @@ export interface SourceReport {
   nativeMissingTime: number;
   unified?: {
     foldedNative: number;
+    foldedOpenCodeUsage?: number;
     nativeOnlyExact: number;
     missingResponseId: number;
     noGatewayCandidate: number;

@@ -1,15 +1,6 @@
+import { RequestTimeRange } from "./request-time-range";
 import { useMemo, type ReactNode } from "react";
 import { FilterQueryInput } from "@/components/ui/filter-query-input";
-import {
-  DateTimeRangePicker,
-  parseISODateTime,
-} from "@/components/ui/temporal-picker";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
 import { TimeRangeHistogram } from "@/components/ui/time-range-histogram";
 import type { FilterField } from "@/lib/filter-core";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
@@ -133,8 +124,6 @@ export function RequestToolbar({
           ]
         : [];
     }) ?? [];
-  const from = parseISODateTime(params.get("start") ?? "");
-  const to = parseISODateTime(params.get("end") ?? "");
   return (
     <div data-request-toolbar className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -179,50 +168,11 @@ export function RequestToolbar({
             }}
           />
         </div>
-        <Select
-          size="sm"
-          value={params.get("range") ?? "today"}
-          onValueChange={(value) => {
-            if (value)
-              onChange({ range: value, start: undefined, end: undefined });
-          }}
-        >
-          <SelectTrigger aria-label="请求时间范围" contentSized />
-          <SelectContent>
-            {Object.entries({
-              today: "今天",
-              7: "最近 7 天",
-              30: "最近 30 天",
-              all: "全部时间",
-              custom: "自定义时间",
-            }).map(([value, label]) => (
-              <SelectItem key={value} value={value}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <DateTimeRangePicker
-          aria-label="选择请求起止时间"
-          placeholder="选择日期"
-          locale="zh-CN"
-          messages={{
-            selectDateTime: "选择起止时间",
-            start: "开始",
-            end: "结束",
-            clear: "清除",
-            cancel: "取消",
-            apply: "应用",
-          }}
-          size="sm"
-          value={from && to ? { from, to } : undefined}
-          onValueChange={(range) =>
-            onChange({
-              range: range ? "custom" : "today",
-              start: range?.from,
-              end: range?.to,
-            })
-          }
+        <RequestTimeRange
+          range={params.get("range") ?? "today"}
+          start={params.get("start")}
+          end={params.get("end")}
+          onChange={onChange}
         />
         {actions}
       </div>

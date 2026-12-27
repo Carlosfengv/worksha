@@ -1,5 +1,14 @@
-import type { RequestQuery } from "./request-types";
+import type { RequestQuery, SourceReport } from "./request-types";
 import { recordAgentKey } from "@/shared/types/agent";
+
+export function unifiedCoverage(report?: SourceReport | null) {
+  const covered = report?.unified?.foldedOpenCodeUsage ?? 0;
+  const possibleOverlap =
+    report?.unified && report.gateway.requests > 0
+      ? Math.max(0, report.unlinkedNative - covered)
+      : 0;
+  return { covered, possibleOverlap };
+}
 
 export function requestAgentName(
   record: { agentId: string; agentProductId?: string | null },

@@ -10,21 +10,6 @@ import {
   SelectItem,
   SelectTrigger,
 } from "@/components/ui/select";
-import { Button } from "@/components/ui/button";
-import {
-  Table,
-  TableHeader,
-  TableBody,
-  TableHead,
-  TableRow,
-  TableCell,
-} from "@/shared/ui/table";
-import {
-  Accordion,
-  AccordionItem,
-  AccordionTrigger,
-  AccordionContent,
-} from "@/components/ui/accordion";
 import { curveLinear } from "@visx/curve";
 import { useMemo } from "react";
 import { date } from "@/features/sessions/display";
@@ -44,12 +29,10 @@ const dimensionLabels: Record<string, string> = {
 export function RequestTrends({
   data,
   onChange,
-  onBucket,
   onGroup,
 }: {
   data: RequestDashboard;
   onChange: (patch: Record<string, string>) => void;
-  onBucket: (start: string, end: string) => void;
   onGroup: (id: string) => void;
 }) {
   const { agentNames } = useAgentDirectory();
@@ -322,58 +305,6 @@ export function RequestTrends({
           onSelect={onGroup}
         />
       </div>
-      <Accordion className="w-full" type="multiple">
-        <AccordionItem value="buckets">
-          <AccordionTrigger>时段明细与下钻</AccordionTrigger>
-          <AccordionContent>
-            <div className="max-h-80 overflow-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>时段</TableHead>
-                    <TableHead>{metricLabel}</TableHead>
-                    <TableHead>样本 / 缺失</TableHead>
-                    <TableHead>查看</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {data.buckets.map((b) => (
-                    <TableRow key={b.start}>
-                      <TableCell>{date(b.start)}</TableCell>
-                      <TableCell>{requestValue(b.value, metric)}</TableCell>
-                      <TableCell>
-                        {b.samples} / {b.missing}
-                      </TableCell>
-                      <TableCell>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => onBucket(b.start, b.end)}
-                        >
-                          查看此时段
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
-      <Accordion className="w-full" type="multiple">
-        <AccordionItem value="grouping">
-          <AccordionTrigger>分组与费用口径</AccordionTrigger>
-          <AccordionContent>
-            <p className="text-label text-fg-subtle">
-              原生按记录模型 / Provider
-              字段分组，不据当前配置推断历史路由。网关请求数按首次路由分组，旧记录缺少独立路由字段时使用记录模型；跨模型
-              / Provider 的 Token、缓存命中率和费用按实际尝试分别归属。Provider
-              筛选的汇总与分组仅统计该供应商的实际尝试，模型筛选选择相关逻辑请求，列表与详情保留完整重试链。
-            </p>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
     </section>
   );
 }

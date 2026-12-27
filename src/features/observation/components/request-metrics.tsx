@@ -1,9 +1,3 @@
-import {
-  Accordion,
-  AccordionItem,
-  AccordionTrigger,
-  AccordionContent,
-} from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/ui/metric-card";
 import { ChartLegend, SegmentedBar } from "@/components/ui/chart-primitives";
@@ -159,51 +153,26 @@ export function RequestMetrics({
           查看不可测请求
         </Button>
       </div>
-      <Accordion className="w-full" type="multiple">
-        <AccordionItem value="definitions">
-          <AccordionTrigger>指标定义与统计范围</AccordionTrigger>
-          <AccordionContent>
-            <div className="space-y-2 text-label text-fg-muted">
-              <dl className="grid gap-4 pb-2 sm:grid-cols-3">
-                {[cards[4], cards[5], cards[1]].map((c) => (
-                  <div key={c.label} className="space-y-1">
-                    <dt>{c.label}</dt>
-                    <dd className="text-body font-medium tabular-nums text-fg-default">
-                      {c.value}
-                    </dd>
-                    <dd>{c.note}</dd>
-                  </div>
-                ))}
-              </dl>
-              <p>
-                缓存读取 {number(s.usage.cachedInputTokens)} / 写入{" "}
-                {number(s.usage.cacheWriteInputTokens)} · 总耗时 P95{" "}
-                {durationLabel(s.duration.p95)} · {s.duration.samples} 个样本
-                {s.duration.samples < 30 ? " · 样本不足" : ""}
-              </p>
-              <p>
-                以上均为当前筛选。网关按逻辑请求计数，尝试数包含重试；原生按逐条模型响应记录计数，不含普通消息、工具与会话累计量。已关联视图每次消费只使用一份网关证据。成功率
-                = 成功与已恢复 /
-                成功、已恢复与最终失败；取消、进行中及结果未知另列。
-              </p>
-              <p>
-                TTFT
-                从网关收齐请求体到首个有效生成输出，工具参数或公开推理可能先于正文；响应头和心跳不算。吞吐
-                = 最终响应输出 Token / 完整请求耗时，包含可确认的重试与退避。
-              </p>
-              <p>
-                P50 / P95 只使用成功、已恢复且可测的终止请求，少于 30
-                个样本时提示不足。未知值与真实零值分别显示；Token、费用可能仅包含已知部分。
-              </p>
-              <p>
-                缓存读取占比按缓存字段完整的尝试加权：缓存读取 Token 总量 / 输入
-                Token 总量；缓存与推理子集不重复累加。费用沿用 Provider
-                的实际扣费或有版本估算规则，订阅不折算费用，不同币种不直接相加。
-              </p>
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
+      <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-label text-fg-muted">
+        {[cards[4], cards[5]].map((c) => (
+          <p key={c.label} className="tabular-nums">
+            {c.label}{" "}
+            <span className="font-medium text-fg-default">{c.value}</span>
+            <span className="text-fg-subtle"> · {c.note}</span>
+          </p>
+        ))}
+        <p className="tabular-nums">
+          总耗时 P95{" "}
+          <span className="font-medium text-fg-default">
+            {durationLabel(s.duration.p95)}
+          </span>
+          <span className="text-fg-subtle">
+            {" "}
+            · {s.duration.samples} 个样本
+            {s.duration.samples < 30 ? " · 样本不足" : ""}
+          </span>
+        </p>
+      </div>
     </section>
   );
 }

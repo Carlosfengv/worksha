@@ -136,12 +136,16 @@ if (new URLSearchParams(location.search).has("trace")) {
   row.nativeLinks = [{ ...fixtureNativeLink, attemptId: "trace-success" }];
 }
 function sourceDashboard(query: RequestQuery): RequestDashboard {
-  const linkedRows = new URLSearchParams(location.search).has("noExactMatch")
-    ? []
-    : [rows[1]];
+  const managed = new URLSearchParams(location.search).has("managedOpenCode");
+  const linkedRows =
+    managed || new URLSearchParams(location.search).has("noExactMatch")
+      ? []
+      : [rows[1]];
   const availableNative = new URLSearchParams(location.search).has("noConsent")
     ? []
-    : nativeRows;
+    : managed
+      ? [nativeRows[2]]
+      : nativeRows;
   const gatewayMatches = requestDashboard(
     { ...query, cursor: undefined },
     rows,
@@ -150,7 +154,9 @@ function sourceDashboard(query: RequestQuery): RequestDashboard {
     (row) => requestDashboard({ ...query, cursor: undefined }, [row]).total,
   );
   const folded = availableNative.filter((row) =>
-    matched.some((gateway) => gateway.id === row.native?.gatewayRequestId),
+    managed
+      ? gatewayMatches.total > 0
+      : matched.some((gateway) => gateway.id === row.native?.gatewayRequestId),
   );
   const all =
     query.source === "native"
@@ -167,7 +173,7 @@ function sourceDashboard(query: RequestQuery): RequestDashboard {
     native: native.summary,
     linked: requestDashboard(query, linkedRows).summary,
     matchedNative: linkedRows.length,
-    unlinkedNative: 44,
+    unlinkedNative: managed ? native.total : 44,
     ambiguousNative: 1,
     usageConflicts: 1,
     nativeMissingTime: 1,
@@ -175,6 +181,9 @@ function sourceDashboard(query: RequestQuery): RequestDashboard {
       query.source === "unified"
         ? {
             foldedNative: requestDashboard(query, folded).total,
+            foldedOpenCodeUsage: managed
+              ? requestDashboard(query, folded).total
+              : 0,
             nativeOnlyExact: 0,
             missingResponseId: Math.max(0, native.total - 1),
             noGatewayCandidate: 0,

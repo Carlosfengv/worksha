@@ -1,3 +1,4 @@
+import { RequestTimeRange } from "./request-time-range";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -37,16 +38,6 @@ export function RequestFilters({
 }) {
   const { agentProducts } = useAgentDirectory();
   const [search, setSearch] = useState(params.get("search") ?? "");
-  const localTime = (key: string) => {
-    const value = params.get(key);
-    const millis = value ? Date.parse(value) : NaN;
-    return Number.isFinite(millis)
-      ? new Date(millis + 8 * 3_600_000).toISOString().slice(0, 16)
-      : "";
-  };
-  const [start, setStart] = useState(() => localTime("start"));
-  const [end, setEnd] = useState(() => localTime("end"));
-  const [dateError, setDateError] = useState("");
   const providerOptions = ["", ...(data?.providers.map((p) => p.id) ?? [])];
   const modelOptions = ["", ...(data?.models ?? [])];
   const providerLabels = new Map(data?.providers.map((p) => [p.id, p.label]));
@@ -56,19 +47,12 @@ export function RequestFilters({
   return (
     <section className="space-y-3" aria-label="请求筛选">
       <div className="flex flex-wrap gap-2">
-        <Select
-          value={params.get("range") ?? "today"}
-          onValueChange={(v) => onChange({ range: v ?? "today" })}
-        >
-          <SelectTrigger aria-label="请求时间范围" />
-          <SelectContent>
-            <SelectItem value="today">今天</SelectItem>
-            <SelectItem value="7">7 天</SelectItem>
-            <SelectItem value="30">30 天</SelectItem>
-            <SelectItem value="all">全部</SelectItem>
-            <SelectItem value="custom">自定义</SelectItem>
-          </SelectContent>
-        </Select>
+        <RequestTimeRange
+          range={params.get("range") ?? "today"}
+          start={params.get("start")}
+          end={params.get("end")}
+          onChange={onChange}
+        />
         <Select
           value={params.get("agent") ?? "all"}
           onValueChange={(v) =>
@@ -232,53 +216,6 @@ export function RequestFilters({
           </AccordionContent>
         </AccordionItem>
       </Accordion>
-      {params.get("range") === "custom" && (
-        <form
-          className="flex flex-wrap items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const a = new Date(`${start}+08:00`),
-              b = new Date(`${end}+08:00`);
-            if (
-              !start ||
-              !end ||
-              !Number.isFinite(a.getTime()) ||
-              !Number.isFinite(b.getTime()) ||
-              a >= b
-            ) {
-              setDateError("请选择有效起止时间，结束须晚于开始");
-              return;
-            }
-            setDateError("");
-            onChange({ start: a.toISOString(), end: b.toISOString() });
-          }}
-        >
-          <label className="space-y-1 text-label">
-            开始时间（上海）
-            <Input
-              type="datetime-local"
-              aria-label="开始时间"
-              value={start}
-              onChange={(e) => setStart(e.target.value)}
-              required
-            />
-          </label>
-          <label className="space-y-1 text-label">
-            结束时间（上海）
-            <Input
-              type="datetime-local"
-              aria-label="结束时间"
-              value={end}
-              onChange={(e) => setEnd(e.target.value)}
-              required
-            />
-          </label>
-          <Button type="submit" variant="tertiary">
-            应用时间
-          </Button>
-          {dateError && <p role="alert">{dateError}</p>}
-        </form>
-      )}
 
       {(params.get("session") || params.get("project")) && (
         <p className="text-label text-fg-muted">

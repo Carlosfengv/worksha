@@ -11,12 +11,6 @@ import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { Button } from "@/components/ui/button";
 import { PageActions, PageBody } from "@/components/ui/page-layout";
 import {
-  Accordion,
-  AccordionItem,
-  AccordionTrigger,
-  AccordionContent,
-} from "@/components/ui/accordion";
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -24,8 +18,8 @@ import {
 } from "@/components/ui/select";
 import { date } from "@/features/sessions/display";
 import { ExtensionSlot } from "@/features/plugins/extension-slot";
-import { PublishedSources } from "@/features/domain/published-sources";
 import { observationApi } from "./api";
+import { timeBounds } from "@/shared/lib/time-range";
 import { calendarRange, requestsViewHref } from "./request-display";
 import type { RequestDashboard, RequestQuery } from "./request-types";
 import type {
@@ -134,6 +128,8 @@ export function RequestsPage({
     message: "",
     error: false,
   });
+  const invalidPeriod =
+    range === "custom" && !timeBounds(query.start + "/" + query.end);
   const key = JSON.stringify([query, range]);
   const data = state.key === key ? state.data : null;
   const error = state.key === key ? state.error : null;
@@ -198,7 +194,8 @@ export function RequestsPage({
         running = false;
       }
     };
-    if (range !== "custom" || (query.start && query.end)) void load();
+    if (invalidPeriod) return;
+    void load();
     const timer =
       interval !== "0" && !query.snapshot
         ? window.setInterval(
@@ -213,7 +210,17 @@ export function RequestsPage({
       alive = false;
       if (timer) window.clearInterval(timer);
     };
-  }, [key, query, range, revision, interval, selectedId, epoch, trendsView]);
+  }, [
+    key,
+    query,
+    range,
+    revision,
+    interval,
+    selectedId,
+    epoch,
+    trendsView,
+    invalidPeriod,
+  ]);
 
   const refresh = () => {
     if (query.snapshot) change({});
@@ -345,6 +352,11 @@ export function RequestsPage({
             </PageActions>
           }
         />
+        <RequestSources
+          source={query.source ?? "unified"}
+          report={data?.sourceReport}
+          onChange={(source) => change({ source })}
+        />
         {exportState.message && (
           <p
             role={exportState.error ? "alert" : "status"}
@@ -359,7 +371,7 @@ export function RequestsPage({
             {error} 可点击刷新重试。
           </p>
         )}
-        {range === "custom" && !(query.start && query.end) ? (
+        {invalidPeriod ? (
           <p className="text-body text-fg-muted">选择起止时间后应用筛选。</p>
         ) : !data && !error ? (
           <p role="status" className="text-body text-fg-muted">
@@ -410,9 +422,6 @@ export function RequestsPage({
               <RequestTrends
                 data={data}
                 onChange={change}
-                onBucket={(start, end) =>
-                  change({ range: "custom", start, end, tab: undefined })
-                }
                 onGroup={(id) => {
                   if (!id) return;
                   change({
@@ -429,41 +438,15 @@ export function RequestsPage({
                 onAllDates={() => change({ range: "all" })}
               />
             </div>
-            <Accordion className="w-full" type="multiple">
-              <AccordionItem value="coverage">
-                <AccordionTrigger>记录范围与统计口径</AccordionTrigger>
-                <AccordionContent>
-                  <p className="text-label text-fg-muted">
-                    已记录历史：{date(data.recordedStart)} 至{" "}
-                    {date(data.recordedEnd)}
-                    {data.summary.provisional
-                      ? ` · ${data.summary.provisional} 条数据暂定`
-                      : ""}
-                  </p>
-                  {!!data.missingTime && (
-                    <p className="text-label text-fg-muted">
-                      时间未知的记录仅纳入全部日期，不分配到趋势或热力图。
-                    </p>
-                  )}
-                  <p className="text-label text-fg-muted">{data.coverage}</p>
-                </AccordionContent>
-              </AccordionItem>
-            </Accordion>
+            <p className="text-label text-fg-subtle">
+              已记录历史：{date(data.recordedStart)} 至 {date(data.recordedEnd)}
+              {data.summary.provisional
+                ? ` · ${data.summary.provisional} 条暂定`
+                : ""}
+              {data.missingTime ? ` · ${data.missingTime} 条时间未知` : ""}
+            </p>
           </>
         ) : null}
-        <Accordion className="w-full">
-          <AccordionItem value="sources">
-            <AccordionTrigger>观测来源与覆盖范围</AccordionTrigger>
-            <AccordionContent>
-              <RequestSources
-                source={query.source ?? "unified"}
-                report={data?.sourceReport}
-                onChange={(source) => change({ source })}
-              />
-              <PublishedSources mode="requests" productId={query.agent} />
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
       </PageBody>
     </>
   );

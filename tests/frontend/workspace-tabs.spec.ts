@@ -105,7 +105,7 @@ test("the session call view opens an inspector from a log row", async ({
     "时间",
     "类型",
     "Agent · 项目",
-    "调用目标 (模型 · 供应商 / MCP / Skill / 工具)",
+    "调用目标",
     "Token / 缓存",
     "耗时 / TTFT",
     "状态",

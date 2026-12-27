@@ -2,13 +2,9 @@ import { test, expect, type Page } from "@playwright/test";
 import type {} from "./requests-harness";
 
 async function openSources(page: Page) {
-  const trigger = page.getByRole("button", {
-    name: "观测来源与覆盖范围",
-    exact: true,
-  });
-  await expect(trigger).toBeVisible();
-  if ((await trigger.getAttribute("aria-expanded")) !== "true")
-    await trigger.click();
+  await expect(
+    page.getByRole("region", { name: "来源与跨源统计", exact: true }),
+  ).toBeVisible();
 }
 
 async function openRouting(page: Page) {
@@ -133,6 +129,26 @@ test("request page defaults to both sources and shows their selected representat
   );
   await expect(page.getByText("当前筛选 129 条")).toBeVisible();
   await expect(page.getByText("已折叠 1 条原生响应")).toBeVisible();
+});
+
+test("managed OpenCode usage is covered once without claiming a response ID match", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/requests.html?managedOpenCode=1#/requests?range=all",
+  );
+  const summary = page.getByRole("group", { name: "模型调用 Token 汇总" });
+  await expect(summary).toContainText("按受管路由折叠 1 条 OpenCode 用量");
+  await expect(summary).not.toContainText("重叠");
+  await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
+  await openSources(page);
+  await expect(
+    page.getByText("其中 1 条 OpenCode 用量按受管路由折叠，仅用于统计"),
+  ).toBeVisible();
+  await expect(page.getByText(/可能与网关请求重叠/)).toHaveCount(0);
+  await page.getByRole("tab", { name: "跨来源精确匹配" }).click();
+  await expect(page.getByLabel("来源摘要")).toContainText("精确匹配 0");
+  await expect(page.getByLabel("来源摘要")).not.toContainText("按受管路由折叠");
 });
 
 test("gateway retry waterfall uses measured spans and links only the exact attempt", async ({
@@ -325,8 +341,12 @@ test("filters, model dimension, slow response and time drilldown preserve explic
   await page.getByLabel("拆分维度", { exact: true }).click();
   await page.getByRole("option", { name: "按模型", exact: true }).click();
   await expect(page).toHaveURL(/dimension=model/);
-  await page.getByRole("button", { name: "时段明细与下钻" }).click();
-  await page.getByRole("button", { name: "查看此时段" }).first().click();
+  const calendar = page.getByRole("group", {
+    name: /Heatmap\. Use arrow keys/,
+  });
+  await calendar.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/range=custom/);
   await expect(page).toHaveURL(/start=/);
   await expect(page).not.toHaveURL(/tab=trends/);
@@ -455,9 +475,6 @@ test("linked view and export keep explicit source without presenting an additive
     "/tests/frontend/requests.html#/requests?range=all&tab=trends",
   );
   await openSources(page);
-  await page
-    .getByRole("button", { name: "跨来源统计与采集状态", exact: true })
-    .click();
   const sourcePanel = await page
     .getByRole("region", { name: "跨来源统计与采集状态", exact: true })
     .boundingBox();
@@ -504,7 +521,6 @@ test("heatmap is collapsed by default, supports keyboard day drilldown and prese
     page.getByLabel("热力图指标", { exact: true }),
   ).not.toBeVisible();
   await page.getByRole("link", { name: "趋势与热力图", exact: true }).click();
-  await page.getByRole("button", { name: "用量热力图 · 最近 53 周" }).click();
   await page.getByLabel("热力图指标", { exact: true }).click();
   await page
     .getByRole("option", { name: "模型响应记录量", exact: true })
@@ -535,7 +551,6 @@ test("source authorization state and heatmap fit narrow layouts", async ({
       "原生来源尚未授权。可在 Agents 的连接与观测中选择允许读取的来源。",
     ),
   ).toBeVisible();
-  await page.getByRole("button", { name: "用量热力图 · 最近 53 周" }).click();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -543,5 +558,5 @@ test("source authorization state and heatmap fit narrow layouts", async ({
   ).toBe(true);
   await expect(
     page.getByRole("region", { name: "用量热力图", exact: true }),
-  ).toContainText("缺口不补零");
+  ).toContainText("灰色表示未知、未记录或范围外");
 });

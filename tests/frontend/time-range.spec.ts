@@ -19,6 +19,38 @@ async function choosePeriod(page: Page) {
   );
 }
 
+test("log and trend views share the same interval and clear both endpoints on preset change", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/requests.html#/requests?range=all&source=gateway",
+  );
+  await openRange(page, "时间范围");
+  await choosePeriod(page);
+  await expect
+    .poll(() => page.evaluate(() => window.requestQueries.at(-1)))
+    .toMatchObject({ start, end });
+  await expect(page).toHaveURL(/range=custom/);
+  await page.evaluate(() => {
+    window.location.hash += "&tab=trends";
+  });
+  const trigger = page.getByRole("combobox", {
+    name: "请求时间范围",
+    exact: true,
+  });
+  await expect(trigger).toContainText("10:35");
+  await trigger.click();
+  await page.getByRole("option", { name: /编辑时间范围/ }).click();
+  await expect(page.getByLabel("开始时间", { exact: true })).toHaveValue(
+    "2026-10-19T07:15",
+  );
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await trigger.click();
+  await page.getByRole("option", { name: "最近 7 天", exact: true }).click();
+  await expect(page).toHaveURL(/range=7/);
+  await expect(page).not.toHaveURL(/start=|end=/);
+});
+
 test("project details and calls query the selected dates before pagination", async ({
   page,
 }) => {
@@ -113,4 +145,19 @@ test("activity snapshot can query a fixed interval longer than 24 hours", async 
   await expect(
     page.getByLabel("活动范围与单位说明", { exact: true }),
   ).toContainText("时间未知");
+});
+
+test("an incomplete custom bookmark can be corrected without issuing an unbounded query", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/frontend/requests.html#/requests?range=custom&tab=trends&source=gateway",
+  );
+  await expect(page.getByText("选择起止时间后应用筛选。")).toBeVisible();
+  expect(await page.evaluate(() => window.requestQueries.length)).toBe(0);
+  await openRange(page, "请求时间范围");
+  await choosePeriod(page);
+  await expect
+    .poll(() => page.evaluate(() => window.requestQueries.at(-1)))
+    .toMatchObject({ start, end });
 });

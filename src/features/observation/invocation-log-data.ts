@@ -1,3 +1,4 @@
+import { timeBounds } from "@/shared/lib/time-range";
 import { sessionsApi } from "@/features/sessions/api";
 import type {
   CallKind,
@@ -23,6 +24,7 @@ export type InvocationPage = NativePage<Invocation, RequestSummary> & {
   modelSnapshot?: string;
   modelTotal?: number;
   providers?: RequestDashboard["providers"];
+  sourceReport?: RequestDashboard["sourceReport"];
 };
 
 type Query = {
@@ -64,6 +66,7 @@ type SourcePage = {
   snapshot?: string;
   summary?: RequestSummary;
   providers?: RequestDashboard["providers"];
+  sourceReport?: RequestDashboard["sourceReport"];
 };
 
 const first = { offset: 0 };
@@ -74,43 +77,12 @@ function time(row: Invocation) {
   return Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
 }
 
-function resolveRangeBounds(query: Query): {
-  start?: string;
-  end?: string;
-  nativeDays?: number;
-} {
+function resolveRangeBounds(query: Query): { start?: string; end?: string } {
   const range = query.range ?? "all";
-  if (range === "all") return {};
-  if (range === "custom") {
-    const startMs = query.start ? Date.parse(query.start) : Number.NaN;
-    const nativeDays = Number.isFinite(startMs)
-      ? Math.max(1, Math.ceil((Date.now() - startMs) / 86_400_000))
-      : undefined;
-    return { start: query.start, end: query.end, nativeDays };
-  }
-  const bounds = calendarRange(range);
-  const nativeDays = range === "today" ? 1 : range === "7" ? 7 : 30;
-  return { ...bounds, nativeDays };
-}
-
-function withinBounds(
-  timestamp: string | null,
-  start?: string,
-  end?: string,
-): boolean {
-  if (!start && !end) return true;
-  if (!timestamp) return false;
-  const ts = Date.parse(timestamp);
-  if (!Number.isFinite(ts)) return false;
-  if (start) {
-    const startMs = Date.parse(start);
-    if (Number.isFinite(startMs) && ts < startMs) return false;
-  }
-  if (end) {
-    const endMs = Date.parse(end);
-    if (Number.isFinite(endMs) && ts > endMs) return false;
-  }
-  return true;
+  if (range !== "custom") return calendarRange(range);
+  const bounds = timeBounds(query.start + "/" + query.end);
+  if (!bounds) throw new Error("请选择有效的起止时间");
+  return bounds;
 }
 
 export async function readInvocations(
@@ -198,6 +170,7 @@ export async function readInvocations(
           partial: Boolean(page.sourceError) || page.coverage === "partial",
           snapshot: page.snapshot,
           summary: page.summary,
+          sourceReport: page.sourceReport,
           providers: page.providers,
         })),
     nativePosition &&
@@ -207,7 +180,10 @@ export async function readInvocations(
           sessionId: query.session,
           project: query.project,
           query: query.search,
-          days: bounds.nativeDays,
+          window:
+            bounds.start && bounds.end
+              ? bounds.start + "/" + bounds.end
+              : undefined,
           status:
             query.result === "failed"
               ? "error"
@@ -219,26 +195,14 @@ export async function readInvocations(
           cursor: nativePosition.cursor,
         })
         .then((page): SourcePage => {
-          const filtered =
-            bounds.start || bounds.end
-              ? page.items.filter((call) =>
-                  withinBounds(call.timestamp, bounds.start, bounds.end),
-                )
-              : page.items;
           return {
-            items: filtered.map((call) => ({
+            items: page.items.map((call) => ({
               id: `native:${call.id}`,
               kind: call.kind === "diagnostic" ? "model" : call.kind,
               time: call.timestamp,
               call,
             })),
-            total:
-              bounds.start || bounds.end
-                ? Math.min(
-                    page.total,
-                    filtered.length + (page.nextCursor ? page.total : 0),
-                  )
-                : page.total,
+            total: page.total,
             asOf: page.asOf,
             nextCursor: page.nextCursor,
             pageStart: {
@@ -309,6 +273,7 @@ export async function readInvocations(
     items,
     total,
     summary: m?.summary ?? null,
+    sourceReport: m?.sourceReport,
     missingCounts: 0,
     asOf: m?.asOf ?? n?.asOf ?? new Date().toISOString(),
     coverage: partial

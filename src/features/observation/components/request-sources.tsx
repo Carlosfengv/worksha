@@ -1,15 +1,11 @@
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import { Tabs, TabsList, TabItem } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import {
-  Accordion,
-  AccordionItem,
-  AccordionTrigger,
-  AccordionContent,
-} from "@/components/ui/accordion";
 import { collectorLabel, date, number } from "@/features/sessions/display";
 import { compactNumber } from "@/shared/lib/format";
 import type { SourceReport } from "../request-types";
+import { unifiedCoverage } from "../request-display";
+
 export function RequestSources({
   source,
   report,
@@ -21,6 +17,7 @@ export function RequestSources({
 }) {
   const { familyNames } = useAgentDirectory();
   const unified = source === "unified" ? report?.unified : undefined;
+  const { covered, possibleOverlap } = unifiedCoverage(unified ? report : null);
   return (
     <section aria-label="来源与跨源统计" className="min-w-0 space-y-3">
       <Tabs
@@ -55,7 +52,15 @@ export function RequestSources({
             )}
           </span>
           {unified ? (
-            <span>已折叠 {number(unified.foldedNative)} 条原生响应</span>
+            <>
+              <span>已折叠 {number(unified.foldedNative)} 条原生响应</span>
+              {covered > 0 && (
+                <span>
+                  其中 {number(covered)} 条 OpenCode
+                  用量按受管路由折叠，仅用于统计
+                </span>
+              )}
+            </>
           ) : (
             <>
               <span title={number(report.linked.requests)}>
@@ -69,10 +74,9 @@ export function RequestSources({
       {unified &&
         report &&
         report.gateway.requests > 0 &&
-        report.unlinkedNative > 0 && (
+        possibleOverlap > 0 && (
           <p role="status" className="text-label text-fg-muted">
-            {number(report.unlinkedNative)}{" "}
-            条原生响应可能与网关请求重叠，已分别保留。
+            {number(possibleOverlap)} 条原生响应可能与网关请求重叠，已分别保留。
           </p>
         )}
       {source === "linked" && (
@@ -112,84 +116,77 @@ export function RequestSources({
           </p>
         ))}
       {report && (
-        <Accordion className="w-full" type="multiple">
-          <AccordionItem value="sources">
-            <AccordionTrigger>跨来源统计与采集状态</AccordionTrigger>
-            <AccordionContent>
-              <div className="space-y-3">
-                <div className="grid gap-3 md:grid-cols-3">
-                  {[
-                    {
-                      label: "网关逻辑请求",
-                      value: report.gateway.requests,
-                      note: `${report.gateway.attempts} 次尝试`,
-                      tokens: report.gateway.usage.totalTokens,
-                    },
-                    {
-                      label: "原生模型响应记录",
-                      value: report.native.requests,
-                      note: "来自已授权记录，可能经过网关",
-                      tokens: report.native.usage.totalTokens,
-                    },
-                    {
-                      label: "与原生响应精确匹配的网关请求",
-                      value: report.linked.requests,
-                      note: `对应 ${report.matchedNative} 条原生响应，消费只计一份`,
-                      tokens: report.linked.usage.totalTokens,
-                    },
-                  ].map((c) => (
-                    <article
-                      key={c.label}
-                      className="min-w-0 rounded-xl border border-border p-3"
-                    >
-                      <p className="text-label text-fg-muted">{c.label}</p>
-                      <p className="my-1 text-title font-medium tabular-nums">
-                        {number(c.value)}
-                      </p>
-                      <p className="text-label text-fg-muted">
-                        {number(c.tokens)} Token · {c.note}
-                      </p>
-                    </article>
-                  ))}
-                </div>
-                <p className="text-label text-fg-muted">
-                  {unified
-                    ? `仅原生侧命中的精确关联 ${unified.nativeOnlyExact} 条 · 缺响应 ID ${unified.missingResponseId} 条 · 无网关候选 ${unified.noGatewayCandidate} 条 · 多候选 ${unified.ambiguous} 条 · 身份冲突 ${unified.identityConflict} 条 · `
-                    : `${report.unlinkedNative} 条原生响应重叠未排除 · ${report.ambiguousNative} 条身份冲突或多候选 · `}
-                  {report.usageConflicts} 条用量冲突 ·{" "}
-                  {report.nativeMissingTime} 条缺少时间。
-                  {!unified && report.scope}
+        <div
+          role="region"
+          aria-label="跨来源统计与采集状态"
+          className="space-y-3"
+        >
+          <div className="grid gap-3 md:grid-cols-3">
+            {[
+              {
+                label: "网关逻辑请求",
+                value: report.gateway.requests,
+                note: `${report.gateway.attempts} 次尝试`,
+                tokens: report.gateway.usage.totalTokens,
+              },
+              {
+                label: "原生模型响应记录",
+                value: report.native.requests,
+                note: "来自已授权记录，可能经过网关",
+                tokens: report.native.usage.totalTokens,
+              },
+              {
+                label: "与原生响应精确匹配的网关请求",
+                value: report.linked.requests,
+                note: `对应 ${report.matchedNative} 条原生响应，消费只计一份`,
+                tokens: report.linked.usage.totalTokens,
+              },
+            ].map((c) => (
+              <article
+                key={c.label}
+                className="min-w-0 rounded-xl border border-border p-3"
+              >
+                <p className="text-label text-fg-muted">{c.label}</p>
+                <p className="my-1 text-title font-medium tabular-nums">
+                  {number(c.value)}
                 </p>
-                <div className="flex flex-wrap gap-3 text-label text-fg-muted">
-                  {report.collectors.map((c) => (
-                    <span key={c.agentId}>
-                      {familyNames[c.agentId] ?? c.agentId}：
-                      {collectorLabel(
-                        !c.enabled && c.status !== "stopped"
-                          ? "disabled"
-                          : c.status,
-                      )}{" "}
-                      · {date(c.asOf)}
-                      {c.skippedFiles
-                        ? ` · ${c.skippedFiles} 个文件未读取`
-                        : ""}
-                      {c.error ? ` · ${c.error}` : ""}
-                    </span>
-                  ))}
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    window.location.hash = "/agents";
-                  }}
-                >
-                  管理来源授权
-                </Button>
-              </div>
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
+                <p className="text-label text-fg-muted">
+                  {number(c.tokens)} Token · {c.note}
+                </p>
+              </article>
+            ))}
+          </div>
+          <p className="text-label text-fg-muted">
+            {unified
+              ? `仅原生侧命中的精确关联 ${unified.nativeOnlyExact} 条 · 缺响应 ID ${unified.missingResponseId} 条 · 无网关候选 ${unified.noGatewayCandidate} 条 · 多候选 ${unified.ambiguous} 条 · 身份冲突 ${unified.identityConflict} 条 · `
+              : `${report.unlinkedNative} 条原生响应重叠未排除 · ${report.ambiguousNative} 条身份冲突或多候选 · `}
+            {report.usageConflicts} 条用量冲突 · {report.nativeMissingTime}{" "}
+            条缺少时间。
+            {!unified && report.scope}
+          </p>
+          <div className="flex flex-wrap gap-3 text-label text-fg-muted">
+            {report.collectors.map((c) => (
+              <span key={c.agentId}>
+                {familyNames[c.agentId] ?? c.agentId}：
+                {collectorLabel(
+                  !c.enabled && c.status !== "stopped" ? "disabled" : c.status,
+                )}{" "}
+                · {date(c.asOf)}
+                {c.skippedFiles ? ` · ${c.skippedFiles} 个文件未读取` : ""}
+                {c.error ? ` · ${c.error}` : ""}
+              </span>
+            ))}
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              window.location.hash = "/agents";
+            }}
+          >
+            管理来源授权
+          </Button>
+        </div>
       )}
     </section>
   );

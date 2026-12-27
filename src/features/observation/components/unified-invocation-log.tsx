@@ -1,3 +1,4 @@
+import { RequestTimeRange, type RequestPeriod } from "./request-time-range";
 import { Badge } from "@/components/ui/badge";
 import type { BadgeStatus } from "@/components/ui/badge-colors";
 import { Button } from "@/components/ui/button";
@@ -78,6 +79,7 @@ import {
   requestAgentName,
   requestIssues,
   requestStates,
+  unifiedCoverage,
 } from "../request-display";
 import { RequestDetail } from "./request-detail";
 
@@ -88,7 +90,7 @@ const kindLabels: Record<InvocationKind, string> = {
   tool: "TOOL",
 };
 const inspectorWidth = 368;
-const targetColumnLabel = "调用目标 (模型 · 供应商 / MCP / Skill / 工具)";
+const targetColumnLabel = "调用目标";
 const clockOptions = {
   timeZone: DISPLAY_TIME_ZONE,
   hour: "2-digit",
@@ -382,8 +384,8 @@ export function UnifiedInvocationLog({
   sessionTitle,
   project,
   range: controlledRange,
-  start,
-  end,
+  start: controlledStart,
+  end: controlledEnd,
   result,
   provider,
   model,
@@ -436,9 +438,11 @@ export function UnifiedInvocationLog({
   );
   const [localSource, setLocalSource] =
     useState<InvocationSource>(initialSource);
-  const [localRange, setLocalRange] = useState<InvocationRange>(
-    controlledRange ?? "all",
-  );
+  const [localPeriod, setLocalPeriod] = useState<RequestPeriod>({
+    range: controlledRange ?? "all",
+    start: controlledStart,
+    end: controlledEnd,
+  });
   const [localResult, setLocalResult] = useState(result ?? "all");
   const [localProvider, setLocalProvider] = useState(provider);
   const [searchInput, setSearchInput] = useState<{
@@ -462,7 +466,13 @@ export function UnifiedInvocationLog({
   const synced = Boolean(onFilterChange);
   const kind = synced ? (controlledKind ?? "all") : localKind;
   const source = synced ? initialSource : localSource;
-  const range = synced ? (controlledRange ?? "all") : localRange;
+  const { range, start, end } = synced
+    ? {
+        range: controlledRange ?? "all",
+        start: controlledStart,
+        end: controlledEnd,
+      }
+    : localPeriod;
   const resultFilter = synced ? (result ?? "all") : localResult;
   const providerFilter = synced ? provider : localProvider;
   const agentFilter = synced ? (agent ?? "all") : localAgent;
@@ -505,15 +515,6 @@ export function UnifiedInvocationLog({
       setLocalSource(next);
       if (clearAgent) setLocalAgent("all");
     }
-  };
-  const setRange = (next: InvocationRange) => {
-    if (onFilterChange)
-      onFilterChange({
-        range: next === "all" ? undefined : next,
-        start: next === "custom" ? start : undefined,
-        end: next === "custom" ? end : undefined,
-      });
-    else setLocalRange(next);
   };
   const setResultFilter = (next: string) => {
     if (onFilterChange)
@@ -619,6 +620,9 @@ export function UnifiedInvocationLog({
     ({ id }) => id === providerFilter,
   )?.label;
   const modelSummary = pageData?.summary;
+  const { covered, possibleOverlap } = unifiedCoverage(
+    source === "unified" ? pageData?.sourceReport : null,
+  );
   const items = pageData?.items ?? [];
   const selected =
     selection?.epoch === epoch
@@ -1259,35 +1263,13 @@ export function UnifiedInvocationLog({
           />
         </InputGroup>
         {!embedded && (
-          <Select
-            size="sm"
-            value={range}
-            onValueChange={(value) => {
-              if (
-                value === "all" ||
-                value === "today" ||
-                value === "7" ||
-                value === "30" ||
-                value === "custom"
-              )
-                setRange(value);
-            }}
-          >
-            <SelectTrigger
-              aria-label="时间范围"
-              className="min-w-0"
-              contentSized
-            />
-            <SelectContent>
-              <SelectItem value="all">全部时间</SelectItem>
-              <SelectItem value="today">今天</SelectItem>
-              <SelectItem value="7">最近 7 天</SelectItem>
-              <SelectItem value="30">最近 30 天</SelectItem>
-              {range === "custom" && (
-                <SelectItem value="custom">自定义时间</SelectItem>
-              )}
-            </SelectContent>
-          </Select>
+          <RequestTimeRange
+            label="时间范围"
+            range={range}
+            start={start}
+            end={end}
+            onChange={onFilterChange ?? setLocalPeriod}
+          />
         )}
         <Select
           size="sm"
@@ -1427,6 +1409,12 @@ export function UnifiedInvocationLog({
           <span>输入 {number(modelSummary.usage.inputTokens)}</span>
           <span>输出 {number(modelSummary.usage.outputTokens)}</span>
           <span>缓存命中率 {formatCacheRatio(modelSummary.cacheRatio)}</span>
+          {covered > 0 && (
+            <span>按受管路由折叠 {number(covered)} 条 OpenCode 用量</span>
+          )}
+          {possibleOverlap > 0 && (
+            <span>{number(possibleOverlap)} 条原生响应可能与网关请求重叠</span>
+          )}
           {providerFilter && source !== "native" && (
             <span>关联逻辑请求（含跨供应商重试）</span>
           )}
