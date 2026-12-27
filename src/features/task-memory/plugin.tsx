@@ -13,19 +13,19 @@ export function createMemoryPlugin(
         label: "项目记忆",
         icon: "brain",
         systemFeature: {
-          purpose: "把同一项目的多段会话整理为可追溯的任务交接",
+          purpose: "记住项目约定和进展，换个 Agent 也能接着做",
           scenes: ["activity", "projects"],
           supportScenes: [],
           operations: [
             "查看项目知识、工作历史和引用记录",
-            "按需读取本地仓库指南，预览接手任务",
-            "授权模型服务自动整理与跨 Agent 注入",
-            "编辑或忘记任务",
+            "对照项目文件检查回答，查看冲突",
+            "自动整理对话，让不同 Agent 使用相关记忆",
+            "更正、停用或忘记记忆",
             "复制交接摘要",
             "导出或撤销只读 MCP 连接",
           ],
           conditions:
-            "依赖 Sessions 和已授权的项目会话。启用后按需下载本机检索模型，最多约 709 MB。自动整理与注入需要单独授权模型服务，MCP 连接需手动导出。",
+            "需要已授权的项目会话。按需下载本地检索模型，最多约 709 MB。自动整理和对话引用需单独授权模型服务，MCP 连接需手动导出。",
         },
         render: ({ data, route, pageRefresh }) => (
           <Page

@@ -1,4 +1,4 @@
-import { command } from "@/shared/lib/desktop-command";
+import { command, DesktopError } from "@/shared/lib/desktop-command";
 import type {
   MemoryModelStatus,
   MemoryFeedback,
@@ -26,6 +26,43 @@ function request<T>(
   const input = { action, scope };
   return command("manage_task_memory", { input });
 }
+
+type OverviewPage<T> = PageResult<{
+  items: T[];
+  verificationPending?: string[];
+}>;
+
+// A cold evidence check can finish just after the desktop read deadline.
+// Revalidate access first. Only these two project reads may be tried once more.
+async function overviewRead<T>(
+  action:
+    | { action: "list"; query: string }
+    | { action: "highlights"; versions: Ref[] },
+  scope: string,
+  projectId?: string,
+) {
+  try {
+    return await request<OverviewPage<T>>(action, scope);
+  } catch (error) {
+    if (
+      !projectId ||
+      !(error instanceof DesktopError) ||
+      error.code !== "transport_timeout" ||
+      error.outcomeUnknown
+    )
+      throw error;
+    const current = await request<PageResult<AutomationOptions>>(
+      { action: "automation" },
+      scope,
+    );
+    if (
+      current.scope !== scope ||
+      !current.data.projects.some((p) => p.id === projectId)
+    )
+      throw error;
+    return request<OverviewPage<T>>(action, scope);
+  }
+}
 export const memoryApi = {
   project: (scope: string, projectId: string, guides: boolean, task?: Ref) =>
     request<PageResult<ProjectMemory>>(
@@ -48,8 +85,17 @@ export const memoryApi = {
       action: "sessionActivity",
       sessionId,
     }),
-  automation: (sessionId?: string) =>
-    request<PageResult<AutomationOptions>>({ action: "automation", sessionId }),
+  automation: (
+    sessionId?: string,
+    initialProject?: string,
+    waitForStartup?: boolean,
+  ) =>
+    request<PageResult<AutomationOptions>>({
+      action: "automation",
+      sessionId,
+      initialProject,
+      waitForStartup,
+    }),
   makeTemporary: (scope: string, sessionId: string) =>
     request({ action: "makeTemporary", sessionId }, scope),
   retryRemember: (scope: string, sessionId: string, token: string) =>
@@ -107,16 +153,26 @@ export const memoryApi = {
     ),
   clearFeedback: (scope: string, { id, revision }: Ref, token: string) =>
     request({ action: "clearFeedback", id, revision, token }, scope),
-  configure: (scope: string, config: AutomationConfig, expected?: string) =>
-    request({ action: "configure", config, expected }, scope),
+  configure: (
+    scope: string,
+    config: AutomationConfig,
+    expected: string | undefined,
+    persistent: boolean,
+    reprocessHistory: boolean,
+  ) =>
+    request(
+      { action: "configure", config, expected, persistent, reprocessHistory },
+      scope,
+    ),
   pause: (scope: string, projectId: string, expected: string) =>
     request({ action: "pause", projectId, expected }, scope),
-  list: (query: string, scope: string) =>
-    request<PageResult<{ items: Summary[] }>>({ action: "list", query }, scope),
-  highlights: (scope: string, versions: Ref[]) =>
-    request<PageResult<{ items: Highlight[] }>>(
+  list: (query: string, scope: string, projectId?: string) =>
+    overviewRead<Summary>({ action: "list", query }, scope, projectId),
+  highlights: (scope: string, versions: Ref[], projectId?: string) =>
+    overviewRead<Highlight>(
       { action: "highlights", versions },
       scope,
+      projectId,
     ),
   sources: (
     query: string,

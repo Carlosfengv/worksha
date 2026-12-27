@@ -70,7 +70,7 @@ export function LocalModelStatus() {
       (status?.phase === "ready" && (status.reranking || status.deferred)))
   )
     return null;
-  return (
+  const content = (
     <div className="flex flex-wrap items-center gap-2 text-label text-fg-muted">
       <span role="status">
         {error
@@ -105,4 +105,15 @@ export function LocalModelStatus() {
       ) : null}
     </div>
   );
+  if (error || status?.phase === "failed" || status?.phase === "unsupported") {
+    return (
+      <details className="space-y-1 text-label text-fg-muted">
+        <summary className="cursor-pointer">
+          {error ? "搜索状态未知" : "搜索功能受限"}
+        </summary>
+        {content}
+      </details>
+    );
+  }
+  return content;
 }

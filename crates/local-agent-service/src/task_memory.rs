@@ -36,6 +36,7 @@ mod multilingual;
 mod resident;
 mod retrieval;
 mod scope;
+mod startup;
 pub(crate) use automatic::{Automation, Organization, run};
 pub(crate) use injection::{Injection, inject};
 mod store;
@@ -83,6 +84,9 @@ enum Action {
     },
     Automation {
         session_id: Option<String>,
+        initial_project: Option<String>,
+        #[serde(default)]
+        wait_for_startup: bool,
     },
     SessionActivity {
         session_id: String,
@@ -564,8 +568,18 @@ impl<'a> Context<'a> {
                 guides,
                 task,
             } => return workspace::read(self, &project_id, guides, task),
-            Action::Automation { session_id } => {
-                automatic::options(self, owner, session_id.as_deref())?
+            Action::Automation {
+                session_id,
+                initial_project,
+                ..
+            } => {
+                let mut data = automatic::options(self, owner, session_id.as_deref())?;
+                if session_id.is_none()
+                    && let Some(id) = initial_project
+                {
+                    startup::attach(self, &id, &mut data)?;
+                }
+                data
             }
             Action::SessionActivity { session_id } => activity::session(self, owner, &session_id)?,
             Action::RetryRemember { session_id, token } => {
@@ -938,6 +952,22 @@ async fn manage(
     Json(request): Json<Request>,
 ) -> ApiResult {
     let owner = crate::iam::session_digest(&headers);
+    // WKWebView may suspend page timers during launch. Pace only follow-up
+    // reads here, before taking a query permit or opening an authorized view.
+    if matches!(
+        request.action,
+        Action::Automation {
+            session_id: None,
+            initial_project: Some(_),
+            wait_for_startup: true,
+        }
+    ) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(900),
+            state.readonly.memory_automation.restored.notified(),
+        )
+        .await;
+    }
     // Checks already serialize in publish(). Wait asynchronously before
     // consuming a shared query slot. Validate every caller's own scope and
     // grant even if the project already has a check waiting in the scheduler.

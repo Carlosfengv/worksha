@@ -77,6 +77,109 @@ async fn read_timeout_keeps_the_same_confirmed_live_connection_without_replaying
 }
 
 #[tokio::test]
+async fn slow_memory_list_does_not_disconnect_overview_or_replay_the_query() {
+    let instance = uuid::Uuid::new_v4().to_string();
+    let identity = runtime_reply(&instance);
+    let server = serve(move |request| {
+        let identity = identity.clone();
+        async move {
+            assert_eq!(request.authorization, "Bearer export-fixture-token");
+            match request.path.as_str() {
+                "/api/task-memory" => {
+                    assert_eq!(request.body["action"]["action"], "list");
+                    tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+                    "{}".into()
+                }
+                "/api/runtime" => identity,
+                "/api/overview" => r#"{"available":true}"#.into(),
+                _ => panic!("unexpected request"),
+            }
+        }
+    })
+    .await;
+    let mut backend = timeout_backend(server.endpoint.clone(), &instance);
+    backend.client = reqwest::Client::builder()
+        .no_proxy()
+        // The fixture serves serially. The identity probe must have time to
+        // run after the original delayed response finishes.
+        .read_timeout(std::time::Duration::from_millis(155))
+        .build()
+        .unwrap();
+    let error = backend
+        .request(
+            reqwest::Method::POST,
+            "/api/task-memory",
+            Some(serde_json::json!({"action":{"action":"list","query":""}})),
+        )
+        .await
+        .unwrap_err();
+    let error: serde_json::Value = serde_json::from_str(&error).unwrap();
+    assert_eq!(error["code"], "transport_timeout");
+    assert_eq!(error["outcomeUnknown"], false);
+    assert_eq!(
+        backend
+            .request(reqwest::Method::GET, "/api/overview", None)
+            .await
+            .unwrap()["available"],
+        true
+    );
+    assert_eq!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/api/task-memory", "/api/runtime", "/api/overview"]
+    );
+}
+
+#[test]
+fn memory_mutations_and_unknown_actions_never_qualify_as_reads() {
+    use crate::backend::read_only_request;
+    let is_read = |path: &str, action: &str| {
+        read_only_request(
+            &reqwest::Method::POST,
+            path,
+            Some(&serde_json::json!({"action":{"action":action}})),
+        )
+    };
+    for action in [
+        "list",
+        "automation",
+        "sessionActivity",
+        "sources",
+        "projectMemory",
+        "highlights",
+        "read",
+        "preview",
+    ] {
+        assert!(is_read("/api/task-memory", action));
+        assert!(!is_read("/api/task-memory/export", action));
+    }
+    for action in [
+        "save",
+        "configure",
+        "check",
+        "forget",
+        "markUnrelated",
+        "pause",
+        "future",
+        "",
+    ] {
+        assert!(!is_read("/api/task-memory", action));
+    }
+    assert!(!read_only_request(
+        &reqwest::Method::POST,
+        "/api/task-memory",
+        None
+    ));
+    assert!(!is_read("/api/task-memory/models", "retryModels"));
+    assert!(is_read("/api/task-memory/models", "modelStatus"));
+}
+
+#[tokio::test]
 async fn domain_post_queries_keep_a_confirmed_connection_without_replay_or_write_uncertainty() {
     for path in [
         "/api/domain/requests",

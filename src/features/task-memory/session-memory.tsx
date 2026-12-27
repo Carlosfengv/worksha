@@ -46,14 +46,11 @@ export function SessionMemory({
         )}
       </div>
       {temporary ? (
-        <p role="status">
-          临时会话 · Worksha
-          不再为此会话带入记忆，也不会将它用于整理。原生会话仍保留。要使用记忆，请另开新会话。
-        </p>
+        <p role="status">临时会话 · 不读取或保存记忆，原对话保留。</p>
       ) : confirm ? (
         <div className="space-y-2">
           <p>
-            今后整段会话将退出记忆。以它为来源的记忆将不可用，已发送的内容无法收回。此操作不能撤销。
+            此对话不再读写记忆，来自它的记忆将停用。已发送的内容无法收回。此操作不可撤销。
           </p>
           <div className="flex gap-2">
             <Button

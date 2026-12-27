@@ -37,6 +37,13 @@ export function ConversationMemory({ sessionId }: { sessionId: string }) {
 
 function ActivityPopover({ sessionId }: { sessionId: string }) {
   const [open, setOpen] = useState(false);
+  // Jumping to an event in this same session keeps the reader mounted.
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    window.addEventListener("hashchange", close);
+    return () => window.removeEventListener("hashchange", close);
+  }, [open]);
   const [target, setTarget] = useState<ReviewTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -137,7 +144,16 @@ function ActivityPopover({ sessionId }: { sessionId: string }) {
             className="max-w-full"
             labelClassName="flex items-center gap-2"
           >
-            <span className="shrink-0">{activityLabel(data)}</span>
+            <span
+              className={
+                data?.usage?.answerCheck?.status === "conflict"
+                  ? "shrink-0 text-fg-danger"
+                  : "shrink-0"
+              }
+              aria-live="polite"
+            >
+              {activityLabel(data)}
+            </span>
             {summary && (
               <span className="min-w-0 truncate text-fg-muted">{summary}</span>
             )}

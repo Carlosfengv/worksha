@@ -130,7 +130,7 @@ impl ConnectionContext {
         body: Option<serde_json::Value>,
         current_read: bool,
     ) -> Result<serde_json::Value, String> {
-        let mutation = !super::read_only_request(&method, path);
+        let mutation = !super::read_only_request(&method, path, body.as_ref());
         let result = super::Backend::send(&self.client, &self.connection, method, path, body).await;
         if let Err(error) = &result {
             let code = serde_json::from_str::<serde_json::Value>(error)

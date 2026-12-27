@@ -74,17 +74,38 @@ export const historyLabels = {
   superseded: "已被替代",
 };
 type Classification = {
+  projectState?: "active" | "decision" | "merged" | "background" | null;
   category?: keyof typeof categoryLabels;
   historyReason?: keyof typeof historyLabels | null;
 };
 type Excerpt = {
+  discussion?: boolean;
+  explanation?: string | null;
   additional?: Excerpt[];
   text: string;
   truncated?: boolean;
   kind: Kind;
   validThrough?: string | null;
 };
+export const progressLabels = {
+  reported: "用户反馈",
+  verify: "待验证",
+  blocked: "受阻",
+  next: "待办",
+  closed: "已结束",
+  goal: "目标",
+  rule: "约定",
+  unknown: "相关要求",
+};
 export type Highlight = Ref & {
+  pendingCheck?: string;
+  progressLines?: {
+    kind: keyof typeof progressLabels;
+    text: string;
+    truncated: boolean;
+  }[];
+  amendmentCount?: number;
+  assessment?: Omit<ProjectFacts, "sources">;
   verified?: boolean;
   excerpt?: Excerpt | null;
   previous?: Excerpt | null;
@@ -92,6 +113,10 @@ export type Highlight = Ref & {
 };
 export type Summary = Ref &
   Classification & {
+    historical?: boolean;
+    knowledgeSection?: { id: string; title: string } | null;
+    repositoryCitations?: boolean;
+    supportOrder?: number | null;
     automatic?: boolean;
     review?: Review | null;
     savedVia?: SavedVia;
@@ -108,10 +133,59 @@ export type Summary = Ref &
         expiredCount?: number;
         updatedAt: string;
         sourceAt?: string | null;
+        progressState?: keyof typeof progressLabels | null;
         share: Share | null;
       }
   );
+export const sourceKinds = {
+  guide: "规范文档",
+  plan: "计划",
+  test: "测试源码",
+  code: "项目代码",
+};
+export const assessmentLabels = {
+  supported: "有文件支持",
+  partial: "部分有文件依据",
+  conflict: "与当前文件有冲突",
+  unknown: "没有找到直接依据",
+  invalid: "核验回复未通过检查，保留原记忆",
+  inconsistent: "模型解释与代码属性不符，已隐藏解释",
+  stale: "分支或文件已变化，原结论已隐藏",
+  paused: "重新授权项目文件后可查看",
+};
+type Qualifier = { text: string; source: number; local?: boolean };
+export type ProjectFacts = {
+  linked?: {
+    kind: "guide" | "branches" | "variants";
+    subject?: string;
+    text: string;
+    usage?: string[];
+    cases?: { when: string; result: string; sources: number[] }[];
+    sources: number[];
+  };
+  boundaries?: string[];
+  conditions?: Qualifier[];
+  exceptions?: Qualifier[];
+  relation: keyof typeof assessmentLabels;
+  currentRule?: { text: string; refs: number[] };
+  finding?: string;
+  sources?: {
+    path: string;
+    line: number;
+    text: string;
+    kind: keyof typeof sourceKinds;
+    phase?: string;
+    guideSubject?: string;
+    neighbor?: boolean;
+    nextPhase?: boolean;
+    relatedRule?: boolean;
+    supplemental?: boolean;
+  }[];
+};
 export type Detail = Classification & {
+  amendments?: [string, string][];
+  projectFacts?: ProjectFacts | null;
+  discussion?: boolean;
   inactiveReasons?: Record<string, keyof typeof historyLabels>;
   autoUse?: AutomaticUse;
   feedback?: {
@@ -127,6 +201,11 @@ export type Detail = Classification & {
   task: Ref & {
     title: string;
     entries: Entry[];
+    topic?: {
+      identity?: string;
+      headline?: string | null;
+      notes: Record<string, { field: string; summary: string }>;
+    };
     concepts?: string[];
     partial: boolean;
     automatic?: boolean;
@@ -149,17 +228,46 @@ export type AutomationConfig = {
   futureOnly: boolean;
   resumeTasks?: boolean;
   reviewHistory?: boolean;
+  backfill?: boolean;
+  verifyProject?: boolean;
+  maintainProject?: boolean;
+  deriveProject?: boolean;
+  useProjectFacts?: boolean;
   expandTitles?: boolean;
 };
 export type AutomationRule = {
   id: string;
   projectId: string;
   active: boolean;
+  persistent?: boolean;
+  restoring?: boolean;
   config: AutomationConfig | null;
   status: string;
   lastRun: string | null;
   lastSuccess?: string | null;
   since?: number | null;
+  history?: {
+    checking?: boolean;
+    checks?: number;
+    rechecks?: number;
+    grounded?: number;
+    reused?: number;
+    merged?: number;
+    unavailable?: number;
+    grouping: boolean;
+    interrupted?: boolean;
+    total: number;
+    main: number;
+    delegated: number;
+    approvals: number;
+    processed: number;
+    skipped: number;
+    pending: number;
+    batches: number;
+    turns: number;
+    rejected: number;
+    truncated: number;
+  } | null;
   coverage?: {
     sessions: number;
     available: number;
@@ -185,6 +293,9 @@ export type MatchReason =
   | "semantic"
   | "reranked"
   | "priorTopic"
+  | "projectSidebar"
+  | "projectLayout"
+  | "projectFact"
   | "resume";
 export type ActivityChange = UseTarget & {
   entries?: ActivityEntry[];
@@ -198,7 +309,29 @@ export type ActivityChange = UseTarget & {
   canWithdraw: boolean;
 };
 export type MemoryFeedback = "neutral" | "helpful" | "irrelevant";
+export type AnswerCheck = {
+  kind?: "evidence";
+  identifier?: string | null;
+  warnings?: string[];
+  status:
+    | "review"
+    | "legacy"
+    | "stale"
+    | "pending"
+    | "unknown"
+    | "partial"
+    | "matched"
+    | "conflict";
+  questionEventId?: string;
+  answerEventId?: string;
+  lines?: string[];
+  sources?: { path: string; line: number }[];
+  total?: number;
+  checked?: number;
+  differences?: { label: string; expected: string; observed: string }[];
+};
 export type MemoryUsage = UseTarget & {
+  answerCheck?: AnswerCheck;
   unrelated?: boolean;
   at: string;
   text: string;
@@ -230,7 +363,16 @@ export type SessionActivity = {
   earlier?: MemoryUsage[];
   changes: ActivityChange[];
 };
+type SavedRow = Ref & { title: string; text: string; truncated: boolean };
+export type LocalOverview = {
+  id: string;
+  name: string;
+  progress: SavedRow | null;
+  agreements: SavedRow[];
+};
 export type AutomationOptions = {
+  updating?: boolean;
+  localOverview?: LocalOverview;
   pendingSources?: Pick<Source, "id" | "agent" | "projectId" | "title">[];
   projects: {
     id: string;
@@ -261,9 +403,11 @@ export type ProjectMemory = {
   partial: boolean;
   receipts: ProjectReceipt[];
   progress: {
+    projectFacts?: ProjectFacts | null;
     title: string;
     partial: boolean;
     entries: Entry[];
+    reports?: Entry[];
     activity?: Pick<Entry, "sessionId" | "eventId" | "text">[];
   } | null;
   knowledge: (Ref & { title: string; text: string })[];

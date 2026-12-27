@@ -1,3 +1,4 @@
+import { sidebarFacts } from "./task-memory-conditions";
 import { createRoot } from "react-dom/client";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { IconProvider } from "@/lib/icon-context";
@@ -36,6 +37,135 @@ let saved: Draft | undefined;
 let temporary = false;
 let rejected = false;
 const params = new URLSearchParams(location.search);
+let detailReads = 0;
+let startupReads = 0;
+let pendingFiles = params.has("pendingFiles");
+let timeouts = 0;
+const projectFacts = params.has("simulate")
+  ? sidebarFacts()
+  : params.has("branchFact")
+    ? {
+        relation: "partial",
+        finding: "锁定时显示编辑按钮。",
+        linked: {
+          kind: "branches",
+          text: "按是否锁定显示操作。",
+          cases: [
+            { when: "已锁定", result: "仅查看", sources: [2, 3, 4] },
+            { when: "未锁定", result: "允许编辑", sources: [2, 3, 4] },
+          ],
+          sources: [1, 2, 3, 4],
+        },
+        sources: [
+          "const amount = total;",
+          "{locked ? (",
+          "<Read amount={amount} />",
+          "<Edit amount={amount} />",
+        ].map((text, i) => ({
+          path: "src/Billing.tsx",
+          line: i + 1,
+          kind: "code",
+          text,
+        })),
+      }
+    : params.has("milestone")
+      ? {
+          relation: "partial",
+          finding: "模型推测的后续行动",
+          sources: [
+            {
+              kind: "plan",
+              path: "docs/plans/billing.md",
+              phase: "2",
+              line: 42,
+              nextPhase: true,
+              text: "- [ ] 验收条件为跨日日期正确。",
+            },
+            {
+              kind: "plan",
+              path: "docs/plans/billing.md",
+              phase: "1",
+              line: 34,
+              text: "- [x] 已记录旧账单样例。",
+            },
+            {
+              kind: "plan",
+              path: "docs/plans/billing.md",
+              phase: "1",
+              line: 36,
+              text: "跨日验证尚未完成。",
+            },
+            {
+              kind: "plan",
+              path: "docs/plans/billing.md",
+              phase: "2",
+              line: 40,
+              text: "- [ ] 验证夏令时和跨日导出。",
+            },
+          ],
+        }
+      : params.has("invalidLinked")
+        ? {
+            relation: "invalid",
+            linked: {
+              kind: "guide",
+              text: "开票时需选择税区。",
+              sources: [1, 2],
+            },
+            sources: [
+              {
+                path: "docs/tax.md",
+                line: 12,
+                kind: "guide",
+                text: "开票时需选择税区。",
+                supplemental: true,
+              },
+              {
+                path: "docs/tax.md",
+                line: 13,
+                kind: "guide",
+                text: "税区与币种分别核对。",
+                supplemental: true,
+              },
+            ],
+          }
+        : params.has("staleFact")
+          ? { relation: "stale" }
+          : params.has("fact")
+            ? {
+                relation: "partial",
+                finding: "规范要求保留时区，尚无跨日测试结果。",
+                ...(params.has("scoped") && {
+                  currentRule: { text: "账单按结算时区切分。", refs: [1] },
+                }),
+                ...(params.has("linked") && {
+                  linked: {
+                    kind: "guide",
+                    text: "账单按结算时区切分。",
+                    usage: ["除非账单已锁定。"],
+                    sources: [1, 2],
+                  },
+                  boundaries: ["沿用日期格式，不是把旧数据搬过来"],
+                }),
+                conditions: [{ text: "仅按结算日切分跨日账单", source: 1 }],
+                exceptions: [{ text: "已锁定账单不再切分", source: 2 }],
+                sources: [
+                  {
+                    path: "docs/billing.md",
+                    kind: "guide",
+                    line: 28,
+                    text: "账单按结算时区切分。",
+                  },
+                  {
+                    path: "docs/billing.md",
+                    kind: "guide",
+                    line: 29,
+                    relatedRule: true,
+                    text: "除非账单已锁定。",
+                  },
+                ],
+              }
+            : undefined;
 let modelFailure = params.has("modelFailure");
 let review = params.get("status");
 let automatic = params.has("review") || Boolean(review);
@@ -60,6 +190,10 @@ if (automatic)
         : candidates[2],
     ],
   };
+if (saved && params.has("topics")) {
+  saved.entries.push(candidates[1]);
+  saved.sessionIds.push("claude");
+}
 let downloading = false;
 let previews = 0;
 if (saved && params.has("conversation") && params.has("multi")) {
@@ -80,12 +214,16 @@ let feedback = params.has("rated") ? "irrelevant" : "neutral";
 const feedbackToken = () =>
   feedback === "neutral" ? null : "saved-" + feedback;
 let rule: AutomationRule | undefined;
+const projectState = params.get("projectState");
 if (params.has("restart")) {
   rule = {
     id: "original",
     projectId: "demo",
-    active: false,
+    active: !!projectState,
+    persistent: params.has("restoring"),
+    restoring: params.has("restoring"),
     config: {
+      useProjectFacts: !!projectState,
       projectId: "demo",
       agents: params.has("missing") ? ["claude", "hermes"] : ["claude"],
       organizer: params.has("newVersion") ? "retired" : "svc",
@@ -95,6 +233,28 @@ if (params.has("restart")) {
       autoDecisions: false,
       chatCommands: false,
     },
+    history: params.has("topics")
+      ? {
+          interrupted: params.has("interrupted"),
+          total: 85,
+          main: 8,
+          delegated: 28,
+          approvals: 49,
+          processed: 6,
+          pending: 2,
+          checks: 4,
+          grounded: 3,
+          reused: 12,
+          merged: 2,
+          rechecks: 1,
+          skipped: 0,
+          turns: 43,
+          batches: 8,
+          truncated: 1,
+          rejected: 0,
+          grouping: false,
+        }
+      : null,
     status: "授权已暂停，请重新确认",
     lastRun: null,
     injections: 0,
@@ -138,7 +298,7 @@ function commandResult() {
   };
 }
 Object.defineProperty(globalThis, "isTauri", { value: true });
-mockIPC((cmd, args) => {
+mockIPC(async (cmd, args) => {
   if (cmd === "export_task_memory") return false;
   if (cmd !== "manage_task_memory") throw Error("unexpected command");
   const { action } = (
@@ -151,7 +311,11 @@ mockIPC((cmd, args) => {
           task?: Ref;
           query: string;
           sessionId?: string;
+          initialProject?: string;
+          waitForStartup?: boolean;
           config: AutomationConfig;
+          persistent?: boolean;
+          reprocessHistory?: boolean;
           expected?: string;
           previous?: string;
           token?: string | null;
@@ -165,6 +329,16 @@ mockIPC((cmd, args) => {
     }
   ).input;
   const result = (data: unknown) => ({ scope: "one", data });
+  if (params.get("timeOut") === action.action) {
+    document.body.dataset.readAttempts = String(++timeouts);
+    if (timeouts === 1 || params.has("permanent"))
+      throw JSON.stringify({
+        code: "transport_timeout",
+        message: "本地读取超时",
+        outcomeUnknown: false,
+      });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
   switch (action.action) {
     case "retryRemember":
       if (backfill) {
@@ -280,6 +454,7 @@ mockIPC((cmd, args) => {
       const source = sources.find((s) => s.id === action.sessionId);
       const hidden = params.has("temporary") || action.sessionId === "opencode";
       const attached = params.has("attached");
+      const check = params.get("check");
       const item =
         saved && !hidden
           ? {
@@ -308,20 +483,74 @@ mockIPC((cmd, args) => {
           attached && item && item.revision === 1 && review !== "withdrawn"
             ? {
                 ...item,
+                title:
+                  check && check !== "review"
+                    ? "侧栏状态与计数传值"
+                    : item.title,
                 unrelated,
                 feedback,
                 feedbackToken: feedbackToken(),
                 version: "svc",
-                reason: params.has("legacy") ? null : "namedField",
-                references: [
-                  {
-                    agent: "opencode",
-                    sessionId: "opencode",
-                    eventId: "ev2",
-                    text: item.text,
-                    kind: "decision",
-                  },
-                ],
+                reason:
+                  check === "review"
+                    ? "resume"
+                    : check
+                      ? "projectSidebar"
+                      : params.has("legacy")
+                        ? null
+                        : "namedField",
+                answerCheck: !check
+                  ? undefined
+                  : check === "review"
+                    ? {
+                        kind: "evidence",
+                        status: "review",
+                        questionEventId: "q/1",
+                        answerEventId: "a/2",
+                        identifier: "验收编号为 DOC-19。",
+                        warnings: ["原记录仍是未验证，请核对回答中的执行结果"],
+                      }
+                    : check === "stale" || check === "legacy"
+                      ? { status: check }
+                      : {
+                          status: check,
+                          questionEventId: "q/1",
+                          answerEventId:
+                            check === "pending" ? undefined : "a/2",
+                          lines: [
+                            "1. 手机收起，未读 → Counter.value=13（起点）",
+                            "2. 桌面收起，未读 → NotificationBell.count=13（换接收方，计 1 次）",
+                            "3. 桌面展开，已读 → Counter.value=0（已读传零）",
+                            "接收方共更换 2 次。",
+                          ],
+                          sources: [
+                            { path: "src/sidebar.tsx", line: 29 },
+                            { path: "src/sidebar.tsx", line: 14 },
+                          ],
+                          total: 7,
+                          checked: check === "matched" ? 7 : 5,
+                          differences:
+                            check === "conflict"
+                              ? [
+                                  {
+                                    label: "第 3 步 · 接收方",
+                                    expected: "Counter.value",
+                                    observed: "NotificationBell.count",
+                                  },
+                                ]
+                              : [],
+                        },
+                references: check
+                  ? []
+                  : [
+                      {
+                        agent: "opencode",
+                        sessionId: "opencode",
+                        eventId: "ev2",
+                        text: item.text,
+                        kind: "decision",
+                      },
+                    ],
               }
             : null,
         earlier:
@@ -390,6 +619,48 @@ mockIPC((cmd, args) => {
       return response;
     }
     case "automation":
+      if (timeouts && params.has("accessLost")) throw Error("来源已撤权");
+      if (action.waitForStartup)
+        await new Promise((resolve) => setTimeout(resolve, 900));
+      if (
+        params.has("startup") &&
+        action.initialProject !== undefined &&
+        startupReads++ === 0
+      ) {
+        return result({
+          projects: [
+            {
+              id: "other-project",
+              name: "Other",
+              agents: ["claude"],
+              observed: ["claude"],
+            },
+          ],
+          services: [],
+          rules: [],
+          updating: true,
+          localOverview: {
+            id: "demo",
+            name: "Demo",
+            progress: null,
+            agreements: [
+              {
+                id: "example",
+                title: "账单导出",
+                text: "上次保存的格式",
+                revision: 1,
+                truncated: false,
+              },
+            ],
+          },
+        });
+      }
+      if (params.has("revoked") && startupReads > 0) throw Error("来源已撤权");
+      if (rule?.config && params.has("resumeStartup")) {
+        rule.config.useProjectFacts = true;
+        rule.restoring = startupReads === 2;
+        rule.active = !rule.restoring;
+      }
       return result({
         pendingSources: backfill?.length ? [sources[0]] : [],
         session: action.sessionId
@@ -422,6 +693,16 @@ mockIPC((cmd, args) => {
             }
           : null,
         projects: [
+          ...(params.has("otherFirst")
+            ? [
+                {
+                  id: "other-project",
+                  name: "Other",
+                  agents: ["claude"],
+                  observed: ["claude"],
+                },
+              ]
+            : []),
           {
             id: "demo",
             name: "Demo",
@@ -463,6 +744,7 @@ mockIPC((cmd, args) => {
           ...rule,
           active: true,
           id: "restored",
+          persistent: action.persistent,
           status: "等待本机检查",
         };
         return { enabled: true };
@@ -471,7 +753,13 @@ mockIPC((cmd, args) => {
         action.config.organizer !== "svc" ||
         action.config.agents.length !== 2 ||
         !action.config.confirmedOnly ||
-        !action.config.futureOnly ||
+        (params.has("derive")
+          ? action.config.futureOnly ||
+            !action.config.verifyProject ||
+            !action.config.backfill ||
+            !action.config.deriveProject ||
+            !action.config.useProjectFacts
+          : !action.config.futureOnly || action.config.deriveProject) ||
         (params.has("only")
           ? action.config.recipients.length !== 0
           : action.config.recipients[0] !== "svc")
@@ -480,6 +768,7 @@ mockIPC((cmd, args) => {
       rule = {
         id: "one",
         active: true,
+        persistent: action.persistent,
         config: action.config,
         status: "已整理 1 项自动记忆",
         lastCommand: params.has("receipt")
@@ -497,6 +786,8 @@ mockIPC((cmd, args) => {
         ...rule,
         id: "two",
         active: false,
+        persistent: false,
+        restoring: false,
         status: "授权已暂停，请重新确认",
       };
       return { paused: true };
@@ -532,6 +823,7 @@ mockIPC((cmd, args) => {
           action.task && saved
             ? {
                 title: saved.title,
+                projectFacts,
                 partial: false,
                 entries: saved.entries,
                 activity: params.has("tools")
@@ -584,24 +876,59 @@ mockIPC((cmd, args) => {
             return {
               ...ref,
               verified: true,
+              progressLines: params.has("parallel")
+                ? [
+                    {
+                      kind: "reported",
+                      text: "已完成桌面自查",
+                      truncated: false,
+                    },
+                    {
+                      kind: "verify",
+                      text: "移动端尚未验证",
+                      truncated: false,
+                    },
+                  ]
+                : undefined,
               excerpt: { kind: "followUp", text: "补充时区边界测试" },
             };
           if (ref.id.startsWith("note"))
             return {
               ...ref,
               verified: true,
+              assessment: params.has("priority")
+                ? { relation: "supported", finding: "当前文档明确了金额单位。" }
+                : undefined,
               excerpt: { kind: "constraint", text: "约定 " + ref.id },
             };
           return {
             ...ref,
             verified: true,
-            excerpt: params.has("multi")
+            assessment:
+              projectState === "active" && !params.has("scoped")
+                ? { relation: "supported", finding: "账单按结算时区切分。" }
+                : projectFacts,
+            excerpt: params.has("question")
               ? {
                   kind: "decision",
-                  text: "默认导出 CSV",
-                  additional: [{ kind: "constraint", text: "按上海时区结算" }],
+                  discussion: true,
+                  text: "是否要改成导出表格",
                 }
-              : saved?.entries[0],
+              : params.has("topics")
+                ? {
+                    kind: "decision",
+                    text: "原话",
+                    explanation: "跨日导出按结算时区切分",
+                  }
+                : params.has("multi")
+                  ? {
+                      kind: "decision",
+                      text: "默认导出 CSV",
+                      additional: [
+                        { kind: "constraint", text: "按上海时区结算" },
+                      ],
+                    }
+                  : saved?.entries[0],
             previous:
               review === "conflict"
                 ? { kind: "decision", text: previous.text[0] }
@@ -610,8 +937,13 @@ mockIPC((cmd, args) => {
           };
         }),
       });
-    case "list":
+    case "list": {
+      const deferred = pendingFiles;
+      pendingFiles = false;
+      if (params.has("resumeStartup") && startupReads >= 3)
+        await new Promise((resolve) => setTimeout(resolve, 2500));
       return result({
+        verificationPending: deferred ? ["demo"] : undefined,
         items: saved
           ? [
               {
@@ -619,6 +951,12 @@ mockIPC((cmd, args) => {
                 revision: saved.revision,
                 title: saved.title,
                 autoUse,
+                historical: params.has("topics"),
+                projectState: deferred ? "background" : projectState,
+                knowledgeSection: params.has("section")
+                  ? { id: "billing", title: "账单与结算" }
+                  : null,
+                supportOrder: params.has("priority") ? 3 : null,
                 category: params.has("habit") ? "preference" : undefined,
                 historyReason: params.get("reason"),
                 group:
@@ -640,6 +978,42 @@ mockIPC((cmd, args) => {
                 updatedAt: "2026-12-14T00:00:00Z",
                 share: null,
               },
+              ...(params.has("priority")
+                ? [
+                    {
+                      id: "note-retained",
+                      revision: 1,
+                      historical: true,
+                      automatic: true,
+                      review: "uncertain",
+                      group: "review",
+                      title: "较早的依据",
+                      knowledgeSection: params.has("section")
+                        ? { id: "billing", title: "账单与结算" }
+                        : null,
+                      project: "Demo",
+                      sources,
+                      count: 1,
+                      supportOrder: 0,
+                      updatedAt: "2026-09-14T00:00:00Z",
+                      share: null,
+                    },
+                  ]
+                : []),
+              ...(params.has("parallel")
+                ? ["progress", "closed"].map((id) => ({
+                    id,
+                    revision: 1,
+                    title: id === "closed" ? "已结束的迁移" : "账单校验",
+                    group: "progress",
+                    progressState: id === "closed" ? "closed" : "verify",
+                    project: "Demo",
+                    sources: [sources[0]],
+                    count: 1,
+                    updatedAt: "2026-10-01T00:00:00Z",
+                    share: null,
+                  }))
+                : []),
               ...(params.has("many")
                 ? [
                     "progress",
@@ -671,6 +1045,7 @@ mockIPC((cmd, args) => {
             ]
           : [],
       });
+    }
     case "sources":
       return result({
         items: sources.filter(
@@ -681,8 +1056,10 @@ mockIPC((cmd, args) => {
       });
     case "preview":
       return result({
-        candidates: candidates.filter((c) =>
-          action.sessionIds.includes(c.sessionId),
+        candidates: candidates.filter(
+          (c) =>
+            (!params.has("topics") || c.key !== "1") &&
+            action.sessionIds.includes(c.sessionId),
         ),
         partial: false,
       });
@@ -765,13 +1142,29 @@ mockIPC((cmd, args) => {
       }));
       return result({
         previous: review === "conflict" ? previous : null,
+        projectState,
         category: params.has("habit") ? "preference" : undefined,
         historyReason: params.get("reason"),
         inactiveReasons:
           params.has("expired") && params.has("reason")
             ? { [entries[0].key]: params.get("reason") }
             : {},
-        task: { ...saved, entries, automatic, review, partial: false },
+        discussion: params.has("question"),
+        amendments: params.has("amended") ? [["1", "2"]] : [],
+        projectFacts:
+          params.has("changeOnCopy") && detailReads++ > 0
+            ? { relation: "stale" }
+            : projectFacts,
+        task: {
+          ...saved,
+          entries,
+          automatic,
+          review,
+          partial: false,
+          topic: params.has("topics")
+            ? { headline: "跨日导出按结算时区切分", notes: {} }
+            : undefined,
+        },
         autoUse,
         feedback:
           feedback === "neutral"

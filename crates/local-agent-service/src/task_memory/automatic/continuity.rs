@@ -9,6 +9,12 @@ pub(super) struct Restorer {
 }
 
 impl Automation {
+    // The foreground has already discovered an eligible project. Wake the
+    // existing worker; the caller cannot confer a grant or set its owner.
+    pub(in crate::task_memory) fn request_restore(&self) {
+        self.renewal.login.notify_one();
+    }
+
     pub(crate) fn owner_signed_in(&self, digest: [u8; 32]) {
         if let Ok(mut owner) = self.renewal.owner.lock() {
             *owner = Some(digest);

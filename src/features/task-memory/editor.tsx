@@ -42,7 +42,9 @@ export function Editor(props: Props) {
   const [draft, setDraft] = useState(
     () => new Map((props.previous?.task.entries ?? []).map((e) => [e.key, e])),
   );
-  const [review, setReview] = useState(Boolean(props.previous));
+  const [review, setReview] = useState(
+    Boolean(props.previous) || props.sources.length === 1,
+  );
   const ids = useMemo(() => selected.map((s) => s.id), [selected]);
   const fetch = useCallback(
     () => memoryApi.preview(props.scope, ids),
@@ -192,18 +194,17 @@ function Picker({
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-title font-medium">
-          {selected[0]?.project ?? "选择同一任务的会话"} · 已选{" "}
-          {selected.length} / 8
+          {selected[0]?.project ?? "选择会话"} · 已选 {selected.length} / 8
         </h2>
         <Button
           onClick={review}
           disabled={!selected.length || !!error || loading}
         >
-          在本机提取候选
+          选择要记住的内容
         </Button>
       </div>
       <p className="text-body text-fg-muted">
-        仅从所选会话读取提问、回复和失败状态。首个会话会限定项目，不调用模型，不改动原始文件。
+        可选同一项目的多个会话。仅在本机读取。
       </p>
       {selected.length > 0 && (
         <div className="flex flex-wrap gap-2">
@@ -277,8 +278,20 @@ function Review({
   const { sourceName } = useAgentDirectory();
   const [id] = useState(() => previous?.task.id ?? crypto.randomUUID());
   type ReviewRow = Entry & { edit?: Entry };
-  const [filter, setFilter] = useState(false);
-  const entries = preview.candidates;
+  const [filter, setFilter] = useState(Boolean(previous?.task.topic));
+  const entries = useMemo(() => {
+    // A verified historical citation can lie outside the rolling preview.
+    // Saving still reopens the original messages and validates every key.
+    if (!previous?.task.topic || !previous.handoff) return preview.candidates;
+    const keys = new Set(preview.candidates.map((c) => c.key));
+    const selectedIds = new Set(sources.map((s) => s.id));
+    return [
+      ...previous.task.entries.filter(
+        (e) => !keys.has(e.key) && selectedIds.has(e.sessionId),
+      ),
+      ...preview.candidates,
+    ];
+  }, [previous, preview.candidates, sources]);
   const lost = (previous?.task.entries ?? []).filter(
     (e) => !entries.some((c) => c.key === e.key),
   );
@@ -404,7 +417,7 @@ function Review({
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-title font-medium">
-          核对记忆 · 已选 {selected.length} / 32 条
+          保存记忆 · 已选 {selected.length} / 32 条
         </h2>
         <div className="flex items-center gap-2">
           <Button
@@ -460,11 +473,14 @@ function Review({
         onChange={(e) => setTitle(e.target.value)}
       />
       <p className="text-body text-fg-muted">
-        分类由本机规则建议。勾选后可以修改内容，取消勾选可移除旧决定。助手回复仅代表自述，请核实进度并移除敏感信息。
+        {previous
+          ? "取消勾选会移除原有内容。"
+          : "勾选要保存的内容，可直接修改。"}
+        保存前请核实进度并移除敏感信息。
       </p>
       {preview.partial && (
         <p role="status">
-          部分会话或摘录有省略，请查看原文。每个来源最多展示 40 条候选。
+          部分会话或摘录有省略，请查看原文。每个会话最多显示 40 条。
         </p>
       )}
       {lost.length > 0 && (

@@ -7,37 +7,9 @@ import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { capabilityAccessEpoch } from "@/shared/lib/capability-access";
 import { memoryApi } from "./api";
 import { copyVerified } from "./clipboard";
-import { labels, type ProjectMemory, type Ref } from "./types";
+import { sourceKinds, type Ref } from "./types";
+import { checklist, citationId, compose, section } from "./brief";
 
-function compose(data: ProjectMemory, include: Set<string>) {
-  const task = data.progress;
-  if (!task) return "";
-  return [
-    "[Worksha 任务交接] " + task.title,
-    "请继续这项任务。下列内容来自原会话和项目资料，请先检查当前工作树。",
-    ...task.entries.map((e) => labels[e.kind] + " · " + e.text),
-    ...(task.activity ?? [])
-      .filter((a) =>
-        include.has(JSON.stringify([a.sessionId, a.eventId, a.text])),
-      )
-      .map((a) => a.text),
-    ...(task.partial ? ["原会话仅有部分摘录。"] : []),
-    ...data.knowledge
-      .filter((k) => include.has(k.id))
-      .map((k) => "项目约定 · " + k.text),
-    ...data.guides
-      .filter((g) => include.has(g.path))
-      .map(
-        (g) =>
-          "仓库参考 · " +
-          g.path +
-          "#L" +
-          g.lines[0].line +
-          " · " +
-          g.lines[0].text,
-      ),
-  ].join("\n");
-}
 export function Handoff({
   projectId,
   scope,
@@ -75,6 +47,8 @@ export function Handoff({
   if (view.error) return <p role="alert">暂时无法交接。{view.error}</p>;
   if (!data?.progress) return <p role="status">正在读取交接材料…</p>;
   const preview = compose(data, included);
+  const checks = checklist(data.progress.projectFacts);
+  const allChecks = checks.every((k) => included.has(k));
   async function copy() {
     setBusy(true);
     setFeedback("");
@@ -106,6 +80,26 @@ export function Handoff({
     text: string;
     source?: { sessionId: string; eventId: string };
   }[] = [
+    ...(data.progress.reports ?? []).map((report) => ({
+      key: report.key,
+      label: "Agent 自述，尚未核实",
+      text: report.text,
+      source: report,
+    })),
+    ...(data.progress.projectFacts?.sources ?? []).map((s) => ({
+      key: citationId(s),
+      label:
+        (s.neighbor ? "同一节待办 · " : "") +
+        (s.nextPhase ? "相邻阶段的待办 · " : "") +
+        section(s) +
+        " · " +
+        sourceKinds[s.kind] +
+        " · " +
+        s.path +
+        "#L" +
+        s.line,
+      text: s.text,
+    })),
     ...(data.progress.activity ?? []).map((a) => ({
       key: JSON.stringify([a.sessionId, a.eventId, a.text]),
       label: "同一轮工具记录",
@@ -152,6 +146,25 @@ export function Handoff({
           <legend className="mb-1 text-label text-fg-muted">
             可随交接摘要附上
           </legend>
+          {!!checks.length && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => {
+                const next = new Set(included);
+                for (const key of checks) {
+                  if (allChecks) next.delete(key);
+                  else next.add(key);
+                }
+                setIncluded(next);
+                setFeedback("");
+              }}
+            >
+              {allChecks ? "取消选取检查清单" : "选取未验证项和检查清单"} ·{" "}
+              {checks.length}
+            </Button>
+          )}
           {options.map((o) => (
             <label
               key={o.key}
@@ -191,7 +204,10 @@ export function Handoff({
           ))}
         </fieldset>
       )}
-      <p className="whitespace-pre-wrap break-words rounded-lg bg-surface-subtle p-3 text-body">
+      <p
+        aria-label="将要复制的交接内容"
+        className="whitespace-pre-wrap break-words rounded-lg bg-surface-subtle p-3 text-body"
+      >
         {preview}
       </p>
       <div className="flex flex-wrap items-center gap-2">

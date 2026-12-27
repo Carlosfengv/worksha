@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useIcon } from "@/lib/icon-context";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
+import { useIam } from "@/features/iam/context";
 import { subscribeBackendRecovery } from "@/shared/lib/backend-recovery";
 import { subscribeCapabilityAccess } from "@/shared/lib/capability-access";
 import { memoryApi } from "./api";
@@ -12,7 +13,7 @@ import { AutomationPanel, Choice } from "./automation";
 import { SessionMemory } from "./session-memory";
 import { LocalModelStatus } from "./local-model-status";
 import { Library, type Tab } from "./library";
-import type { Detail, Source, Ref } from "./types";
+import type { Detail, LocalOverview, Source, Ref } from "./types";
 
 type Screen =
   | { view: "list" }
@@ -21,6 +22,7 @@ type Screen =
 
 export function MemoryPage({ from }: { from?: string }) {
   const [epoch, setEpoch] = useState(0);
+  const account = useIam().status?.account?.id;
   useEffect(() => {
     const reset = () => setEpoch((v) => v + 1);
     const off = subscribeCapabilityAccess(reset);
@@ -30,12 +32,33 @@ export function MemoryPage({ from }: { from?: string }) {
       end();
     };
   }, []);
-  return <Workspace key={epoch} from={from} />;
+  return (
+    <Workspace
+      key={JSON.stringify([epoch, account, from])}
+      from={from}
+      preferenceKey={`worksha.memory.project.${account ?? "local"}`}
+    />
+  );
 }
 
-function Workspace({ from }: { from?: string }) {
+function Workspace({
+  from,
+  preferenceKey,
+}: {
+  from?: string;
+  preferenceKey: string;
+}) {
   const { sourceName } = useAgentDirectory();
   const [selected, select] = useState<string>();
+  // Only remember an explicit project ID. Never restore grants or project
+  // data from the browser, and always resolve the ID in the live directory.
+  const [remembered] = useState(() => {
+    try {
+      return from ? null : localStorage.getItem(preferenceKey);
+    } catch {
+      return null;
+    }
+  });
   const [tab, changeTab] = useState<Tab>("overview");
   const [guideProject, setGuideProject] = useState<string>();
   const [usageRevision, refreshUsage] = useState(0);
@@ -46,7 +69,16 @@ function Workspace({ from }: { from?: string }) {
   const runId = useRef(0);
   const Back = useIcon("arrow-left");
   const Plus = useIcon("plus");
-  const load = useCallback(() => memoryApi.automation(from), [from]);
+  const startupReads = useRef(0);
+  const load = useCallback(
+    () =>
+      memoryApi.automation(
+        from,
+        from ? undefined : (remembered ?? ""),
+        startupReads.current > 0 || undefined,
+      ),
+    [from, remembered],
+  );
   const view = usePollingResource(
     from ?? "memory-projects",
     load,
@@ -54,19 +86,78 @@ function Workspace({ from }: { from?: string }) {
     7000,
   );
   const options = view.error ? undefined : view.data?.data;
+  const invalidate = view.invalidate;
   const session = options?.session;
   const scope = view.data?.scope;
-  const project = options?.projects.find(
-    (p) =>
-      p.id ===
-      (session?.source.projectId ?? selected ?? options.projects[0]?.id),
-  );
+  const projects = options?.projects ?? [];
+  const preferred = projects.find((p) => p.id === remembered);
+  const chosen = session?.source.projectId ?? selected;
+  const updating = !from && !chosen && options?.updating;
+  const restoring =
+    !from &&
+    options?.rules.some(
+      (r) => r.restoring && (!chosen || chosen === r.projectId),
+    );
+  const local = updating ? options?.localOverview : undefined;
+  const [opening, setOpening] = useState<{
+    scope: string;
+    overview: LocalOverview;
+  }>();
+  useEffect(() => {
+    if (view.error || screen.view !== "list") {
+      startupReads.current = 0;
+      setOpening(undefined);
+      return;
+    }
+    if (!updating && !restoring) {
+      startupReads.current = 0;
+      return;
+    }
+    if (updating)
+      setOpening(local && scope ? { scope, overview: local } : undefined);
+    // Finish a bounded startup read even while the desktop window is
+    // obscured. The service paces requests, with one read in flight at a time.
+    if (startupReads.current < 60) {
+      startupReads.current++;
+      void invalidate();
+    }
+  }, [
+    updating,
+    restoring,
+    local,
+    scope,
+    view.data,
+    invalidate,
+    view.error,
+    screen.view,
+  ]);
+  const project =
+    chosen !== undefined
+      ? projects.find((p) => p.id === chosen)
+      : (preferred ??
+        projects.find((p) =>
+          options?.rules.some(
+            (r) =>
+              r.projectId === p.id &&
+              r.config &&
+              (r.history?.processed || r.lastSuccess),
+          ),
+        ) ??
+        projects[0]);
+  const missingProject = chosen !== undefined && chosen !== "*" && !project;
   const pendingSources = options?.pendingSources?.filter(
     (s) => !project || s.projectId === project.id,
   );
   useEffect(() => {
-    if (selected === undefined && project) select(project.id);
-  }, [project, selected]);
+    // During startup a later source scan can still add the remembered project.
+    if (
+      !updating &&
+      selected === undefined &&
+      project &&
+      (!remembered || preferred || from)
+    )
+      select(project.id);
+  }, [project, selected, remembered, preferred, from, updating]);
   useEffect(
     () => () => {
       runId.current = 0;
@@ -94,6 +185,23 @@ function Workspace({ from }: { from?: string }) {
       });
   }
   const back = () => go({ view: "list" });
+  const add = (primary = false) =>
+    scope && (!from || session) ? (
+      <Button
+        leadingIcon={Plus}
+        variant={primary ? "primary" : "secondary"}
+        disabled={busy || !!session?.temporary}
+        onClick={() =>
+          go({
+            view: "editor",
+            scope,
+            sources: session ? [session.source] : [],
+          })
+        }
+      >
+        {session ? "从本次对话添加" : "从会话添加"}
+      </Button>
+    ) : null;
   const read = (scope: string, ref: Ref, note = "") =>
     go({ view: "reader", scope, ref }, note);
   return (
@@ -106,12 +214,16 @@ function Workspace({ from }: { from?: string }) {
           <>
             <div className="flex flex-1 flex-wrap items-center gap-3">
               <h2 className="text-title font-medium">项目记忆</h2>
-              {options && !from && options.projects.length > 0 && (
+              {options && !from && (options.projects.length > 0 || local) && (
                 <div className="min-w-48 max-w-sm flex-1">
                   <Choice
                     inline
                     label="记忆项目"
                     choices={[
+                      ...(local &&
+                      !options.projects.some((p) => p.id === local.id)
+                        ? [{ id: local.id, label: local.name }]
+                        : []),
                       ...options.projects.map((p) => ({
                         id: p.id,
                         label:
@@ -125,10 +237,22 @@ function Workspace({ from }: { from?: string }) {
                       })),
                       { id: "*", label: "全部项目" },
                     ]}
-                    value={project?.id ?? "*"}
+                    value={
+                      updating
+                        ? (local?.id ?? "")
+                        : (project?.id ?? (missingProject ? "" : "*"))
+                    }
                     disabled={busy}
                     onChange={(id) => {
+                      setOpening(undefined);
                       select(id || "*");
+                      try {
+                        if (id && id !== "*")
+                          localStorage.setItem(preferenceKey, id);
+                        else localStorage.removeItem(preferenceKey);
+                      } catch {
+                        // A disabled preference store must not prevent navigation.
+                      }
                       changeTab("overview");
                       setGuideProject(undefined);
                       setMessage("");
@@ -140,23 +264,7 @@ function Workspace({ from }: { from?: string }) {
 
               <LocalModelStatus />
             </div>
-            <Button
-              leadingIcon={Plus}
-              variant="secondary"
-              disabled={
-                busy || !scope || !!session?.temporary || (!!from && !session)
-              }
-              onClick={() => {
-                if (scope)
-                  go({
-                    view: "editor",
-                    scope,
-                    sources: session ? [session.source] : [],
-                  });
-              }}
-            >
-              {session ? "手动整理此会话" : "手动整理"}
-            </Button>
+            {from && add()}
           </>
         ) : (
           <Button
@@ -165,7 +273,7 @@ function Workspace({ from }: { from?: string }) {
             variant="ghost"
             onClick={back}
           >
-            {screen.view === "editor" ? "取消整理" : "全部记忆"}
+            {screen.view === "editor" ? "取消整理" : "返回项目记忆"}
           </Button>
         )}
         {busy && (
@@ -199,7 +307,13 @@ function Workspace({ from }: { from?: string }) {
               </Button>
             </div>
           ) : !options || !scope ? (
-            <p role="status">正在识别项目、Agent 和服务…</p>
+            <p role="status">正在加载项目…</p>
+          ) : updating ? (
+            local ? (
+              <LocalMemory overview={local} />
+            ) : (
+              <p role="status">正在读取本地记忆…</p>
+            )
           ) : (
             <>
               {session && (
@@ -276,9 +390,7 @@ function Workspace({ from }: { from?: string }) {
               {!from && !!pendingSources?.length && (
                 <nav aria-label="待补存会话" className="space-y-2 text-body">
                   <h3 className="font-medium">待补存的会话</h3>
-                  <p className="text-fg-muted">
-                    打开会话核对原文。补存只在本机进行，不会开启自动记忆。
-                  </p>
+                  <p className="text-fg-muted">补存仅保存在本机。</p>
                   <ul className="max-h-40 space-y-2 overflow-y-auto">
                     {pendingSources.map((s) => (
                       <li key={s.id}>
@@ -296,7 +408,10 @@ function Workspace({ from }: { from?: string }) {
                 </nav>
               )}
               {!options.projects.length && (
-                <p role="status">暂无可用项目，请先核对会话来源授权和索引。</p>
+                <p role="status">未找到项目，请检查会话来源权限。</p>
+              )}
+              {missingProject && !!options.projects.length && (
+                <p role="status">当前项目暂不可用，请重新选择项目。</p>
               )}
               {!session?.temporary && (!from || !!session) && project && (
                 <AutomationPanel
@@ -310,32 +425,51 @@ function Workspace({ from }: { from?: string }) {
                   message={setMessage}
                 />
               )}
-              {!session?.temporary && (!from || !!session) && (
-                <Library
-                  key={JSON.stringify(["library", scope, project?.id])}
-                  scope={scope}
-                  usageRevision={usageRevision}
-                  tab={tab}
-                  changeTab={changeTab}
-                  guides={guideProject === JSON.stringify([scope, project?.id])}
-                  setGuides={(on) =>
-                    setGuideProject(
-                      on ? JSON.stringify([scope, project?.id]) : undefined,
-                    )
-                  }
-                  rules={options.rules}
-                  projectId={project?.id}
-                  busy={busy}
-                  open={read}
-                  forget={(scope, ref, reload) =>
-                    run(async () => {
-                      await memoryApi.forget(scope, ref);
-                      await reload();
-                      setMessage("已忘记该任务，原生会话保持不变。");
-                    })
-                  }
-                />
-              )}
+              {!missingProject &&
+                !session?.temporary &&
+                (!from || !!session) && (
+                  <Library
+                    initial={
+                      opening &&
+                      opening.scope === scope &&
+                      opening.overview.id === project?.id &&
+                      !usageRevision
+                        ? {
+                            overview: opening.overview,
+                            content: (
+                              <LocalMemory overview={opening.overview} />
+                            ),
+                            done: () => setOpening(undefined),
+                          }
+                        : undefined
+                    }
+                    add={from ? undefined : add}
+                    key={JSON.stringify(["library", scope, project?.id])}
+                    scope={scope}
+                    usageRevision={usageRevision}
+                    tab={tab}
+                    changeTab={changeTab}
+                    guides={
+                      guideProject === JSON.stringify([scope, project?.id])
+                    }
+                    setGuides={(on) =>
+                      setGuideProject(
+                        on ? JSON.stringify([scope, project?.id]) : undefined,
+                      )
+                    }
+                    rules={options.rules}
+                    projectId={project?.id}
+                    busy={busy}
+                    open={read}
+                    forget={(scope, ref, reload) =>
+                      run(async () => {
+                        await memoryApi.forget(scope, ref);
+                        await reload();
+                        setMessage("已忘记该任务，原生会话保持不变。");
+                      })
+                    }
+                  />
+                )}
             </>
           )}
         </>
@@ -378,6 +512,41 @@ function Workspace({ from }: { from?: string }) {
             go({ view: "list" }, "已忘记该任务，原生会话保持不变。")
           }
         />
+      )}
+    </section>
+  );
+}
+
+function LocalMemory({ overview }: { overview: LocalOverview }) {
+  return (
+    <section aria-label="本地记忆" className="space-y-4">
+      <p role="status" className="text-label text-fg-muted">
+        本地记忆 · 正在后台更新
+      </p>
+      {overview.progress && (
+        <section aria-label="接着做" className="space-y-1">
+          <h3 className="text-label font-medium text-fg-muted">接着做</h3>
+          <h4 className="text-body font-medium break-words">
+            {overview.progress.title}
+          </h4>
+          <p className="text-body break-words">
+            {overview.progress.text}
+            {overview.progress.truncated && "…"}
+          </p>
+        </section>
+      )}
+      {!!overview.agreements.length && (
+        <section className="space-y-2">
+          <h3 className="text-label font-medium text-fg-muted">已保存的约定</h3>
+          <ul className="divide-y divide-border">
+            {overview.agreements.map((item) => (
+              <li key={item.id} className="py-2 text-body break-words">
+                {item.text}
+                {item.truncated && "…"}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
     </section>
   );

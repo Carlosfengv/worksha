@@ -241,7 +241,7 @@ impl Backend {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
-        let mutation = !read_only_request(&method, path);
+        let mutation = !read_only_request(&method, path, body.as_ref());
         let iam_probe = method == reqwest::Method::GET
             && matches!(path, "/api/iam/status" | "/api/iam/admission");
         let mut request = client
@@ -592,7 +592,32 @@ fn plugin_request_timeout(path: &str, body: Option<&serde_json::Value>) -> Durat
     }
 }
 
-fn read_only_request(method: &reqwest::Method, path: &str) -> bool {
+fn read_only_request(
+    method: &reqwest::Method,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> bool {
+    // Memory has a multiplexed POST endpoint. Only known queries can keep
+    // an authenticated connection alive after a timeout. Never retry a write.
+    if method == reqwest::Method::POST && path.starts_with("/api/task-memory") {
+        let action = body.and_then(|v| v["action"]["action"].as_str());
+        return matches!(
+            (path, action),
+            (
+                "/api/task-memory",
+                Some(
+                    "list"
+                        | "automation"
+                        | "sessionActivity"
+                        | "sources"
+                        | "projectMemory"
+                        | "highlights"
+                        | "read"
+                        | "preview"
+                )
+            ) | ("/api/task-memory/models", Some("modelStatus"))
+        );
+    }
     matches!(method, &reqwest::Method::GET | &reqwest::Method::HEAD)
         || path == "/api/provider-presets"
         // These POST routes accept query DTOs, without business writes. Match

@@ -167,15 +167,7 @@ export function UsageActions({
             有帮助
           </Button>
         )}
-        {withdraw && (
-          <details className="text-label text-fg-muted">
-            <summary className="cursor-pointer">更多操作</summary>
-            <p className="py-1">
-              撤销整项记忆后，旧分享失效，已发出的内容无法收回。
-            </p>
-            {withdraw}
-          </details>
-        )}
+        {withdraw}
       </div>
       {latest && helpful && (
         <p className="text-label text-fg-muted">

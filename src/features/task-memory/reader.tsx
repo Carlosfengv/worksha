@@ -1,5 +1,8 @@
 import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { checkConditions } from "./conditions";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
   SelectContent,
@@ -14,8 +17,17 @@ import { backendReadEpoch } from "@/shared/lib/backend-recovery";
 import { capabilityAccessEpoch } from "@/shared/lib/capability-access";
 import { memoryApi } from "./api";
 import { copyVerified } from "./clipboard";
+import {
+  canAttach,
+  citationId,
+  knowledgeBrief,
+  relatedCitations,
+} from "./brief";
+import { Amendments, RuleSummary } from "./knowledge";
 import { UseControl } from "./memory-use";
 import {
+  sourceKinds,
+  assessmentLabels,
   categoryLabels,
   historyLabels,
   labels,
@@ -43,6 +55,8 @@ export function Reader({
   saved: (ref: Ref, note?: string) => void;
   forgotten: () => void;
 }) {
+  const [included, setIncluded] = useState(new Set<string>());
+  const [scenario, setScenario] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [client, setClient] = useState("OpenCode");
   const Copy = useIcon("copy");
@@ -89,6 +103,26 @@ export function Reader({
           : "已撤销，旧分享已失效。可以重新记住这条内容。",
       );
     });
+  const attachable = !withdrawn && !progress && canAttach(detail.projectFacts);
+  const related = attachable ? relatedCitations(detail.projectFacts) : [];
+  const selectedAll = related.every((id) => included.has(id));
+  const partialGroup = !selectedAll && related.some((id) => included.has(id));
+  const omittedExceptions = detail.projectFacts?.exceptions?.some(
+    ({ source }) => {
+      const row = detail.projectFacts?.sources?.[source - 1];
+      return row?.kind === "guide" && !included.has(citationId(row));
+    },
+  );
+  const check =
+    attachable && selectedAll && detail.projectFacts
+      ? checkConditions(
+          detail.projectFacts,
+          detail.projectFacts.sources ?? [],
+          scenario,
+        )
+      : undefined;
+  const preview =
+    handoff && knowledgeBrief(handoff, detail.projectFacts, included, scenario);
   const copy = () =>
     run(async () => {
       const before = backendReadEpoch(),
@@ -102,19 +136,41 @@ export function Reader({
           access !== capabilityAccessEpoch()
         )
           throw new Error("授权或会话已变化，请重新核对。");
-        return data.handoff;
+        const next = knowledgeBrief(
+          data.handoff,
+          data.projectFacts,
+          included,
+          scenario,
+        );
+        if (!next || next !== preview)
+          throw new Error("交接内容或项目依据已变化，请重新核对。");
+        return next;
       });
       await copyVerified(text);
       message("已复制交接摘要。");
     });
+  const grouped =
+    task.automatic &&
+    task.topic &&
+    (task.entries.length > 1 || detail.discussion) &&
+    !progress &&
+    !withdrawn;
   const decisionActions = (
     <>
       {" "}
-      {!withdrawn && (applied || previous || !task.automatic) && (
-        <Button disabled={busy} variant="secondary" onClick={withdraw}>
-          {previous ? "保留原决定" : "撤销记忆"}
-        </Button>
-      )}
+      {!withdrawn &&
+        (applied ||
+          previous ||
+          !task.automatic ||
+          detail.projectState === "decision") && (
+          <Button disabled={busy} variant="secondary" onClick={withdraw}>
+            {previous
+              ? "保留原决定"
+              : detail.projectState === "decision"
+                ? "保留现行规范，撤销建议"
+                : "撤销记忆"}
+          </Button>
+        )}
       {!!previous?.retain?.length && (
         <Button
           disabled={busy || !handoff}
@@ -128,7 +184,9 @@ export function Reader({
           只更新变更字段
         </Button>
       )}
-      {detail.historyReason !== "taskOnly" &&
+      {!grouped &&
+        (!detail.projectState || detail.projectState === "decision") &&
+        detail.historyReason !== "taskOnly" &&
         !progress &&
         ((task.automatic && !applied) || withdrawn) && (
           <Button
@@ -177,8 +235,12 @@ export function Reader({
           <h2 className="break-words text-title font-medium">{task.title}</h2>
           <p className="text-label text-fg-muted">
             {detail.category && categoryLabels[detail.category] + " · "}
-            {sources[0]?.project} · {sources.length} 个会话 · 修订{" "}
-            {task.revision}
+            {sources[0]?.project} · {sources.length} 个会话
+            {detail.autoUse?.paused
+              ? " · 已停用"
+              : applied &&
+                !allExpired &&
+                " · " + reviewLabel("applied", task.savedVia)}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -187,39 +249,26 @@ export function Reader({
             variant="secondary"
             onClick={() => edit(detail)}
           >
-            更正与补充
+            {grouped && !detail.projectState
+              ? "选择要记住的原话"
+              : "更正与补充"}
           </Button>
           {!previous && decisionActions}
+          {share && !withdrawn && !previous && (
+            <span className="self-center text-label text-fg-muted">
+              撤销记忆会使分享失效
+            </span>
+          )}
           <Button
             variant="secondary"
             leadingIcon={Copy}
-            disabled={busy || !handoff}
+            disabled={busy || !preview}
             onClick={copy}
           >
             复制交接摘要
           </Button>
         </div>
       </div>
-      {!withdrawn && !allExpired && detail.autoUse && (
-        <UseControl
-          row={{ ...task, autoUse: detail.autoUse }}
-          busy={busy}
-          toggle={(row) =>
-            run(async () => {
-              try {
-                const updated = await memoryApi.toggleAutomaticUse(scope, row);
-                message(
-                  updated.paused
-                    ? "本项目已停用这项记忆的自动带入。"
-                    : "已恢复按项目授权和相关性匹配。",
-                );
-              } finally {
-                await view.invalidate();
-              }
-            })
-          }
-        />
-      )}
       {!!detail.feedback?.length && (
         <section aria-label="已保存的反馈" className="space-y-2">
           <h3 className="text-body font-medium">已保存的反馈</h3>
@@ -327,50 +376,256 @@ export function Reader({
         </section>
       ) : (
         !allExpired &&
-        (task.automatic || withdrawn) && (
+        ((task.automatic && !applied) || withdrawn) && (
           <p role="status" className="text-body text-fg-muted">
             {withdrawn
               ? `${retired}。不会自动带入，也不会从这段原文再次整理。已发出的内容无法收回。`
-              : detail.historyReason === "taskOnly"
-                ? "这项要求仅限原任务，留在工作历史中，不会带入新任务。"
-                : progress
-                  ? "这是任务进展。只有明确续做、匹配到此任务且授权允许时，才会自动带入。无明确期限的待办保留 30 天后过期。"
-                  : applied
-                    ? `${reviewLabel("applied", task.savedVia)}。任务名和决定可从你的原话核实。撤销后会停止自动使用并使旧分享失效。`
-                    : task.review === "conflict"
-                      ? "发现相似任务或多条说法。请核对下方来源，必要时更正后再记住。"
-                      : task.review === "uncertain"
-                        ? "还不能确定这是长期决定，确认前不会自动带入。"
-                        : "模型整理的建议。请核对下方原文，确认后会长期保留。也可以更正，或忘记此任务。"}
+              : detail.projectState === "active"
+                ? "相关时自动使用核验结论，不带入历史原话。"
+                : detail.projectState === "merged"
+                  ? "已归并，原对话仅供查阅。"
+                  : detail.projectState === "decision"
+                    ? "历史要求与现行规范冲突。决定前不会自动使用。"
+                    : detail.projectState === "background"
+                      ? "仅供查阅，不会自动带入。"
+                      : detail.discussion
+                        ? "有些问题还没定。请只保留已确定的内容。"
+                        : task.topic
+                          ? "尚未确认，不会自动带入对话。"
+                          : detail.historyReason === "taskOnly"
+                            ? "这项要求仅限原任务，留在工作历史中，不会带入新任务。"
+                            : progress
+                              ? "仅在授权后继续此任务时使用。未设期限的待办保留 30 天。"
+                              : task.review === "conflict"
+                                ? "有不同说法，请确认该用哪一条。"
+                                : task.review === "uncertain"
+                                  ? "还不能确定这是长期决定，确认前不会自动带入。"
+                                  : "模型建议，确认后会长期保留。"}
           </p>
         )
       )}
       {task.automatic && !!task.concepts?.length && (
-        <details className="space-y-1">
-          <summary className="text-label text-fg-muted">查看本机检索词</summary>
-          <p className="break-words text-body">{task.concepts.join(" · ")}</p>
-          <p className="text-label text-fg-muted">
-            这些词只用于本机检索。交接摘要和自动注入均不包含这些检索词。
-          </p>
+        <details className="break-words text-label text-fg-muted">
+          <summary className="cursor-pointer">相关词</summary>
+          {task.concepts.join(" · ")}
         </details>
       )}
-      {handoff && (withdrawn || (task.automatic && !applied)) && (
-        <p className="text-label text-fg-muted">
-          {withdrawn
-            ? retired + "的内容"
-            : progress
-              ? "原任务摘要"
-              : "待核对的草稿"}{" "}
-          · 以下是手动复制时的内容
-        </p>
-      )}
-      {handoff ? (
+      {handoff &&
+        !progress &&
+        !withdrawn &&
+        !detail.historyReason &&
+        !detail.autoUse?.paused &&
+        !expiredKeys.length && (
+          <>
+            {!task.topic &&
+              (!task.automatic || applied) &&
+              detail.category === "agreement" && (
+                <section aria-label="当前规则" className="space-y-1 text-body">
+                  <h3 className="font-medium">当前规则</h3>
+                  {task.entries
+                    .filter(
+                      (e) =>
+                        e.author === "用户" &&
+                        (e.kind === "decision" || e.kind === "constraint"),
+                    )
+                    .map((e) => (
+                      <p className="break-words" key={e.key}>
+                        {e.text}
+                      </p>
+                    ))}
+                </section>
+              )}
+          </>
+        )}
+      {handoff && detail.projectFacts && (
         <section
-          aria-label="交接预览"
-          className="rounded-xl border border-border p-4"
+          aria-label="项目事实核验"
+          className="space-y-2 rounded-lg border border-border bg-surface-subtle p-4 text-body"
         >
-          <p className="whitespace-pre-wrap break-words text-body">{handoff}</p>
+          <h3 className="font-medium">
+            项目事实核验 · {assessmentLabels[detail.projectFacts.relation]}
+          </h3>
+          {detail.projectState === "active" &&
+            detail.projectFacts.currentRule && (
+              <p className="break-words">
+                <span className="text-fg-muted">仅带入这部分 · </span>
+                {detail.projectFacts.currentRule.text}
+                <span className="text-fg-muted">
+                  〔{detail.projectFacts.currentRule.refs.join("、")}〕
+                </span>
+              </p>
+            )}
+          {detail.projectFacts.relation === "invalid" &&
+            detail.projectFacts.linked && (
+              <p className="text-label text-fg-muted">下方原文仅供参考。</p>
+            )}
+          {detail.projectFacts.finding && (
+            <>
+              {progress ? (
+                <p className="break-words">{detail.projectFacts.finding}</p>
+              ) : (
+                <RuleSummary facts={detail.projectFacts} />
+              )}
+              <p className="text-label text-fg-muted">
+                仅核对项目文件，未运行测试。
+              </p>
+            </>
+          )}
+          {related.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  const next = new Set(included);
+                  for (const id of related) {
+                    if (selectedAll) next.delete(id);
+                    else next.add(id);
+                  }
+                  if (selectedAll) setScenario("");
+                  setIncluded(next);
+                }}
+              >
+                {selectedAll
+                  ? "取消附上全部依据"
+                  : `交接时附上全部依据（${related.length} 条）`}
+              </Button>
+            </div>
+          )}
+          {check?.kind === "conflict" && (
+            <p role="alert">条件和原文不一致，交接只保留所选原文。</p>
+          )}
+          {(check?.kind === "sidebar" || check?.kind === "layout") && (
+            <div className="space-y-2">
+              <label className="block space-y-1">
+                <span className="text-label font-medium">
+                  推演本次任务（可选）
+                </span>
+                <Textarea
+                  value={scenario}
+                  maxLength={600}
+                  disabled={busy}
+                  placeholder={
+                    check.kind === "sidebar"
+                      ? "手机折叠，3 条未读告警。切到桌面，然后展开并设为已读。"
+                      : "甲有独立字段，列表为空。乙只有筛选和列值。"
+                  }
+                  onChange={(event) => setScenario(event.target.value)}
+                />
+              </label>
+              <p className="text-label text-fg-muted">
+                {check.kind === "sidebar"
+                  ? "按顺序描述设备、开合、数量和已读状态。可在步骤末尾写「预期 组件.属性=数值」核对结论。"
+                  : "用甲、乙分别说明有无独立字段和列表请求状态。"}
+                支持中英文，仅在本机计算。输入不会保存，推演结果会附到交接。
+              </p>
+              {scenario.trim() && (
+                <p role="status" className="whitespace-pre-wrap text-label">
+                  {check.summary}
+                </p>
+              )}
+            </div>
+          )}
+          {partialGroup && (
+            <p className="text-label text-fg-muted">
+              仅选附了部分关联原文。依赖缺失原文的判断不会带入。
+            </p>
+          )}
+          {attachable && included.size > 0 && omittedExceptions && (
+            <p role="status" className="text-label text-fg-muted">
+              还有例外条款未选附。交接前请核对适用范围。
+            </p>
+          )}
+          {detail.projectFacts.sources?.map((s, index) => (
+            <div
+              key={citationId(s)}
+              className="flex flex-wrap items-start gap-2"
+            >
+              <details className="min-w-36 flex-1 break-words">
+                <summary className="cursor-pointer text-label text-fg-muted">
+                  {!progress && <>〔{index + 1}〕</>}
+                  {s.neighbor && "同一节待办 · "}
+                  {s.nextPhase && "相邻阶段的待办 · "}
+                  {s.relatedRule && "同节补充规则 · "}
+                  {s.supplemental && "关联原文 · "}
+                  {sourceKinds[s.kind]}
+                  {s.kind === "guide" &&
+                    s.guideSubject &&
+                    " · " + s.guideSubject}
+                  {s.phase && " · Phase " + s.phase} · {s.path}#L{s.line}
+                </summary>
+                <p className="pt-1 text-body">{s.text}</p>
+              </details>
+              {attachable && (s.kind === "guide" || s.kind === "code") && (
+                <label className="flex items-center gap-2 text-label">
+                  <Checkbox
+                    aria-label={`附到交接 · 依据 ${index + 1}`}
+                    disabled={busy}
+                    checked={included.has(citationId(s))}
+                    onCheckedChange={(checked) => {
+                      const next = new Set(included);
+                      if (checked) next.add(citationId(s));
+                      else {
+                        next.delete(citationId(s));
+                        if (related.includes(citationId(s))) setScenario("");
+                      }
+                      setIncluded(next);
+                    }}
+                  />
+                  附到交接
+                </label>
+              )}
+            </div>
+          ))}
         </section>
+      )}
+      {handoff &&
+        !withdrawn &&
+        !detail.autoUse?.paused &&
+        !expiredKeys.length && <Amendments detail={detail} />}
+      {handoff &&
+        task.topic?.headline &&
+        !detail.discussion &&
+        task.automatic &&
+        !detail.autoUse?.paused &&
+        !withdrawn &&
+        expiredKeys.length === 0 &&
+        !detail.historyReason && (
+          <section aria-label="历史归纳" className="space-y-1">
+            <h3 className="text-body font-medium">历史会话摘要</h3>
+            <p className="break-words text-body">{task.topic.headline}</p>
+          </section>
+        )}
+      {handoff ? (
+        <details className="space-y-2 text-body" open={included.size > 0}>
+          <summary className="cursor-pointer font-medium">
+            {withdrawn
+              ? retired + "的内容"
+              : progress
+                ? "原任务摘要"
+                : detail.projectState
+                  ? "历史原话与交接预览"
+                  : task.automatic && !applied
+                    ? "交接预览 · 待确认"
+                    : "交接预览"}
+          </summary>
+          <section
+            aria-label="交接预览"
+            className="rounded-xl border border-border p-4"
+          >
+            {included.size > 0 && (
+              <p className="mb-2 text-label text-fg-muted">
+                {preview
+                  ? `本次复制附带 ${included.size} 条项目原文，不影响自动带入或 MCP 分享。`
+                  : "项目依据已变化，请重新核对。"}
+              </p>
+            )}
+            <p className="whitespace-pre-wrap break-words text-body">
+              {preview}
+            </p>
+          </section>
+        </details>
       ) : allExpired ? null : (
         <p role="alert">
           部分证据已变化或无法核对，暂停复制和导出。请重新整理。
@@ -380,6 +635,12 @@ export function Reader({
         <h3 className="text-body font-medium">记忆来源</h3>
         {task.entries.map((entry) => {
           const inactive = detail.inactiveReasons?.[entry.key];
+          const note =
+            handoff &&
+            !inactive &&
+            !withdrawn &&
+            !detail.autoUse?.paused &&
+            task.topic?.notes[entry.key];
           return (
             <div
               key={entry.key}
@@ -388,7 +649,9 @@ export function Reader({
               <span className="text-label text-fg-muted">
                 {detail.historyReason === "taskOnly"
                   ? "原任务要求"
-                  : labels[entry.kind]}
+                  : detail.discussion && entry.author === "用户"
+                    ? "讨论原话"
+                    : labels[entry.kind]}
                 {entry.corrected && " · 由你更正"}
                 {inactive && inactive !== "expired"
                   ? " · " + historyLabels[inactive]
@@ -403,6 +666,14 @@ export function Reader({
                       : ""}
               </span>
               <span className="min-w-48 flex-1 break-words text-body">
+                {note && (
+                  <>
+                    <span className="block font-medium">
+                      {note.field} · {note.summary}
+                    </span>
+                    <span className="text-label text-fg-muted">依据 · </span>
+                  </>
+                )}
                 {entry.text}
               </span>
               <Button size="sm" variant="tertiary" asChild>
@@ -419,8 +690,28 @@ export function Reader({
           );
         })}
       </section>
+      {!withdrawn && !allExpired && detail.autoUse && (
+        <UseControl
+          row={{ ...task, autoUse: detail.autoUse }}
+          busy={busy}
+          toggle={(row) =>
+            run(async () => {
+              try {
+                const updated = await memoryApi.toggleAutomaticUse(scope, row);
+                message(
+                  updated.paused
+                    ? "本项目已停用这项记忆的自动带入。"
+                    : "已恢复按项目授权和相关性匹配。",
+                );
+              } finally {
+                await view.invalidate();
+              }
+            })
+          }
+        />
+      )}
       <details open={!!share} className="space-y-2">
-        <summary className="text-body font-medium">
+        <summary className="cursor-pointer text-body font-medium">
           只读 MCP 交接{share ? " · 已分享" : ""}
         </summary>
         <p className="text-body text-fg-muted">
