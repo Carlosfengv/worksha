@@ -256,6 +256,13 @@ fn report_escapes_names_and_labels_and_reuses_the_saved_facts() {
     ] {
         assert!(html.contains(term), "{term}");
     }
+    assert!(!html.contains("共尝试"));
+    assert!(html.find("<strong>结论</strong>").unwrap() < html.find("个会话有文件写入").unwrap());
+    input["insights"]["attemptCount"] = json!(9);
+    input["insights"]["recoveredRequests"] = json!(1);
+    let retried = page(input.clone());
+    assert!(retried.contains("网关收到 8 条请求，其中 5 条成功、1 条失败、1 条中断"));
+    assert!(retried.contains("共尝试 9 次，成功请求中有 1 条经重试恢复"));
     input["insights"] = Value::Null;
     let html = page(input.clone());
     assert!(html.contains("没有保存项目和事件明细") && !html.contains("jr-projects"));

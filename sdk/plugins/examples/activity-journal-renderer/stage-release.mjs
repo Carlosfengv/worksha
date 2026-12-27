@@ -12,6 +12,7 @@ for (const [example, release] of [
   ["  id: dev.local.activity-journal", "  id: dev.carlos.activity-journal"],
   ["  publisher: dev.local", "  publisher: dev.carlos"],
   ["    defaultCadence: manual", '    defaultCadence: "1h"'],
+  ["    defaultSchedules: []", '    defaultSchedules: ["1h", "daily", "weekly", "monthly"]'],
 ]) {
   const index = lines.indexOf(example);
   if (index < 0 || index !== lines.lastIndexOf(example)) {

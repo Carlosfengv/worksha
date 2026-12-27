@@ -1383,6 +1383,8 @@ schemaVersion = 1
   await setJournal({kind:"authorize-journal", reviewRef:settings.sendReview, excerpts:true, diagnostics:false});
   journalTest = true;
   const fresh = await setJournal({kind:"run-journal", cadence:"1h"});
+  assert(journalPrompt.includes("小时报帮你接着干") && journalPrompt.includes("旁观者"));
+  assert(!journalPrompt.includes("月报回看") && !journalPrompt.includes("journal:overview"));
   assert(!journalPrompt.includes(imagePath) && !journalPrompt.includes(original.jpeg));
   assert.equal(fs.readFileSync(imagePath, "utf8"), "new revision");
   const snapshotId = fresh.selectedNote.noteId;
@@ -1469,6 +1471,7 @@ schemaVersion = 1
   fs.writeFileSync(imagePath,photo);
   fs.utimesSync(imagePath,new Date(timestamp),new Date(timestamp));
   const daily = await setJournal({kind:"run-journal",cadence:"daily"});
+  assert(journalPrompt.includes("日报回答") && !journalPrompt.includes("小时报帮你接着干"));
   assert.equal(daily.selectedNote.sessionImages,undefined, "日常轮询不返回图片数据");
   assert.equal(stored(),2);
   const dailyId = daily.selectedNote.noteId;
@@ -1476,6 +1479,25 @@ schemaVersion = 1
   assert.equal(day.journal.selectedNote.sessionImages[0].jpeg,original.jpeg);
   await setJournal({kind:"delete-journal-note",noteId:dailyId});
   assert.equal(stored(),1);
+  const periods = ["daily","weekly","monthly"];
+  await setJournal({kind:"configure-journal", cadence:periods[0], schedules:periods, targetKind:"provider", targetId:saved.id});
+  const configured = (await query(renderedNotes, "journal-notes")).journal;
+  assert.deepEqual(configured.schedules, periods);
+  assert(configured.sendAuthorized, "同一接收方更改周期后保留原授权");
+  for (const [period, instruction] of [["weekly","周报跟踪"],["monthly","月报回看"]]) {
+    journalPrompt = undefined;
+    const current = await setJournal({kind:"run-journal",cadence:period});
+    assert(journalPrompt.includes(instruction));
+    assert(!journalPrompt.includes("日报回答") && !journalPrompt.includes(original.jpeg));
+    const info = current.notes.find((n)=>n.noteId===current.selectedNote.noteId);
+    assert.equal(info.cadence,period);
+    assert(info.title.includes("截至"));
+    assert.equal(new Date(info.windowStart).getHours(),0);
+    assert.equal(period==="weekly" ? new Date(info.windowStart).getDay() : new Date(info.windowStart).getDate(),1);
+    await setJournal({kind:"delete-journal-note",noteId:info.noteId});
+  }
+  assert.equal(sql(store, db => db.prepare("SELECT COUNT(last_window_end) AS n FROM ext_journal_schedules WHERE plugin_id=?").get(renderedNotes.pluginId).n),0);
+  await setJournal({kind:"configure-journal", cadence:"manual", schedules:[], targetKind:"provider", targetId:saved.id});
   await setJournal({kind:"revoke-directory",purpose:"journal-images"});
   assert.equal(sql(store, db => db.prepare("SELECT COUNT(*) AS n FROM ext_journal_image_folders").get().n),0);
   assert.equal(stored(),0);

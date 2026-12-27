@@ -12,6 +12,8 @@ pub(super) struct Insights {
     successful_requests: u64,
     failed_requests: u64,
     interrupted_requests: u64,
+    attempt_count: Option<u64>,
+    recovered_requests: Option<u64>,
     partial: bool,
 }
 
@@ -163,6 +165,12 @@ fn insights(input: &Document, out: &mut String) {
             if unknown > 0 {
                 write!(out, "，另有 {unknown} 条状态未分类").unwrap();
             }
+            if let Some(attempts) = d.attempt_count.filter(|&n| n > requests) {
+                write!(out, "。共尝试 {attempts} 次").unwrap();
+                if let Some(recovered) = d.recovered_requests.filter(|&n| n > 0) {
+                    write!(out, "，成功请求中有 {recovered} 条经重试恢复").unwrap();
+                }
+            }
         }
         out.push_str("。</p>");
     }
@@ -200,18 +208,13 @@ pub(super) fn page(input: &Document, body: &str) -> String {
         text(&input.time_label),
         text(&input.title)
     );
-    let visuals_first = !input.image_info.is_empty();
-    if !visuals_first {
-        insights(input, &mut out);
-    }
     write!(
         out,
         r#"<figure class="jr-image" data-illustration></figure><div class="jr-prose">{body}</div>"#
     )
     .unwrap();
-    if visuals_first {
-        insights(input, &mut out);
-    }
+    // Start with the actual work even when no illustration was delivered.
+    insights(input, &mut out);
     out.push_str("</article>");
     out
 }
