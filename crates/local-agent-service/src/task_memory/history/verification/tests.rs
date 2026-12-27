@@ -299,6 +299,33 @@ fn theme_search_pairs_account_implementation_with_the_guide_over_dropdown_exampl
     let rows = evidence::search(&root, request, 2048, false);
     assert!(rows.iter().any(|e| e.source.path == "docs/menu.md"));
     assert!(rows.iter().any(|e| e.text.contains("onThemeChange")));
+    let mut task = super::super::tests::task("a");
+    task.title = knowledge::label(request).unwrap();
+    assert_eq!(task.title, "主题切换入口");
+    for prompt in [
+        "浅色和深色的切换菜单在哪里？",
+        "Where can I switch to dark mode?",
+        "主题切换入口怎么放？",
+    ] {
+        assert!(
+            policy::score(&task, &retrieval::query_terms(prompt)) > 0,
+            "{prompt}"
+        );
+    }
+    for prompt in [
+        "邮件主题切换入口在哪",
+        "主题色按钮边框",
+        "图表深色模式透明度怎么设置",
+        "切换租户的菜单",
+        "switch email subject",
+        "new task: switch to dark mode",
+    ] {
+        assert_eq!(
+            policy::score(&task, &retrieval::query_terms(prompt)),
+            0,
+            "{prompt}"
+        );
+    }
 }
 
 #[test]
@@ -339,6 +366,20 @@ fn menu_options_only_come_from_cited_guide_and_implementation() {
     let mut missing = summary.to_owned();
     policy::complete_options(&req.task.title, &mut missing, req.evidence.iter());
     assert_eq!(missing, summary);
+}
+
+#[test]
+fn shared_controls_cannot_displace_the_named_subject_or_match_another_business() {
+    let mut task = super::super::tests::task("account");
+    task.title = "账户菜单 · 切换入口".into();
+    let mail = retrieval::query_terms("修改邮件订阅的主题切换入口后如何保留邮件正文？");
+    let nav = retrieval::query_terms("左侧导航租户切换时独立 Logo 和折叠后的入口怎么处理？");
+    assert_eq!(policy::score(&task, &mail), 0);
+    assert_eq!(policy::score(&task, &nav), 0);
+    assert!(policy::score(&task, &retrieval::query_terms("账户菜单切换入口在哪")) > 0);
+    task.title = "导航 · 空间切换与标识".into();
+    assert!(policy::score(&task, &nav) > 0);
+    assert_eq!(policy::score(&task, &mail), 0);
 }
 
 #[test]
@@ -1182,4 +1223,112 @@ fn a_noisy_demo_cannot_crowd_out_a_specific_rule_or_its_exceptions() {
     assert!(first.len() <= 8);
     assert!(first.contains(&("docs/billing.md".into(), 1)));
     assert!(first.contains(&("docs/billing.md".into(), 2)));
+}
+
+#[test]
+fn component_composition_needs_same_source_adjacent_lead_and_checked_children() {
+    let (dir, _) = sample();
+    let root = dir.path().canonicalize().unwrap();
+    let code = "export interface RowProps {\n  badge?: ReactNode;\n}\nfunction Row({ badge, children }) { return <RowContent>{children}</RowContent>; }";
+    let guide = "---\nname: row\nkind: component\nsource: src/row.tsx\n---\n# Row\n默认显示正文。\n\n前置图标由调用方显式传入。将图标放在 `RowContent` 前。可用 Badge 子元素或 badge 属性。";
+    let evaluate = |code: &str, guide: &str| {
+        fs::write(root.join("src/row.tsx"), code).unwrap();
+        fs::write(root.join("docs/row.md"), guide).unwrap();
+        let mut check: Finding = serde_json::from_value(json!({
+            "relation":"partial","finding":"仅默认展示有依据。",
+            "disposition":"rule","current_rule":{"text":"默认显示正文。","refs":[1,2]},
+            "sources":[
+                {"path":"src/row.tsx","line":4,"hash":fingerprint(code)},
+                {"path":"docs/row.md","line":7,"hash":fingerprint(guide)}
+            ]
+        }))
+        .unwrap();
+        let lines = evidence_lines(&root, &check).unwrap();
+        let description =
+            component::describe(&root, &check, "Row 默认展示", "默认显示正文。", &lines).unwrap();
+        let api = &description["componentApi"];
+        assert_eq!(description["projectFact"], "默认显示正文。");
+        let expected = api["composition"].is_string() && api["label"].is_string();
+        check.current_rule.as_mut().unwrap().refs = vec![2];
+        let narrowed = component::describe(&root, &check, "Row 默认展示", "默认显示正文。", &lines);
+        if expected {
+            assert_eq!(narrowed.unwrap(), description);
+            check.sources[0].hash = fingerprint("changed code");
+            assert!(
+                component::describe(&root, &check, "Row 默认展示", "默认显示正文。", &lines)
+                    .is_none()
+            );
+        } else {
+            assert!(narrowed.is_none_or(|v| v["componentApi"]["composition"].is_null()));
+        }
+        expected
+    };
+    assert!(evaluate(code, guide));
+    assert!(!evaluate(
+        code,
+        &guide.replace("src/row.tsx", "src/menu.tsx")
+    ));
+    assert!(!evaluate(
+        code,
+        &guide.replace("前置图标", "## 相关组件\n前置图标")
+    ));
+    assert!(!evaluate(&code.replace("{children}", "{label}"), guide));
+}
+
+#[test]
+fn cited_component_inputs_stay_with_owner_and_checked_citations() {
+    let (dir, _) = sample();
+    let root = dir.path().canonicalize().unwrap();
+    let source = "export interface PanelProps {\n  badge?: ReactNode;\n  shape?: string;\n}\nexport interface ChildProps {\n  icon?: ReactNode;\n}\n";
+    let guide = "---\nname: panel\nkind: component\n---\n# Panel\n图标或 Badge 由调用方显式传入。将图标放在正文前。可用 Badge 子元素或 badge 属性。\n";
+    fs::write(root.join("src/panel.tsx"), source).unwrap();
+    fs::write(root.join("docs/panel.md"), guide).unwrap();
+    let mut check: Finding = serde_json::from_value(json!({
+        "relation":"supported","finding":"Panel 形状 shape。图标和 Badge 都用 badge。",
+        "disposition":"rule","sources":[
+          {"path":"src/panel.tsx","line":2,"hash":fingerprint(source)},
+          {"path":"docs/panel.md","line":6,"hash":fingerprint(guide)}
+        ]
+    }))
+    .unwrap();
+    let lines = evidence_lines(&root, &check).unwrap();
+    let project = |v: &Finding| component::describe(&root, v, "Panel 形状", &v.finding, &lines);
+    let output = project(&check).unwrap();
+    assert_eq!(
+        output["componentApi"]["verifiedProps"],
+        json!(["badge", "shape"])
+    );
+    assert!(
+        output["componentApi"]["composition"]
+            .as_str()
+            .unwrap()
+            .contains("子元素")
+    );
+    assert_eq!(output["projectFact"], "Panel 形状 shape。");
+    assert!(!output.to_string().contains("ReactNode"));
+    // A second implementation cited for a child cannot supply parent props.
+    let child = "export type BadgeProps = {\n  shape: string;\n  leadingIcon?: ReactNode;\n};\n";
+    fs::write(root.join("src/badge.tsx"), child).unwrap();
+    let mut sibling = check.clone();
+    sibling.sources.insert(
+        0,
+        serde_json::from_value(json!({"path":"src/badge.tsx","line":3,"hash":fingerprint(child)}))
+            .unwrap(),
+    );
+    let mixed = evidence_lines(&root, &sibling).unwrap();
+    assert_eq!(
+        component::describe(&root, &sibling, "Panel 形状", &sibling.finding, &mixed).unwrap(),
+        output
+    );
+    check.relation = Relation::Partial;
+    check.current_rule = Some(ScopedRule {
+        text: "Panel 形状 shape".into(),
+        refs: vec![1],
+    });
+    assert!(project(&check).unwrap()["componentApi"]["composition"].is_null());
+    check.current_rule.as_mut().unwrap().refs = vec![2];
+    assert!(project(&check).is_none());
+    check.relation = Relation::Supported;
+    fs::write(root.join("src/panel.tsx"), "export interface PanelProps {}").unwrap();
+    assert!(project(&check).is_none());
 }

@@ -135,6 +135,9 @@ pub(super) struct Config {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Receipt {
+    // Binds the question and exact outgoing note without retaining either text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calculation: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unrelated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

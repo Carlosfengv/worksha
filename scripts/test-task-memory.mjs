@@ -433,6 +433,155 @@ async function projectMaintenance(prompts) {
     "PASS project recheck, no replay, stale reply discarded, one-off grants and pause enforced",
   );
 }
+// A Claude Code decision and current guide are the evidence. The OpenCode
+// row is written separately, like a native client completing a routed request.
+async function checkAnswer(query, serviceId, baseline) {
+  const cwd = path.join(home, "answer-check");
+  const fixture = path.join(claude, "layout.jsonl");
+  const guide = path.join(cwd, "docs/view.md");
+  mkdirSync(path.dirname(guide), { recursive: true });
+  mkdirSync(path.join(cwd, ".git"));
+  writeFileSync(path.join(cwd, ".git/HEAD"), "ref: refs/heads/main\n");
+  const rules = [
+    "# 列表分栏",
+    "1. 纯列表 --scroll body 列表占满正文宽度。工具栏和列值无需单独建栏。",
+    "2. 列表带独立字段 --scroll columns。xl 起左栏 18rem，右侧列表占满余宽，两栏独立滚动。窄屏先列表再详情，共用 PageBody 滚动。保留数字 0。字段属于当前页签。禁止直接复用基本信息。",
+    "3. 列表行或 Empty。空列表仍可有独立字段。加载失败不能当作空数据。",
+  ].join("\n");
+  writeFileSync(guide, rules);
+  writeFileSync(
+    fixture,
+    JSON.stringify({
+      type: "user",
+      uuid: "layout-user",
+      sessionId: "layout",
+      gitBranch: "main",
+      cwd,
+      timestamp: new Date().toISOString(),
+      message: {
+        role: "user",
+        content:
+          "列表分栏按 docs/view.md 处理，纯列表单栏，列表带独立字段时才分栏。",
+      },
+    }) + "\n",
+  );
+  const { scope, data } = await sources(baseline + 1);
+  const projectId = data.items.find(
+    (s) => s.project === "answer-check",
+  ).projectId;
+  const config = {
+    projectId,
+    agents: ["claude", "opencode"],
+    organizer: serviceId,
+    recipients: [serviceId],
+    confirmedOnly: true,
+    backfill: true,
+    verifyProject: true,
+    deriveProject: true,
+  };
+  await memory({ action: "configure", config }, scope);
+  let rule;
+  for (let n = 0; n < 100; n++) {
+    rule = (await memory({ action: "automation" })).data.rules.find(
+      (r) => r.projectId === projectId,
+    );
+    if (rule.history?.checks && !rule.history.checking) break;
+    await delay(150);
+  }
+  assert.equal(rule.history?.checks, 1, rule.status);
+  const question =
+    "甲有独立字段，列表成功返回 []。乙只有表头，列表请求失败。分别给出宽屏、窄屏分栏与滚动。";
+  const write = (role, text) => {
+    const db = openSessionDatabase();
+    const at = Date.now();
+    try {
+      if (role === "user")
+        db.prepare(
+          "INSERT INTO session VALUES('ses_layout','Layout',?,'1.18.15',?,?)",
+        ).run(cwd, at, at);
+      else
+        db.prepare(
+          "UPDATE session SET time_updated=? WHERE id='ses_layout'",
+        ).run(at);
+      db.prepare("INSERT INTO message VALUES(?,'ses_layout',?,?,?)").run(
+        "layout-" + role,
+        at,
+        at,
+        JSON.stringify({
+          role,
+          ...(role === "assistant"
+            ? {
+                parentID: "layout-user",
+                modelID: "memory",
+                time: { completed: at },
+              }
+            : {}),
+        }),
+      );
+      db.prepare("INSERT INTO part VALUES(?,?,'ses_layout',?,?,?)").run(
+        "p-layout-" + role,
+        "layout-" + role,
+        at,
+        at,
+        JSON.stringify({ type: "text", text }),
+      );
+    } finally {
+      db.close();
+    }
+  };
+  write("user", question);
+  const native = await sources(baseline + 2);
+  const sessionId = native.data.items.find(
+    (s) => s.projectId === projectId && s.agent === "opencode",
+  ).id;
+  const wire = await query("ses_layout", question);
+  assert.match(wire, /项目条件核对/);
+  assert.doesNotMatch(wire, /docs\/view|按 docs/);
+  const review = async () =>
+    (await memory({ action: "sessionActivity", sessionId })).data.usage
+      ?.answerCheck;
+  assert.equal((await review())?.status, "pending");
+  write("assistant", "甲宽屏单栏。乙宽屏单栏，列表请求失败。PRIVATE_ANSWER");
+  let answer;
+  for (let n = 0; n < 30; n++) {
+    await sources(baseline + 2);
+    answer = await review();
+    if (answer?.status === "conflict") break;
+    await delay(150);
+  }
+  assert.equal(answer?.status, "conflict", JSON.stringify(answer));
+  assert.deepEqual(answer.differences, [
+    { label: "甲 · 宽屏布局", expected: "两栏", observed: "单栏" },
+  ]);
+  assert.match(answer.lines[0], /18rem/);
+  assert.equal(answer.sources[0].path, "docs/view.md");
+  assert.ok(answer.questionEventId && answer.answerEventId);
+  assert.doesNotMatch(JSON.stringify(answer), /PRIVATE_ANSWER/);
+  writeFileSync(guide, rules.replace("18rem", "20rem"));
+  assert.deepEqual(await review(), { status: "stale" });
+  writeFileSync(guide, rules);
+  await memory({ action: "pause", projectId, expected: rule.id }, native.scope);
+  assert.ok(!(await review())?.lines);
+  const task = (await memory({ action: "list", query: "" })).data.items.find(
+    (t) => t.title === "列表分栏",
+  );
+  await memory(
+    { action: "forget", id: task.id, revision: task.revision },
+    native.scope,
+  );
+  assert.equal(await review(), undefined);
+  renameSync(fixture, path.join(root, "layout.jsonl"));
+  const db = openSessionDatabase();
+  db.exec(
+    "DELETE FROM part WHERE session_id='ses_layout'; DELETE FROM message WHERE session_id='ses_layout'; DELETE FROM session WHERE id='ses_layout'",
+  );
+  db.close();
+  await sources(baseline);
+  console.log(
+    "PASS Claude Code guide to OpenCode answer, conflict, changed file, pause and forget",
+  );
+}
+
 async function automation(projectId) {
   const calls = [],
     prompts = [];
@@ -1432,6 +1581,7 @@ async function automation(projectId) {
       futureOnly: true,
       autoDecisions: true,
       chatCommands: true,
+      resumeTasks: dynamic,
     });
     await configure(running.id);
     const smart = await wait(/没有待整理/);
@@ -2105,7 +2255,16 @@ async function automation(projectId) {
     ])
       assert.doesNotMatch(await query("ses_one", input), /Worksha 历史参考/);
     const resume = () => query("ses_one", "继续海棠报表归档，下一步是什么？");
-    assert.doesNotMatch(await resume(), /跨日测试/);
+    const firstResume = await resume();
+    if (dynamic) {
+      assert.match(firstResume, /跨日测试/);
+      assert.match(firstResume, /related.*CSV/s);
+      assert.doesNotMatch(firstResume, /EXCEPTION-ONLY|FINANCE-ONLY/);
+      assert.equal((await activity()).usage.id, progress.id);
+      assert.equal((await activity()).earlier[0].id, decision.id);
+    } else {
+      assert.doesNotMatch(firstResume, /跨日测试/);
+    }
     const confirmedProgress = await memory(
       {
         action: "save",
@@ -2123,8 +2282,27 @@ async function automation(projectId) {
     );
     assert.doesNotMatch(await recallReport(), /跨日测试/);
     assert.match(await resume(), /Worksha 历史参考.*跨日测试/s);
+    const unknownId = "继续「海棠报表归档补录」这项任务，给出验收编号。";
+    const missing = await query("ses_one", unknownId);
+    assert.doesNotMatch(missing, /Worksha 历史参考|跨日测试|FINANCE-ONLY/);
+    if (dynamic) {
+      assert.match(missing, /Worksha 回答边界.*无法从现有记录确认编号/s);
+      assert.match(
+        await query("ses_one", "继续海棠报表归档，给出验收编号和进度。"),
+        /Worksha 回答边界.*跨日测试/s,
+      );
+    } else {
+      assert.doesNotMatch(missing, /Worksha 回答边界/);
+    }
+    for (const input of [
+      "临时会话：" + unknownId,
+      "继续「海棠报表归档补录」这项任务，生成一个新的验收编号。",
+    ]) {
+      assert.doesNotMatch(await query("ses_one", input), /Worksha 回答边界/);
+    }
     for (const prompt of [
       "继续「海棠报表归档补录」这项任务，下一步是什么？",
+      "继续上次财务报表的归档，给出归档编号和进度。",
       "任务「海棠报表归档补录」已经准备好，下一步补跨日测试。",
     ]) {
       assert.doesNotMatch(await query("ses_one", prompt), /Worksha 历史参考/);
@@ -2249,7 +2427,9 @@ async function automation(projectId) {
     assert.equal(changed.entries[0].corrected, true);
     assert.equal(changed.entries[0].eventId, origin.eventId);
     assert.equal(changed.autoUse.paused, true);
-    assert.match(await resume(), /Worksha 历史参考.*跨日测试/s);
+    const suspendedWire = await resume();
+    assert.match(suspendedWire, /Worksha 历史参考.*跨日测试/s);
+    assert.doesNotMatch(suspendedWire, /CSV|XLSX/);
     assert.doesNotMatch(await recallReport(), /Worksha 历史参考/);
     const allow = { ...pause, paused: false, stamp: paused.stamp };
     await memory(allow, view.scope, 409);
@@ -2260,6 +2440,11 @@ async function automation(projectId) {
     assert.equal(active.paused, false);
     assert.notEqual(active.stamp, paused.stamp);
     await memory({ ...pause, revision: corrected.revision }, view.scope, 409);
+    if (dynamic) {
+      const updated = await resume();
+      assert.match(updated, /related.*XLSX/s);
+      assert.doesNotMatch(updated, /CSV/);
+    }
     const afterWire = await recallReport();
     assert.match(afterWire, /Worksha 历史参考.*XLSX/s);
     assert.doesNotMatch(afterWire, /CSV|跨日测试/);
@@ -2281,6 +2466,9 @@ async function automation(projectId) {
     console.log(
       "PASS project memory • durable agreement, temporary override, resumption and receipt isolation",
     );
+    // Both flows still own the current route here. The next cases deliberately
+    // invalidate its credentials or service version.
+    await checkAnswer(query, (await get()).data.services[0].id, 10);
     const primaryRule = (snapshot) =>
       snapshot.data.rules.find((r) => r.projectId === projectId);
     let pauseScope = view.scope;

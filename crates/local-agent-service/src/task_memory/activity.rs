@@ -1,5 +1,5 @@
 //! A session view refers to current records. It must never become another
-//! store of forgotten excerpts or a claim about what a model answered.
+//! store of forgotten excerpts. A receipt alone is not an answer.
 use super::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -295,6 +295,20 @@ fn usage(ctx: &Context<'_>, source: &Source, receipt: &automatic::Receipt) -> Op
     {
         return None;
     }
+    if let Some(title) = receipt
+        .reason
+        .and_then(confidence::Reason::derived)
+        .or_else(|| {
+            (receipt.reason == Some(confidence::Reason::ProjectFact)).then_some(task.title.as_str())
+        })
+    {
+        // No historical quotes were transmitted. Never reconstruct them as
+        // a reference or persist a user's question for this receipt.
+        return Some(json!({"id":task.id,"revision":task.revision,"title":title,
+            "reason":receipt.reason,"unrelated":receipt.unrelated,"autoUse":task.auto_use,
+            "at":receipt.at,"version":receipt.version,"feedback":feedback,"feedbackToken":token,
+            "canWithdraw":false,"text":"只附带了本地核对的规则或计算结果，未附历史对话和文件原文。","references":[]}));
+    }
     let items = injection::included(&task, &source.id, !receipt.skip_progress);
     if items.is_empty() {
         return None;
@@ -368,11 +382,41 @@ fn changes(ctx: &Context<'_>, source: &Source, keys: &HashSet<&str>) -> Result<V
 
 pub(super) fn session(ctx: &Context<'_>, owner: Option<[u8; 32]>, id: &str) -> Result<Value> {
     let source = ctx.sources.get(id).ok_or_else(changed)?;
-    let preview = ctx
+    let project = &source.project_id;
+    let initial = automatic::load(ctx.state, project)?;
+    let grant = ctx
         .state
-        .sessions
-        .memory_review(source)
-        .map_err(native_error)?;
+        .readonly
+        .memory_automation
+        .grant(project)
+        .filter(|g| {
+            g.owner == owner
+                && initial.as_ref().is_some_and(|rule| {
+                    rule.id == g.id
+                        && rule.receipts.iter().any(|r| {
+                            r.session == source.id
+                                && r.identity == source.identity
+                                && r.calculation.is_some()
+                        })
+                })
+        });
+    let current = grant
+        .as_ref()
+        .and_then(|g| automatic::current(ctx, project, g).ok());
+    let (preview, messages) = if current.is_some() {
+        ctx.state
+            .sessions
+            .memory_activity(source)
+            .map_err(native_error)?
+    } else {
+        (
+            ctx.state
+                .sessions
+                .memory_review(source)
+                .map_err(native_error)?,
+            vec![],
+        )
+    };
     if source.temporary || !preview.temporary.is_empty() {
         return Ok(
             json!({"source":source,"temporary":true,"command":null,"usage":null,"changes":[]}),
@@ -382,7 +426,8 @@ pub(super) fn session(ctx: &Context<'_>, owner: Option<[u8; 32]>, id: &str) -> R
     // Verify the native evidence before acquiring the publication lock. A
     // concurrent replacement cannot reuse verification of another revision.
     let mut verified = HashSet::new();
-    if let Some(rule) = automatic::load(ctx.state, &source.project_id)? {
+    let mut checks = HashMap::new();
+    if let Some(rule) = &initial {
         for r in rule
             .receipts
             .iter()
@@ -392,8 +437,32 @@ pub(super) fn session(ctx: &Context<'_>, owner: Option<[u8; 32]>, id: &str) -> R
         {
             if let Ok(task) = ctx.checked(&r.task, r.revision)
                 && task.project_id == source.project_id
-                && ctx.evidence(&task).is_ok()
             {
+                if r.reason.and_then(confidence::Reason::derived).is_some() {
+                    // Derived attachments carry no historical excerpts. Recheck
+                    // their project snapshots and file fingerprints instead.
+                    if let Some(live) = &current
+                        && r.calculation.is_some()
+                        && let Some(result) =
+                            injection::conditions::check(ctx, source, live, r, &task, &messages)
+                    {
+                        checks.insert(
+                            (task.id.clone(), r.at.clone(), r.calculation.clone()),
+                            result,
+                        );
+                    }
+                } else if ctx.evidence(&task).is_err() {
+                    continue;
+                } else if let Some(live) = &current
+                    && r.calculation.is_some()
+                    && let Some(result) =
+                        injection::check_evidence(ctx, source, live, r, &task, &messages)
+                {
+                    checks.insert(
+                        (task.id.clone(), r.at.clone(), r.calculation.clone()),
+                        result,
+                    );
+                }
                 verified.insert((task.id, task.revision));
             }
         }
@@ -401,8 +470,12 @@ pub(super) fn session(ctx: &Context<'_>, owner: Option<[u8; 32]>, id: &str) -> R
     // The native read is outside the lock. Build all three sections from one
     // revision of the store and fence visibility and temporary opt-outs.
     ctx.publish(|| {
-        let project = &source.project_id;
         let rule = automatic::load(ctx.state, project)?;
+        if !checks.is_empty() && !grant.as_ref().is_some_and(|g| {
+            automatic::current(ctx, project, g).is_ok_and(|now| current.as_ref().is_some_and(|before| before.change == now.change))
+        }) {
+            checks.clear();
+        }
         let mut receipts = rule.iter().flat_map(|r| r.receipts.iter().rev())
             .filter(|r| r.session == source.id && r.identity == source.identity)
             .take(3)
@@ -410,7 +483,15 @@ pub(super) fn session(ctx: &Context<'_>, owner: Option<[u8; 32]>, id: &str) -> R
                 if !verified.contains(&(r.task.clone(), r.revision)) {
                     return None;
                 }
-                usage(ctx, source, r)
+                let mut item = usage(ctx, source, r)?;
+                if let Some(result) = checks.remove(&(r.task.clone(),r.at.clone(),r.calculation.clone())) {
+                    item["answerCheck"] = result;
+                } else if r.reason.and_then(confidence::Reason::derived).is_some() {
+                    item["answerCheck"] = if r.calculation.is_none() {
+                            json!({"status":"legacy"})
+                        } else { json!({"status":"stale"}) };
+                }
+                Some(item)
             });
         // Never promote a historical attachment to the latest feedback target.
         let latest = receipts.next().flatten();

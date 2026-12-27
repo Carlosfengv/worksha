@@ -293,6 +293,13 @@ pub(super) fn progress(text: &str) -> bool {
                 "还差",
                 "还没完成",
                 "尚未完成",
+                "待验证",
+                "尚未验证",
+                "待复测",
+                "待验收",
+                "尚未测试",
+                "pending verification",
+                "not yet verified",
                 "进度是",
                 "当前进度",
                 "进展是",
@@ -404,6 +411,7 @@ pub(super) fn continuation(text: &str) -> bool {
         &[
             "继续",
             "接着做",
+            "接手",
             "接着上次",
             "接上次",
             "下一步",
@@ -709,6 +717,11 @@ pub(super) fn plan_instruction(text: &str) -> bool {
 
 impl Task {
     pub(super) fn task_only(&self) -> bool {
+        if self.automatic
+            && let Some(topic) = &self.topic
+        {
+            return topic.archived;
+        }
         self.automatic
             && self.review.is_none()
             && self.entries.iter().any(|e| e.author == "用户")

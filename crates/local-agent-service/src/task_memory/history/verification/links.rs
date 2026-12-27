@@ -546,6 +546,68 @@ fn conditions_require_a_simple_gate_and_a_known_owner_for_sidebar_words() {
 }
 
 impl Group {
+    pub(super) fn calculation(&self) -> Option<confidence::Reason> {
+        match self.kind {
+            Kind::Branches => Some(confidence::Reason::ProjectSidebar),
+            Kind::Variants => Some(confidence::Reason::ProjectLayout),
+            Kind::Guide => None,
+        }
+    }
+
+    pub(super) fn formula(&self, lines: &[Value]) -> Option<Formula> {
+        let row = |i: usize| lines.get(self.sources.get(i)?.checked_sub(1)?);
+        let first = row(0)?;
+        let path = first["path"].as_str()?;
+        let kind = if self.is_variants() { "guide" } else { "code" };
+        for i in 0..self.sources.len() {
+            if row(i)?["path"] != path || row(i)?["kind"] != kind {
+                return None;
+            }
+        }
+        let text = |i| row(i)?["text"].as_str();
+        if self.is_variants() {
+            let (n, simple) = item(text(0)?)?;
+            let (next, split) = item(text(1)?)?;
+            let (last, empty) = item(text(2)?)?;
+            if self.sources.len() != 3 || n.checked_add(1)? != next || n.checked_add(2)? != last {
+                return None;
+            }
+            return layout_width(simple, split, empty).map(Formula::Layout);
+        }
+        if self.kind != Kind::Branches
+            || !matches!(
+                values(text(0)?)?,
+                (
+                    "read" | "isRead",
+                    "0",
+                    "alerts.length" | "notifications.length"
+                )
+            )
+        {
+            return None;
+        }
+        // Reuse the same verified useSidebar binding and truth table as the
+        // reader. Cases are computed here from current lines, never the LLM.
+        let mut rows = lines.to_vec();
+        let view = self.view(&mut rows)?;
+        let cases = view["cases"].as_array()?;
+        if cases.len() != 6 {
+            return None;
+        }
+        let recipient = |i: usize| {
+            let pair = cases[i]["result"].as_str()?.split_once(" 使用 ")?.0;
+            let (name, prop) = pair.split_once('.')?;
+            (name.len() <= 48 && identifier(name) && matches!(prop, "value" | "count"))
+                .then(|| pair.to_owned())
+        };
+        Some(Formula::Sidebar([
+            recipient(0)?,
+            recipient(1)?,
+            recipient(2)?,
+            recipient(3)?,
+        ]))
+    }
+
     pub(super) fn is_variants(&self) -> bool {
         self.kind == Kind::Variants
     }
@@ -660,4 +722,82 @@ impl Group {
         }
         Some(view)
     }
+}
+
+#[test]
+fn layout_rules_are_bound_to_one_current_guide_in_source_order() {
+    let guide = |text: &str| json!({"path":"docs/view.md","kind":"guide","text":text});
+    let mut lines = vec![
+        guide("4. 列表行或 Empty。空列表仍可有独立字段。加载失败不能当作空数据。"),
+        guide("2. 纯列表 --scroll body 列表占满正文宽度。工具栏和列值无需单独建栏。"),
+        guide(
+            "3. --scroll columns。xl 起左栏 18rem，右侧列表占满余宽，两栏独立滚动。窄屏先列表再详情，共用 PageBody 滚动。保留数字 0。字段属于当前页签。禁止直接复用基本信息。",
+        ),
+    ];
+    let group = Group {
+        kind: Kind::Variants,
+        sources: vec![2, 3, 1],
+        cited: 1,
+    };
+    assert!(matches!(group.formula(&lines), Some(Formula::Layout(18))));
+    lines[0]["path"] = json!("docs/another.md");
+    assert!(group.formula(&lines).is_none());
+    lines[0] = guide("4. 列表行或 Empty。空列表仍可有独立字段。");
+    assert!(group.formula(&lines).is_none());
+}
+
+fn layout_width(simple: &str, split: &str, empty: &str) -> Option<u16> {
+    for (line, required) in [
+        (
+            simple,
+            &[
+                "纯列表",
+                "--scroll body",
+                "列表占满正文宽度",
+                "工具栏和列值无需单独建栏",
+            ][..],
+        ),
+        (
+            split,
+            &[
+                "--scroll columns",
+                "两栏独立滚动",
+                "窄屏先列表再详情，共用 PageBody 滚动",
+                "禁止直接复用基本信息",
+                "保留数字 0",
+                "属于当前页签",
+            ][..],
+        ),
+        (
+            empty,
+            &["或 Empty", "空列表仍可有独立字段", "加载失败不能当作空数据"][..],
+        ),
+    ] {
+        if !required.iter().all(|s| line.contains(s))
+            || [
+                "不保留",
+                "禁止保留",
+                "不要",
+                "不得",
+                "不再",
+                "改为",
+                "除非",
+                "例外",
+                "无需保留",
+                "不能保留",
+                "禁止使用",
+                "禁止分栏",
+            ]
+            .iter()
+            .any(|s| line.contains(s))
+        {
+            return None;
+        }
+    }
+    let width = split
+        .split_once("xl 起左栏 ")?
+        .1
+        .split_once("rem，右侧列表占满余宽")?
+        .0;
+    width.parse().ok().filter(|v| *v > 0)
 }

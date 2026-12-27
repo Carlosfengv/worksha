@@ -10,6 +10,7 @@ mod synthesis;
 mod verification;
 pub(super) use verification::policy;
 pub(super) use verification::view as project_facts;
+pub(super) use verification::{Formula, formula, formula_refs};
 
 const RESEARCH: &str = r#"下一步将用仓库核验。确保提取用户明确提出的行为和跨页面规范（包括检查并统一、移除覆盖、连续的短更正、可复用验收方法）。相同页面与组件的相同属性统一命名，条件、例外和关联控件必须完整引用。不要漏掉短句里的默认值、否定、覆盖范围或状态同步。每个独立组件或行为单独列，保留具体页面或对象名，不要把局部样式统一误判为临时修补。逐项核对最后几轮，用户明确提出的新要求即使很短也要单独引用。额外保留有明确对象的选型或规范问题为 inquiry，不能当作决定。命名方案文件的实施范围由系统另行核验，不要重复提取权限问题，具体进度仍为 progress。所有条目必须包含 n、title、quote、summary、field 和 kind，kind 只能取 decision、progress 或 inquiry。只给出 JSON。
 "#;
