@@ -16,6 +16,29 @@ fn write(path: &Path, content: &str) {
 }
 
 #[test]
+fn missing_hermes_database_is_distinct_from_a_failed_read_in_mcp() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = NativeSessions::new(home.path().into(), &["hermes".into()]);
+    let status = || {
+        sessions.refresh().unwrap();
+        sessions
+            .mcp(Default::default())
+            .unwrap()
+            .sources
+            .into_iter()
+            .find(|s| s.agent_id == "hermes")
+            .unwrap()
+    };
+    let absent = status();
+    assert_eq!(absent.status, "missing");
+    assert_eq!(absent.error.as_deref(), Some(hermes::MISSING_DATABASE));
+    write(&home.path().join(".hermes/state.db"), "invalid database");
+    let failed = status();
+    assert_eq!(failed.status, "partial");
+    assert_ne!(failed.error.as_deref(), Some(hermes::MISSING_DATABASE));
+}
+
+#[test]
 fn independent_clients_share_configs_but_not_call_or_response_ownership() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();

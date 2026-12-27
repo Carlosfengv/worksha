@@ -1,6 +1,6 @@
 //! Reassemble the old IPC using common business data and operation-local native bindings.
 use super::{McpSnapshot, NativeError, NativeResult, d, m, normalize};
-use crate::sessions::mcp_metrics::{McpFacet, McpGroup, McpUsage};
+use crate::sessions::mcp_metrics::{McpFacet, McpGroup, McpToolFacet, McpUsage};
 use std::collections::BTreeMap;
 
 fn invalid() -> NativeError {
@@ -184,6 +184,19 @@ pub(super) fn snapshot(facts: m::McpFacts, mut host: McpSnapshot) -> NativeResul
             label: f.label,
         })
         .collect();
+    host.facets.tools = facts
+        .tool_facets
+        .into_iter()
+        .map(|t| {
+            Ok(McpToolFacet {
+                group_id: t.group_id,
+                id: t.id,
+                label: t.label,
+                call_count: count(t.call_count)?,
+                error_count: count(t.error_count)?,
+            })
+        })
+        .collect::<NativeResult<_>>()?;
     host.groups = groups;
     host.usage_summary = usage(facts.usage_summary)?;
     host.total_calls = count(facts.total_executions)?;

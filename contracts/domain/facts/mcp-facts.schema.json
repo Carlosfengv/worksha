@@ -355,6 +355,34 @@
       ],
       "type": "object"
     },
+    "McpToolFacet": {
+      "additionalProperties": false,
+      "properties": {
+        "callCount": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "errorCount": {
+          "$ref": "#/$defs/Decimal"
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "groupId",
+        "id",
+        "label",
+        "callCount",
+        "errorCount"
+      ],
+      "type": "object"
+    },
     "McpUsageSummary": {
       "additionalProperties": false,
       "properties": {
@@ -513,6 +541,13 @@
     },
     "sourceAsOf": {
       "type": "string"
+    },
+    "toolFacets": {
+      "description": "Observed calls by service and tool, before filtering by tool or result.",
+      "items": {
+        "$ref": "#/$defs/McpToolFacet"
+      },
+      "type": "array"
     },
     "totalExecutions": {
       "$ref": "#/$defs/Decimal"

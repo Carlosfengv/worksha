@@ -31,6 +31,57 @@ pub struct McpFacet {
 pub struct McpFacets {
     pub models: Vec<McpFacet>,
     pub projects: Vec<McpFacet>,
+    pub tools: Vec<McpToolFacet>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolFacet {
+    pub group_id: String,
+    pub id: String,
+    pub label: String,
+    pub call_count: usize,
+    pub error_count: usize,
+}
+fn tool_label(row: &McpCall) -> &str {
+    row.call
+        .tool_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&row.call.name)
+}
+
+// Match the name shown in call details. Count before the execution cursor and
+// before filtering by tool or result, so another tool remains selectable.
+pub(super) fn filter_tools(
+    calls: &mut Vec<McpCall>,
+    tool: Option<&str>,
+    outcome: Option<&str>,
+) -> Vec<McpToolFacet> {
+    let mut tools = BTreeMap::new();
+    for row in calls.iter() {
+        let label = tool_label(row);
+        let entry = tools
+            .entry((row.group_id.as_str(), label))
+            .or_insert_with(|| McpToolFacet {
+                group_id: row.group_id.clone(),
+                id: facet_id("tool", Some(label)),
+                label: label.to_owned(),
+                call_count: 0,
+                error_count: 0,
+            });
+        entry.call_count += 1;
+        entry.error_count += usize::from(row.call.status == "error");
+    }
+    let mut tools: Vec<_> = tools.into_values().collect();
+    tools.sort_by_key(|t| std::cmp::Reverse(t.call_count));
+    if tool.is_some() || outcome.is_some() {
+        let label = tool.and_then(|id| tools.iter().find(|t| t.id == id));
+        calls.retain(|row| {
+            (tool.is_none() || label.is_some_and(|t| tool_label(row) == t.label))
+                && outcome.is_none_or(|status| status == row.call.status)
+        });
+    }
+    tools
 }
 pub(super) fn facets(calls: &[McpCall], group: Option<&str>) -> McpFacets {
     let mut models = BTreeMap::new();
@@ -61,6 +112,7 @@ pub(super) fn facets(calls: &[McpCall], group: Option<&str>) -> McpFacets {
     McpFacets {
         models: sorted(models),
         projects: sorted(projects),
+        tools: Vec::new(),
     }
 }
 #[derive(Debug, Clone, Serialize)]

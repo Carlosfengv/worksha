@@ -166,7 +166,8 @@ fn opencode_inner(
                     if role == "assistant" {
                         b.events[index].model_response_id = Some(format!("model:{}", message.id));
                     }
-                    let (server, source) = history.mcp.resolve(name, &v["mcp"]);
+                    let (server, source) =
+                        history.mcp.resolve(name, &v["mcp"], b.version.as_deref());
                     if let Some(server) = server {
                         b.events[index].kind = "mcp".into();
                         b.events[index].server = Some(server);

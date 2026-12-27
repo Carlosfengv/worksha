@@ -115,6 +115,12 @@
             "null"
           ]
         },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "project": {
           "description": "Existing MCP facet selector; distinct from a host project object identity.",
           "type": [
@@ -123,6 +129,18 @@
           ]
         },
         "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "window": {
           "type": [
             "string",
             "null"

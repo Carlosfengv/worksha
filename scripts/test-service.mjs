@@ -477,6 +477,7 @@ try {
     const scoped = await queryPeriod("sessions?agent=claude");
     assert.equal(scoped.appliedFilter.window, period);
     assert.equal(scoped.total, starts);
+    assert.equal((await queryPeriod("mcp?agent=claude")).totalCalls, starts);
     assert.equal(
       (await queryPeriod("calls?agent=claude&kind=mcp")).total,
       attempts,
@@ -596,6 +597,21 @@ try {
     await request(`/api/mcp?service=${mcpGroup.id}`)
   ).json();
   assert.equal(groupDetail.totalCalls, 1);
+  const [tool] = groupDetail.facets.tools;
+  assert.equal(tool.groupId, mcpGroup.id);
+  assert.equal(tool.label, "read");
+  assert.equal(tool.callCount, 1);
+  assert.equal(tool.errorCount, 0);
+  const toolScope = `/api/mcp?service=${mcpGroup.id}&tool=${tool.id}`;
+  assert.equal(
+    (await (await request(toolScope + "&outcome=error")).json()).totalCalls,
+    0,
+  );
+  assert.equal(
+    (await (await request(toolScope + "&outcome=returned")).json()).totalCalls,
+    1,
+  );
+  assert.equal((await request(toolScope + "&outcome=invalid")).status, 400);
   const modelFacet = groupDetail.facets.models.find(
     (f) => f.label === "fixture-model",
   );

@@ -141,6 +141,7 @@ pub(super) struct Context {
     pub fingerprint: String,
     pub warnings: Vec<String>,
     pub versions: BTreeMap<PathBuf, String>,
+    project_missing: bool,
 }
 
 // OpenCode replaces each non-ASCII UTF-16 code unit, retaining '_' and '-'.
@@ -157,7 +158,12 @@ fn label(value: &str) -> Option<String> {
     (!value.is_empty() && value.len() <= 512).then(|| safe_text(value, 512).0)
 }
 impl Context {
-    pub fn resolve(&self, name: &str, native: &Value) -> (Option<String>, ToolSource) {
+    pub fn resolve(
+        &self,
+        name: &str,
+        native: &Value,
+        version: Option<&str>,
+    ) -> (Option<String>, ToolSource) {
         let mut result = ToolSource {
             status: "unknown",
             tool_name: None,
@@ -165,8 +171,11 @@ impl Context {
             transport: None,
             configured_enabled: None,
             sources: vec![],
-            reason: "未找到可唯一关联的本机或项目 MCP 配置；可能是自定义工具或历史配置已变更。"
-                .into(),
+            reason: if self.project_missing {
+                "原项目目录已不存在。会话未记录服务名，现有配置也无法匹配，无法确认是否为 MCP 工具。"
+            } else {
+                "会话未记录服务名，现有配置也无法匹配。可能是自定义工具，或调用时的配置已变更。"
+            }.into(),
         };
         let marked = name
             .strip_prefix("mcp__")
@@ -202,6 +211,10 @@ impl Context {
         }
         if [
             "bash",
+            "shell",
+            "execute",
+            "patch",
+            "subagent",
             "read",
             "write",
             "edit",
@@ -260,6 +273,26 @@ impl Context {
             result.sources = config.sources.clone();
             result.reason = "按当前配置与 OpenCode 的服务名前缀规则唯一关联；并非调用发生时的配置快照，工具原始名称及当时连接状态未确认。".into();
             return (label(server), result);
+        } else if version.is_some_and(|v| v.starts_with("2."))
+            && matches!(
+                name,
+                "browser_tabs_open"
+                    | "browser_tabs_list"
+                    | "browser_navigate"
+                    | "generate_image"
+                    | "opencode_session_rename"
+                    | "opencode_session_move"
+                    | "worktree_create"
+                    | "worktree_list"
+                    | "worktree_remove"
+            )
+        {
+            // V2 flattens built-in namespaces when tools are listed directly.
+            // Only recognize exact names, after explicit markers and configured servers.
+            result.status = "builtin";
+            result.tool_name = label(name);
+            result.tool_name_quality = "native";
+            result.reason = "OpenCode 2 内置工具，未发现对应的 MCP 服务标记或配置。".into();
         }
         (None, result)
     }
@@ -290,6 +323,9 @@ pub(super) fn load_guarded(
     let cwd = Path::new(directory);
     let mut dirs = vec![];
     if cwd.is_absolute() && !cwd.components().any(|c| matches!(c, Component::ParentDir)) {
+        result.project_missing = cwd
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         let mut git = false;
         for dir in cwd.ancestors().take(33) {
             if !proceed() {
@@ -335,6 +371,9 @@ pub(super) fn load_guarded(
         }
     }
     let mut hash = Sha256::new();
+    // Invalidate old persisted tool classifications even for unchanged databases.
+    hash.update(b"opencode-mcp-v2");
+    hash.update([u8::from(result.project_missing)]);
     for (path, scope) in layers {
         if !proceed() {
             result.warnings.push("MCP 配置读取预算已用尽。".into());
@@ -676,7 +715,7 @@ mod tests {
         );
         let context = load(home, cwd.to_str().unwrap());
         assert!(context.warnings.is_empty(), "{:?}", context.warnings);
-        let (server, source) = context.resolve("team_get_contract", &Value::Null);
+        let (server, source) = context.resolve("team_get_contract", &Value::Null, None);
         assert_eq!(server.as_deref(), Some("team"));
         assert_eq!(source.status, "configuration");
         assert_eq!(source.tool_name.as_deref(), Some("get_contract"));
@@ -698,20 +737,29 @@ mod tests {
         }
         assert_eq!(
             context
-                .resolve("project-only_read", &Value::Null)
+                .resolve("project-only_read", &Value::Null, None)
                 .0
                 .as_deref(),
             Some("project-only")
         );
         assert_eq!(
-            context.resolve("unrelated_read", &Value::Null).1.status,
+            context
+                .resolve("unrelated_read", &Value::Null, None)
+                .1
+                .status,
             "unknown"
         );
-        assert_eq!(context.resolve("read", &Value::Null).1.status, "builtin");
-        assert_eq!(context.resolve("skill", &Value::Null).1.status, "builtin");
+        assert_eq!(
+            context.resolve("read", &Value::Null, None).1.status,
+            "builtin"
+        );
+        assert_eq!(
+            context.resolve("skill", &Value::Null, None).1.status,
+            "builtin"
+        );
         assert_eq!(
             context
-                .resolve("read", &json!({"server":"native","tool":"read"}))
+                .resolve("read", &json!({"server":"native","tool":"read"}), None)
                 .1
                 .status,
             "native"
@@ -728,7 +776,7 @@ mod tests {
         );
         let context = load(home, home.to_str().unwrap());
         for name in ["a_b_read", "x_y_read", "empty_read", "no_match_read"] {
-            let (server, source) = context.resolve(name, &Value::Null);
+            let (server, source) = context.resolve(name, &Value::Null, None);
             assert!(server.is_none(), "{name}");
             assert_eq!(source.status, "unknown");
         }
@@ -736,14 +784,20 @@ mod tests {
         let changed = load(home, home.to_str().unwrap());
         assert_ne!(context.fingerprint, changed.fingerprint);
         assert!(!changed.warnings.is_empty());
-        assert_eq!(changed.resolve("a_read", &Value::Null).1.status, "unknown");
         assert_eq!(
-            changed.resolve("mcp__native__get", &Value::Null).1.status,
+            changed.resolve("a_read", &Value::Null, None).1.status,
+            "unknown"
+        );
+        assert_eq!(
+            changed
+                .resolve("mcp__native__get", &Value::Null, None)
+                .1
+                .status,
             "native"
         );
         assert_eq!(
             changed
-                .resolve("mcp__native__get", &Value::Null)
+                .resolve("mcp__native__get", &Value::Null, None)
                 .0
                 .as_deref(),
             Some("native")

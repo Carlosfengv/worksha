@@ -391,6 +391,90 @@ fn opencode_v2_activity_tracks_tools_and_idle_without_reactivating_old_turns() {
 }
 
 #[test]
+fn opencode_v2_mcp_distinguishes_native_evidence_builtins_and_unverified_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let db = fixture(home);
+    create_v2(&db, &home.join("removed"), None);
+    v2_message(
+        &db,
+        "a",
+        "assistant",
+        1,
+        2200,
+        json!({
+            "tokens":{"input":12,"output":3},"time":{"completed":2400},
+            "content":[
+                {"type":"tool","id":"1","name":"shell","state":{"status":"completed"}},
+                {"type":"tool","id":"2","name":"execute","state":{"status":"completed"}},
+                {"type":"tool","id":"3","name":"browser_tabs_open","state":{"status":"error"}},
+                {"type":"tool","id":"4","name":"custom_project_read","state":{"status":"completed"}}
+            ]
+        }),
+    );
+    v2_message(
+        &db,
+        "b",
+        "assistant",
+        2,
+        2500,
+        json!({
+            "tokens":{"input":7,"output":1},"time":{"completed":2600},
+            "content":[{"type":"tool","id":"5","name":"shell","mcp":{
+                "server":"marked","tool":"run","secret":"never-serialize-this"
+            },"state":{"status":"completed"}}]
+        }),
+    );
+    let split = json!({"type":"tool","id":"6","name":"browser_navigate",
+        "mcp":{"server":"marked","tool":"goto"},"state":{"status":"completed"}});
+    db.execute(
+        "INSERT INTO session_part VALUES('b','ses_test',1,'tool',2500,2550,?1)",
+        [split.to_string()],
+    )
+    .unwrap();
+    let sessions = NativeSessions::new(home.into(), &["opencode".into()]);
+    sessions.refresh().unwrap();
+    let all = sessions.mcp(Default::default()).unwrap();
+    assert_eq!(all.total_calls, 2);
+    assert_eq!(all.usage_summary.related_tokens, Some(8));
+    assert!(
+        all.calls
+            .iter()
+            .all(|c| c.call.server.as_deref() == Some("marked"))
+    );
+    assert!(
+        !serde_json::to_string(&all)
+            .unwrap()
+            .contains("never-serialize-this")
+    );
+    let unknown = all
+        .groups
+        .iter()
+        .find(|g| g.identity == "unattributed")
+        .unwrap();
+    assert_eq!(unknown.call_count, Some(1));
+    let detail = sessions
+        .mcp(McpQuery {
+            service: Some(unknown.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(detail.total_calls, 1);
+    assert_eq!(detail.calls[0].call.name, "custom_project_read");
+    assert!(
+        detail.calls[0]
+            .call
+            .tool_source
+            .as_ref()
+            .unwrap()
+            .reason
+            .contains("原项目目录已不存在")
+    );
+    assert_eq!(detail.usage_summary.related_tokens, Some(15));
+    assert_eq!(query(&sessions).items[0].mcp_calls, 2);
+}
+
+#[test]
 fn opencode_v2_history_uses_current_rows_inline_and_split_parts_and_measured_usage() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

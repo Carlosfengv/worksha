@@ -159,6 +159,18 @@ pub(super) fn snapshot(v: &McpSnapshot, project_ids: &BTreeMap<String, String>) 
             })
             .collect(),
         project_facets: v.facets.projects.iter().map(|f| f.id.clone()).collect(),
+        tool_facets: v
+            .facets
+            .tools
+            .iter()
+            .map(|t| m::McpToolFacet {
+                group_id: t.group_id.clone(),
+                id: t.id.clone(),
+                label: t.label.clone(),
+                call_count: (t.call_count as u64).into(),
+                error_count: (t.error_count as u64).into(),
+            })
+            .collect(),
         total_executions: (v.total_calls as u64).into(),
         next_cursor: v.next_cursor.clone(),
         selected_service_id: v.selected_service_id.clone(),

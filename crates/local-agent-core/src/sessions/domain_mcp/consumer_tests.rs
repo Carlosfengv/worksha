@@ -31,11 +31,15 @@ fn fixture() -> Fixture {
     for n in 0..70 {
         let client = ["cli", "claude-desktop", "sdk-cli"][n % 3];
         let ts = base + chrono::Duration::seconds(n as i64 * 2);
-        let mut tools = vec![
-            json!({"type":"tool_use","id":format!("tool-{n}"),"name":"mcp__fixture__read","input":{}}),
-        ];
+        let name = if n == 0 {
+            "mcp__fixture__archive"
+        } else {
+            "mcp__fixture__read"
+        };
+        let mut tools =
+            vec![json!({"type":"tool_use","id":format!("tool-{n}"),"name":name,"input":{}})];
         let mut results = vec![
-            json!({"type":"tool_result","tool_use_id":format!("tool-{n}"),"content":"fixture result"}),
+            json!({"type":"tool_result","tool_use_id":format!("tool-{n}"),"is_error":n==0,"content":"fixture result"}),
         ];
         if n % 2 == 0 {
             tools.push(json!({"type":"tool_use","id":format!("other-{n}"),"name":"mcp__other__read","input":{}}));
@@ -76,6 +80,108 @@ fn compare(
         .unwrap();
     assert_eq!(stable(&expected), stable(&actual));
     actual
+}
+
+#[test]
+fn mcp_tools_cover_authorized_history_before_paging_and_filter_by_service_and_result() {
+    let f = fixture();
+    let all = f.native.mcp(Default::default()).unwrap();
+    let group = all.groups.iter().find(|g| g.name == "fixture").unwrap();
+    let tools: Vec<_> = all
+        .facets
+        .tools
+        .iter()
+        .filter(|t| t.group_id == group.id)
+        .collect();
+    assert_eq!(tools.len(), 2);
+    assert_eq!((tools[0].label.as_str(), tools[0].call_count), ("read", 69));
+    assert_eq!(
+        (
+            tools[1].label.as_str(),
+            tools[1].call_count,
+            tools[1].error_count
+        ),
+        ("archive", 1, 1)
+    );
+    assert!(!all.calls.iter().any(|r| r.call.name.contains("archive")));
+    let scope = McpQuery {
+        service: Some(group.id.clone()),
+        ..Default::default()
+    };
+    let detail = f.native.mcp(scope.clone()).unwrap();
+    let query = McpQuery {
+        tool: Some(tools[1].id.clone()),
+        outcome: Some("error".into()),
+        ..scope.clone()
+    };
+    let errors = compare(&f.native, query.clone(), &Default::default());
+    assert_eq!(errors.total_calls, 1);
+    assert_eq!(errors.calls[0].call.tool_name.as_deref(), Some("archive"));
+    assert_eq!(errors.facets.tools.len(), 2);
+    assert_eq!(
+        errors
+            .groups
+            .iter()
+            .find(|g| g.id == group.id)
+            .unwrap()
+            .error_count,
+        1
+    );
+    assert_eq!(
+        f.native
+            .mcp(McpQuery {
+                cursor: detail.next_cursor,
+                ..query.clone()
+            })
+            .unwrap_err()
+            .code,
+        "stale_snapshot"
+    );
+    let none = f
+        .native
+        .mcp(McpQuery {
+            outcome: Some("returned".into()),
+            ..query.clone()
+        })
+        .unwrap();
+    assert_eq!(none.total_calls, 0);
+    assert_eq!(none.facets.tools.len(), 2);
+    let other_client = f
+        .native
+        .mcp(McpQuery {
+            agent: Some("claude-code-desktop".into()),
+            ..query.clone()
+        })
+        .unwrap();
+    assert_eq!(other_client.total_calls, 0);
+    assert!(
+        other_client
+            .facets
+            .tools
+            .iter()
+            .all(|t| t.label != "archive")
+    );
+    for invalid in [
+        McpQuery {
+            service: None,
+            ..query.clone()
+        },
+        McpQuery {
+            tool: Some("archive".into()),
+            ..scope.clone()
+        },
+        McpQuery {
+            outcome: Some("invalid".into()),
+            ..scope
+        },
+    ] {
+        assert_eq!(f.native.mcp(invalid).unwrap_err().code, "invalid_input");
+    }
+    f.native.set_enabled("claude", false).unwrap();
+    let revoked = f.native.mcp(query).unwrap();
+    assert!(revoked.facets.tools.is_empty());
+    assert!(revoked.calls.is_empty());
+    assert!(revoked.groups.iter().all(|g| g.call_count.is_none()));
 }
 
 #[test]

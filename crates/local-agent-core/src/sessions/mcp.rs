@@ -20,9 +20,15 @@ use std::{
 pub struct McpQuery {
     pub agent: Option<String>,
     pub days: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub service: Option<String>,
     pub model: Option<String>,
     pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
     /// Locate a native call without narrowing its service's aggregate samples.
     pub call: Option<String>,
     pub cursor: Option<String>,
@@ -432,13 +438,25 @@ impl NativeSessions {
             ));
         }
         self.validate_agent(query.agent.as_deref())?;
-        if query.days.is_some_and(|d| ![7, 30].contains(&d))
+        if query
+            .days
+            .is_some_and(|d| query.window.is_some() || ![7, 30].contains(&d))
             || [&query.model, &query.project]
                 .into_iter()
                 .flatten()
                 .any(|v| {
                     v != "unknown" && (v.len() != 64 || !v.bytes().all(|c| c.is_ascii_hexdigit()))
                 })
+            || (query.tool.is_some() || query.outcome.is_some())
+                && (query.service.is_none() || query.call.is_some())
+            || query
+                .tool
+                .as_ref()
+                .is_some_and(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+            || query
+                .outcome
+                .as_deref()
+                .is_some_and(|status| !matches!(status, "returned" | "error"))
             || query.call.as_ref().is_some_and(|id| {
                 id.is_empty() || id.len() > 4096 || id.chars().any(char::is_control)
             })
@@ -449,7 +467,7 @@ impl NativeSessions {
         {
             return Err(NativeError::new("invalid_input", "MCP 筛选无效"));
         }
-        let (files, sources, revision, history_as_of) = {
+        let (files, mut sources, revision, history_as_of) = {
             let state = self.lock()?;
             (
                 unique_files(&state)
@@ -467,6 +485,18 @@ impl NativeSessions {
                 state.as_of.clone(),
             )
         };
+        // An optional source with no database is not a failed read of a known
+        // session. Keep the diagnostic and never infer a verified zero from it.
+        for source in &mut sources {
+            if source.enabled
+                && source.agent_id == "hermes"
+                && source.status == "partial"
+                && source.session_count == 0
+                && source.error.as_deref() == Some(super::hermes::MISSING_DATABASE)
+            {
+                source.status = "missing".into();
+            }
+        }
         let metadata = files.iter().map(ConfigFile::from).collect::<Vec<_>>();
         let (mut inventory, opencode_contexts) =
             self.mcp_configuration(&sources, &metadata, None)?;
@@ -476,7 +506,7 @@ impl NativeSessions {
         let mut calls = vec![];
         let mut unknown_dates = 0;
         for file in &files {
-            if let Some(start) = start {
+            if start.is_some() || query.window.is_some() {
                 let created = file
                     .summary
                     .created_at
@@ -485,7 +515,10 @@ impl NativeSessions {
                 if created.is_none() {
                     unknown_dates += 1;
                 }
-                if created.is_none_or(|d| d.timestamp() < start) {
+                if created.is_none_or(|d| {
+                    start.is_some_and(|s| d.timestamp() < s)
+                        || query.window.is_some_and(|w| !w.contains(d.to_utc()))
+                }) {
                     continue;
                 }
             }
@@ -504,13 +537,20 @@ impl NativeSessions {
                 if file.agent == "opencode"
                     && let Some(context) = project.and_then(|p| opencode_contexts.get(p))
                 {
-                    let (server, source) = context.resolve(&call.name, &Value::Null);
                     // Explicit native evidence in the index remains authoritative.
                     if call
                         .tool_source
                         .as_ref()
                         .is_none_or(|s| s.status != "native")
                     {
+                        let (server, source) = context.resolve(
+                            &call.name,
+                            &Value::Null,
+                            file.summary.agent_version.as_deref(),
+                        );
+                        if source.status == "builtin" {
+                            continue;
+                        }
                         call.server = server;
                         call.tool_name = source.tool_name.clone();
                         call.tool_source = Some(source);
@@ -647,6 +687,7 @@ impl NativeSessions {
         });
         let mut facets = mcp_metrics::facets(&calls, selected_group_id.as_deref());
         facets.projects.retain(|p| !hidden_facets.contains(&p.id));
+        let scoped_services: BTreeSet<_> = calls.iter().map(|row| row.service_id.clone()).collect();
         calls.retain(|row| {
             query.model.as_ref().is_none_or(|model| {
                 model == &mcp_metrics::facet_id("model", row.call.model.as_deref())
@@ -657,6 +698,8 @@ impl NativeSessions {
                 .as_ref()
                 .is_none_or(|selector| selector == &row.service_id || selector == &row.group_id)
         });
+        facets.tools =
+            mcp_metrics::filter_tools(&mut calls, query.tool.as_deref(), query.outcome.as_deref());
         for service in inventory.services.values_mut() {
             let source = sources
                 .iter()
@@ -710,14 +753,31 @@ impl NativeSessions {
                 query.agent.as_deref().is_none_or(|a| {
                     (matches!(a, "claude" | "codex" | "opencode") && a == s.agent_id)
                         || s.applicable_agent_ids.iter().any(|id| id == a)
-                        || calls.iter().any(|c| c.service_id == s.id)
+                        || scoped_services.contains(&s.id)
                 })
             })
             .collect();
         let groups = mcp_metrics::groups(&services, &calls);
+        if selected_group_id
+            .as_ref()
+            .is_some_and(|id| !groups.iter().any(|g| &g.id == id))
+        {
+            return Err(NativeError::new(
+                "not_found",
+                "所选 Agent 没有该服务的配置或调用记录。",
+            ));
+        }
+        // Keep unverified tools searchable and inspectable via their own group,
+        // but do not count their calls or response tokens as MCP usage.
+        if query.service.is_none() && query.call.is_none() {
+            calls.retain(|row| row.call.server.is_some());
+        }
         let usage_summary = mcp_metrics::usage(
             calls.iter(),
-            calls.is_empty() && services.iter().any(|s| s.call_count.is_some()),
+            calls.is_empty()
+                && groups
+                    .iter()
+                    .any(|g| g.identity == "server_name" && g.call_count.is_some()),
         );
         services.sort_by(|a, b| {
             (
@@ -767,12 +827,15 @@ impl NativeSessions {
             &serde_json::json!([
                 revision,
                 query.agent,
-                query.days,
+                crate::time_window::period_key(query.days, query.window),
                 query.service,
                 query.model,
                 query.project,
+                query.tool,
+                query.outcome,
                 query.call,
                 hidden_facets,
+                facets.tools,
                 services,
                 groups,
                 calls

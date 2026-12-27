@@ -13,9 +13,12 @@ impl From<&McpQuery> for m::McpFilter {
         Self {
             agent: v.agent.clone(),
             days: v.days,
+            window: v.window,
             service: v.service.clone(),
             model: v.model.clone(),
             project: v.project.clone(),
+            tool: v.tool.clone(),
+            outcome: v.outcome.clone(),
             call: v.call.clone(),
             cursor: v.cursor.clone(),
         }
@@ -53,6 +56,7 @@ impl McpSource for NativeRead<'_> {
         let count = [
             facts.catalogs.len(),
             facts.groups.len(),
+            facts.tool_facets.len(),
             facts.executions.len(),
         ]
         .into_iter()

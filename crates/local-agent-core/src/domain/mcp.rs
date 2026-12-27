@@ -8,10 +8,17 @@ use serde::{Deserialize, Serialize};
 pub struct McpFilter {
     pub agent: Option<String>,
     pub days: Option<u16>,
+    #[schemars(with = "Option<String>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::time_window::TimeWindow>,
     pub service: Option<String>,
     pub model: Option<String>,
     /// Existing MCP facet selector; distinct from a host project object identity.
     pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
     pub call: Option<String>,
     pub cursor: Option<String>,
 }
@@ -103,6 +110,15 @@ pub struct McpFacet {
     pub id: String,
     pub label: String,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpToolFacet {
+    pub group_id: String,
+    pub id: String,
+    pub label: String,
+    pub call_count: Decimal,
+    pub error_count: Decimal,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpFacts {
@@ -112,6 +128,9 @@ pub struct McpFacts {
     pub groups: Vec<McpGroup>,
     pub usage_summary: McpUsageSummary,
     pub model_facets: Vec<McpFacet>,
+    /// Observed calls by service and tool, before filtering by tool or result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_facets: Vec<McpToolFacet>,
     /// Opaque host bindings. Native paths and their labels are not a guest API.
     pub project_facets: Vec<String>,
     pub total_executions: Decimal,
@@ -199,6 +218,7 @@ impl McpFacts {
             .map(|g| g.id.as_str())
             .collect::<HashSet<_>>();
         let rate = |v: Option<f64>| v.is_none_or(|n| n.is_finite() && (0.0..=1.0).contains(&n));
+        let mut tools = HashSet::new();
         if catalogs.len() != self.catalogs.len()
             || groups.len() != self.groups.len()
             || catalogs.contains("")
@@ -208,6 +228,13 @@ impl McpFacts {
             || !["complete", "partial", "unavailable"].contains(&self.coverage.as_str())
             || self.executions.len() as u64 > self.total_executions.value()
             || self.catalogs.iter().any(|c| !rate(c.error_rate))
+            || self.tool_facets.iter().any(|t| {
+                !groups.contains(t.group_id.as_str())
+                    || !tools.insert((&t.group_id, &t.id))
+                    || t.id.is_empty()
+                    || t.call_count.value() == 0
+                    || t.error_count.value() > t.call_count.value()
+            })
             || self.groups.iter().any(|g| {
                 !rate(g.error_rate)
                     || g.service_ids

@@ -239,6 +239,12 @@ pub(super) fn populate(
                  CASE kind WHEN 'tool' THEN json_object('type','tool',
                      'tool',substr(json_extract(payload,'$.name'),1,300),
                      'callID',substr(json_extract(payload,'$.id'),1,256),
+                     'mcp',CASE WHEN json_type(payload,'$.mcp.server')='text'
+                         AND length(CAST(json_extract(payload,'$.mcp.server') AS BLOB)) BETWEEN 1 AND 512
+                         THEN json_object('server',json_extract(payload,'$.mcp.server'),
+                             'tool',CASE WHEN json_type(payload,'$.mcp.tool')='text'
+                                 AND length(CAST(json_extract(payload,'$.mcp.tool') AS BLOB)) BETWEEN 1 AND 512
+                                 THEN json_extract(payload,'$.mcp.tool') END) END,
                      'state',json_object(
                         'status',CASE json_extract(payload,'$.state.status') WHEN 'streaming' THEN 'pending'
                             ELSE json_extract(payload,'$.state.status') END,
