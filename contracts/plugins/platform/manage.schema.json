@@ -110,6 +110,7 @@
         "4h",
         "daily",
         "weekly",
+        "monthly",
         "manual"
       ],
       "type": "string"
@@ -330,6 +331,15 @@
               "const": "configure-journal",
               "type": "string"
             },
+            "schedules": {
+              "items": {
+                "$ref": "#/$defs/JournalCadence"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "targetId": {
               "type": [
                 "string",
@@ -407,6 +417,15 @@
             "kind": {
               "const": "run-journal",
               "type": "string"
+            },
+            "previous": {
+              "type": "boolean"
+            },
+            "window": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

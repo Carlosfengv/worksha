@@ -288,6 +288,7 @@
         "4h",
         "daily",
         "weekly",
+        "monthly",
         "manual"
       ],
       "type": "string"
@@ -304,6 +305,26 @@
         },
         "defaultCadence": {
           "$ref": "#/$defs/JournalCadence"
+        },
+        "defaultSchedules": {
+          "description": "Opt in to independent calendar schedules. An empty list is manual-only.",
+          "items": {
+            "$ref": "#/$defs/JournalCadence"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "periodPrompts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JournalPeriodPrompts"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "promptTemplate": {
           "type": [
@@ -377,6 +398,15 @@
       "additionalProperties": false,
       "description": "Local aggregates captured with the note, never reconstructed from generated prose.",
       "properties": {
+        "attemptCount": {
+          "description": "Absent on older notes that counted individual sends as requests.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "failedRequests": {
           "format": "uint64",
           "minimum": 0,
@@ -395,6 +425,14 @@
             "$ref": "#/$defs/JournalProjectCount"
           },
           "type": "array"
+        },
+        "recoveredRequests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "sessionsWithIssues": {
           "format": "uint64",
@@ -541,6 +579,30 @@
       ],
       "type": "object"
     },
+    "JournalPeriodPrompts": {
+      "additionalProperties": false,
+      "properties": {
+        "daily": {
+          "type": "string"
+        },
+        "hourly": {
+          "type": "string"
+        },
+        "monthly": {
+          "type": "string"
+        },
+        "weekly": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hourly",
+        "daily",
+        "weekly",
+        "monthly"
+      ],
+      "type": "object"
+    },
     "JournalProjectCount": {
       "additionalProperties": false,
       "properties": {
@@ -558,6 +620,14 @@
         "sessions"
       ],
       "type": "object"
+    },
+    "JournalSkipReason": {
+      "enum": [
+        "no-activity",
+        "partial-coverage",
+        "insufficient-detail"
+      ],
+      "type": "string"
     },
     "JournalStatus": {
       "additionalProperties": false,
@@ -622,6 +692,15 @@
         "running": {
           "type": "boolean"
         },
+        "schedules": {
+          "items": {
+            "$ref": "#/$defs/JournalCadence"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "selectedNote": {
           "anyOf": [
             {
@@ -647,6 +726,17 @@
             "string",
             "null"
           ]
+        },
+        "skipped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JournalSkipReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only returned by a run that produced no note. Never stored as an error."
         },
         "snapshotEnabled": {
           "type": "boolean"

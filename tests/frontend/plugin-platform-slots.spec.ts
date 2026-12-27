@@ -947,14 +947,22 @@ test("确认之前的摘录范围后，明确失败显示原因并允许直接�
   const region = page.getByRole("region", { name: "笔记发送范围" });
   const run = page.getByRole("button", { name: "立即整理" });
   await expect(region).toHaveCount(0);
-  await page.getByRole("button", { name: "设置发送范围" }).click();
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(region).toBeVisible();
+  await expect(region).toContainText("自动整理已暂停");
+  expect(await page.evaluate(() => window.journalRun)).toBeUndefined();
   await expect(region.getByRole("checkbox").first()).toBeChecked();
   await expect(region.getByRole("checkbox").last()).not.toBeChecked();
   await page.getByRole("button", { name: "确认发送范围" }).click();
   await expect(region).toHaveCount(0);
   await expect(run).toBeEnabled();
+  expect(await page.evaluate(() => window.journalRun)).toBeUndefined();
   await run.click();
   await expect(page.getByRole("alert")).toContainText("HTTP 429");
+  expect(await page.evaluate(() => window.journalRun)).toMatchObject({
+    kind: "run-journal",
+  });
   await expect(region).toHaveCount(0);
   await expect(page.getByText(/已授权发送|撤销发送授权/)).toHaveCount(0);
   await expect(run).toBeEnabled();
@@ -971,7 +979,7 @@ test("笔记设置允许改选摘录与撤销，插件中心使用同一份发�
   await page.goto(
     fixture + "&consumers&retryJournal" + board.replace("/board", "/notes"),
   );
-  await page.getByRole("button", { name: "设置发送范围" }).click();
+  await page.getByRole("button", { name: "插件设置" }).click();
   const dialog = page.getByRole("dialog", { name: "活动笔记设置" });
   await dialog.getByRole("button", { name: "确认发送范围" }).click();
   await page.getByRole("button", { name: "插件设置" }).click();
@@ -993,10 +1001,13 @@ test("笔记设置允许改选摘录与撤销，插件中心使用同一份发�
     },
     board.replace("/board", "/notes"),
   );
+  await expect(page.getByText(/发送范围待确认/)).toBeVisible();
+  await page.getByRole("button", { name: "立即整理" }).click();
   await expect(
-    page.getByRole("button", { name: "设置发送范围" }),
+    dialog.getByRole("button", { name: "确认发送范围" }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "立即整理" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/发送范围待确认/)).toBeVisible();
 });
 
 test("活动笔记按 Markdown 排版，复制时保留原始标记", async ({ page }) => {

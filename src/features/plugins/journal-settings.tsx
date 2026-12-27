@@ -13,16 +13,18 @@ import {
 } from "@/components/ui/dialog";
 import { usePollingResource } from "@/shared/hooks/use-polling-resource";
 import type {
+  JournalCadence,
   JournalStatus,
   PlatformContribution,
   PlatformManagement,
 } from "../../../contracts/plugins/platform/types";
 import { platformPluginsApi } from "./api";
+import { JournalSchedules } from "./journal-schedules";
 
 type JournalSnapshot = {
   journal: JournalStatus;
   grantRevision: string;
-  refresh: () => Promise<void>;
+  refresh: (revision?: string) => Promise<void>;
 };
 
 export function JournalSettings({
@@ -69,7 +71,8 @@ export function JournalSettings({
         <DialogHeader>
           <DialogTitle>活动笔记设置</DialogTitle>
           <DialogDescription>
-            手动和定时整理共用一份授权。接收方和发送范围不变时，只需确认一次。
+            手动和自动整理共用一次授权。接收方和数据范围不变时，更新 App
+            或同一发布者的日报插件会保留授权。
           </DialogDescription>
         </DialogHeader>
         {resource.error ? (
@@ -118,6 +121,28 @@ function JournalSettingsForm({
   const [error, setError] = useState<string>();
   const [excerpts, setExcerpts] = useState(!!journal.excerpts);
   const [diagnostics, setDiagnostics] = useState(!!journal.diagnostics);
+  const saveSchedules = async (next: JournalCadence[]) => {
+    if (busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const revision = await platformPluginsApi.setJournalCadence(
+        {
+          pluginId: plugin.pluginId,
+          digest: plugin.digest,
+          expectedGrantRevision: grantRevision,
+        },
+        journal,
+        next[0] ?? "manual",
+        next,
+      );
+      await refresh(revision);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
   const target = journal.targets?.find(
     (item) => item.kind === journal.targetKind && item.id === journal.targetId,
   );
@@ -179,6 +204,14 @@ function JournalSettingsForm({
   };
   return (
     <>
+      {journal.schedules && (
+        <JournalSchedules
+          active={journal.schedules}
+          allowed={plugin.definition?.journal?.cadences ?? []}
+          disabled={busy || !!journal.running || changed}
+          onSave={(next) => void saveSchedules(next)}
+        />
+      )}
       <section aria-label="笔记发送范围" className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-body font-medium">发送范围</h3>
@@ -258,12 +291,12 @@ function JournalSettingsForm({
           </p>
           <p className="text-label text-fg-muted">
             预览只保存在本机，导出 HTML
-            时会一并嵌入。不会截取桌面或把图片发给模型。添加目录会保留旧快照，更换主目录或撤权会移除所有目录和快照。
+            时会一并嵌入。不会截取桌面或把图片发给模型。重新选择原目录或添加图片目录会保留快照。换到其他主目录或撤权会清除原有目录和快照。
           </p>
           {journal.imageDirectory && (
             <p className="break-all text-label text-fg-muted">
               {!journal.imageAccess
-                ? "产物目录不可用，请重新选择。"
+                ? "暂时无法读取产物目录。请重新选择原目录以保留快照。原目录为 "
                 : journal.snapshotEnabled
                   ? "已开启快照，目录为 "
                   : "目前仅在查看时读取图片，重新选择目录即可保存快照。"}
@@ -296,7 +329,11 @@ function JournalSettingsForm({
               disabled={busy || journal.running}
               onClick={() => void perform("choose-images")}
             >
-              {journal.imageDirectory ? "更换主目录" : "选择产物目录"}
+              {journal.imageDirectory
+                ? journal.imageAccess
+                  ? "更换主目录"
+                  : "重新选择原目录"
+                : "选择产物目录"}
             </Button>
             {journal.imageDirectory && (
               <Button

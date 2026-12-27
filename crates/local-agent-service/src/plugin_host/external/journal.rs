@@ -23,8 +23,8 @@ use local_agent_core::{
     observation::ModelObservation,
     plugin::platform::{
         JournalCadence, JournalDef, JournalInsights, JournalNoteDetail, JournalNoteSummary,
-        JournalProjectCount, JournalStatus, JournalStorageMode, JournalTargetKind,
-        JournalTargetOption,
+        JournalProjectCount, JournalSkipReason, JournalStatus, JournalStorageMode,
+        JournalTargetKind, JournalTargetOption,
     },
     sessions::{JournalEvent, JournalEvents, OutputKind, SessionSummary},
 };
@@ -165,6 +165,7 @@ fn is_running(plugin_id: &str) -> bool {
 #[derive(Clone, Debug)]
 struct SavedConfig {
     cadence: JournalCadence,
+    schedules: Option<Vec<schedule::Schedule>>,
     target_kind: Option<JournalTargetKind>,
     target_id: Option<String>,
     directory: Option<directory::Grant>,
@@ -186,6 +187,7 @@ fn parse_cadence(raw: &str) -> Option<JournalCadence> {
         "4h" => Some(JournalCadence::Hourly4),
         "daily" => Some(JournalCadence::Daily),
         "weekly" => Some(JournalCadence::Weekly),
+        "monthly" => Some(JournalCadence::Monthly),
         "manual" => Some(JournalCadence::Manual),
         _ => None,
     }
@@ -210,15 +212,21 @@ fn load_config(
         "SELECT cadence,target_kind,target_id,last_run_at,last_window_end,last_error,updated_at,needs_directory
          FROM ext_journal_configs WHERE plugin_id=?1", [plugin_id], |row| {
             Ok(SavedConfig{
+                schedules:None,
                 cadence:parse_cadence(&row.get::<_,String>(0)?).unwrap_or(def.default_cadence),
                 target_kind:row.get::<_,Option<String>>(1)?.as_deref().and_then(parse_target_kind),
                 target_id:row.get(2)?, last_run_at:row.get(3)?, last_window_end:row.get(4)?,
                 last_error:row.get(5)?,updated_at:row.get(6)?,needs_directory:row.get(7)?,directory:None
             })
         }).optional().checked("invalid_record")?.unwrap_or(SavedConfig{
-            cadence:def.default_cadence, target_kind:None,target_id:None,directory:None,
+            cadence:def.default_cadence, schedules:None, target_kind:None,target_id:None,directory:None,
             needs_directory:false,last_run_at:None,last_window_end:None,last_error:None,updated_at:None
         });
+    if def.default_schedules.is_some() && config.updated_at.is_some() {
+        let mut schedules = schedule::load(db, plugin_id)?;
+        schedules.retain(|row| def.cadences.contains(&row.cadence));
+        config.schedules = Some(schedules);
+    }
     if let Some(grant) = directory::load(
         db,
         plugin_id,
@@ -251,9 +259,15 @@ fn list_notes(db: &Connection, plugin_id: &str) -> Result<Vec<JournalNoteSummary
             "SELECT note_id, title, cadence, window_start, window_end, date_key,
                     time_label, generator_label, request_count, relative_path, created_at, session_count
              FROM ext_journal_notes
-             WHERE plugin_id = ?1
-             ORDER BY window_end DESC, created_at DESC
-             LIMIT ?2",
+             WHERE plugin_id = ?1 AND note_id IN (
+                SELECT note_id FROM (SELECT note_id FROM ext_journal_notes WHERE plugin_id=?1
+                    ORDER BY window_end DESC, created_at DESC LIMIT ?2)
+                UNION SELECT note_id FROM (
+                    SELECT note_id, row_number() OVER (PARTITION BY cadence ORDER BY window_end DESC, created_at DESC) AS pos
+                    FROM ext_journal_notes WHERE plugin_id=?1 AND cadence IN ('daily','weekly','monthly')
+                ) WHERE pos<=32
+             )
+             ORDER BY window_end DESC, created_at DESC",
         )
         .checked("invalid_record")?;
     let rows = stmt
@@ -408,6 +422,7 @@ pub(super) fn status_summary(
         ),
     };
     Ok(JournalStatus {
+        skipped: None,
         additional_image_directories: Vec::new(),
         snapshot_enabled: false,
         image_directory: None,
@@ -420,6 +435,15 @@ pub(super) fn status_summary(
         diagnostics: false,
         sources: vec![],
         cadence: config.cadence,
+        schedules: config
+            .schedules
+            .as_ref()
+            .map(|rows| {
+                let mut enabled = rows.iter().map(|row| row.cadence).collect::<Vec<_>>();
+                enabled.sort_by_key(|c| *c != config.cadence);
+                enabled
+            })
+            .or_else(|| def.default_schedules.clone()),
         target_kind: config.target_kind,
         target_id: config.target_id,
         storage_mode,
@@ -519,6 +543,13 @@ pub(super) fn slot_status(
     summary.notes = list_notes(db, plugin_id)?;
     let chosen_id = selected_note_id
         .filter(|id| summary.notes.iter().any(|n| n.note_id == *id))
+        .or_else(|| {
+            summary
+                .notes
+                .iter()
+                .find(|n| summary.schedules.is_some() && n.cadence == JournalCadence::Daily)
+                .map(|n| n.note_id.as_str())
+        })
         .or_else(|| summary.notes.first().map(|n| n.note_id.as_str()));
     if let Some(note_id) = chosen_id {
         summary.selected_note = load_note_detail(db, plugin_id, note_id)?;
@@ -526,6 +557,7 @@ pub(super) fn slot_status(
     Ok(summary)
 }
 
+#[cfg(test)]
 pub(super) fn configure(
     db: &Connection,
     plugin_id: &str,
@@ -535,6 +567,38 @@ pub(super) fn configure(
     target_kind: Option<JournalTargetKind>,
     target_id: Option<String>,
 ) -> Result<()> {
+    configure_schedules(
+        db,
+        plugin_id,
+        selection,
+        def,
+        (cadence, None),
+        target_kind,
+        target_id,
+    )
+}
+
+pub(super) fn configure_schedules(
+    db: &Connection,
+    plugin_id: &str,
+    selection: &Selection,
+    def: &JournalDef,
+    (cadence, schedules): (JournalCadence, Option<Vec<JournalCadence>>),
+    target_kind: Option<JournalTargetKind>,
+    target_id: Option<String>,
+) -> Result<()> {
+    if let Some(enabled) = &schedules
+        && (def.default_schedules.is_none() || !def.valid_schedules(cadence, enabled))
+    {
+        return Err(fail("invalid_input"));
+    }
+    let enabled = schedules.unwrap_or_else(|| {
+        if cadence == JournalCadence::Manual {
+            vec![]
+        } else {
+            vec![cadence]
+        }
+    });
     if !def.cadences.is_empty() && !def.cadences.contains(&cadence) {
         return Err(fail("invalid_input"));
     }
@@ -567,7 +631,7 @@ pub(super) fn configure(
         ],
     )
     .checked("unavailable")?;
-    Ok(())
+    schedule::save(db, plugin_id, &enabled)
 }
 
 pub(super) fn reset_directory(db: &Connection, plugin_id: &str) -> Result<()> {
@@ -695,6 +759,8 @@ mod excerpts;
 pub(super) mod images;
 #[path = "journal/models.rs"]
 mod models;
+#[path = "journal/schedule.rs"]
+mod schedule;
 #[path = "journal/writing.rs"]
 mod writing;
 #[cfg(test)]
@@ -998,6 +1064,26 @@ fn collect_observed_sessions(
     let (first, other): (Vec<_>, Vec<_>) = candidates
         .into_iter()
         .partition(|(_, (_, project))| projects.insert(project.as_deref()));
+    let mut other = other;
+    if window_end - window_start > chrono::Duration::hours(6) {
+        // Use remaining excerpt slots for distinct parts of the period. For each
+        // project, keep the latest deliverable and the earliest baseline.
+        let mut bands = BTreeSet::new();
+        let band = |at: DateTime<Utc>| {
+            (at - window_start).num_seconds() * 12 / (window_end - window_start).num_seconds()
+        };
+        for (_, (s, _)) in &first {
+            bands.insert(band(s.updated_at));
+        }
+        other.sort_by_key(|(_, (s, _))| s.updated_at);
+        let (distinct, repeats): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|(_, (s, _))| bands.insert(band(s.updated_at)));
+        other = distinct
+            .into_iter()
+            .chain(repeats.into_iter().rev())
+            .collect();
+    }
     let selected: BTreeSet<_> = first
         .into_iter()
         .chain(other)
@@ -1180,13 +1266,38 @@ fn collect_observed_sessions(
 
 // Count sessions, not individual events. A single conversation may contain
 // both a failed call and a successful write. Never retain titles or excerpts.
+// Use the same scoped identity, attempt ordering, revision replacement, and
+// final outcome as the request log. Keep the final attempt ID for diagnostics.
+fn journal_requests(rows: Vec<ModelObservation>) -> (Vec<ModelObservation>, u64) {
+    let mut attempts = 0;
+    let mut records = Vec::new();
+    for mut request in local_agent_core::requests::logical_requests(rows, &Default::default()) {
+        attempts += request.attempts.len() as u64;
+        let Some(last) = request.attempts.pop() else {
+            continue;
+        };
+        let mut row = last.observation;
+        row.started_at = request.started_at;
+        row.usage = request.usage;
+        if request.status != "unknown" || row.status != "interrupted" {
+            row.status = request.status;
+        }
+        records.push(row);
+    }
+    records.sort_by_cached_key(|r| parse_rfc3339_utc(Some(&r.started_at)));
+    (records, attempts)
+}
+
 fn journal_insights(
     sessions: &[ObservedSessionItem],
     rows: &[ModelObservation],
+    attempts: u64,
     partial: bool,
 ) -> JournalInsights {
     let mut result = JournalInsights {
         partial,
+        attempt_count: Some(attempts),
+        recovered_requests: Some(rows.iter().filter(|r| r.status == "recovered").count() as u64),
         ..Default::default()
     };
     let mut projects = BTreeMap::new();
@@ -1231,9 +1342,9 @@ fn journal_insights(
         .collect();
     for row in rows {
         match row.status.as_str() {
-            "success" => result.successful_requests += 1,
-            "error" => result.failed_requests += 1,
-            "interrupted" => result.interrupted_requests += 1,
+            "success" | "recovered" => result.successful_requests += 1,
+            "failed" => result.failed_requests += 1,
+            "interrupted" | "cancelled" => result.interrupted_requests += 1,
             _ => {}
         }
     }
@@ -1252,6 +1363,7 @@ fn collect_gateway_window(
     let data_dir = state.plugins.root.parent().ok_or(fail("unavailable"))?;
     let obs_path = data_dir.join("observation/observations.sqlite3");
     let mut rows: Vec<ModelObservation> = Vec::new();
+    let mut scanned = 0;
     if obs_path.is_file() {
         let db = Connection::open_with_flags(
             obs_path,
@@ -1262,18 +1374,30 @@ fn collect_gateway_window(
             .checked("unavailable")?;
         let start_iso = window_start.to_rfc3339();
         let end_iso = window_end.to_rfc3339();
-        let mut stmt = db
-            .prepare(
-                "SELECT value FROM model_observations
+        // Rank IDs only. Limit payload and diagnostic reads to the same 400
+        // observations as an hourly run, with coverage across the whole period.
+        let sql = if schedule::calendar(cadence) {
+            "WITH ranked AS (
+                SELECT id, started_at, row_number() OVER (
+                  PARTITION BY CAST(12*(julianday(started_at)-julianday(?1)) /
+                    (julianday(?2)-julianday(?1)) AS INTEGER)
+                  ORDER BY julianday(started_at) DESC, started_at DESC, id DESC) n
+                FROM model_observations
+                WHERE julianday(started_at) >= julianday(?1)-0.000001 AND julianday(started_at) <= julianday(?2)+0.000001
+             ), chosen AS (SELECT id FROM ranked ORDER BY n,started_at DESC,id DESC LIMIT 400)
+             SELECT value FROM chosen JOIN model_observations USING(id)"
+        } else {
+            "SELECT value FROM model_observations
                  WHERE julianday(started_at) >= julianday(?1)-0.000001 AND julianday(started_at) <= julianday(?2)+0.000001
                  ORDER BY julianday(started_at) DESC, started_at DESC, id DESC
-                 LIMIT 400",
-            )
-            .checked("unavailable")?;
+                 LIMIT 400"
+        };
+        let mut stmt = db.prepare(sql).checked("unavailable")?;
         let iter = stmt
             .query_map(params![start_iso, end_iso], |r| r.get::<_, String>(0))
             .checked("unavailable")?;
         for item in iter {
+            scanned += 1;
             if let Ok(raw) = item
                 && let Ok(obs) = serde_json::from_str::<ModelObservation>(&raw)
                 && !obs.is_route_trace()
@@ -1282,11 +1406,9 @@ fn collect_gateway_window(
                 rows.push(obs);
             }
         }
-        // The query keeps the most recent requests under the cap. Both prompt
-        // formats expect their input in chronological order.
-        rows.reverse();
     }
 
+    let (rows, attempts) = journal_requests(rows);
     let instructions = writing::instructions(cadence, template);
     let observed_sessions = collect_observed_sessions(
         state,
@@ -1298,8 +1420,8 @@ fn collect_gateway_window(
     )?;
     let request_count = rows.len() as u64;
     let session_count = observed_sessions.len() as u64;
-    let partial = scope.partial || rows.len() >= 400 || observed_sessions.len() >= 40;
-    let insights = journal_insights(&observed_sessions, &rows, partial);
+    let partial = scope.partial || scanned >= 400 || observed_sessions.len() >= 40;
+    let insights = journal_insights(&observed_sessions, &rows, attempts, partial);
     if rows.is_empty() && observed_sessions.is_empty() {
         return Ok(WindowData {
             request_count,
@@ -1403,6 +1525,11 @@ fn collect_gateway_window(
         total_input,
         total_output,
     );
+    if attempts > request_count {
+        context.push_str(&format!(
+            "网关共尝试 {attempts} 次，重试成功的请求已计入成功数。\n"
+        ));
+    }
     if partial {
         context.push_str("部分来源或记录未覆盖，统计仅限可读范围。\n");
     }
@@ -1556,6 +1683,7 @@ fn cadence_label(cadence: JournalCadence) -> &'static str {
         JournalCadence::Hourly4 => "最近 4 小时",
         JournalCadence::Daily => "每日活动日报",
         JournalCadence::Weekly => "每周活动周报",
+        JournalCadence::Monthly => "每月活动月报",
         JournalCadence::Manual => "手动活动整理",
     }
 }
@@ -1681,7 +1809,7 @@ async fn call_provider(
     provider: &Provider,
     prompt: &str,
     lease: &RunLease,
-) -> std::result::Result<String, GenerationError> {
+) -> std::result::Result<(String, bool), GenerationError> {
     let secret = if let Some(reference) = &provider.credential_ref {
         let bytes = crate::blocking::secret(state.credentials.clone(), reference.clone())
             .await
@@ -1812,7 +1940,10 @@ async fn call_provider(
             "整理引擎没有返回笔记正文，请检查模型设置后重试。",
         ));
     }
-    Ok(trimmed.to_owned())
+    let truncated = payload["stop_reason"] == "max_tokens"
+        || payload["choices"][0]["finish_reason"] == "length"
+        || payload["status"] == "incomplete";
+    Ok((trimmed.to_owned(), truncated))
 }
 
 async fn call_local_agent(
@@ -1996,6 +2127,7 @@ fn write_markdown_file(
 
 #[derive(Clone)]
 struct RunLease {
+    scheduled: Option<JournalCadence>,
     plugin: String,
     selection: Selection,
     revision: String,
@@ -2086,6 +2218,8 @@ pub(super) async fn run_now(
 pub(super) enum Period {
     Scheduled,
     Manual(Option<JournalCadence>),
+    Previous(Option<JournalCadence>),
+    Custom(local_agent_core::time_window::TimeWindow),
     FromNote(String),
 }
 
@@ -2106,6 +2240,8 @@ pub(super) async fn run_period(
     };
     let regenerate = replay_source.is_some();
     let skip_if_empty = matches!(period, Period::Scheduled);
+    let custom = matches!(period, Period::Custom(_));
+    let preview = matches!(period, Period::Manual(_));
     let (lease, def, config, scope, cadence, previous_start) = run_sync(move || {
         let (selection, definition) = snapshot
             .plugins
@@ -2124,11 +2260,37 @@ pub(super) async fn run_period(
         let scope=crate::domain::consumer::Scope::capture(&snapshot)?;
         let approved=consent(&store.0,&plugin_copy,&selection)?;
         let now=Utc::now();
-        // Only accept a visible note belonging to this plugin. Never accept
-        // a caller-provided range or use the old prose as evidence.
         let (cadence, previous_start, end) = match period {
+            Period::Scheduled if def.default_schedules.is_some() => {
+                let (cadence, range) = schedule::due(config.schedules.as_deref().unwrap_or_default(),now)
+                    .ok_or(fail("stale_snapshot"))?;
+                (cadence,Some(range.start),range.end)
+            }
             Period::Scheduled => (config.cadence, None, now),
-            Period::Manual(cadence) => (cadence.unwrap_or(config.cadence), None, now),
+            Period::Manual(requested) | Period::Previous(requested) => {
+                let cadence=requested.unwrap_or(config.cadence);
+                if (cadence==JournalCadence::Monthly && def.default_schedules.is_none())
+                    || (def.default_schedules.is_some() && !def.cadences.contains(&cadence)) {
+                    return Err(fail("invalid_input"));
+                }
+                if !preview {
+                    if def.default_schedules.is_none() || !schedule::calendar(cadence) {return Err(fail("invalid_input"));}
+                    let range=schedule::completed(now,cadence,false);
+                    (cadence,Some(range.start),range.end)
+                } else if def.default_schedules.is_some() {
+                    (cadence,Some(schedule::current_start(now,cadence)),now)
+                } else {
+                    (cadence,None,now)
+                }
+            }
+            Period::Custom(window) => {
+                if approved.is_none() || def.default_schedules.is_none() || !def.cadences.contains(&JournalCadence::Manual) {
+                    return Err(fail("permission_denied"));
+                }
+                if window.end > now {return Err(fail("invalid_input"));}
+                (JournalCadence::Manual, Some(window.start), window.end)
+            }
+            // Replay always reads the original interval from a visible note of this plugin.
             Period::FromNote(id) => {
                 if approved.is_none() {return Err(fail("permission_denied"));}
                 let note = list_notes(&store.0, &plugin_copy)?.into_iter().find(|n| n.note_id == id).ok_or(fail("not_found"))?;
@@ -2139,7 +2301,8 @@ pub(super) async fn run_period(
             }
         };
         let note_id=uuid::Uuid::new_v4().simple().to_string();
-        let lease=RunLease{plugin:plugin_copy,selection,revision,authorization:scope.journal_access.clone(),approved,config:config.clone(),note_id,end};
+        let scheduled=(skip_if_empty && config.schedules.is_some()).then_some(cadence);
+        let lease=RunLease{scheduled,plugin:plugin_copy,selection,revision,authorization:scope.journal_access.clone(),approved,config:config.clone(),note_id,end};
         lease.ensure(&snapshot,&store.0)?;
         Ok((lease,def,config,scope,cadence,previous_start))
     })
@@ -2147,27 +2310,98 @@ pub(super) async fn run_period(
 
     let selection = lease.selection.clone();
 
-    let effective_cadence = if cadence == JournalCadence::Manual {
+    let effective_cadence = if cadence == JournalCadence::Manual && !regenerate && !custom {
         JournalCadence::Hourly1
     } else {
         cadence
     };
 
     let window_end = lease.end;
-    let start = window_end - chrono::Duration::seconds(effective_cadence.window_seconds());
+    let calendar_mode = def.default_schedules.is_some();
+    let scheduled_calendar = skip_if_empty && calendar_mode;
     let window_start = if let Some(original) = previous_start {
         original
-    } else if skip_if_empty {
-        parse_rfc3339_utc(config.last_window_end.as_deref())
-            .filter(|t| *t < window_end)
-            .unwrap_or(start)
     } else {
-        start
+        let start = window_end
+            - chrono::Duration::seconds(
+                effective_cadence
+                    .fixed_seconds()
+                    .ok_or(fail("invalid_input"))?,
+            );
+        parse_rfc3339_utc(config.last_window_end.as_deref())
+            .filter(|t| skip_if_empty && *t < window_end)
+            .unwrap_or(start)
     };
 
+    // A manually requested completed period and the automatic run can meet
+    // on the same morning. Reuse the published note. Only explicit replay
+    // creates a new version, and a current-period preview has a different end.
+    if calendar_mode && !preview && !regenerate {
+        let check = lease.clone();
+        let check_state = state.clone();
+        let definition = def.clone();
+        let published = run_sync(move || {
+            let mut store = open_store(&check_state)?;
+            let tx = store
+                .0
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .checked("unavailable")?;
+            let _guard = check_state
+                .plugins
+                .platform_commit
+                .lock()
+                .checked("unavailable")?;
+            check.ensure(&check_state, &tx)?;
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT note_id FROM ext_journal_notes WHERE plugin_id=?1 AND cadence=?2
+                 AND window_start=?3 AND window_end=?4 ORDER BY created_at DESC LIMIT 1",
+                    params![
+                        check.plugin,
+                        effective_cadence.as_str(),
+                        window_start.to_rfc3339(),
+                        window_end.to_rfc3339()
+                    ],
+                    |r| r.get(0),
+                )
+                .optional()
+                .checked("unavailable")?;
+            let Some(id) = existing else { return Ok(None) };
+            if scheduled_calendar {
+                schedule::advance(&tx, &check.plugin, effective_cadence, window_end)?;
+            }
+            tx.commit().checked("unavailable")?;
+            drop(_guard);
+            slot_status(
+                &check_state,
+                &store.0,
+                &check.plugin,
+                &check.selection,
+                &definition,
+                Some(&id),
+            )
+            .map(Some)
+        })
+        .await?;
+        if let Some(status) = published {
+            return Ok(status);
+        }
+    }
     let collect_state = state.clone();
     let collect_lease = lease.clone();
-    let template = def.prompt_template.clone();
+    let template = def.prompt_template.as_ref().map(|shared| {
+        let Some(focus) = &def.period_prompts else {
+            return shared.clone();
+        };
+        let specific = match effective_cadence {
+            JournalCadence::Daily => &focus.daily,
+            JournalCadence::Weekly => &focus.weekly,
+            JournalCadence::Monthly => &focus.monthly,
+            JournalCadence::Manual => return shared.clone(),
+            _ => &focus.hourly,
+        };
+        format!("{shared}\n\n{specific}")
+    });
     let (window, snapshot) = run_sync(move || {
         collect_lease.ensure(&collect_state, &open_store(&collect_state)?.0)?;
         let window = collect_gateway_window(
@@ -2181,6 +2415,9 @@ pub(super) async fn run_period(
         )?;
         let db = open_store(&collect_state)?;
         collect_lease.ensure(&collect_state, &db.0)?;
+        if calendar_mode && window.prompt.is_none() {
+            return Ok((window, None));
+        }
         let snapshot = images::capture(
             &collect_state,
             &db.0,
@@ -2199,12 +2436,37 @@ pub(super) async fn run_period(
     if regenerate && window.prompt.is_none() {
         return Err(fail("not_found"));
     }
-    if skip_if_empty && !has_activity {
+    if (skip_if_empty && !has_activity) || (calendar_mode && window.prompt.is_none()) {
+        let reason = if window.partial {
+            JournalSkipReason::PartialCoverage
+        } else if has_activity {
+            JournalSkipReason::InsufficientDetail
+        } else {
+            JournalSkipReason::NoActivity
+        };
         let state_copy = state.clone();
         let plugin_copy = plugin_id.clone();
         return run_sync(move || {
-            let store = open_store(&state_copy)?;
-            status_summary(&state_copy, &store.0, &plugin_copy, &selection, &def)
+            let mut store = open_store(&state_copy)?;
+            if scheduled_calendar {
+                let tx = store
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .checked("unavailable")?;
+                let _guard = state_copy
+                    .plugins
+                    .platform_commit
+                    .lock()
+                    .checked("unavailable")?;
+                lease.ensure(&state_copy, &tx)?;
+                schedule::advance(&tx, &plugin_copy, effective_cadence, window_end)?;
+                tx.commit().checked("unavailable")?;
+            }
+            // Blank files would suppress a later manual retry when missing
+            // sources become available. A skipped preview has no watermark.
+            let mut status = status_summary(&state_copy, &store.0, &plugin_copy, &selection, &def)?;
+            status.skipped = Some(reason);
+            Ok(status)
         })
         .await;
     }
@@ -2232,16 +2494,18 @@ pub(super) async fn run_period(
                 match resolved {
                     Ok((provider, label)) => call_provider(&state, &provider, &prompt.text, &lease)
                         .await
-                        .map(|text| (text, label)),
+                        .map(|(text, truncated)| (text, label, truncated)),
                     Err(error) => Err(error.into()),
                 }
             }
             JournalTargetKind::LocalAgent => {
-                call_local_agent(&target_id, &prompt.text, &state, &lease).await
+                call_local_agent(&target_id, &prompt.text, &state, &lease)
+                    .await
+                    .map(|(text, label)| (text, label, false))
             }
         };
         match outcome {
-            Ok((body, label)) => {
+            Ok((body, label, truncated)) => {
                 let received = lease.clone();
                 let snapshot = state.clone();
                 run_sync(move||{
@@ -2250,7 +2514,13 @@ pub(super) async fn run_period(
                         params![received.plugin,received.note_id]).checked("unavailable")?;
                     received.ensure(&snapshot,&store.0)
                 }).await?;
-                (prompt.finish(body), label)
+                let (body, fallback) = prompt.review(body, truncated);
+                let generator = if fallback {
+                    format!("本地记录（{label} 未采用）")
+                } else {
+                    label
+                };
+                (body, generator)
             }
             Err(error) => return Err(record_error(&state, &lease, &def, error).await),
         }
@@ -2263,11 +2533,17 @@ pub(super) async fn run_period(
 
     let local_start = window_start.with_timezone(&Local);
     let local_end = window_end.with_timezone(&Local);
-    let date_key = local_end.format("%Y-%m-%d").to_string();
+    let anchor = if calendar_mode && !preview {
+        (window_end - chrono::Duration::nanoseconds(1)).with_timezone(&Local)
+    } else {
+        local_end
+    };
+    let date_key = anchor.format("%Y-%m-%d").to_string();
     let note_id = lease.note_id.clone();
     let time_label = match effective_cadence {
-        JournalCadence::Daily => format!("{} 日报", local_end.format("%m-%d")),
-        JournalCadence::Weekly => format!("{} 周报", local_end.format("%G-W%V")),
+        JournalCadence::Daily => format!("{} 日报", anchor.format("%m-%d")),
+        JournalCadence::Weekly => format!("{} 周报", anchor.format("%G-W%V")),
+        JournalCadence::Monthly => format!("{} 月报", anchor.format("%Y-%m")),
         _ if local_start.date_naive() != local_end.date_naive() => format!(
             "{} ~ {}",
             local_start.format("%m-%d %H:%M"),
@@ -2280,8 +2556,13 @@ pub(super) async fn run_period(
         ),
     };
     let title = match effective_cadence {
-        JournalCadence::Daily => format!("{} 活动日报", local_end.format("%Y-%m-%d")),
-        JournalCadence::Weekly => format!("{} 活动周报", local_end.format("%G-W%V")),
+        JournalCadence::Daily => format!("{} 活动日报", anchor.format("%Y-%m-%d")),
+        JournalCadence::Weekly => format!(
+            "{} 至 {} 活动周报",
+            local_start.format("%Y-%m-%d"),
+            anchor.format("%Y-%m-%d")
+        ),
+        JournalCadence::Monthly => format!("{} 活动月报", anchor.format("%Y 年 %m 月")),
         _ if local_start.date_naive() != local_end.date_naive() => format!(
             "{} 至 {}（{}）",
             local_start.format("%Y-%m-%d %H:%M"),
@@ -2295,6 +2576,18 @@ pub(super) async fn run_period(
             cadence_label(effective_cadence)
         ),
     };
+    let (time_label, title) = if calendar_mode
+        && schedule::calendar(effective_cadence)
+        && local_end.time() != chrono::NaiveTime::MIN
+    {
+        let until = local_end.format("%m-%d %H:%M");
+        (
+            format!("{time_label} · 截至 {until}"),
+            format!("{title} · 截至 {until}"),
+        )
+    } else {
+        (time_label, title)
+    };
     let (time_label, title) = if regenerate {
         (
             format!("{time_label} · 重整"),
@@ -2305,8 +2598,8 @@ pub(super) async fn run_period(
     };
     let relative_path = format!(
         "{}/{}/{}/{}-{note_id}.md",
-        local_end.format("%Y"),
-        local_end.format("%m"),
+        anchor.format("%Y"),
+        anchor.format("%m"),
         date_key,
         local_end.format("%H-%M-%S")
     );
@@ -2340,12 +2633,15 @@ pub(super) async fn run_period(
         // Replaying an older note must not rewind the scheduler or mask
         // the result of its last run.
         if !regenerate {
+        if scheduled_calendar {
+            schedule::advance(&tx,&plugin_copy,effective_cadence,window_end)?;
+        }
         tx.execute(
             "INSERT INTO ext_journal_configs (plugin_id,digest,host_revision,cadence,last_run_at,last_window_end,updated_at)
                 VALUES(?1,?2,?3,?4,?5,?6,?5)
              ON CONFLICT(plugin_id) DO UPDATE SET last_run_at=excluded.last_run_at,
-                last_window_end=excluded.last_window_end,last_error=NULL,updated_at=excluded.updated_at",
-            params![plugin_copy,selection.digest,selection.revision.to_string(),config.cadence.as_str(),now_iso,window_end.to_rfc3339()]
+                last_window_end=coalesce(excluded.last_window_end,last_window_end),last_error=NULL,updated_at=excluded.updated_at",
+            params![plugin_copy,selection.digest,selection.revision.to_string(),config.cadence.as_str(),now_iso,(!calendar_mode && skip_if_empty).then(||window_end.to_rfc3339())]
         ).checked("unavailable")?;
         }
         tx.execute(
@@ -2435,6 +2731,10 @@ async fn record_error(
         }
         let plugin_id = &lease.plugin;
         let selection = &lease.selection;
+        if let Some(period)=lease.scheduled {
+            tx.execute("UPDATE ext_journal_schedules SET retry_at=?3 WHERE plugin_id=?1 AND cadence=?2",
+                params![plugin_id,period.as_str(),(Utc::now()+chrono::Duration::minutes(10)).to_rfc3339()]).checked("unavailable")?;
+        }
         tx.execute(
             "INSERT INTO ext_journal_configs (
                 plugin_id, digest, host_revision, cadence, last_error, updated_at
@@ -2508,7 +2808,7 @@ async fn run_due_journals(state: &AppState, runtime: &crate::runtime::Runtime) {
                 continue;
             }
             // Back off 10 minutes after an error to avoid hammering an unreachable provider every minute.
-            if config.last_error.is_some()
+            if config.schedules.is_none() && config.last_error.is_some()
                 && config
                     .updated_at
                     .as_deref()
@@ -2517,15 +2817,17 @@ async fn run_due_journals(state: &AppState, runtime: &crate::runtime::Runtime) {
             {
                 continue;
             }
-            let elapsed_due = match config.last_window_end.as_deref() {
+            let elapsed_due = if let Some(schedules) = &config.schedules {
+                schedule::due(schedules,now).is_some()
+            } else {match config.last_window_end.as_deref() {
                 None => true,
                 Some(ts) => DateTime::parse_from_rfc3339(ts)
                     .map(|dt| {
-                        (now - dt.with_timezone(&Utc)).num_seconds()
-                            >= config.cadence.window_seconds()
+                        config.cadence.fixed_seconds().is_some_and(|seconds|
+                            (now - dt.with_timezone(&Utc)).num_seconds() >= seconds)
                     })
                     .unwrap_or(true),
-            };
+            }};
             if elapsed_due {
                 let revision=PlatformStore::revision(&store.0,&plugin.manifest.id,selection.revision)?;
                 list.push((plugin.manifest.id, plugin.digest,revision));
@@ -2582,6 +2884,7 @@ mod journal_tests {
     async fn publication_rechecks_permission_and_never_follows_a_replaced_subdirectory() {
         let f = crate::domain::Fixture::new().await;
         let config = SavedConfig {
+            schedules: None,
             cadence: JournalCadence::Manual,
             target_kind: None,
             target_id: None,

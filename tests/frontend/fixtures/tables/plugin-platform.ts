@@ -35,6 +35,7 @@ declare global {
     openedDeliveries?: string[];
     regenerationIds?: string[];
     journalDocumentReads?: number;
+    journalRun?: { cadence?: JournalCadence | null; previous?: boolean };
     platformCatalogReads?: number;
     changeInstalledPlatform?: (
       state: "installed" | "active" | "removed",
@@ -81,6 +82,8 @@ export function installPlatformFixture() {
     });
   }
   let cadence: JournalCadence = "manual";
+  const multiJournal = new URLSearchParams(location.search).has("multiJournal");
+  let schedules: JournalCadence[] = ["1h", "daily", "weekly", "monthly"];
   const retryJournal = new URLSearchParams(location.search).has("retryJournal");
   const reportJournal = new URLSearchParams(location.search).has(
     "reportJournal",
@@ -131,7 +134,15 @@ export function installPlatformFixture() {
   const regenerate = new URLSearchParams(location.search).has(
     "regenerateJournal",
   );
-  let sendAuthorized = regenerate;
+  let sendAuthorized = regenerate || multiJournal;
+  if (multiJournal) {
+    cadence = "1h";
+    platformPluginsApi.manage = async ({ operation }) => {
+      if (operation.kind !== "run-journal") throw Error("不应修改发送授权");
+      window.journalRun = operation;
+      return { skipped: "no-activity" };
+    };
+  }
   if (regenerate) {
     platformPluginsApi.manage = async ({ operation }) => {
       if (operation.kind !== "regenerate-journal")
@@ -145,6 +156,7 @@ export function installPlatformFixture() {
   let runs = 0;
   if (retryJournal) {
     platformPluginsApi.manage = async ({ operation }) => {
+      if (operation.kind === "run-journal") window.journalRun = operation;
       if (operation.kind === "revoke-journal") {
         sendAuthorized = excerpts = diagnostics = false;
         return {};
@@ -412,6 +424,12 @@ export function installPlatformFixture() {
   if (new URLSearchParams(location.search).has("consumers")) {
     definition.deliverables = { defaultDays: 30 };
     definition.journal = { defaultCadence: "manual" };
+    if (multiJournal)
+      definition.journal = {
+        defaultCadence: "1h",
+        cadences: ["1h", "2h", "4h", "daily", "weekly", "monthly", "manual"],
+        defaultSchedules: schedules,
+      };
     if (!new URLSearchParams(location.search).has("legacyJournal"))
       definition.wasm = { journalDocument: true };
     definition.views!.outputs = {
@@ -584,13 +602,19 @@ export function installPlatformFixture() {
       return reply;
     };
   }
-  platformPluginsApi.setJournalCadence = async (identity, journal, next) => {
+  platformPluginsApi.setJournalCadence = async (
+    identity,
+    journal,
+    next,
+    enabled,
+  ) => {
     if (
       identity.expectedGrantRevision !== grantRevision ||
       journal.targetId !== "fixture"
     )
       throw Error("笔记配置已变化");
     cadence = next;
+    if (enabled) schedules = enabled;
     grantRevision = `1.${Number(grantRevision.split(".")[1]) + 1}`;
     return grantRevision;
   };
@@ -982,9 +1006,14 @@ export function installPlatformFixture() {
           };
         },
       );
+      if (multiJournal) {
+        notes[1].cadence = "daily";
+        notes[2].cadence = "weekly";
+        notes[3].cadence = "monthly";
+      }
       const selected =
         notes.find((note) => note.noteId === request.filter?.noteId) ??
-        notes[0];
+        notes[multiJournal ? 1 : 0];
       if (reportJournal) {
         notes[0].windowStart = "2026-12-12T22:00:00Z";
         notes[0].sessionCount = 10;
@@ -1125,11 +1154,12 @@ export function installPlatformFixture() {
           imageAccess: imageDirectory ? "visible" : undefined,
           sessionAccess: params.has("deliveries") ? "fixture-grant" : undefined,
           cadence,
+          ...(multiJournal && { schedules }),
           targetKind: "provider",
           targetId: "fixture",
           storageMode: "app-default",
           storagePath: "/owned/default",
-          needsDirectory: !retryJournal && !regenerate,
+          needsDirectory: !retryJournal && !regenerate && !multiJournal,
           running: false,
           noteCount: notes.length,
           sendAuthorized,
@@ -1169,6 +1199,8 @@ export function installPlatformFixture() {
                     unassignedSessions: 1,
                     sessionsWithWrites: 3,
                     sessionsWithIssues: 2,
+                    attemptCount: 9,
+                    recoveredRequests: 1,
                     successfulRequests: 5,
                     failedRequests: 1,
                     interruptedRequests: 1,

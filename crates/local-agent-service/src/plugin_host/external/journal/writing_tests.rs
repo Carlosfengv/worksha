@@ -285,7 +285,7 @@ fn request_retries_and_automated_reviews_do_not_become_separate_accomplishments(
     ] {
         let prompt = writing::prompt(
             &writing::instructions(cadence, None).unwrap(),
-            start()..start() + chrono::Duration::seconds(cadence.window_seconds()),
+            start()..start() + chrono::Duration::seconds(cadence.fixed_seconds().unwrap()),
             false,
             &[],
             &rows,
@@ -299,7 +299,8 @@ fn request_retries_and_automated_reviews_do_not_become_separate_accomplishments(
             JournalCadence::Weekly => "周报",
             _ => "短笔记",
         }));
-        assert!(instruction.contains("## 项目原名 · 具体主题"));
+        assert!(instruction.contains("先写记录中的项目名称"));
+        assert!(!instruction.contains("## 项目原名"));
         assert!(instruction.contains("当时的问题、具体改动和能确认的结果"));
         assert!(instruction.contains("提问或计划不等于完成"));
         assert!(!instruction.contains("## 今日工作"));
@@ -365,6 +366,28 @@ fn project_references_require_opt_in_and_never_replay_excerpts_as_titles() {
     );
     let full = "x".repeat(MAX_NOTE_BYTES);
     assert_eq!(prepare(None).finish(full.clone()), full);
+    let legacy = "<!-- journal:compact -->\n<!-- journal:projects -->\n<!-- journal:timeline -->\n写一篇笔记\n\n语气示例，不要套用其中事实：\n\n## 相册 · 翻旧照片不用等原图了";
+    for (body, truncated) in [
+        ("## 相册 · 翻旧照片不用等原图了\n\n实际项目 photos", false),
+        (
+            "## photos · 保存\n\n### 项目原名 · 一眼能懂的变化或结果",
+            false,
+        ),
+        ("## photos · 只生成了半段", true),
+    ] {
+        let prompt = prepare(Some(legacy));
+        assert!(!prompt.text.contains("翻旧照片"));
+        let (note, fallback) = prompt.review(body.into(), truncated);
+        assert!(fallback);
+        assert!(note.contains("## photos") && note.contains("同步设置"));
+        assert!(!note.contains("私密细节") && !note.contains("![链接]"));
+        assert!(!note.contains("相册") && !note.contains("项目原名") && !note.contains("半段"));
+    }
+    let valid = "## photos · 同步设置\n\n相册列表已测试。";
+    assert_eq!(
+        prepare(Some(legacy)).review(valid.into(), false),
+        (valid.into(), false)
+    );
 }
 
 #[test]

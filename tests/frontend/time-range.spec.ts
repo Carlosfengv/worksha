@@ -164,6 +164,23 @@ test("MCP keeps custom session starts through detail navigation and clears the r
   await expect(page).not.toHaveURL(/window=/);
 });
 
+test("custom journal periods require an explicit run and do not change schedules", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-10-25T03:15:00Z"));
+  await page.goto(
+    "/tests/frontend/tables.html?mode=workspace&platform&consumers&multiJournal#/extensions/org.example.platform-fixture/notes",
+  );
+  await openRange(page, "手动整理范围");
+  await choosePeriod(page);
+  expect(await page.evaluate(() => window.journalRun)).toBeUndefined();
+  await page.getByRole("button", { name: "立即整理" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.journalRun))
+    .toEqual({ kind: "run-journal", window: period });
+  await expect(page.getByText(/本次未调用模型/)).toBeVisible();
+});
+
 test("session starts use the same Shanghai clock in a different system time zone", async ({
   browser,
 }) => {

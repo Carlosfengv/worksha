@@ -4,6 +4,56 @@ import type {} from "./fixtures/tables/plugin-platform";
 const notes =
   "/tests/frontend/tables.html?mode=workspace&platform&consumers&reportJournal#/extensions/org.example.platform-fixture/notes";
 
+test("日周月回顾分开阅读，修改自动周期与手动补上月互不影响", async ({
+  page,
+}) => {
+  await page.goto(notes.replace("&reportJournal", "&multiJournal"));
+  const periods = page.getByRole("group", { name: "回顾周期" });
+  const tab = (name: string) =>
+    periods.getByRole("button", { name, exact: true });
+  await expect(tab("日报")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#journal-range")).toContainText("今天到现在");
+  await tab("周报").click();
+  await expect(page.getByRole("article")).toContainText("笔记正文 21:00");
+  await tab("月报").click();
+  await expect(page.getByRole("article")).toContainText("笔记正文 20:00");
+  await page
+    .getByRole("group", { name: "同一时段的笔记" })
+    .getByRole("button", { name: "日报" })
+    .click();
+  await expect(tab("日报")).toHaveAttribute("aria-pressed", "true");
+  await tab("月报").click();
+  await expect(page.getByRole("article")).toContainText("笔记正文 20:00");
+  await page.getByRole("button", { name: "插件设置" }).click();
+  const settings = page.getByRole("region", { name: "自动整理" });
+  await expect(settings.getByRole("checkbox", { checked: true })).toHaveCount(
+    4,
+  );
+  await settings.getByRole("checkbox", { name: "小时报" }).click();
+  await settings.getByRole("button", { name: "保存周期" }).click();
+  await expect(
+    settings.getByRole("button", { name: "保存周期" }),
+  ).toBeDisabled();
+  await expect(
+    settings.getByRole("checkbox", { name: "小时报" }),
+  ).not.toBeChecked();
+  await page.getByRole("button", { name: "关闭", exact: true }).last().click();
+  await expect(tab("月报")).toHaveAttribute("aria-pressed", "true");
+  await page.locator("#journal-range").click();
+  await page.getByRole("option", { name: "上月" }).click();
+  await page.getByRole("button", { name: "立即整理" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.journalRun))
+    .toMatchObject({ cadence: "monthly", previous: true });
+  await expect(
+    page.getByText(/本次未调用模型，也没有保存新笔记/),
+  ).toBeVisible();
+  await expect(page.getByRole("article")).toContainText("笔记正文 20:00");
+  await tab("日报").click();
+  await expect(page.getByText(/本次未调用模型/)).toHaveCount(0);
+  await expect(page.getByText(/自动整理\s*日报 · 周报 · 月报/)).toBeVisible();
+});
+
 test("只重试排版读取，按原时段重整须由用户发起且只发一次", async ({ page }) => {
   await page.goto(
     notes.replace(

@@ -169,10 +169,15 @@ platform:
 platform:
   schemaVersion: 1
   journal:
-    defaultCadence: "1h"     # 1h | 2h | 4h | daily | weekly | manual
-    cadences: ["1h", "2h", "4h", "daily", "weekly", "manual"]
+    defaultCadence: "1h"
+    cadences: ["1h", "2h", "4h", "daily", "weekly", "monthly", "manual"]
+    defaultSchedules: ["1h", "daily", "weekly", "monthly"]
     promptTemplate: null     # 可选，自定义中文 Markdown 整理提示词（<= 4096 字节）
 ```
+- 省略 `defaultSchedules` 保留旧版单周期行为。声明后可使用 `monthly` 和独立的日历周期。列表首项须等于 `defaultCadence`，默认手动使用空列表和 `manual`。可选项 `cadences` 必须包含 `manual`。自动周期不可重复，最多选一种小时间隔。已有用户只继承原频率。
+- 多周期宿主通过 `configure-journal` 的 `schedules` 保存完整选择。手动运行日、周、月报默认覆盖本期截至当前，`previous: true` 选择上个完整自然周期，已生成时复用原稿。重整原稿需指定笔记 ID。
+- 多周期模式下，没有可整理的材料时，`run-journal` 的返回值用 `skipped` 区分无活动（`no-activity`）、覆盖不全（`partial-coverage`）、缺少实质内容（`insufficient-detail`）。这时不调用模型、不创建文件，也不要在阅读界面清空已选笔记。旧版单周期模式仍可在本机写一句说明。
+- 有公共模板时可再提供 `periodPrompts`，包含 `hourly`、`daily`、`weekly`、`monthly` 四段各不超过 1536 字节的规则，每次只追加所选周期的一段。正式示例在精简、项目和时间线标记后加 `<!-- journal:overview -->`，保留项目标题核对和截断回退，允许略去没有实质进展的话题。
 - 省略 `promptTemplate` 或设为 `null` 时，默认提示词要求按可见项目写 Markdown。每个项目用二级标题和短段落，讲清当时的问题、实际改动和有依据的结果，省去例行计数和重复进度。声明式插件显示原文。需要排版时，按下文提供文档组件。复制和保存时始终保留 Markdown 标记。小时笔记保留具体问题、限制和已知结果，日报写当天变化，周报串起跨天进展。只有标题时，按话题或需求记录。只有请求计数等信息、看不出具体工作时，宿主在本机写一句说明。需要按模型或用量汇总时可提供自定义模板，原有统计和请求明细仍可用。
 - 自定义模板也可以用 `promptTemplate: "<!-- journal:compact -->\n给明天的自己留几句话。"` 选用精简素材。新版宿主会去掉开头的注释，按周期附上去重后的记录。旧版宿主会把这段提示词和原有明细一起交给模型。
 - 默认写法会在模型漏写项目名时，在笔记末尾补上该项目和最多两个已送入模型的会话标题。这个步骤在本机执行。自定义模板需要明确选用，例如 `promptTemplate: "<!-- journal:compact -->\n<!-- journal:projects -->\n按项目写清在做什么，保留项目原名。"`。只选精简素材时保持模型原文。

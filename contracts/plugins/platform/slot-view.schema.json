@@ -1150,6 +1150,7 @@
         "4h",
         "daily",
         "weekly",
+        "monthly",
         "manual"
       ],
       "type": "string"
@@ -1214,6 +1215,15 @@
       "additionalProperties": false,
       "description": "Local aggregates captured with the note, never reconstructed from generated prose.",
       "properties": {
+        "attemptCount": {
+          "description": "Absent on older notes that counted individual sends as requests.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "failedRequests": {
           "format": "uint64",
           "minimum": 0,
@@ -1232,6 +1242,14 @@
             "$ref": "#/$defs/JournalProjectCount"
           },
           "type": "array"
+        },
+        "recoveredRequests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "sessionsWithIssues": {
           "format": "uint64",
@@ -1396,6 +1414,14 @@
       ],
       "type": "object"
     },
+    "JournalSkipReason": {
+      "enum": [
+        "no-activity",
+        "partial-coverage",
+        "insufficient-detail"
+      ],
+      "type": "string"
+    },
     "JournalStatus": {
       "additionalProperties": false,
       "properties": {
@@ -1459,6 +1485,15 @@
         "running": {
           "type": "boolean"
         },
+        "schedules": {
+          "items": {
+            "$ref": "#/$defs/JournalCadence"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "selectedNote": {
           "anyOf": [
             {
@@ -1484,6 +1519,17 @@
             "string",
             "null"
           ]
+        },
+        "skipped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JournalSkipReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only returned by a run that produced no note. Never stored as an error."
         },
         "snapshotEnabled": {
           "type": "boolean"

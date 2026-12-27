@@ -135,7 +135,17 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
         return Err(fail("permission_denied"));
     }
     if let Some(journal_def) = &definition.journal {
-        if journal_def.cadences.len() > 6
+        if journal_def.cadences.len() > 7
+            || journal_def
+                .default_schedules
+                .as_ref()
+                .is_some_and(|defaults| {
+                    !journal_def.valid_schedules(journal_def.default_cadence, defaults)
+                        || !journal_def.cadences.contains(&JournalCadence::Manual)
+                })
+            || (journal_def.default_schedules.is_none()
+                && (journal_def.default_cadence == JournalCadence::Monthly
+                    || journal_def.cadences.contains(&JournalCadence::Monthly)))
             || journal_def.cadences.iter().collect::<BTreeSet<_>>().len()
                 != journal_def.cadences.len()
             || (!journal_def.cadences.is_empty()
@@ -143,12 +153,23 @@ fn validate(manifest: &Manifest, definition: &PlatformDefinition) -> Result<()> 
         {
             return Err(fail("invalid_input"));
         }
-        if let Some(prompt) = &journal_def.prompt_template
-            && (prompt.is_empty()
-                || prompt.len() > 4096
+        let invalid_prompt = |prompt: &String, limit| {
+            prompt.trim().is_empty()
+                || prompt.len() > limit
                 || prompt
                     .chars()
-                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')))
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        };
+        if journal_def
+            .prompt_template
+            .as_ref()
+            .is_some_and(|p| invalid_prompt(p, 4096))
+            || journal_def.period_prompts.as_ref().is_some_and(|p| {
+                journal_def.prompt_template.is_none()
+                    || [&p.hourly, &p.daily, &p.weekly, &p.monthly]
+                        .into_iter()
+                        .any(|text| invalid_prompt(text, 1536))
+            })
         {
             return Err(fail("invalid_input"));
         }

@@ -699,15 +699,25 @@ async fn manage(
             .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
         );
     }
-    if let PlatformManagement::RunJournal { cadence } = request.operation {
+    if let PlatformManagement::RunJournal {
+        cadence,
+        previous,
+        window,
+    } = request.operation
+    {
+        let period = match (window, previous, cadence) {
+            (Some(window), false, None) => journal::Period::Custom(window),
+            (Some(_), _, _) => return response(Err(fail("invalid_input"))),
+            (None, true, _) => journal::Period::Previous(cadence),
+            (None, false, _) => journal::Period::Manual(cadence),
+        };
         return response(
-            journal::run_now(
+            journal::run_period(
                 state,
                 request.plugin_id,
                 request.digest,
                 Some(request.expected_grant_revision),
-                cadence,
-                false,
+                period,
             )
             .await
             .and_then(|status| serde_json::to_value(status).checked("invalid_record")),
@@ -827,9 +837,9 @@ async fn manage(
             PlatformManagement::RevokeDirectory { purpose } => directory::revoke(&tx, plugin, purpose)?,
             PlatformManagement::ConfigureSink { filter, rotate_policy } =>
                 sink::configure(&tx, plugin, &selection, filter, rotate_policy)?,
-            PlatformManagement::ConfigureJournal { cadence, target_kind, target_id } => {
+            PlatformManagement::ConfigureJournal { cadence, schedules, target_kind, target_id } => {
                 let def = definition.journal.as_ref().ok_or(fail("permission_denied"))?;
-                journal::configure(&tx, plugin, &selection, def, cadence, target_kind, target_id)?;
+                journal::configure_schedules(&tx, plugin, &selection, def, (cadence,schedules), target_kind, target_id)?;
             }
             PlatformManagement::AuthorizeJournal{review_ref,excerpts,diagnostics}=>{
                 let def=definition.journal.as_ref().ok_or(fail("permission_denied"))?;

@@ -128,6 +128,7 @@
         "4h",
         "daily",
         "weekly",
+        "monthly",
         "manual"
       ],
       "type": "string"
@@ -145,6 +146,26 @@
         "defaultCadence": {
           "$ref": "#/$defs/JournalCadence"
         },
+        "defaultSchedules": {
+          "description": "Opt in to independent calendar schedules. An empty list is manual-only.",
+          "items": {
+            "$ref": "#/$defs/JournalCadence"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "periodPrompts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JournalPeriodPrompts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "promptTemplate": {
           "type": [
             "string",
@@ -154,6 +175,30 @@
       },
       "required": [
         "defaultCadence"
+      ],
+      "type": "object"
+    },
+    "JournalPeriodPrompts": {
+      "additionalProperties": false,
+      "properties": {
+        "daily": {
+          "type": "string"
+        },
+        "hourly": {
+          "type": "string"
+        },
+        "monthly": {
+          "type": "string"
+        },
+        "weekly": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hourly",
+        "daily",
+        "weekly",
+        "monthly"
       ],
       "type": "object"
     },

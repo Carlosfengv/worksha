@@ -614,6 +614,7 @@ export const platformPluginsApi = {
     identity: Omit<PlatformManageRequest, "operation">,
     journal: JournalStatus,
     cadence: JournalCadence,
+    schedules?: JournalCadence[],
   ) {
     // Only this operation retains the current recipient and permissions.
     // The caller refreshes the journal and platform directory after a confirmed write.
@@ -623,6 +624,7 @@ export const platformPluginsApi = {
         operation: {
           kind: "configure-journal",
           cadence,
+          ...(schedules && { schedules }),
           targetKind: journal.targetKind ?? null,
           targetId: journal.targetId ?? null,
         },

@@ -1,7 +1,16 @@
+import { TimeRangeFilter } from "@/shared/ui/time-range-filter";
+import { timeBounds } from "@/shared/lib/time-range";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { JournalSettings } from "../journal-settings";
+import {
+  manualWindows,
+  reportPeriod,
+  reportPeriods,
+  scheduleSummary,
+  type ReportPeriod,
+} from "../journal-schedules";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -37,6 +46,7 @@ const cadenceLabels: Record<JournalCadence, string> = {
   "4h": "每 4 小时",
   daily: "每天（日报）",
   weekly: "每周（周报）",
+  monthly: "每月（月报）",
   manual: "仅手动",
 };
 
@@ -46,6 +56,7 @@ const cadenceBadges: Record<JournalCadence, string> = {
   "4h": "4h",
   daily: "日报",
   weekly: "周报",
+  monthly: "月报",
   manual: "手动",
 };
 
@@ -57,6 +68,12 @@ const allCadences: JournalCadence[] = [
   "weekly",
   "manual",
 ];
+
+const skipMessages = {
+  "no-activity": "所选时段内没有记录到活动。",
+  "partial-coverage": "有些记录暂时无法读取，已读取的部分不足以整理成笔记。",
+  "insufficient-detail": "这段时间有活动，但现有记录不足以说明做了什么。",
+} satisfies Record<NonNullable<JournalStatus["skipped"]>, string>;
 
 function encodeTarget(
   kind: JournalTargetKind | null | undefined,
@@ -157,6 +174,7 @@ export function MarkdownTreeBlock({
 
   const [busy, setBusy] = useState(false);
   const [running, setRunning] = useState(false);
+  const runInFlight = useRef(false);
   const [error, setError] = useState<string>();
   const [runFailure, setRunFailure] = useState<{
     message: string;
@@ -181,17 +199,87 @@ export function MarkdownTreeBlock({
       ? definition.cadences
       : allCadences;
 
-  const tree = useMemo(
-    () => buildTimeTree(journal.notes ?? []),
-    [journal.notes],
-  );
+  const [pickedPeriod, setPickedPeriod] = useState<ReportPeriod>();
+  const [manualWindow, setManualWindow] = useState<string>();
+  const [skipped, setSkipped] = useState<JournalStatus["skipped"]>();
+  const calendar = Boolean(journal.schedules);
   // The host falls back to the most recent note if a selection disappeared.
-  const activeMeta =
+  const selectedMeta =
     journal.notes?.find((note) => note.noteId === selectedNoteId) ??
     journal.notes?.find(
       (note) => note.noteId === journal.selectedNote?.noteId,
     ) ??
     journal.notes?.[0];
+  const currentPeriod =
+    pickedPeriod ??
+    (selectedMeta
+      ? reportPeriod(selectedMeta.cadence)
+      : allowedCadences.includes("daily")
+        ? "daily"
+        : reportPeriod(allowedCadences.find((c) => c !== "manual") ?? "1h"));
+  const currentCadence =
+    currentPeriod === "hourly"
+      ? (journal.schedules?.find((c) => reportPeriod(c) === "hourly") ??
+        allowedCadences.find(
+          (c) => c !== "manual" && reportPeriod(c) === "hourly",
+        ) ??
+        "1h")
+      : currentPeriod;
+  const manualValue =
+    manualWindow ??
+    (currentCadence === "manual" && selectedMeta?.cadence === "manual"
+      ? selectedMeta.windowStart + "/" + selectedMeta.windowEnd
+      : currentCadence);
+  const customWindow =
+    calendar && timeBounds(manualValue) ? manualValue : undefined;
+  const visibleNotes = useMemo(
+    () =>
+      (journal.notes ?? []).filter(
+        (note) => !calendar || reportPeriod(note.cadence) === currentPeriod,
+      ),
+    [journal.notes, calendar, currentPeriod],
+  );
+  const tree = useMemo(() => buildTimeTree(visibleNotes), [visibleNotes]);
+  const activeMeta =
+    calendar &&
+    selectedMeta &&
+    reportPeriod(selectedMeta.cadence) !== currentPeriod
+      ? undefined
+      : selectedMeta;
+  const overlapsSelected = (n: JournalNoteSummary) =>
+    selectedMeta &&
+    Date.parse(n.windowStart) < Date.parse(selectedMeta.windowEnd) &&
+    Date.parse(n.windowEnd) > Date.parse(selectedMeta.windowStart);
+  const related =
+    calendar && activeMeta
+      ? reportPeriods
+          .slice(
+            0,
+            reportPeriods.findIndex(([p]) => p === currentPeriod),
+          )
+          .filter(([p]) =>
+            journal.notes?.some(
+              (n) => reportPeriod(n.cadence) === p && overlapsSelected(n),
+            ),
+          )
+      : [];
+  const switchPeriod = (next: ReportPeriod) => {
+    setPickedPeriod(next);
+    setSkipped(undefined);
+    setManualWindow(undefined);
+    setShowReport(false);
+    const options =
+      journal.notes?.filter((n) => reportPeriod(n.cadence) === next) ?? [];
+    const match = options.find(overlapsSelected) ?? options[0];
+    if (match) {
+      setCollapsed((prev) => ({
+        ...prev,
+        [`m:${match.dateKey.slice(0, 7)}`]: false,
+        [`d:${match.dateKey}`]: false,
+      }));
+      onSelectNote(match.noteId);
+    }
+  };
   const activeNoteId = activeMeta?.noteId;
   const currentNote = useRef(activeNoteId);
   useLayoutEffect(() => {
@@ -249,17 +337,21 @@ export function MarkdownTreeBlock({
     }
   };
 
-  const cannotRun =
+  const unavailable =
     busy ||
     running ||
     journal.running ||
     !targetAvailable ||
-    !journal.sendAuthorized ||
     journal.needsDirectory;
+  const needsConsent =
+    targetAvailable && !journal.sendAuthorized && !journal.needsDirectory;
+  const cannotRun = unavailable || !journal.sendAuthorized;
   const runDigestNow = async (noteId?: string) => {
-    if (cannotRun) return;
+    if (cannotRun || runInFlight.current) return;
+    runInFlight.current = true;
     const originalNoteId = activeNoteId;
     setRunning(true);
+    setSkipped(undefined);
     setError(undefined);
     setRunFailure(undefined);
     try {
@@ -269,15 +361,31 @@ export function MarkdownTreeBlock({
         expectedGrantRevision: grantRevision,
         operation: noteId
           ? { kind: "regenerate-journal", noteId }
-          : {
-              kind: "run-journal",
-              cadence: journal.cadence === "manual" ? "1h" : journal.cadence,
-            },
+          : customWindow
+            ? { kind: "run-journal", window: customWindow }
+            : {
+                kind: "run-journal",
+                cadence: calendar
+                  ? (manualValue.replace("previous-", "") as JournalCadence)
+                  : journal.cadence === "manual"
+                    ? "1h"
+                    : journal.cadence,
+                ...(calendar &&
+                  manualValue.startsWith("previous-") && { previous: true }),
+              },
       })) as JournalStatus | null;
+      if (result?.skipped) {
+        if (currentNote.current === originalNoteId) setSkipped(result.skipped);
+        return;
+      }
       if (
         result?.selectedNote?.noteId &&
         currentNote.current === originalNoteId
       ) {
+        const created = result.notes?.find(
+          (n) => n.noteId === result.selectedNote?.noteId,
+        );
+        if (calendar && created) setPickedPeriod(reportPeriod(created.cadence));
         onSelectNote(result.selectedNote.noteId);
       }
       await onRefresh();
@@ -289,6 +397,7 @@ export function MarkdownTreeBlock({
       // Read the persisted error and delivery receipt now, before enabling retry.
       await onRefresh();
     } finally {
+      runInFlight.current = false;
       setRunning(false);
     }
   };
@@ -314,28 +423,54 @@ export function MarkdownTreeBlock({
     <section aria-label={view.title} className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-border bg-surface p-3.5">
         <div className="flex flex-wrap items-end gap-3">
-          <Field className="w-40">
-            <FieldLabel htmlFor="journal-cadence">整理频率</FieldLabel>
-            <Select
-              value={journal.cadence}
-              onValueChange={(next) => {
-                if (!next || next === journal.cadence) return;
-                void manage({
-                  kind: "set-cadence",
-                  cadence: next as JournalCadence,
-                });
-              }}
-            >
-              <SelectTrigger id="journal-cadence" disabled={busy || running} />
-              <SelectContent>
-                {allowedCadences.map((cadence) => (
-                  <SelectItem key={cadence} value={cadence}>
-                    {cadenceLabels[cadence]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
+          {calendar ? (
+            <Field className={customWindow ? "w-64" : "w-40"}>
+              <FieldLabel htmlFor="journal-range">手动整理范围</FieldLabel>
+              <TimeRangeFilter
+                label="手动整理范围"
+                id="journal-range"
+                size="md"
+                pastOnly
+                value={manualValue}
+                disabled={busy || running}
+                presets={manualWindows.filter(([value]) =>
+                  allowedCadences.includes(
+                    value.replace("previous-", "") as JournalCadence,
+                  ),
+                )}
+                onChange={(value) => {
+                  setSkipped(undefined);
+                  setManualWindow(value);
+                }}
+              />
+            </Field>
+          ) : (
+            <Field className="w-40">
+              <FieldLabel htmlFor="journal-cadence">整理频率</FieldLabel>
+              <Select
+                value={journal.cadence}
+                onValueChange={(next) => {
+                  if (!next || next === journal.cadence) return;
+                  void manage({
+                    kind: "set-cadence",
+                    cadence: next as JournalCadence,
+                  });
+                }}
+              >
+                <SelectTrigger
+                  id="journal-cadence"
+                  disabled={busy || running}
+                />
+                <SelectContent>
+                  {allowedCadences.map((cadence) => (
+                    <SelectItem key={cadence} value={cadence}>
+                      {cadenceLabels[cadence]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
 
           <Field className="w-64">
             <FieldLabel htmlFor="journal-target">
@@ -350,6 +485,7 @@ export function MarkdownTreeBlock({
                 void manage({
                   kind: "configure-journal",
                   cadence: journal.cadence,
+                  ...(journal.schedules && { schedules: journal.schedules }),
                   targetKind: parsed.kind,
                   targetId: parsed.id,
                 });
@@ -386,42 +522,33 @@ export function MarkdownTreeBlock({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {targetAvailable &&
-          !journal.sendAuthorized &&
-          !journal.needsDirectory &&
-          !journal.running &&
-          !running ? (
-            <Button
-              size="sm"
-              leadingIcon={Settings}
-              disabled={busy}
-              onClick={() => setSettingsOpen(true)}
-            >
-              设置发送范围
-            </Button>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                leadingIcon={Play}
-                loading={running || journal.running}
-                disabled={cannotRun}
-                onClick={() => void runDigestNow()}
-              >
-                立即整理
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                leadingIcon={Settings}
-                disabled={busy || running}
-                onClick={() => setSettingsOpen(true)}
-              >
-                插件设置
-              </Button>
-            </>
-          )}
+          <Button
+            size="sm"
+            leadingIcon={Play}
+            loading={running || journal.running}
+            disabled={unavailable}
+            onClick={() => {
+              if (needsConsent) setSettingsOpen(true);
+              else void runDigestNow();
+            }}
+          >
+            立即整理
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            leadingIcon={Settings}
+            disabled={busy || running}
+            onClick={() => setSettingsOpen(true)}
+          >
+            插件设置
+          </Button>
         </div>
+        {needsConsent && !journal.running && !running && (
+          <p className="w-full text-label text-fg-muted">
+            发送范围待确认。点击「立即整理」可先查看范围，确认后再点一次开始整理。
+          </p>
+        )}
       </div>
 
       {selectedTargetValue && !targetAvailable && (
@@ -442,6 +569,12 @@ export function MarkdownTreeBlock({
         </Alert>
       )}
 
+      {skipped && (
+        <p role="status" className="text-label text-fg-muted">
+          {skipMessages[skipped]}本次未调用模型，也没有保存新笔记。
+        </p>
+      )}
+
       {warning && (
         <Alert status="warning" role="alert">
           <AlertTitle>活动整理未完成</AlertTitle>
@@ -449,6 +582,40 @@ export function MarkdownTreeBlock({
         </Alert>
       )}
 
+      {journal.schedules && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="group"
+            aria-label="回顾周期"
+            className="flex flex-wrap gap-1"
+          >
+            {reportPeriods
+              .filter(([period]) =>
+                period === "manual"
+                  ? journal.notes?.some((note) => note.cadence === "manual")
+                  : allowedCadences.some((c) => reportPeriod(c) === period),
+              )
+              .map(([period, label]) => (
+                <Button
+                  key={period}
+                  size="sm"
+                  variant={currentPeriod === period ? "secondary" : "ghost"}
+                  leadingIcon={currentPeriod === period ? Check : undefined}
+                  active={currentPeriod === period}
+                  aria-pressed={currentPeriod === period}
+                  onClick={() => {
+                    if (currentPeriod !== period) switchPeriod(period);
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
+          </div>
+          <span className="text-label text-fg-muted">
+            自动整理　{scheduleSummary(journal.schedules)}
+          </span>
+        </div>
+      )}
       <div className="flex min-w-0 flex-col gap-4 lg:flex-row">
         <aside
           aria-label="活动笔记时间树"
@@ -458,7 +625,9 @@ export function MarkdownTreeBlock({
             <span className="text-label font-medium text-fg-default">
               时间目录
             </span>
-            <Badge variant="plain">{journal.noteCount} 篇</Badge>
+            <Badge variant="plain">
+              {calendar ? visibleNotes.length : journal.noteCount} 篇
+            </Badge>
           </div>
           <p className="px-1 text-label text-fg-subtle">
             最近整理：{formatDateTime(journal.lastRunAt)}
@@ -466,7 +635,9 @@ export function MarkdownTreeBlock({
 
           {tree.length === 0 ? (
             <div className="rounded-lg border border-border-subtle bg-surface-base p-3 text-label text-fg-muted">
-              暂无已生成的活动笔记。选择整理引擎后点击「立即整理」，或等待定时周期自动生成。
+              {calendar
+                ? `暂时没有${reportPeriods.find(([p]) => p === currentPeriod)?.[1]}。可在上方选择时间范围后立即整理。`
+                : "暂无已生成的活动笔记。选择整理引擎后点击「立即整理」，或等待定时周期自动生成。"}
             </div>
           ) : (
             <nav className="max-h-[calc(100dvh-18rem)] space-y-1.5 overflow-y-auto pr-1">
@@ -626,6 +797,36 @@ export function MarkdownTreeBlock({
                 </header>
               )}
 
+              {!showReport && activeMarkdown !== undefined && (
+                <>
+                  {journal.selectedNote?.insights?.partial && (
+                    <p className="text-label text-fg-muted">
+                      这篇笔记只覆盖部分记录，统计仅供参考。
+                    </p>
+                  )}
+                  {related.length > 0 && (
+                    <div
+                      role="group"
+                      aria-label="同一时段的笔记"
+                      className="flex flex-wrap items-center gap-1"
+                    >
+                      <span className="text-label text-fg-muted">
+                        查看这段时间的
+                      </span>
+                      {related.map(([period, label]) => (
+                        <Button
+                          key={period}
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => switchPeriod(period)}
+                        >
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
               {activeMarkdown !== undefined ? (
                 <JournalDocument
                   key={JSON.stringify([
@@ -655,7 +856,9 @@ export function MarkdownTreeBlock({
           ) : (
             <div className="flex h-full min-h-64 flex-col items-center justify-center gap-2 text-center">
               <p className="text-body font-medium text-fg-default">
-                从左侧时间树选择一篇活动笔记
+                {calendar && !visibleNotes.length
+                  ? "这个周期还没有笔记"
+                  : "从左侧时间树选择一篇活动笔记"}
               </p>
               <p className="max-w-md text-label text-fg-muted">
                 选择整理引擎并确认发送范围后，即可手动生成笔记或设置定时整理。在「插件设置」中可以更改发送范围和保存位置。

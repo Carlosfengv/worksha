@@ -300,7 +300,40 @@ pub struct JournalDef {
     pub default_cadence: JournalCadence,
     #[serde(default)]
     pub cadences: Vec<JournalCadence>,
+    /// Opt in to independent calendar schedules. An empty list is manual-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_schedules: Option<Vec<JournalCadence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_prompts: Option<JournalPeriodPrompts>,
     pub prompt_template: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalPeriodPrompts {
+    pub hourly: String,
+    pub daily: String,
+    pub weekly: String,
+    pub monthly: String,
+}
+
+impl JournalDef {
+    pub fn valid_schedules(&self, primary: JournalCadence, schedules: &[JournalCadence]) -> bool {
+        let mut hourly = false;
+        schedules.first().copied().unwrap_or(JournalCadence::Manual) == primary
+            && schedules.len() <= 4
+            && schedules.iter().enumerate().all(|(index, cadence)| {
+                self.cadences.contains(cadence)
+                    && !schedules[..index].contains(cadence)
+                    && match cadence {
+                        JournalCadence::Manual => false,
+                        JournalCadence::Hourly1
+                        | JournalCadence::Hourly2
+                        | JournalCadence::Hourly4 => !std::mem::replace(&mut hourly, true),
+                        _ => true,
+                    }
+            })
+    }
 }
 
 #[derive(
@@ -317,6 +350,8 @@ pub enum JournalCadence {
     Daily,
     #[serde(rename = "weekly")]
     Weekly,
+    #[serde(rename = "monthly")]
+    Monthly,
     #[serde(rename = "manual")]
     Manual,
 }
@@ -329,19 +364,21 @@ impl JournalCadence {
             Self::Hourly4 => "4h",
             Self::Daily => "daily",
             Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
             Self::Manual => "manual",
         }
     }
 
-    pub const fn window_seconds(self) -> i64 {
-        match self {
+    pub const fn fixed_seconds(self) -> Option<i64> {
+        Some(match self {
             Self::Hourly1 => 3_600,
             Self::Hourly2 => 7_200,
             Self::Hourly4 => 14_400,
             Self::Daily => 86_400,
             Self::Weekly => 7 * 86_400,
+            Self::Monthly => return None,
             Self::Manual => 3_600,
-        }
+        })
     }
 }
 
@@ -461,6 +498,11 @@ pub struct JournalInsights {
     pub successful_requests: u64,
     pub failed_requests: u64,
     pub interrupted_requests: u64,
+    /// Absent on older notes that counted individual sends as requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_requests: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -470,9 +512,20 @@ pub struct JournalProjectCount {
     pub sessions: u64,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum JournalSkipReason {
+    NoActivity,
+    PartialCoverage,
+    InsufficientDetail,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JournalStatus {
+    /// Only returned by a run that produced no note. Never stored as an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<JournalSkipReason>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_image_directories: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -496,6 +549,8 @@ pub struct JournalStatus {
     #[serde(default)]
     pub sources: Vec<String>,
     pub cadence: JournalCadence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<Vec<JournalCadence>>,
     pub target_kind: Option<JournalTargetKind>,
     pub target_id: Option<String>,
     pub storage_mode: JournalStorageMode,
@@ -1101,6 +1156,8 @@ pub enum PlatformManagement {
     FlushSink,
     ConfigureJournal {
         cadence: JournalCadence,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedules: Option<Vec<JournalCadence>>,
         target_kind: Option<JournalTargetKind>,
         target_id: Option<String>,
     },
@@ -1112,6 +1169,11 @@ pub enum PlatformManagement {
     RevokeJournal,
     RunJournal {
         cadence: Option<JournalCadence>,
+        #[schemars(with = "Option<String>")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window: Option<crate::time_window::TimeWindow>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        previous: bool,
     },
     RegenerateJournal {
         note_id: String,

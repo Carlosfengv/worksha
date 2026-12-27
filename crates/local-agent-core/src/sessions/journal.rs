@@ -682,6 +682,7 @@ impl NativeSessions {
     ) -> NativeResult<Vec<JournalSession>> {
         // Use one catalog generation. Copy only the relevant summaries and
         // immutable call batches; scanning long call lists must not lock refresh.
+        let spread = window.end - window.start > chrono::Duration::hours(6);
         let candidates = {
             let state = self.lock()?;
             let enabled: BTreeSet<_> = state
@@ -708,7 +709,11 @@ impl NativeSessions {
             files.sort_by_key(|(last, _)| std::cmp::Reverse(*last));
             // Later updates do not prove the session was active in this window.
             let later = files.partition_point(|(last, _)| *last >= window.end);
-            files.truncate(later.saturating_add(limit));
+            if spread {
+                sample_timeline(&mut files, later, limit);
+            } else {
+                files.truncate(later.saturating_add(limit));
+            }
             files
                 .into_iter()
                 .map(|(last, file)| {
@@ -813,7 +818,41 @@ impl NativeSessions {
             }
         }
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-        sessions.truncate(limit);
+        if spread {
+            sample_timeline(&mut sessions, 0, limit);
+        } else {
+            sessions.truncate(limit);
+        }
         Ok(sessions)
     }
+}
+
+// Sorted newest first. Keep the unclassified prefix for timestamp checks.
+// Sample across the full chronology without opening any more transcripts.
+fn sample_timeline<T>(items: &mut Vec<T>, skip: usize, limit: usize) {
+    let count = items.len().saturating_sub(skip);
+    if count <= limit {
+        return;
+    }
+    if limit < 2 {
+        items.truncate(skip + limit);
+        return;
+    }
+    let mut index = 0;
+    let mut next = 0;
+    items.retain(|_| {
+        let keep = index < skip || index - skip == next * (count - 1) / (limit - 1);
+        if index >= skip && keep {
+            next += 1;
+        }
+        index += 1;
+        keep
+    });
+}
+
+#[test]
+fn journal_sample_keeps_both_ends_and_unclassified_prefix() {
+    let mut items = (0..=102).collect::<Vec<_>>();
+    sample_timeline(&mut items, 2, 5);
+    assert_eq!(items, [0, 1, 2, 27, 52, 77, 102]);
 }

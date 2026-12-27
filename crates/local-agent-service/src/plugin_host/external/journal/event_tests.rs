@@ -8,6 +8,59 @@ fn consent_for_tests(excerpts: bool) -> Consent {
     }
 }
 
+#[test]
+fn journal_counts_final_outcomes_but_keeps_usage_and_attempts_across_retries() {
+    let attempt = |n, session: &str, status: &str| ModelObservation {
+        id: format!("send-{n}"),
+        logical_id: Some("same-request".into()),
+        agent_id: "opencode".into(),
+        session_id: Some(session.into()),
+        started_at: format!("2026-12-21T01:00:0{n}Z"),
+        status: status.into(),
+        usage: local_agent_core::sessions::Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(1),
+            total_tokens: Some(11),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut success = attempt(2, "recovered", "success");
+    success.revision = 2;
+    let (rows, attempts) = journal_requests(vec![
+        attempt(7, "cancelled", "cancelled"),
+        attempt(6, "interrupted", "interrupted"),
+        attempt(5, "pending", "in_progress"),
+        attempt(4, "failed", "error"),
+        attempt(3, "failed", "error"),
+        success,
+        attempt(2, "recovered", "in_progress"),
+        attempt(1, "recovered", "error"),
+    ]);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0].status, "recovered");
+    assert_eq!(rows[0].id, "send-2");
+    assert_eq!(rows[0].usage.total_tokens, Some(22));
+    assert_eq!(rows[0].started_at, "2026-12-21T01:00:01Z");
+    let insights = journal_insights(&[], &rows, attempts, false);
+    assert_eq!(insights.attempt_count, Some(7));
+    assert_eq!(insights.successful_requests, 1);
+    assert_eq!(insights.recovered_requests, Some(1));
+    assert_eq!(insights.failed_requests, 1);
+    assert_eq!(insights.interrupted_requests, 2);
+    let prompt = writing::prompt(
+        &writing::instructions(JournalCadence::Daily, None).unwrap(),
+        Utc::now()..Utc::now(),
+        false,
+        &[],
+        &rows[..1],
+        &BTreeMap::from([("recovered".into(), "验证备用模型".into())]),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(!prompt.text.contains("网关请求报错"));
+}
+
 #[tokio::test]
 async fn indexed_events_cross_the_session_boundary_without_sending_bodies_or_paths() {
     let fixture = crate::domain::Fixture::new().await;

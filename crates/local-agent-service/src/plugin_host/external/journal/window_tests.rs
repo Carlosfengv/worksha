@@ -58,6 +58,215 @@ async fn journal_grants_survive_scans_but_not_source_revocation() {
 }
 
 #[tokio::test]
+async fn calendar_config_is_opt_in_and_existing_notes_are_reused_without_a_second_call() {
+    use JournalCadence::*;
+    use chrono::Datelike;
+    let mut fixture = crate::domain::Fixture::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join(".claude/projects/photos");
+    std::fs::create_dir_all(&project).unwrap();
+    fixture.state.sessions = std::sync::Arc::new(local_agent_core::sessions::NativeSessions::new(
+        home.path().into(),
+        &["claude".into()],
+    ));
+    let state = &fixture.state;
+    state.sessions.refresh().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = register_receiver(state, format!("http://{}", listener.local_addr().unwrap()));
+    let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| async move {
+            tx.send(body.to_string()).unwrap();
+            Json(
+                json!({"choices":[{"message":{"content":"相册改为按拍摄时间排序，本机已验证。"}}]}),
+            )
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let manifest = JOURNAL.replace("test-journal", "calendar-fixture").replace(
+        "{defaultCadence: manual}",
+        "{defaultCadence: 1h, cadences: [1h, 2h, 4h, daily, weekly, monthly, manual], defaultSchedules: [1h, daily, weekly, monthly]}",
+    );
+    let plugin = install(state, &manifest).await;
+    let id = &plugin.manifest.id;
+    let (selection, platform) = state.plugins.active_platform(id, &plugin.digest).unwrap();
+    let def = platform.journal.unwrap();
+    let db = open_store(state).unwrap();
+    let status = || status_summary(state, &db.0, id, &selection, &def).unwrap();
+    assert_eq!(
+        status().schedules,
+        Some(vec![Hourly1, Daily, Weekly, Monthly])
+    );
+    let save = |periods: Vec<JournalCadence>| {
+        configure_schedules(
+            &db.0,
+            id,
+            &selection,
+            &def,
+            (periods.first().copied().unwrap_or(Manual), Some(periods)),
+            Some(JournalTargetKind::Provider),
+            Some(target.clone()),
+        )
+    };
+    assert!(save(vec![Hourly1, Hourly2]).is_err());
+    assert!(save(vec![Manual]).is_err());
+    assert!(save(vec![Daily, Daily]).is_err());
+    save(vec![Daily, Monthly]).unwrap();
+    assert_eq!(status().schedules, Some(vec![Daily, Monthly]));
+    let window = schedule::completed(Utc::now(), Monthly, false);
+    let custom = |start, end| {
+        run_period(
+            state.clone(),
+            id.clone(),
+            plugin.digest.clone(),
+            None,
+            Period::Custom(local_agent_core::time_window::TimeWindow { start, end }),
+        )
+    };
+    assert!(custom(window.start, window.end).await.is_err());
+    let review = slot_status(state, &db.0, id, &selection, &def, None)
+        .unwrap()
+        .send_review
+        .unwrap();
+    authorize(state, &db.0, id, &selection, &def, &review, (true, false)).unwrap();
+    let run = || {
+        run_period(
+            state.clone(),
+            id.clone(),
+            plugin.digest.clone(),
+            None,
+            Period::Previous(Some(Monthly)),
+        )
+    };
+    let empty = run().await.unwrap();
+    assert!(empty.skipped.is_some());
+    assert!(empty.selected_note.is_none());
+    assert_eq!(status().note_count, 0);
+    assert!(sent.try_recv().is_err());
+
+    // A source indexed later must be eligible for a manual retry. Both ends
+    // of the previous month belong in the prompt, not the new month's reply.
+    let mut rows = String::new();
+    for (i, (at, role, text)) in [
+        (window.start, "user", "相册原先按导入时间排序"),
+        (
+            window.end - chrono::Duration::minutes(1),
+            "assistant",
+            "改用拍摄时间排序，本机已验证",
+        ),
+        (window.end, "assistant", "下个月才完成发布"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = json!({"type":role,"sessionId":"photos","uuid":format!("u{i}"),
+            "timestamp":at.to_rfc3339(),"message":{"role":role,"content":text}});
+        rows.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(project.join("photos.jsonl"), rows).unwrap();
+    state.sessions.refresh().unwrap();
+    let result = run().await.unwrap();
+    let prompt = sent.try_recv().unwrap();
+    assert!(prompt.contains("导入时间排序") && prompt.contains("拍摄时间排序"));
+    assert!(!prompt.contains("下个月才完成发布"));
+    let note = &result.notes[0];
+    assert_eq!(note.cadence, Monthly);
+    assert_eq!(
+        note.date_key,
+        (Utc::now()
+            .with_timezone(&Local)
+            .date_naive()
+            .with_day(1)
+            .unwrap()
+            .pred_opt()
+            .unwrap())
+        .to_string()
+    );
+    assert_eq!(
+        run().await.unwrap().selected_note.unwrap().note_id,
+        note.note_id
+    );
+    assert_eq!(status().note_count, 1);
+    assert!(
+        custom(window.start, Utc::now() + chrono::Duration::hours(1))
+            .await
+            .is_err()
+    );
+    assert!(sent.try_recv().is_err());
+
+    let end = window.end - chrono::Duration::minutes(1);
+    let manual = custom(window.start, end).await.unwrap();
+    let selected = manual.selected_note.unwrap();
+    let saved = manual
+        .notes
+        .iter()
+        .find(|n| n.note_id == selected.note_id)
+        .unwrap();
+    assert_eq!(saved.cadence, Manual);
+    assert_eq!(saved.window_start, window.start.to_rfc3339());
+    assert_eq!(saved.window_end, end.to_rfc3339());
+    let prompt = sent.try_recv().unwrap();
+    assert!(prompt.contains("导入时间排序"));
+    assert!(!prompt.contains("拍摄时间排序") && !prompt.contains("下个月才完成发布"));
+    assert_eq!(status().schedules, Some(vec![Daily, Monthly]));
+    assert!(
+        db.0.query_row(
+            "SELECT COUNT(last_window_end) FROM ext_journal_schedules",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap()
+            == 0
+    );
+    // Resume after sleep with no hourly schedule. The most recent day, week
+    // and month must each advance once. Each interval has its own evidence.
+    save(vec![Daily, Weekly, Monthly]).unwrap();
+    db.0.execute(
+        "UPDATE ext_journal_schedules SET enabled_at='2001-01-01T00:00:00Z' WHERE plugin_id=?1",
+        [id],
+    )
+    .unwrap();
+    let now = Utc::now();
+    for cadence in [Daily, Weekly, Monthly] {
+        let period = schedule::completed(now, cadence, true);
+        let name = cadence.as_str();
+        let row = json!({"type":"user","sessionId":name,"uuid":name,
+            "timestamp":(period.end - chrono::Duration::hours(1)).to_rfc3339(),
+            "message":{"role":"user","content":format!("查看相册的第一个版本 {name}")}});
+        std::fs::write(project.join(format!("{name}.jsonl")), format!("{row}\n")).unwrap();
+    }
+    state.sessions.refresh().unwrap();
+    for cadence in [Daily, Weekly, Monthly] {
+        let result = run_period(
+            state.clone(),
+            id.clone(),
+            plugin.digest.clone(),
+            None,
+            Period::Scheduled,
+        )
+        .await
+        .unwrap();
+        let selected = result.selected_note.unwrap();
+        let saved = result
+            .notes
+            .iter()
+            .find(|n| n.note_id == selected.note_id)
+            .unwrap();
+        assert_eq!(saved.cadence, cadence);
+        if selected.note_id != note.note_id {
+            assert!(sent.try_recv().unwrap().contains(cadence.as_str()));
+        }
+    }
+    assert!(schedule::due(&schedule::load(&db.0, id).unwrap(), now).is_none());
+    assert!(sent.try_recv().is_err());
+    server.abort();
+    save(vec![]).unwrap();
+    assert_eq!(status().schedules, Some(vec![]));
+    assert_eq!(status().cadence, Manual);
+}
+
+#[tokio::test]
 async fn failed_requests_keep_authorization_and_only_the_successful_retry_is_published() {
     use axum::http::StatusCode;
     use std::sync::{
@@ -548,6 +757,7 @@ async fn scheduled_and_manual_excerpts_and_unsent_revocation_use_the_same_window
     let scope = Scope::capture(state).unwrap();
     let end = Utc::now();
     let lease = RunLease {
+        scheduled: None,
         plugin: pid.clone(),
         revision: PlatformStore::revision(&db.0, pid, selection.revision).unwrap(),
         authorization: scope.journal_access.clone(),
