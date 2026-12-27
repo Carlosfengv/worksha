@@ -151,10 +151,83 @@ pub(super) fn verified_groups(plan: Plan, rows: &[Candidate]) -> Result<(Vec<Gro
             Err(_) => rejected += 1,
         }
     }
+    // A model can omit a clearly labelled status update or attach a bad
+    // citation. Recover only the native turn, never its proposed paraphrase.
+    for (i, row) in rows.iter().enumerate() {
+        if groups.len() >= 5 {
+            break;
+        }
+        let n = i + 1;
+        if ambiguous.contains(&(n as u64))
+            || groups.iter().flat_map(|g| &g.items).any(|item| item.n == n)
+        {
+            continue;
+        }
+        if let Some(group) = explicit_progress(row, n)
+            && !groups.iter().any(|g| g.title == group.title)
+            && !rows.iter().enumerate().any(|(other, candidate)| {
+                i != other
+                    && candidate.author == "用户"
+                    && intent::named_task(&candidate.text) == Some(group.title.as_str())
+            })
+        {
+            groups.push(group);
+        }
+    }
     if rejected > 0 && groups.is_empty() {
         return Err(changed());
     }
     Ok((groups, rejected))
+}
+
+fn explicit_progress(row: &Candidate, n: usize) -> Option<Group> {
+    let text = &row.text;
+    if row.author != "用户"
+        || row.kind != Kind::FollowUp
+        || row.truncated
+        || text.contains(['?', '？'])
+        || !intent::progress(text)
+        || intent::temporary(text)
+        || intent::conditional(text)
+        || intent::obsolete(text)
+        || intent::plan_instruction(text)
+    {
+        return None;
+    }
+    let title = intent::named_task(text)?;
+    let lower = text.trim_start_matches('"').to_ascii_lowercase();
+    let (done, next) = if lower.starts_with("任务") {
+        ("已完成", "下一步")
+    } else if lower.starts_with("task ") {
+        ("completed", "next step")
+    } else {
+        return None;
+    };
+    let (_, details) = lower.split_once(&title.to_ascii_lowercase())?;
+    let (_, status) = details.split_once(done)?;
+    let (finished, pending) = status.split_once(next)?;
+    if !finished.contains(char::is_alphanumeric)
+        || !pending.contains(char::is_alphanumeric)
+        || title.is_empty()
+        || validated(title, 80).ok()? != title
+    {
+        return None;
+    }
+    let item = Choice {
+        n,
+        kind: Kind::FollowUp,
+        facts: vec![Fact {
+            field: "待办".into(),
+            quote: text.clone(),
+        }],
+    };
+    excerpt(row, &item, &mut HashSet::new()).ok()??;
+    Some(Group {
+        title: title.into(),
+        concepts: vec![],
+        scenarios: vec![],
+        items: vec![item],
+    })
 }
 
 // Some organizers split one user turn by intent. Keep a single evidence key
@@ -269,7 +342,27 @@ pub(super) fn filter_turns(rows: Vec<Candidate>) -> Vec<Candidate> {
 
 fn recall_only(text: &str) -> bool {
     let lower = text.to_lowercase();
-    if [
+    let lookup = handoff_question(&lower);
+    // "They say X must happen. Is that true?" is a lookup, not a new
+    // constraint. Check each sentence so a real correction followed by a
+    // question ("change to CSV. What was the ID?") still reaches curation.
+    if lower
+        .split_inclusive(['。', '.', '!', '！', '?', '？', ';', '；', '\n'])
+        .any(|s| change_statement(s, lookup))
+    {
+        return false;
+    }
+    if lookup {
+        return true;
+    }
+    reference_question(&lower) || retrieval::one_off(&lower)
+}
+
+fn change_statement(sentence: &str, lookup: bool) -> bool {
+    if lookup && decisions::declares_change(sentence) {
+        return true;
+    }
+    let change = [
         "改为",
         "改成",
         "更正",
@@ -283,10 +376,33 @@ fn recall_only(text: &str) -> bool {
         "must ",
     ]
     .iter()
-    .any(|p| lower.contains(p))
-    {
-        return false;
+    .filter_map(|p| sentence.find(p))
+    .min();
+    let Some(offset) = change else { return false };
+    if !lookup {
+        return true;
     }
+    let prefix = &sentence[..offset];
+    let hearsay = [
+        "有人说",
+        "同事说",
+        "评审说",
+        "据说",
+        "听说",
+        "有人建议",
+        "they say ",
+        "someone says ",
+        "i heard ",
+        "a colleague says ",
+        "a reviewer says ",
+    ]
+    .iter()
+    .any(|p| prefix.contains(p));
+    let question = sentence.ends_with(['?', '？']) && !sentence[offset..].contains(['，', ',']);
+    !hearsay && !question
+}
+
+fn reference_question(lower: &str) -> bool {
     let lookup = [
         "是什么",
         "分别是",
@@ -337,7 +453,72 @@ fn recall_only(text: &str) -> bool {
     ]
     .iter()
     .any(|p| lower.contains(p));
-    (lookup && reference) || retrieval::one_off(&lower)
+    lookup && reference
+}
+
+fn handoff_question(lower: &str) -> bool {
+    intent::continuation(lower)
+        && !intent::completed(lower)
+        && !intent::obsolete(lower)
+        && !decisions::declares_change(lower)
+        && ![
+            "当前进度",
+            "进度更新",
+            "已取消",
+            "已关闭",
+            "完成了",
+            "status update",
+            "we completed",
+            "we verified",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+        && !lower.split(['。', '！', '!', '\n']).any(|sentence| {
+            let s = sentence.trim_start_matches([' ', '，', '"']);
+            ["已完成", "已验证", "已经完成", "已通过"]
+                .iter()
+                .any(|prefix| s.starts_with(prefix))
+                && !s.contains(['?', '？'])
+        })
+        && (grounding::asks_for_id(lower)
+            || lower.contains("已有项目记忆")
+            || lower.contains("existing project memory"))
+        && (lower.contains(['?', '？'])
+            || [
+                "给出",
+                "只给",
+                "列出",
+                "告诉我",
+                "what was",
+                "give me",
+                "remind me",
+            ]
+            .iter()
+            .any(|s| lower.contains(s)))
+}
+
+// An omitted citation is not a deletion request. Protect an existing,
+// explicitly labelled handoff only when its unchanged source is in this
+// batch and the only competing same-title material is a lookup.
+pub(super) fn queried_progress(old: &Task, rows: &[Candidate]) -> bool {
+    if !old.progress_only() || old.task_only() {
+        return false;
+    }
+    let mut original = false;
+    let mut question = false;
+    for (i, row) in rows.iter().enumerate() {
+        if row.author != "用户" || intent::named_task(&row.text) != Some(old.title.as_str()) {
+            continue;
+        }
+        if old.entries.iter().any(|e| e.key == row.key) {
+            original |= explicit_progress(row, i + 1).is_some();
+        } else if recall_only(&row.text) && intent::continuation(&row.text) {
+            question = true;
+        } else {
+            return false;
+        }
+    }
+    original && question
 }
 
 // Use the existing search-only metadata for paraphrases. They can never
@@ -506,6 +687,7 @@ pub(super) fn successor(
     let mut by_title = tasks.iter().enumerate().filter(|(_, t)| {
         t.title == old.title
             && t.progress_only() == old.progress_only()
+            && (!old.progress_only() || old.task_only() || !t.task_only())
             && t.conditional() == old.conditional()
     });
     let (index, _) = by_title.next()?;
@@ -548,6 +730,56 @@ pub(super) fn carry(task: &mut Task, old: &Task, batch: &HashSet<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_handoff_survives_an_omission_without_trusting_generated_details() {
+        let mut row = Candidate {
+            key: "s".into(),
+            session_id: "s".into(),
+            event_id: "m".into(),
+            author: "用户",
+            kind: Kind::FollowUp,
+            at: None,
+            truncated: false,
+            text: "任务「文件同步」。已完成格式检查，网络行为未验证。下一步复测传输。".into(),
+        };
+        let plan = |tasks| Plan { tasks };
+        let invalid = json!({"title":"另一项工作","items":[{"n":1,"kind":"followUp","facts":[{"field":"结果","quote":"云端同步通过"}]}]});
+        for tasks in [vec![], vec![invalid.clone()]] {
+            let (saved, _) = verified_groups(plan(tasks), std::slice::from_ref(&row)).unwrap();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].title, "文件同步");
+            assert_eq!(saved[0].items[0].facts[0].quote, row.text);
+        }
+        assert!(
+            verified_groups(
+                plan(vec![invalid.clone(), invalid]),
+                std::slice::from_ref(&row)
+            )
+            .is_err()
+        );
+        assert!(
+            verified_groups(plan(vec![]), &[row.clone(), row.clone()])
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        row.truncated = true;
+        assert!(explicit_progress(&row, 1).is_none());
+        row.truncated = false;
+        for suffix in [
+            "如果有网络",
+            "仅限本次",
+            "已作废",
+            "[已隐藏凭据]",
+            "是这样吗？",
+            "继续「其他任务」",
+        ] {
+            let mut other = row.clone();
+            other.text.push_str(suffix);
+            assert!(explicit_progress(&other, 1).is_none(), "{suffix}");
+        }
+    }
     #[test]
     fn named_progress_is_grounded_in_the_original_even_if_model_translates() {
         let row = Candidate {
@@ -809,6 +1041,60 @@ mod tests {
                 "automatic":true,"partial":true,"origins":{(session):"source"},
                 "entries":[{"key":session,"sessionId":session,"eventId":"e","kind":"decision","text":"source","author":"用户","at":session,"fields":fields}]
             })).unwrap()
+    }
+
+    #[test]
+    fn asking_again_cannot_replace_progress_with_a_same_title_goal() {
+        let mut old = make_task("original", json!([]));
+        old.entries[0].kind = Kind::FollowUp;
+        old.entries[0].text = "已完成复核，下一步复测".into();
+        let mut query = make_task("later", json!([]));
+        query.entries[0].kind = Kind::Goal;
+        query.entries[0].text = "继续「财务报表」这项任务。".into();
+        assert!(successor(&old, &[query.clone()], &HashMap::new()).is_none());
+        query.entries[0].kind = Kind::FollowUp;
+        query.entries[0].text = "已完成复测，下一步发布".into();
+        assert_eq!(successor(&old, &[query], &HashMap::new()), Some(0));
+        let source = Candidate {
+            key: "original".into(),
+            session_id: "original".into(),
+            event_id: "e".into(),
+            author: "用户",
+            kind: Kind::FollowUp,
+            at: None,
+            truncated: false,
+            text: "任务「财务报表」。已完成复核，下一步复测。".into(),
+        };
+        old.entries[0].text.clone_from(&source.text);
+        let mut lookup = Candidate {
+            key: "question".into(),
+            text: "继续「财务报表」，给出工单号。".into(),
+            ..source.clone()
+        };
+        assert!(queried_progress(&old, &[lookup.clone(), source.clone()]));
+        lookup.text = "任务「财务报表」已作废。".into();
+        assert!(!queried_progress(&old, &[lookup, source]));
+        for question in [
+            "继续「财务报表」这项任务。给出原始编号。只依据已有项目记忆。",
+            "继续「财务报表」这项任务。有人说必须上传原件。按记录给出原始编号，这是真的吗？",
+            "继续「财务报表」这项任务。评审说修改要联网，必须上传。给出验收编号，哪些有证据？",
+            "Resume task \"weekly totals\". They say it must run overnight, with a supervisor. What was the ticket ID?",
+            "继续「财务报表」这项任务。必须传入数量吗？给出编号。",
+            "接手任务「财务报表」。只给出上回的工单号。",
+            "Resume task \"weekly totals\". What was the original ticket ID?",
+        ] {
+            assert!(recall_only(question), "{question}");
+        }
+        for update in [
+            "继续「财务报表」这项任务。当前进度已完成复测。给出原始编号。",
+            "继续「财务报表」这项任务。编号改为 ZZ-1，下一步做什么？",
+            "继续「财务报表」这项任务。听说必须上传。我决定改为本地保存。给出原编号。",
+            "继续「财务报表」这项任务。我决定每月归档。原编号是什么？",
+            "Resume task \"weekly totals\". We must export CSV. What was the ticket ID?",
+            "任务「财务报表」。已完成复核，下一步复测，编号为 AA-01。",
+        ] {
+            assert!(!recall_only(update), "{update}");
+        }
     }
     #[test]
     fn optional_search_scenarios_are_bounded_and_filtered() {

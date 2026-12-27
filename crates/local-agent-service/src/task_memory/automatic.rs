@@ -113,6 +113,20 @@ pub(super) struct Config {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_history: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backfill: bool,
+    // Sending repository excerpts requires a separate, explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verify_project: bool,
+    // A one-time inspection never authorizes later transmissions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maintain_project: bool,
+    // Verification alone never granted use by the recipient service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derive_project: bool,
+    // Earlier grants cover only deterministic calculations, never model summaries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_project_facts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume_tasks: bool,
     // Never infer permission to send stored title fragments from an old grant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -140,6 +154,8 @@ pub(super) struct Receipt {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Rule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) history: Option<history::Progress>,
     #[serde(default)]
     pub receipts: Vec<Receipt>,
     #[serde(default)]
@@ -177,6 +193,7 @@ struct Coverage {
 impl Rule {
     pub(super) fn may_resume(&self, task: &Task) -> bool {
         self.config.resume_tasks
+            && task.topic.is_none()
             && task.automatic
             && task.review.is_none()
             && task.progress_only()
@@ -509,7 +526,7 @@ pub(super) fn options(
         rules.push(json!({"lastCommand":last_command.map(|c| c.summary(ctx)), "id":r.id,"projectId":r.config.project_id,"active":active,"config":visible.then_some(&r.config),
             "persistent":visible && persistent,"restoring":restoring,
             "status":if active{&r.status}else if restoring{"正在恢复自动记忆"}else{"授权已暂停，请重新确认"},"since":r.since,"lastRun":r.last_run,
-            "lastSuccess":r.last_success,"coverage":r.last_scope,
+            "lastSuccess":r.last_success,"coverage":r.last_scope,"history":r.history.as_ref().filter(|_|visible).map(history::Progress::stats),
             "injections":r.injections,"lastInjection":r.last_injection}));
     }
     let mut projects = projects.into_iter().collect::<Vec<_>>();
@@ -538,6 +555,7 @@ pub(super) fn configure(
     mut config: Config,
     expected: Option<String>,
     persistent: bool,
+    reprocess_history: bool,
 ) -> ApiResult {
     let project = &config.project_id;
     let previous = load(ctx.state, project)?;
@@ -559,7 +577,13 @@ pub(super) fn configure(
             "对话管理需要开启明确决定自动记忆和跨会话使用。".into(),
         ));
     }
-    if config.review_history && (config.future_only || !config.auto_decisions)
+    if reprocess_history && !config.backfill
+        || config.use_project_facts && (!config.derive_project || !config.confirmed_only)
+        || config.derive_project && (!config.verify_project || config.recipients.is_empty())
+        || config.maintain_project && !config.verify_project
+        || config.verify_project && !config.backfill
+        || config.backfill && (config.future_only || !config.confirmed_only)
+        || config.review_history && (config.future_only || !config.auto_decisions)
         || config.resume_tasks && (config.recipients.is_empty() || !config.confirmed_only)
     {
         return Err(error("历史整理和任务交接的授权范围不匹配。".into()));
@@ -585,12 +609,25 @@ pub(super) fn configure(
     let runtime = &ctx.state.readonly.memory_automation;
     let mut grants = runtime.grants.lock().map_err(|_| unavailable())?;
     let rule = Rule {
+        history: config.backfill.then(|| {
+            history::Progress::start(
+                ctx,
+                &config,
+                previous
+                    .as_ref()
+                    .filter(|_| !reprocess_history)
+                    .and_then(|r| r.history.as_ref()),
+            )
+        }),
         last_command: None,
         prior_commands: vec![],
         last_success: previous.as_ref().and_then(|p| p.last_success.clone()),
         receipts: previous.map(|p| p.receipts).unwrap_or_default(),
         last_scope: None,
-        since: (config.future_only || config.review_history || config.resume_tasks)
+        since: (config.backfill
+            || config.future_only
+            || config.review_history
+            || config.resume_tasks)
             .then(|| chrono::Utc::now().timestamp_millis()),
         id: Uuid::new_v4().to_string(),
         config,

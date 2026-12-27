@@ -18,6 +18,10 @@ title 优先逐字使用用户指定的任务名，不含状态、字段、路�
 "#;
 
 pub(super) struct Batch {
+    history: Option<history::Input>,
+    // A refresh uses the regular durable claim during dispatch. Restore
+    // the live cursor afterwards, even if the provider rejects the call.
+    restore_digest: Option<Option<String>>,
     titles: Option<aliases::Plan>,
     project: String,
     pub(super) grant: Grant,
@@ -41,7 +45,52 @@ fn collect(
     initial: bool,
 ) -> Result<Option<Batch>> {
     let ctx = Context::open(state, Some(&grant.scope))?;
-    let (rule, services) = current_with_services(&ctx, &project, &grant)?;
+    let (mut rule, services) = current_with_services(&ctx, &project, &grant)?;
+    if initial
+        && rule.config.verify_project
+        && rule
+            .history
+            .as_ref()
+            .is_some_and(|h| h.consolidate && !h.interrupted)
+    {
+        // Plan outside the publication lock. Only an active project history
+        // grant may combine existing, still-verifiable suggestions.
+        let (updates, retired) = history::identity::consolidate(&ctx, &rule.config)?;
+        rule = ctx.publish(|| {
+            let mut active = current(&ctx, &project, &grant)?;
+            if active.change != rule.change || active.digest != rule.digest {
+                return Err(changed());
+            }
+            let db = store::open(state)?;
+            let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
+            for task in &updates {
+                store::save(state, task)?;
+                state.readonly.memory_shares.revoke(&task.id)?;
+            }
+            for task in &retired {
+                if tx
+                    .execute(
+                        "DELETE FROM task_memory_v1 WHERE id=? AND revision=?",
+                        params![task.id, task.revision],
+                    )
+                    .map_err(|_| unavailable())?
+                    != 1
+                {
+                    return Err(changed());
+                }
+                state.readonly.memory_shares.revoke(&task.id)?;
+            }
+            active
+                .history
+                .as_mut()
+                .ok_or_else(changed)?
+                .consolidated(&updates, &retired);
+            active.change += u64::from(!updates.is_empty());
+            write(state, &active)?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(active)
+        })?;
+    }
     let mut sources = ctx
         .sources
         .values()
@@ -53,44 +102,8 @@ fn collect(
     if sources.is_empty() {
         return Ok(None);
     }
+    sources.retain(|s| s.origin == local_agent_core::sessions::task_memory::MemoryOrigin::Main);
     let available = sources.len();
-    let mut partial = sources.len() > MAX_SESSIONS;
-    sources.truncate(MAX_SESSIONS);
-    let mut preview = state
-        .sessions
-        .memory_preview(&sources)
-        .map_err(native_error)?;
-    partial |= preview.partial;
-    if rule.config.future_only
-        && let Some(since) = rule.since
-    {
-        // Never admit undated excerpts or replies to a turn before consent.
-        let mut started = HashSet::new();
-        preview.candidates.retain(|row| {
-            if row
-                .at
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .is_none_or(|t| t.timestamp_millis() <= since)
-            {
-                return false;
-            }
-            if row.author == "用户" {
-                started.insert(row.session_id.clone());
-            }
-            started.contains(&row.session_id)
-        });
-    }
-    if rule.config.chat_commands {
-        if initial {
-            ctx.publish(|| {
-                let active = current(&ctx, &project, &grant)?;
-                let db = store::open(state)?;
-                commands::pending::observe(&db, &ctx, &active, &preview.candidates)
-            })?;
-        }
-        commands::filter(&mut preview.candidates, &ctx);
-    }
     let service = services
         .iter()
         .find(|s| s.version_id == rule.config.organizer)
@@ -131,6 +144,8 @@ fn collect(
     {
         let prompt = plan.prompt.clone();
         return Ok(Some(Batch {
+            history: None,
+            restore_digest: None,
             titles: Some(plan),
             project,
             grant,
@@ -146,6 +161,98 @@ fn collect(
             since: rule.since,
             change: rule.change,
         }));
+    }
+
+    if let Some(progress) = rule
+        .history
+        .filter(|p| p.pending() || (grant.config.maintain_project && !p.interrupted))
+    {
+        let maintenance = !progress.pending();
+        let step = history::prepare(
+            &ctx,
+            &grant.config,
+            progress,
+            rule.since.ok_or_else(changed)?,
+            &sources,
+            budget,
+        )?;
+        if step.prompt.is_empty() && !maintenance {
+            if initial {
+                ctx.publish(|| {
+                    let mut r = current(&ctx, &project, &grant)?;
+                    if r.change != rule.change {
+                        return Err(changed());
+                    }
+                    r.history = Some(step.input.progress);
+                    r.status = "历史检查结束".into();
+                    write(state, &r)
+                })?;
+            }
+            return Ok(None);
+        }
+        if !step.prompt.is_empty() {
+            if initial && rule.digest.as_ref() == Some(&step.digest) {
+                return Ok(None);
+            }
+            return Ok(Some(Batch {
+                history: Some(step.input),
+                restore_digest: maintenance.then_some(rule.digest),
+                titles: None,
+                project,
+                grant,
+                digest: step.digest,
+                provider: model.provider.clone(),
+                route,
+                output,
+                prompt: step.prompt,
+                rows: step.rows,
+                repeats: HashMap::new(),
+                partial: false,
+                available,
+                since: rule.since,
+                change: rule.change,
+            }));
+        }
+    }
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    let mut partial = sources.len() > MAX_SESSIONS;
+    sources.truncate(MAX_SESSIONS);
+    let mut preview = state
+        .sessions
+        .memory_preview(&sources)
+        .map_err(native_error)?;
+    partial |= preview.partial;
+    if (rule.config.future_only || rule.config.backfill)
+        && let Some(since) = rule.since
+    {
+        // Never admit undated excerpts or replies to a turn before consent.
+        let mut started = HashSet::new();
+        preview.candidates.retain(|row| {
+            if row
+                .at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .is_none_or(|t| t.timestamp_millis() <= since)
+            {
+                return false;
+            }
+            if row.author == "用户" {
+                started.insert(row.session_id.clone());
+            }
+            started.contains(&row.session_id)
+        });
+    }
+    if rule.config.chat_commands {
+        if initial {
+            ctx.publish(|| {
+                let active = current(&ctx, &project, &grant)?;
+                let db = store::open(state)?;
+                commands::pending::observe(&db, &ctx, &active, &preview.candidates)
+            })?;
+        }
+        commands::filter(&mut preview.candidates, &ctx);
     }
     let mut left = budget.saturating_sub(INSTRUCTION.len());
     let mut rows = Vec::new();
@@ -291,6 +398,8 @@ fn collect(
     }
     let prompt = format!("{INSTRUCTION}{}", Value::Array(data));
     Ok(Some(Batch {
+        history: None,
+        restore_digest: None,
         titles: None,
         project,
         grant,
@@ -310,6 +419,9 @@ fn collect(
 
 impl Batch {
     fn tasks(&self, ctx: &Context<'_>, text: &str) -> Result<(Vec<Task>, Vec<Task>, usize)> {
+        if let Some(input) = &self.history {
+            return history::resolve(input, ctx, &self.grant.config, &self.rows, text);
+        }
         let text = text.trim();
         let text = text
             .strip_prefix("```json")
@@ -380,6 +492,8 @@ impl Batch {
             }
             entries.reverse();
             tasks.push(Task {
+                topic: None,
+                outline: None,
                 auto_use: Default::default(),
                 retirement: None,
                 saved_via: None,
@@ -489,10 +603,13 @@ impl Batch {
                     curation::carry(task, &old, &batch);
                 }
                 curation::retain_topics(task, &old);
-            } else if !overlaps {
+            } else if !overlaps || curation::queried_progress(&old, &self.rows) {
                 continue;
             }
             replaced.push(old);
+        }
+        if self.grant.config.maintain_project && replaced.is_empty() && !tasks.is_empty() {
+            history::identity::extend_recent(ctx, &self.grant.config, &self.rows, &mut tasks)?;
         }
         Ok((tasks, replaced, 0))
     }
@@ -620,6 +737,7 @@ pub(super) fn answer_text(
     }
     Ok(answer.text)
 }
+const STALE_REPLY: &str = "会话或项目依据已变化，已丢弃旧回复";
 fn finish(
     state: &AppState,
     b: &Batch,
@@ -634,7 +752,7 @@ fn finish(
                     return Err(changed());
                 }
                 if rule.digest.as_ref() == Some(&b.digest) {
-                    rule.digest = None;
+                    rule.digest = b.restore_digest.clone().flatten();
                 }
                 rule.status = "本机路由繁忙，未发送整理请求，稍后重试".into();
                 write(state, &rule)
@@ -675,7 +793,7 @@ fn finish(
         Ok(text) => {
             let fresh = collect(state, b.project.clone(), b.grant.clone(), false)?;
             if fresh.as_ref().map(|x| &x.digest) != Some(&b.digest) {
-                Err("会话已变化，已丢弃旧回复")
+                Err(STALE_REPLY)
             } else {
                 match b.tasks(&ctx, &text) {
                     Err(err @ (StatusCode::SERVICE_UNAVAILABLE, _)) => return Err(err),
@@ -685,6 +803,7 @@ fn finish(
         }
         Err(message) => Err(message),
     };
+    let mut resume = result.is_ok() && b.history.is_some();
     ctx.publish(|| {
         let mut r = current(&ctx, &b.project, &b.grant)?;
         if r.change != b.change || r.digest.as_ref() != Some(&b.digest) {
@@ -692,7 +811,10 @@ fn finish(
         }
         let db = store::open(state)?;
         let tx = db.unchecked_transaction().map_err(|_| unavailable())?;
-        r.digest = Some(b.digest.clone());
+        r.digest = b
+            .restore_digest
+            .clone()
+            .unwrap_or_else(|| Some(b.digest.clone()));
         r.last_run = Some(chrono::Utc::now().to_rfc3339());
         match result {
             Ok((tasks, old, rejected)) => {
@@ -715,14 +837,22 @@ fn finish(
                     r.change += 1;
                 }
                 for t in &old {
-                    tx.execute(
-                        "DELETE FROM task_memory_v1 WHERE id=? AND revision=?",
-                        params![t.id, t.revision],
-                    )
-                    .map_err(|_| unavailable())?;
+                    if tx
+                        .execute(
+                            "DELETE FROM task_memory_v1 WHERE id=? AND revision=?",
+                            params![t.id, t.revision],
+                        )
+                        .map_err(|_| unavailable())?
+                        != 1
+                    {
+                        return Err(changed());
+                    }
                 }
                 for task in &tasks {
                     store::save(state, task)?;
+                    if task.revision > 1 {
+                        state.readonly.memory_shares.revoke(&task.id)?;
+                    }
                     // Do not retire an unseen duplicate until its representative
                     // has actually become a stored decision in this transaction.
                     for e in &task.entries {
@@ -773,16 +903,47 @@ fn finish(
                     r.status
                         .push_str(&format!("，跳过 {rejected} 组无效引用，保留原记忆"));
                 }
+                if let Some(input) = &b.history {
+                    let mut p = input.progress.clone();
+                    p.record(rejected, &tasks, input);
+                    r.status = if p.pending() {
+                        "正在分批整理历史会话"
+                    } else {
+                        "历史整理结束"
+                    }
+                    .into();
+                    r.history = Some(p);
+                } else if let Some(p) = &mut r.history {
+                    let updated = tasks.iter().filter(|t| t.topic.is_some()).count();
+                    p.updated(updated);
+                    resume = updated > 0 && p.pending();
+                }
                 for t in old {
                     state.readonly.memory_shares.revoke(&t.id)?
                 }
             }
-            Err(message) => r.status = message.into(),
+            Err(message) => {
+                r.status = message.into();
+                if b.history.is_some()
+                    && !(b.restore_digest.is_some() && message == STALE_REPLY)
+                    && let Some(progress) = &mut r.history
+                {
+                    // A failed billable page stays at its last committed cursor.
+                    // Keep processing new turns under their independent cutoff.
+                    progress.interrupted = true;
+                }
+            }
         }
         write(state, &r)?;
         tx.commit().map_err(|_| unavailable())?;
         if r.change != b.change {
             state.readonly.memory_automation.refresh();
+        }
+        if resume {
+            state
+                .readonly
+                .memory_automation
+                .enqueue(&b.project, &b.grant.id)?;
         }
         Ok(())
     })

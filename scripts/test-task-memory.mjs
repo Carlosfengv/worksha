@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import { zstdCompressSync } from "node:zlib";
 import { setTimeout as delay } from "node:timers/promises";
 
 assert(process.env.LOCAL_AGENT_TEST_SCRATCH, "run via pnpm test:task-memory");
@@ -216,6 +217,222 @@ async function call(config, method, params, expected = 200, headers = {}) {
   if (expected === 200) return r.json();
   await r.body?.cancel();
 }
+// Isolate a single repository-backed topic in the second fixture project.
+async function projectMaintenance(prompts) {
+  const file = path.join(other, "src/billing.ts");
+  const fixture = path.join(codex, "rollout-maintenance.jsonl");
+  const quote = "Billing 账单默认使用 USD，统一在 billing.ts 设置";
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(path.join(other, ".git/HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(file, 'export const billingCurrency = "USD";\n');
+  const messages = structuredClone(rollout);
+  messages[0].payload = {
+    id: "maintenance",
+    cwd: other,
+    git: { branch: "main" },
+  };
+  messages[1].payload.content[0].text = quote;
+  writeFileSync(
+    fixture,
+    messages.map((r) => JSON.stringify(r)).join("\n") + "\n",
+  );
+  const { scope, data } = await sources(6);
+  const projectId = data.items.find(
+    (s) => s.project === "beta" && s.agent === "codex",
+  ).projectId;
+  const options = async () => (await memory({ action: "automation" })).data;
+  const config = {
+    projectId,
+    agents: ["codex"],
+    organizer: (await options()).services[0].id,
+    recipients: [],
+    confirmedOnly: true,
+    backfill: true,
+    verifyProject: true,
+    maintainProject: true,
+  };
+  await memory({ action: "configure", config }, scope);
+  const settled = async (count) => {
+    for (let n = 0; n < 100; n++) {
+      const rule = (await options()).rules.find(
+        (r) => r.projectId === projectId,
+      );
+      if (rule.history?.checks === count && !rule.history.checking) return rule;
+      await delay(150);
+    }
+    throw Error("project verification stalled");
+  };
+  const first = await settled(1);
+  const read = async () => {
+    const { id, revision } = (
+      await memory({ action: "list", query: "" })
+    ).data.items.find((t) => t.title === "Billing 币种");
+    return (await memory({ action: "read", id, revision }, scope)).data
+      .projectFacts;
+  };
+  const initial = await read();
+  assert.equal(initial.relation, "supported");
+  assert.deepEqual(initial.conditions, [
+    { source: 1, text: 'billingCurrency = "USD"' },
+  ]);
+  assert.equal(initial.exceptions, undefined);
+  const count = prompts.length;
+  writeFileSync(file, 'export const billingCurrency = "EUR";\n');
+  assert.deepEqual(await read(), { relation: "stale" });
+  const check = { action: "check", projectId, expected: first.id };
+  await memory(check, scope);
+  assert.equal((await settled(2)).history.rechecks, 1);
+  assert.equal(prompts.length, count + 1);
+  assert.match(prompts.at(-1), /项目事实核验/);
+  const latest = await read();
+  assert.equal(latest.relation, "conflict");
+  assert.equal(latest.conditions, undefined);
+  assert.match(latest.sources[0].text, /EUR/);
+  await memory(check, scope);
+  await delay(1500);
+  assert.equal(prompts.length, count + 1);
+  // This response will already be obsolete when the server receives it.
+  writeFileSync(file, 'export const billingCurrency = "CAD";\n');
+  await memory(check, scope);
+  let discarded;
+  for (let i = 0; i < 90; i++) {
+    const rule = (await options()).rules.find((r) => r.projectId === projectId);
+    if (rule.status.includes("已丢弃旧回复")) {
+      discarded = rule;
+      break;
+    }
+    await delay(150);
+  }
+  assert.equal(discarded?.history?.interrupted, false);
+  assert.equal(discarded.history.checks, 2);
+  assert.deepEqual(await read(), { relation: "stale" });
+  await memory(check, scope);
+  assert.equal((await settled(3)).history.rechecks, 2);
+  assert.equal((await read()).relation, "supported");
+  // A one-off verification must not gain ongoing permission by reuse.
+  const once = { ...config, maintainProject: false };
+  await memory(
+    { action: "configure", config: once, expected: first.id },
+    scope,
+  );
+  const old = await settled(3);
+  const before = prompts.length;
+  writeFileSync(file, 'export const billingCurrency = "EUR";\n');
+  await memory({ ...check, expected: old.id }, scope);
+  await delay(1800);
+  assert.equal(prompts.length, before);
+  assert.deepEqual(await read(), { relation: "stale" });
+  await memory({ ...check, expected: old.id, action: "pause" }, scope);
+  assert.deepEqual(await read(), { relation: "paused" });
+  const { id, revision } = (
+    await memory({ action: "list", query: "" })
+  ).data.items.find((t) => t.title === "Billing 币种");
+  await memory({ action: "forget", id, revision }, scope);
+  renameSync(fixture, path.join(root, "maintenance.jsonl"));
+  await sources();
+
+  // Reread an authorized archive after appending one message. Only that
+  // message is selectable. A second session revises the same named setting.
+  const archive = fixture + ".zst";
+  const second = path.join(codex, "rollout-followup.jsonl.zst");
+  const pack = (target, id, turns) => {
+    const meta = structuredClone(messages[0]);
+    meta.payload.id = id;
+    const rows = turns.map(([text, seconds]) => {
+      const row = structuredClone(messages[1]);
+      row.payload.id = id + "-" + seconds;
+      row.payload.content[0].text = text;
+      row.timestamp = new Date(instant - 100000 + seconds * 1000).toISOString();
+      return row;
+    });
+    writeFileSync(
+      target,
+      zstdCompressSync(
+        Buffer.from(
+          [meta, ...rows].map((r) => JSON.stringify(r)).join("\n") + "\n",
+        ),
+      ),
+    );
+  };
+  const previous = ["Billing currency uses USD", 1];
+  const run = async (expected, n, turns, reused) => {
+    const fresh = await sources(n);
+    const start = prompts.length;
+    await memory({ action: "configure", config, expected }, fresh.scope);
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const current = (await options()).rules.find(
+        (r) => r.projectId === projectId,
+      );
+      const h = current.history;
+      if (
+        h?.turns === turns &&
+        !h.pending &&
+        !h.checking &&
+        !h.grouping &&
+        !h.interrupted
+      ) {
+        assert.equal(h.reused, reused);
+        const batches = prompts
+          .slice(start)
+          .filter((p) => p.includes("· 项目历史"));
+        assert.equal(batches.length, 1);
+        const selectable = JSON.parse(batches[0].split("\n").at(-1)).turns;
+        assert.equal(selectable.length, 1);
+        const matches = (
+          await memory({ action: "list", query: "" })
+        ).data.items.filter((t) => t.title === "Billing currency");
+        assert.equal(matches.length, 1);
+        const { id, revision } = matches[0];
+        const { task, amendments } = (
+          await memory({ action: "read", id, revision }, fresh.scope)
+        ).data;
+        assert.equal(task.entries.length, turns);
+        return {
+          id,
+          revision,
+          identity: task.topic.identity,
+          expected: current.id,
+          selected: selectable[0].user,
+          amendments,
+          scope: fresh.scope,
+        };
+      }
+      await delay(125);
+    }
+    throw Error("incremental knowledge did not settle");
+  };
+  pack(archive, "settings", [previous]);
+  const paused = (await options()).rules.find((r) => r.projectId === projectId);
+  const initialRule = await run(paused.id, 6, 1, 0);
+  assert.match(initialRule.identity, /^[0-9a-f]{64}$/);
+  pack(archive, "settings", [previous, ["Billing currency changed to EUR", 2]]);
+  const appended = await run(initialRule.expected, 6, 2, 1);
+  assert.equal(appended.selected, "Billing currency changed to EUR");
+  pack(second, "followup", [["Billing currency changed to GBP", 3]]);
+  const revised = await run(appended.expected, 7, 3, 2);
+  assert.equal(revised.selected, "Billing currency changed to GBP");
+  assert.equal(revised.id, initialRule.id);
+  assert.equal(revised.identity, initialRule.identity);
+  assert.ok(revised.revision > appended.revision);
+  assert.equal(revised.amendments.length, 2);
+  await memory(
+    { action: "pause", projectId, expected: revised.expected },
+    revised.scope,
+  );
+  await memory(
+    { action: "forget", id: revised.id, revision: revised.revision },
+    revised.scope,
+  );
+  renameSync(archive, path.join(root, "settings.jsonl.zst"));
+  renameSync(second, path.join(root, "followup.jsonl.zst"));
+  await sources();
+  console.log(
+    "PASS compressed history, incremental append, stable identity and cross-session revisions",
+  );
+  console.log(
+    "PASS project recheck, no replay, stale reply discarded, one-off grants and pause enforced",
+  );
+}
 async function automation(projectId) {
   const calls = [],
     prompts = [];
@@ -251,6 +468,78 @@ async function automation(projectId) {
       return;
     }
     if (
+      typeof content === "string" &&
+      content.startsWith("Worksha task memory v1 · 项目历史")
+    ) {
+      prompts.push(content);
+      const { turns } = JSON.parse(content.split("\n").at(-1));
+      assert.equal(turns.length, 1);
+      const layout = turns[0].user.includes("列表分栏");
+      text = JSON.stringify({
+        topics: [
+          {
+            title: layout ? "列表分栏" : "Billing 币种",
+            kind: "decision",
+            field: layout ? "独立字段" : "币种",
+            summary: layout ? "列表带独立字段时才分栏" : "默认 USD",
+            n: 1,
+            quote: turns[0].user,
+          },
+        ],
+      });
+    } else if (
+      typeof content === "string" &&
+      content.startsWith("Worksha task memory v1 · 跨会话归并")
+    ) {
+      prompts.push(content);
+      const layout = content.includes("列表分栏");
+      text = JSON.stringify({
+        groups: [
+          {
+            title: layout ? "列表分栏" : "Billing 币种",
+            summary: layout ? "列表带独立字段时才分栏" : "默认 USD",
+            kind: "knowledge",
+            ids: [1],
+          },
+        ],
+      });
+    } else if (
+      typeof content === "string" &&
+      content.startsWith("Worksha task memory v1 · 项目事实核验")
+    ) {
+      prompts.push(content);
+      const { evidence } = JSON.parse(content.split("\n").at(-1));
+      if (evidence.some(([, name]) => name === "docs/view.md")) {
+        text = JSON.stringify({
+          relation: "supported",
+          finding: "列表带独立字段时分栏",
+          refs: evidence
+            .filter(([, name]) => name === "docs/view.md")
+            .map(([id]) => id),
+        });
+      } else {
+        const [id, , , code] = evidence.find(
+          ([, name]) => name === "src/billing.ts",
+        );
+        if (code.includes("CAD")) {
+          writeFileSync(
+            path.join(other, "src/billing.ts"),
+            'export const billingCurrency = "USD";\n',
+          );
+        }
+        const conflict = code.includes("EUR");
+        text = JSON.stringify({
+          relation: conflict ? "conflict" : "supported",
+          finding: conflict ? "文件使用 EUR" : "文件使用 USD",
+          refs: [id],
+          conditions: [
+            { source: id, text: 'billingCurrency = "USD"' },
+            { source: id, text: "用户未要求的适用范围" },
+          ],
+          exceptions: [{ source: id, text: "除非用户主动关闭" }],
+        });
+      }
+    } else if (
       typeof content === "string" &&
       content.startsWith("Worksha task memory v1")
     ) {
@@ -564,6 +853,36 @@ async function automation(projectId) {
         {
           action: "configure",
           config: { ...config, ...flags, expandTitles: true },
+        },
+        view.scope,
+        400,
+      );
+    }
+    await memory(
+      {
+        action: "configure",
+        config: {
+          ...config,
+          futureOnly: false,
+          confirmedOnly: true,
+          backfill: true,
+          maintainProject: true,
+          verifyProject: false,
+        },
+      },
+      view.scope,
+      400,
+    );
+    // Access to historical conversations alone cannot send working-tree text.
+    for (const flags of [
+      { confirmedOnly: true, backfill: false },
+      { confirmedOnly: false, backfill: true },
+      { confirmedOnly: true, backfill: true, futureOnly: true },
+    ]) {
+      await memory(
+        {
+          action: "configure",
+          config: { ...config, ...flags, verifyProject: true },
         },
         view.scope,
         400,
@@ -1624,6 +1943,10 @@ async function automation(projectId) {
         };
         await erase();
         // Two occurrences were queued before a manual save and forget.
+        // Retirement covers the entire millisecond of the forget operation.
+        // A genuinely new instruction must start after that cutoff.
+        const forgottenAt = Date.now();
+        await until(() => Date.now() > forgottenAt);
         block();
         assert.match(await appendTurn(incoming), /自动重试/);
         assert.match(await appendTurn(incoming), /自动重试/);
@@ -2085,6 +2408,7 @@ async function automation(projectId) {
     ])
       renameSync(path.join(claude, file), path.join(root, file));
     await sources();
+    await projectMaintenance(prompts);
     // A fresh process has no runtime grants. Recover only explicit consent,
     // never a removed project or a one-time rescan request.
     {
@@ -2102,6 +2426,11 @@ async function automation(projectId) {
             confirmedOnly: true,
           },
         };
+        await memory(
+          { ...request, reprocessHistory: true },
+          snapshot.scope,
+          400,
+        );
         await memory(request, snapshot.scope);
         const saved = primaryRule(await get());
         assert(saved.active && saved.persistent);

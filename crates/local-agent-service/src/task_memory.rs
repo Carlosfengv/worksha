@@ -21,7 +21,10 @@ mod commands;
 mod confidence;
 mod decisions;
 mod e5;
+mod grounding;
+mod handoff;
 mod highlights;
+mod history;
 mod hybrid;
 mod injection;
 mod intent;
@@ -113,6 +116,8 @@ enum Action {
         expected: Option<String>,
         #[serde(default)]
         persistent: bool,
+        #[serde(default)]
+        reprocess_history: bool,
     },
     Pause {
         project_id: String,
@@ -202,6 +207,11 @@ struct Entry {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Task {
+    // Persisted only in SQLite. Never serialize local indexes into handoffs.
+    #[serde(default, skip_serializing)]
+    outline: Option<handoff::Outline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topic: Option<history::Topic>,
     #[serde(skip)]
     auto_use: store::AutomaticUse,
     id: String,
@@ -350,7 +360,7 @@ impl<'a> Context<'a> {
     /// excerpt budget is per source. Keep only its verified keys, scoped to
     /// this read and the final authorization check in publish().
     fn page_verifier(&self) -> impl FnMut(&Task) -> bool {
-        let mut keys = HashMap::<String, Option<HashSet<String>>>::new();
+        let mut keys = HashMap::<(String, bool), Option<HashSet<String>>>::new();
         move |task| {
             if !self.visible(task) || task.origins.len() > MAX_SESSIONS {
                 return false;
@@ -359,17 +369,21 @@ impl<'a> Context<'a> {
                 return self.evidence(task).is_ok();
             }
             for id in task.origins.keys() {
-                let current = keys.entry(id.clone()).or_insert_with(|| {
-                    let view = self
-                        .state
-                        .sessions
-                        .memory_preview(&[&self.sources[id]])
+                let current = keys
+                    .entry((id.clone(), task.topic.is_some()))
+                    .or_insert_with(|| {
+                        let refs = [&self.sources[id]];
+                        let view = if task.topic.is_some() {
+                            self.state.sessions.memory_history(&refs)
+                        } else {
+                            self.state.sessions.memory_preview(&refs)
+                        }
                         .ok()?;
-                    if !view.temporary.is_empty() {
-                        return None;
-                    }
-                    Some(view.candidates.into_iter().map(|entry| entry.key).collect())
-                });
+                        if !view.temporary.is_empty() {
+                            return None;
+                        }
+                        Some(view.candidates.into_iter().map(|entry| entry.key).collect())
+                    });
                 if current.is_none() {
                     return false;
                 }
@@ -377,7 +391,7 @@ impl<'a> Context<'a> {
             task.entries.iter().all(|e| {
                 task.origins.contains_key(&e.session_id)
                     && keys
-                        .get(&e.session_id)
+                        .get(&(e.session_id.clone(), task.topic.is_some()))
                         .and_then(Option::as_ref)
                         .is_some_and(|k| k.contains(&e.key))
             })
@@ -390,7 +404,9 @@ impl<'a> Context<'a> {
         work: Option<&HashSet<&str>>,
     ) -> Result<local_agent_core::sessions::task_memory::Preview> {
         let refs = self.resolve(&task.origins.keys().cloned().collect::<Vec<_>>())?;
-        let current = if let Some(keys) = work {
+        let current = if task.topic.is_some() {
+            self.state.sessions.memory_history(&refs)
+        } else if let Some(keys) = work {
             self.state.sessions.memory_handoff(&refs, keys)
         } else if let [source] = refs.as_slice()
             && task.saved_via.is_some()
@@ -426,7 +442,10 @@ impl<'a> Context<'a> {
         if revision > 0 && self.checked(&id, revision)?.project_id != project_id {
             return Err(changed());
         }
-        let preview = if let [source] = refs.as_slice()
+        let historical = revision > 0 && self.checked(&id, revision)?.topic.is_some();
+        let preview = if historical {
+            self.state.sessions.memory_history(&refs)
+        } else if let [source] = refs.as_slice()
             && revision > 0
             && self.checked(&id, revision)?.saved_via.is_some()
         {
@@ -472,6 +491,8 @@ impl<'a> Context<'a> {
             });
         }
         let mut task = Task {
+            topic: historical.then(history::Topic::default),
+            outline: None,
             auto_use: Default::default(),
             retirement: None,
             id,
@@ -583,9 +604,18 @@ impl<'a> Context<'a> {
                 config,
                 expected,
                 persistent,
+                reprocess_history,
             } => {
-                return self
-                    .publish(|| automatic::configure(self, owner, config, expected, persistent));
+                return self.publish(|| {
+                    automatic::configure(
+                        self,
+                        owner,
+                        config,
+                        expected,
+                        persistent,
+                        reprocess_history,
+                    )
+                });
             }
             Action::Pause {
                 project_id,
@@ -642,6 +672,7 @@ impl<'a> Context<'a> {
                 let terms = retrieval::query_terms(&q);
                 let tasks = store::tasks(self.state)?;
                 let mut items = Vec::new();
+                let (states, pending) = history::policy::library(self, &tasks);
                 let scores = if terms.is_empty() {
                     Vec::new()
                 } else {
@@ -697,14 +728,20 @@ impl<'a> Context<'a> {
                     // Preserve chronological listing without a search query.
                     let rank = score.map_or(0.0, |s| s.total - lifetime::search_penalty(t, day));
                     items.push((rank, json!({"id":t.id,"title":t.title,"revision":t.revision,"automatic":t.automatic,"review":t.review,"project":sources[0].project,
-                        "sources":sources,"count":t.entries.len(),"group":highlights::group(t,day),"autoUse":t.auto_use,"savedVia":t.saved_via,
+                        "projectState":states.get(&t.id),"knowledgeSection":t.knowledge_section(&sources),
+                        "historical":t.automatic&&t.topic.is_some(),"repositoryCitations":t.topic.as_ref().is_some_and(history::Topic::grounded),"supportOrder":t.topic.as_ref().map(history::Topic::support_order),"sources":sources,"count":t.entries.len(),"group":highlights::group(t,day),"autoUse":t.auto_use,"savedVia":t.saved_via,
                         "category":highlights::category(t,day),"historyReason":highlights::history_reason(t,day),
+                        "progressState":t.progress_state(day),
                         "sourceAt":t.entries.iter().filter(|e|e.author=="用户").filter_map(|e|e.at.as_deref()).max(),
                         "expiredCount":t.expired_keys(day).len(),"updatedAt":t.updated_at,"share":share})));
                 }
                 items.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let items = items.into_iter().map(|(_, row)| row).collect::<Vec<_>>();
-                json!({"items":items})
+                let mut response = json!({"items":items});
+                if !pending.is_empty() {
+                    response["verificationPending"] = json!(pending);
+                }
+                response
             }
             Action::Preview { session_ids } => {
                 let preview = self
@@ -728,9 +765,29 @@ impl<'a> Context<'a> {
                 let sources: Vec<_> = t.origins.keys().map(|k| &self.sources[k]).collect();
                 let verified = self.evidence(&t).is_ok();
                 let day = maintenance::today();
-                let expired = t.expired_keys(day);
+                let discussion = t.historical_discussion();
+                if (discussion
+                    || !verified
+                    || t.auto_use.paused
+                    || t.review == Some(decisions::Review::Withdrawn)
+                    || !t.expired_keys(day).is_empty())
+                    && let Some(topic) = &mut t.topic
+                {
+                    topic.hide_explanations();
+                }
                 return self.publish(|| {
                     let auto_use = store::get(self.state, &id, revision)?.auto_use;
+                    let facts = if verified && !auto_use.paused { history::project_facts(self, &t) } else { None };
+                    let project_state = if verified && !auto_use.paused && t.topic.is_some() {
+                        history::policy::library(self,&store::tasks(self.state)?).0.remove(&id)
+                    } else {None};
+                    if let Some(topic)=&mut t.topic {
+                        topic.strip_check();
+                        if facts.as_ref().is_some_and(|f| f["relation"]=="inconsistent") {
+                            topic.hide_explanations();
+                        }
+                    }
+                    let expired = t.expired_keys(day);
                     let share = self.state.readonly.memory_shares.status(&t, &self.scope)?;
                     let preference=maintenance::preference(self,&t)?;
                     let feedback=activity::history(self,&t)?;
@@ -740,7 +797,8 @@ impl<'a> Context<'a> {
                         "text":p.entries.iter().filter(|e| e.author=="用户" && !p.expired(e,maintenance::today())).map(|e| &e.text).collect::<Vec<_>>()
                     }));
                     json_value(json!({"scope":self.scope,"data":{
-                        "task":t,"autoUse":auto_use,"previous":previous,"preference":preference,"feedback":feedback,"expiredKeys":expired,
+                        "task":t,"projectState":project_state,"projectFacts":facts,"discussion":discussion,
+                        "amendments":if verified && !auto_use.paused {t.amendments()}else{vec![]},"autoUse":auto_use,"previous":previous,"preference":preference,"feedback":feedback,"expiredKeys":expired,
                         "category":highlights::category(&t,day),"historyReason":highlights::history_reason(&t,day),
                         "inactiveReasons":t.entries.iter().filter_map(|e| t.inactive_reason(e, day).map(|r| (&e.key,r))).collect::<HashMap<_,_>>(),
                         "sources":sources,"handoff":(verified && expired.len()!=t.entries.len()).then(||t.handoff()),"share":share
@@ -821,16 +879,51 @@ impl Task {
                 ""
             }
         );
+        let discussion = self.historical_discussion();
+        let amendments = self.amendments();
+        let replaced = |key: &str| amendments.iter().any(|(old, _)| *old == key);
+        let latest = |key: &str| amendments.iter().any(|(_, new)| *new == key);
+        if !amendments.is_empty() {
+            text.push_str("\n【当前要求 · 仅替代同一属性，尚未验证实现】");
+            for item in &self.entries {
+                if latest(&item.key) && !replaced(&item.key) {
+                    text.push_str(&format!("\n- 用户最新要求 · {}", item.text));
+                }
+            }
+            for item in &self.entries {
+                if replaced(&item.key)
+                    && let Some(remainder) = item.handoff_requirement()
+                {
+                    text.push_str(&format!("\n- 【仍需保留的要求】{remainder}"));
+                }
+            }
+        }
+        let mut remaining = !amendments.is_empty();
         for item in self.entries.iter().filter(|e| !self.expired(e, day)) {
+            if replaced(&item.key) || latest(&item.key) {
+                continue;
+            }
+            if remaining {
+                text.push_str("\n【其余原话 · 待核实，实施情况未知】");
+                remaining = false;
+            }
             let label = match item.kind {
                 Kind::Goal => "目标",
                 Kind::Constraint => "约束",
+                Kind::Decision if discussion => "讨论原话，尚未定案",
+                Kind::Decision if self.automatic && self.topic.is_some() => "历史要求，待核实",
                 Kind::Decision => "决定",
                 Kind::Report => "助手自述，待核查",
                 Kind::FollowUp => "待办",
                 Kind::Failure => "异常",
             };
             text.push_str(&format!("\n- 【{} · {}】{}", label, item.author, item.text));
+        }
+        if !amendments.is_empty() {
+            text.push_str(&format!(
+                "\n【历史变更 · {} 处旧值已省略，不再沿用。原值请标为未知】",
+                amendments.len()
+            ));
         }
         if self.partial {
             text.push_str("\n来源有省略，仅包含本次选定内容。");

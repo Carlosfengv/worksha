@@ -40,10 +40,13 @@ impl Task {
     }
 
     pub(super) fn frozen(&self) -> bool {
-        self.auto_use.paused || !self.automatic || self.review.is_some()
+        self.topic.is_some() || self.auto_use.paused || !self.automatic || self.review.is_some()
     }
 
     pub(super) fn eligible(&self, confirmed_only: bool, auto_decisions: bool) -> bool {
+        if self.topic.is_some() && self.automatic {
+            return false;
+        }
         match self.review {
             Some(Review::Applied) => auto_decisions || !confirmed_only,
             Some(_) => false,

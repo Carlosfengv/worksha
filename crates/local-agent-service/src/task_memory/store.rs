@@ -135,6 +135,13 @@ fn document(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, AutomaticUse)> {
 
 fn decode((raw, auto_use): (String, AutomaticUse)) -> Result<Task> {
     let mut task: Task = serde_json::from_str(&raw).map_err(|_| unavailable())?;
+    if task
+        .outline
+        .as_ref()
+        .is_none_or(|o| o.missing_progress(&task))
+    {
+        task.outline = Some(handoff::Outline::build(&task));
+    }
     task.auto_use = auto_use;
     Ok(task)
 }
@@ -215,8 +222,24 @@ pub(super) fn set_automatic_use(
     })
 }
 
+// Rebuild on every write, including edits, in the same row and transaction.
+// Older databases remain readable and gain the projection on the next save.
+pub(super) fn encode(task: &Task) -> Result<String> {
+    #[derive(Serialize)]
+    struct Stored<'a> {
+        #[serde(flatten)]
+        task: &'a Task,
+        outline: handoff::Outline,
+    }
+    serde_json::to_string(&Stored {
+        task,
+        outline: handoff::Outline::build(task),
+    })
+    .map_err(|_| unavailable())
+}
+
 pub(super) fn save(state: &AppState, task: &Task) -> Result<()> {
-    let raw = serde_json::to_string(task).map_err(|_| unavailable())?;
+    let raw = encode(task)?;
     let db = open(state)?;
     let n = if task.revision == 1 {
         db.execute(

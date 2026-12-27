@@ -86,6 +86,20 @@ pub(super) fn excerpt(task: &Task, day: NaiveDate) -> Option<Value> {
             entry.valid_through.clone().or_else(|| lifetime::deadline(&entry.text,entry.at.as_deref()))})
     };
     let mut primary = render(e);
+    if task.historical_discussion() {
+        primary["discussion"] = json!(true);
+        return Some(primary);
+    }
+    if let Some(topic) = &task.topic
+        && task.automatic
+        && !task.auto_use.paused
+        && task.expired_keys(day).is_empty()
+    {
+        primary["explanation"] = json!(topic.explanation(&e.key));
+        if primary["explanation"].is_string() {
+            return Some(primary);
+        }
+    }
     if e.agreement() {
         let mut seen = HashSet::from([e.text.as_str()]);
         let other: Vec<_> = current(task, day)
@@ -126,12 +140,25 @@ pub(super) fn page(ctx: &Context<'_>, versions: Vec<Version>) -> ApiResult {
         Vec::new()
     };
     let mut rows = Vec::new();
+    let mut assessments = Vec::new();
     let mut verified = ctx.page_verifier();
     for task in tasks {
         let mut row = json!({"id":task.id, "revision":task.revision});
         if group(&task, day) != "history" && verified(&task) {
             row["verified"] = json!(true);
+            if task.progress_only()
+                && let Some(check) = task.pending_check(day)
+            {
+                row["pendingCheck"] = json!(check);
+            }
+            let lines = task.progress_lines(day);
+            if !lines.is_empty() {
+                row["progressLines"] = json!(lines);
+            }
             row["excerpt"] = json!(excerpt(&task, day));
+            if task.topic.is_some() {
+                row["amendmentCount"] = json!(task.amendments().len());
+            }
             if matches!(task.review, Some(Review::Conflict | Review::Uncertain))
                 && let Some(old) = decisions::unique_previous(ctx, &task, &library)
                 && verified(old)
@@ -142,6 +169,9 @@ pub(super) fn page(ctx: &Context<'_>, versions: Vec<Version>) -> ApiResult {
                     row["retainedCount"] = json!(retained.len());
                 }
             }
+        }
+        if row["verified"] == true && task.topic.is_some() && task.automatic {
+            assessments.push((rows.len(), task));
         }
         rows.push(row);
     }
@@ -160,6 +190,19 @@ pub(super) fn page(ctx: &Context<'_>, versions: Vec<Version>) -> ApiResult {
                 .map_err(|_| unavailable())?
             {
                 return Err(changed());
+            }
+        }
+        for (index, task) in assessments {
+            if let Some(mut facts) = history::project_facts(ctx, &task) {
+                if let Some(fields) = facts.as_object_mut() {
+                    fields.remove("sources");
+                }
+                if facts["relation"] == "inconsistent"
+                    && let Some(excerpt) = rows[index]["excerpt"].as_object_mut()
+                {
+                    excerpt.remove("explanation");
+                }
+                rows[index]["assessment"] = facts;
             }
         }
         json_value(json!({"scope":ctx.scope,"data":{"items":rows}}))

@@ -109,7 +109,20 @@ pub(super) enum Reason {
     Semantic,
     Reranked,
     PriorTopic,
+    ProjectSidebar,
+    ProjectLayout,
+    ProjectFact,
     Resume,
+}
+
+impl Reason {
+    pub(super) fn derived(self) -> Option<&'static str> {
+        match self {
+            Self::ProjectSidebar => Some("侧栏状态与计数传值"),
+            Self::ProjectLayout => Some("列表布局与数据状态"),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn select(

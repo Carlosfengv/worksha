@@ -313,6 +313,8 @@ fn remember(
         return Ok((UNCLEAR, None));
     }
     let mut task = Task {
+        topic: None,
+        outline: None,
         auto_use: Default::default(),
         retirement: None,
         id: Uuid::new_v4().to_string(),

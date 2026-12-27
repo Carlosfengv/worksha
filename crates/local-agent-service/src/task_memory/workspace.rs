@@ -9,6 +9,8 @@ use std::{
 
 const GUIDE_LIMIT: usize = 256;
 const BYTE_LIMIT: u64 = 128 * 1024;
+mod bounded;
+pub(super) use bounded::with_read_status;
 
 #[derive(Serialize)]
 struct Guide {
@@ -17,7 +19,35 @@ struct Guide {
     lines: Vec<Value>,
 }
 
-fn read_doc(root: &Path, name: &str) -> Option<Guide> {
+pub(super) fn read_file(root: &Path, name: &str) -> Option<String> {
+    bounded::read(root, name)
+}
+
+fn matches_project(root: &Path, project: &str) -> bool {
+    root.parent().is_some()
+        && root.to_str().is_some_and(|path| {
+            local_agent_core::projects::identity(path)
+                .is_some_and(|id| id.id == project && id.git_root.as_deref() == Some(path))
+        })
+}
+
+pub(super) fn project_head(root: &Path, project: &str) -> Option<String> {
+    let project = project.to_owned();
+    bounded::probe(root, move |dir| {
+        if !matches_project(dir, &project) {
+            return None;
+        }
+        read_checked(dir, ".git/HEAD")
+    })
+}
+
+fn read_checked(root: &Path, name: &str) -> Option<String> {
+    if !Path::new(name)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
     let path = root.join(name);
     if path.canonicalize().ok()? != path {
         return None;
@@ -37,6 +67,11 @@ fn read_doc(root: &Path, name: &str) -> Option<Guide> {
     if text.len() as u64 > BYTE_LIMIT || text.contains('\0') {
         return None;
     }
+    Some(text)
+}
+
+fn read_doc(root: &Path, name: &str) -> Option<Guide> {
+    let text = read_file(root, name)?;
     let mut header = text.starts_with("---");
     let mut fence = false;
     let mut title = None;
@@ -83,7 +118,7 @@ fn read_doc(root: &Path, name: &str) -> Option<Guide> {
     })
 }
 
-fn guides(root: &Path) -> Result<(Vec<Guide>, bool)> {
+fn guide_names(root: &Path) -> Result<(Vec<String>, bool)> {
     let mut names = vec![
         "AGENTS.md".to_owned(),
         "CLAUDE.md".into(),
@@ -123,6 +158,21 @@ fn guides(root: &Path) -> Result<(Vec<Guide>, bool)> {
         }
     }
     names.sort();
+    Ok((names, partial))
+}
+
+fn guides(root: &Path, project: &str) -> Result<(Vec<Guide>, bool)> {
+    let project = project.to_owned();
+    let Some(names) = bounded::probe(root, move |dir| {
+        Some(if matches_project(dir, &project) {
+            guide_names(dir)
+        } else {
+            Err(changed())
+        })
+    }) else {
+        return Ok((vec![], true));
+    };
+    let (names, mut partial) = names?;
     let mut result = Vec::new();
     for name in names {
         if result.len() == GUIDE_LIMIT {
@@ -131,6 +181,9 @@ fn guides(root: &Path) -> Result<(Vec<Guide>, bool)> {
         }
         if let Some(g) = read_doc(root, &name) {
             result.push(g);
+        } else if bounded::stalled(root) {
+            partial = true;
+            break;
         }
     }
     Ok((result, partial))
@@ -187,7 +240,7 @@ pub(super) fn read(
                 && t.project_id == project
             {
                 receipts.push(
-                    json!({"at":r.at,"source":s,"title":t.title,"reason":r.reason,
+                    json!({"at":r.at,"source":s,"title":r.reason.and_then(confidence::Reason::derived).unwrap_or(&t.title),"reason":r.reason,
                     "id":t.id,"revision":t.revision,"unrelated":r.unrelated}),
                 );
             }
@@ -199,14 +252,7 @@ pub(super) fn read(
             .find_map(|s| s.root.as_deref())
             .ok_or_else(changed)?;
         let root = Path::new(path);
-        let identity = local_agent_core::projects::identity(path).ok_or_else(changed)?;
-        if identity.id != project
-            || identity.git_root.as_deref() != Some(path)
-            || root.parent().is_none()
-        {
-            return Err(changed());
-        }
-        guides(root)?
+        guides(root, project)?
     } else {
         (vec![], false)
     };
@@ -304,13 +350,26 @@ pub(super) fn read(
         }
         relevant.sort_by_key(|v| std::cmp::Reverse(v.0));
         docs = relevant.into_iter().take(3).map(|v| v.1).collect();
-        progress = json!({"title":t.title,"partial":t.partial||trace.partial,"entries":entries,"activity":trace.activity});
+        let reports = t
+            .entries
+            .iter()
+            .filter(|e| {
+                t.topic.is_some()
+                    && e.kind == Kind::Report
+                    && !t.expired(e, day)
+                    && entries.iter().any(|user| user.session_id == e.session_id)
+            })
+            .collect::<Vec<_>>();
+        progress = json!({"title":t.title,"partial":t.partial||trace.partial,"entries":entries,"activity":trace.activity,"reports":reports});
         checked.push(t);
     }
     ctx.publish(||{
         if day!=maintenance::today(){return Err(changed());}
         for t in &checked{
             if ctx.checked(&t.id,t.revision)?.auto_use.paused{return Err(changed());}
+        }
+        if let Some(task)=checked.last().filter(|_|!progress.is_null()){
+            progress["projectFacts"]=json!(history::project_facts(ctx,task));
         }
         receipts.retain(|r|ctx.checked(r["id"].as_str().unwrap_or_default(),r["revision"].as_u64().unwrap_or_default() as u32).is_ok());
         json_value(json!({"scope":ctx.scope,"data":{"sessions":sources.len(),"receipts":receipts,"guides":docs,"partial":partial,"progress":progress,"knowledge":selected}}))
@@ -327,7 +386,12 @@ mod tests {
         let guide = root.join("AGENTS.md");
         fs::write(&guide,"---\ntitle: private metadata\n---\n# 详情页资源布局\n```\nnot a rule\n```\n- 详情页应使用 Dialog 编辑。\n").unwrap();
         std::os::unix::fs::symlink(&guide, root.join("CLAUDE.md")).unwrap();
-        let (docs, partial) = guides(&root).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        let project = local_agent_core::projects::identity(root.to_str().unwrap())
+            .unwrap()
+            .id;
+        assert!(guides(&root, "other").is_err());
+        let (docs, partial) = guides(&root, &project).unwrap();
         assert!(!partial);
         assert_eq!(docs.len(), 1);
         assert_eq!(
@@ -340,6 +404,6 @@ mod tests {
             &docs[0]
         ));
         fs::hard_link(&guide, root.join("other")).unwrap();
-        assert!(guides(&root).unwrap().0.is_empty());
+        assert!(guides(&root, &project).unwrap().0.is_empty());
     }
 }
