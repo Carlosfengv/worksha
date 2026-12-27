@@ -1,12 +1,6 @@
 import { useAgentDirectory } from "@/shared/hooks/use-agent-directory";
 import type { Snapshot } from "@/app/types";
 import { Badge } from "@/components/ui/badge";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import { connectionView } from "@/features/agents/connection-display";
 import { type AgentProductId } from "@/shared/types/agent";
 
@@ -69,27 +63,16 @@ export function AgentConnectionStatus({
         </p>
       )}
       {!compact && (
-        <Accordion className="w-full">
-          <AccordionItem value="connection">
-            <AccordionTrigger>
-              {agentId.startsWith("codex-")
-                ? "连接详情 · CLI 与桌面共用 Codex 配置"
-                : "连接详情"}
-            </AccordionTrigger>
-            <AccordionContent>
-              <div className="space-y-2 text-label text-fg-muted">
-                <p>{view.description}</p>
-                {agentId.startsWith("codex-") && (
-                  <p>切换或恢复配置会同时影响 Codex CLI 与桌面端。</p>
-                )}
-                {view.loginNote && <p>{view.loginNote}</p>}
-                {launcher && !view.confirmed && view.mode !== "gateway" && (
-                  <p>观测入口已就绪，尚未收到请求。</p>
-                )}
-              </div>
-            </AccordionContent>
-          </AccordionItem>
-        </Accordion>
+        <div className="space-y-1 text-label text-fg-muted">
+          <p>{view.description}</p>
+          {agentId.startsWith("codex-") && (
+            <p>CLI 与桌面共用 Codex 配置，切换或恢复会同时生效。</p>
+          )}
+          {view.loginNote && <p>{view.loginNote}</p>}
+          {launcher && !view.confirmed && view.mode !== "gateway" && (
+            <p>观测入口已就绪，尚未收到请求。</p>
+          )}
+        </div>
       )}
     </div>
   );

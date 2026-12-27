@@ -1,30 +1,20 @@
 import { expect, test } from "@playwright/test";
 
-test("the cost disclosure fills its container at narrow and wide window widths", async ({
+test("the cost summary fits its container at narrow and wide window widths", async ({
   page,
 }) => {
   await page.goto(
     "/tests/frontend/tables.html?mode=activity&fees=1#/agents/claude-code-cli?tab=overview",
   );
   const cost = page.getByLabel("关联费用", { exact: true });
-  const toggle = cost.getByRole("button", { name: "费用统计依据" });
   for (const width of [720, 1280]) {
     await page.setViewportSize({ width, height: 860 });
-    for (const expanded of ["false", "true"] as const) {
-      await expect(toggle).toHaveAttribute("aria-expanded", expanded);
-      await expect
-        .poll(async () => {
-          const [region, trigger] = await Promise.all([
-            cost.boundingBox(),
-            toggle.boundingBox(),
-          ]);
-          return region && trigger
-            ? Math.abs(region.width - trigger.width)
-            : Infinity;
-        })
-        .toBeLessThanOrEqual(1);
-      await toggle.click();
-    }
+    await expect(cost).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBeTruthy();
   }
 });
 
@@ -40,7 +30,6 @@ test("Agent keeps response and gateway costs separate, including actual zero and
     "< 0.0001 USD",
   );
   await expect(cost).toContainText("原生覆盖未确认");
-  await cost.getByRole("button", { name: "费用统计依据" }).click();
   await expect(cost).toContainText("这些响应不再增加费用或计价未知次数");
   await page.getByRole("tab", { name: "用量与额度", exact: true }).click();
   const usage = page.getByLabel("模型调用费用", { exact: true });
@@ -74,7 +63,6 @@ test("Session fee view does not reuse another Session's known cost and links to 
     "/tests/frontend/tables.html?mode=activity&fees=1#/sessions/claude%3Aa",
   );
   await page.getByRole("tab", { name: /^上下文与文件/ }).click();
-  await page.getByRole("button", { name: "费用", exact: true }).click();
   await expect(
     page
       .getByLabel("关联费用", { exact: true })
@@ -88,7 +76,6 @@ test("Session fee view does not reuse another Session's known cost and links to 
     "/tests/frontend/tables.html?mode=activity&fees=1#/sessions/claude%3Ab",
   );
   await page.getByRole("tab", { name: /^上下文与文件/ }).click();
-  await page.getByRole("button", { name: "费用", exact: true }).click();
   const cost = page.getByLabel("关联费用", { exact: true });
   await expect(cost).toContainText("未关联到网关调用，费用未知");
   await expect(cost).not.toContainText("0.000000004");

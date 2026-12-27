@@ -7,12 +7,6 @@ import {
   useState,
 } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -377,25 +371,12 @@ export function ProviderOperationRecovery({
       )}
     </div>
   );
+  if (compact && !storageError && !rows.length && !hasPending) {
+    return null;
+  }
   return (
     <section aria-label="服务商操作恢复">
-      {compact ? (
-        <Accordion type="multiple" className="w-full min-w-0">
-          <AccordionItem value="recovery">
-            <AccordionTrigger>
-              操作恢复
-              {storageError
-                ? " · 记录暂不可读"
-                : rows.length || hasPending
-                  ? " · 有待核查记录"
-                  : ""}
-            </AccordionTrigger>
-            <AccordionContent>{controls}</AccordionContent>
-          </AccordionItem>
-        </Accordion>
-      ) : (
-        controls
-      )}
+      {controls}
       <Dialog
         open={!!review}
         onOpenChange={(open) => {

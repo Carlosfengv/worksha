@@ -178,6 +178,23 @@ export function TaskConversation({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {related.map((item) => (
+            <Button
+              key={item.id}
+              size="sm"
+              variant="ghost"
+              onClick={() => onOpen(item.id)}
+            >
+              {item.id === task.parentTaskId ? "交接来源" : "接手任务"} ·{" "}
+              {agentLabels[item.agent]}
+            </Button>
+          ))}
+          {!current && task.sessionId && task.phase !== "unknown" && (
+            <Button size="sm" variant="tertiary" onClick={onHandoff}>
+              交给{" "}
+              {agentLabels[task.agent === "opencode" ? "claude" : "opencode"]}
+            </Button>
+          )}
           {task.sessionId && (
             <Button
               size="sm"
@@ -210,6 +227,10 @@ export function TaskConversation({
           )}
         </div>
       </header>
+      <p className="break-all text-label text-fg-subtle">
+        {task.directory}
+        {task.route ? ` · ${task.route}` : ""}
+      </p>
       {task.agent === "claude" && claudeConnection && (
         <p className="text-label text-fg-muted" role="status">
           {claudeConnection.requestScope === "current"
@@ -221,34 +242,6 @@ export function TaskConversation({
                 : "无法确认 Claude Code 的网关归属，请核对连接后再继续。"}
         </p>
       )}
-      <details className="space-y-2">
-        <summary className="cursor-pointer text-label text-fg-muted">
-          会话详情
-        </summary>
-        <p className="break-all text-label text-fg-muted">{task.directory}</p>
-        <p className="break-all text-label text-fg-subtle">{task.route}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          {related.map((item) => (
-            <Button
-              key={item.id}
-              size="sm"
-              variant="ghost"
-              onClick={() => onOpen(item.id)}
-            >
-              {item.id === task.parentTaskId ? "交接来源" : "接手任务"} ·{" "}
-              {agentLabels[item.agent]}
-            </Button>
-          ))}
-          {!current && task.sessionId && task.phase !== "unknown" && (
-            <>
-              <Button size="sm" variant="tertiary" onClick={onHandoff}>
-                交给{" "}
-                {agentLabels[task.agent === "opencode" ? "claude" : "opencode"]}
-              </Button>
-            </>
-          )}
-        </div>
-      </details>
       <SessionThread
         parts={task.parts.map(({ kind, ...part }) => ({ ...part, role: kind }))}
         agent={agentName}

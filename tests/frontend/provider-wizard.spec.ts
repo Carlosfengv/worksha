@@ -36,12 +36,13 @@ test("guided provider onboarding reads models on one screen, optionally probes, 
 
   await wizard.getByRole("combobox", { name: "默认模型" }).click();
   await page.getByRole("option", { name: /Fixture Reasoner/ }).click();
-  await wizard
-    .getByText("自定义启用范围与补充模型（默认启用全部已获取模型）", {
-      exact: true,
-    })
-    .click();
-  await wizard.getByRole("checkbox", { name: "加入 fixture-chat" }).uncheck();
+  await wizard.getByText("自定义启用范围与补充模型", { exact: true }).click();
+  const chat = wizard.getByRole("checkbox", { name: "加入 fixture-chat" });
+  await expect(chat).toBeChecked();
+  await expect(
+    wizard.getByRole("checkbox", { name: "加入 fixture-reasoner" }),
+  ).toBeChecked();
+  await chat.uncheck();
   await wizard
     .getByRole("textbox", { name: "补充模型目录" })
     .fill("extra-model, another-model");

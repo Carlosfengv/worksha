@@ -19,9 +19,9 @@ import { date, number } from "../display";
 import type { SessionContext } from "../types";
 
 function recordProvenanceNote(kind: string) {
-  if (kind === "read") return "已记录读取成功，当前是否仍在上下文中未知。";
-  if (kind === "injected") return "原生记录中的注入内容，当前是否保留未知。";
-  return "摘要与边界按原生记录展示，不推测当前保留内容。";
+  if (kind === "read") return "当前是否仍在上下文中未知";
+  if (kind === "injected") return "原生注入，当前是否保留未知";
+  return "";
 }
 
 function CopyTextButton({ text }: { text: string }) {
@@ -143,8 +143,8 @@ function RecordList({
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-floating px-3 py-2 text-label">
                   <div className="min-w-0 space-y-0.5">
                     <p className="font-mono text-fg-muted">
-                      真实采集 · {date(r.timestamp)} · {client} · 原生位置{" "}
-                      {r.sourceLine ? `L${r.sourceLine}` : "未提供"}
+                      {date(r.timestamp)} · {client}
+                      {r.sourceLine ? ` · L${r.sourceLine}` : ""}
                       {sizeLabel ? ` · ${sizeLabel}` : ""}
                     </p>
                     {count > 1 && (
@@ -160,9 +160,11 @@ function RecordList({
                         {date(latest.timestamp)}
                       </p>
                     )}
-                    <p className="text-fg-subtle">
-                      {recordProvenanceNote(r.kind)}
-                    </p>
+                    {recordProvenanceNote(r.kind) && (
+                      <p className="text-fg-subtle">
+                        {recordProvenanceNote(r.kind)}
+                      </p>
+                    )}
                   </div>
                   {r.text && <CopyTextButton text={r.text} />}
                 </div>

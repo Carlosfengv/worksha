@@ -81,7 +81,11 @@ test("snapshot expiry and directory read failures hide outdated amounts and supp
   page,
 }) => {
   await openConnection(page, "?mode=expires");
-  const forecast = page.getByRole("region", {
+  const quota = page.getByRole("region", {
+    name: "账户用量与额度",
+    exact: true,
+  });
+  const forecast = quota.getByRole("region", {
     name: "账户额度预测",
     exact: true,
   });
@@ -98,9 +102,7 @@ test("snapshot expiry and directory read failures hide outdated amounts and supp
     window.accountForecastFixture.directoryFailed = true;
   });
   await page.getByRole("button", { name: "重新读取目录", exact: true }).click();
-  await expect(
-    page.getByRole("region", { name: "账户用量与额度", exact: true }),
-  ).toContainText("账户目录未更新");
+  await expect(quota).toContainText("账户目录未更新");
   await expect(forecast).toContainText("读取未成功，保留上次快照，暂停预测");
   await expect(forecast.getByRole("figure")).toHaveCount(0);
 });

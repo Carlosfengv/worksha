@@ -416,7 +416,7 @@ export function AgentDetail({
                 ["claude", "codex"].includes(agent.family) && (
                   <Accordion className="w-full">
                     <AccordionItem value="advanced">
-                      <AccordionTrigger>高级观测入口</AccordionTrigger>
+                      <AccordionTrigger>网关观测入口</AccordionTrigger>
                       <AccordionContent>
                         <ObservationConnection
                           agentId={agent.family}

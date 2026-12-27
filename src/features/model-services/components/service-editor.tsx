@@ -545,14 +545,6 @@ export function ServiceEditor({
   };
 
   const memberPriority = rows.find((r) => r.id === member?.id)?.priority;
-  const hasAdvancedRules = Boolean(
-    draft.routingPolicy?.rules?.length ||
-    draft.routingPolicy?.accountPools?.length ||
-    draft.routingPolicy?.intentClassifier?.modelId ||
-    draft.models.some((item) => item.child),
-  );
-  const [policyAdvancedOpen, setPolicyAdvancedOpen] =
-    useState(hasAdvancedRules);
 
   return (
     <section className="max-w-4xl space-y-4" aria-label="模型服务编辑器">
@@ -694,33 +686,30 @@ export function ServiceEditor({
         />
       </section>
 
-      <details
-        className="rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
-        open={policyAdvancedOpen || hasAdvancedRules}
-        onToggle={(event) => setPolicyAdvancedOpen(event.currentTarget.open)}
+      <section
+        className="min-w-0 space-y-4 rounded-xl border border-border bg-surface-floating p-4 shadow-xs"
+        aria-label="服务与路由"
       >
-        <summary className="cursor-pointer text-body font-medium text-fg-default">
-          高级路由策略与发布预览
-        </summary>
-        <section className="mt-4 min-w-0 space-y-4" aria-label="服务与路由">
-          <RoutingPolicySettings
-            value={draft.routingPolicy}
-            models={draft.models}
+        <h3 className="text-body font-medium text-fg-default">
+          路由策略与发布预览
+        </h3>
+        <RoutingPolicySettings
+          value={draft.routingPolicy}
+          models={draft.models}
+          storeId={origin}
+          disabled={locked}
+          onChange={(routingPolicy) =>
+            setDraft((d) => ({ ...d, routingPolicy }))
+          }
+        />
+        <div className="border-t border-border-subtle pt-4">
+          <PublicationReview
+            draft={normalize(draft)}
             storeId={origin}
             disabled={locked}
-            onChange={(routingPolicy) =>
-              setDraft((d) => ({ ...d, routingPolicy }))
-            }
           />
-          <div className="border-t border-border-subtle pt-4">
-            <PublicationReview
-              draft={normalize(draft)}
-              storeId={origin}
-              disabled={locked}
-            />
-          </div>
-        </section>
-      </details>
+        </div>
+      </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-floating px-4 py-3 shadow-xs">
         <p className="text-label text-fg-muted" role="status">

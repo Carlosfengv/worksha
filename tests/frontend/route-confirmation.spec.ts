@@ -20,9 +20,6 @@ test("Agent list and details confirm a configured gateway while describing idle 
   const connection = page.getByLabel("连接方式与采集范围", { exact: true });
   await expect(connection).toHaveCount(1);
   await expect(connection).toContainText("网关路由已确认");
-  await connection
-    .getByRole("button", { name: "连接详情", exact: true })
-    .click();
   await expect(connection).toContainText("默认配置已匹配本应用的网关路由");
   await expect(connection).toContainText("当前没有进行中的网关请求");
 });

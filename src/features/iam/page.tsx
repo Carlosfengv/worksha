@@ -82,9 +82,6 @@ function ResourceGrants({ account }: { account: Account }) {
       <h3 id={id} className="text-body font-medium">
         已关联资源
       </h3>
-      <p className="text-label text-fg-muted">
-        成员可查看已分配的模型服务。保存日额度后可通过成员网关调用。
-      </p>
       {(grants.error || resources.error || quotas.error || task.error) && (
         <Alert status="danger">
           <AlertDescription>
@@ -200,10 +197,7 @@ export function AccountsPage() {
   };
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-body text-fg-muted">
-          管理本地账号、角色和模型服务访问。
-        </p>
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           disabled={!!accounts.error || !accounts.data}
           onClick={() => setDialog("new")}

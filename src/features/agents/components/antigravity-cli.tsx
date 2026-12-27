@@ -178,14 +178,9 @@ function CliRead({ kind }: { kind: "quota" | "status" }) {
           </a>
         </p>
       ) : (
-        <details className="text-label text-fg-muted">
-          <summary className="cursor-pointer">如何单独启用状态栏导出</summary>
-          <p className="mt-2">
-            同步桥接后，按桥接 README 在 CLI
-            中启用状态栏脚本。仅读取默认目录下的
-            cli-status.json，多个会话共用最近一次快照。
-          </p>
-        </details>
+        <p className="text-label text-fg-muted">
+          同步桥接后按 README 在 CLI 启用状态栏脚本即可随会话导出状态。
+        </p>
       )}
       {issue && (
         <p role="alert" className="text-label text-fg-muted">

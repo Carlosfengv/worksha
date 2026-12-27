@@ -28,21 +28,16 @@ async function closeChangedEditor(page: Page) {
 
 async function enableRoutingPolicy(page: Page) {
   const toggle = page.getByRole("switch", { name: "启用优先级与自动回退" });
-  if (!(await toggle.isVisible())) {
-    await page.getByText("高级路由策略与发布预览", { exact: true }).click();
-  }
+  await expect(toggle).toBeVisible();
   if (!(await toggle.isChecked())) {
     await toggle.click();
   }
 }
 
 async function openFallbackParams(page: Page) {
-  const access = page.getByRole("switch", {
-    name: "上游明确拒绝凭据或模型权限时回退",
-  });
-  if (!(await access.isVisible())) {
-    await page.getByText(/回退触发条件与超时参数/).click();
-  }
+  await expect(
+    page.getByRole("switch", { name: "上游明确拒绝凭据或模型权限时回退" }),
+  ).toBeVisible();
 }
 
 async function openMemberConfig(page: Page, name?: string) {

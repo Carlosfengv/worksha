@@ -1,10 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,11 +50,7 @@ import {
   type CenterSelection,
   type CenterUserState,
 } from "./center-catalog";
-import {
-  PluginAdmissionRules,
-  PluginUpload,
-  type UploadedPluginIdentity,
-} from "./upload";
+import { PluginUpload, type UploadedPluginIdentity } from "./upload";
 import { PluginAuthoringDialog } from "./authoring-dialog";
 import { systemPluginPresentation } from "./scenarios";
 import { systemAgentPlugins, type SystemFeature } from "./system-features";
@@ -710,17 +700,6 @@ export function PluginManager({
         />
         <div className="space-y-3 px-3.5 pb-3.5">
           <PluginOperationHistory />
-          <Accordion type="multiple" className="w-full">
-            <AccordionItem value="admission-rules">
-              <AccordionTrigger>插件安全边界与准入说明</AccordionTrigger>
-              <AccordionContent>
-                <p className="mb-3 text-label text-fg-muted">
-                  开关显示最近读取的实际运行状态，确认成功后才会切换。插件启用、来源授权和模型连接分别管理。停用本机来源会撤销读取授权，再次启用后需重新授权。
-                </p>
-                <PluginAdmissionRules />
-              </AccordionContent>
-            </AccordionItem>
-          </Accordion>
         </div>
       </PageBody>
       <Dialog

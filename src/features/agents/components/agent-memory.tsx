@@ -8,12 +8,6 @@ import type { MemoryFile, MemorySnapshot } from "../types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DataTable, useDataTable } from "@/shared/ui/data-table";
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from "@/components/ui/accordion";
 import { bytes, date } from "@/features/sessions/display";
 import { ConnectionEmpty } from "@/shared/ui/connection-empty";
 import { dataTablePagination } from "@/shared/ui/data-table-labels";
@@ -187,20 +181,19 @@ export function AgentMemory({
               ；不代表两端均已加载。
             </p>
           )}
-          <Accordion className="w-full min-w-0">
-            <AccordionItem value="coverage">
-              <AccordionTrigger>读取范围</AccordionTrigger>
-              <AccordionContent>
-                <div className="space-y-2">
-                  {data.warnings.map((warning) => (
-                    <p key={warning} className="text-label text-fg-muted">
-                      {warning}
-                    </p>
-                  ))}
-                </div>
-              </AccordionContent>
-            </AccordionItem>
-          </Accordion>
+          {data.warnings.length > 0 && (
+            <div className="space-y-1">
+              {data.warnings.map((warning) => (
+                <p
+                  key={warning}
+                  role="status"
+                  className="text-label text-fg-warning"
+                >
+                  {warning}
+                </p>
+              ))}
+            </div>
+          )}
         </>
       )}
       <Input

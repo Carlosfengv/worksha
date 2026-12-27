@@ -288,7 +288,7 @@ export function ProviderModelFields({
           {guided ? (
             <details className="rounded-lg border border-border-subtle px-3 py-2">
               <summary className="cursor-pointer text-label font-medium text-fg-muted">
-                自定义启用范围与补充模型（默认启用全部已获取模型）
+                自定义启用范围与补充模型
               </summary>
               <div className="mt-3 space-y-3">
                 {activeCatalog && activeCatalog.models.length > 0 && (

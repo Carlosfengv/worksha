@@ -981,15 +981,10 @@ export function AgentServiceControl({
             </Button>
           )}
           {agentId === "claude" && (
-            <details className="rounded-lg border border-border-subtle px-3 py-2">
-              <summary className="cursor-pointer text-label font-medium text-fg-muted">
-                查看客户端能力声明说明
-              </summary>
-              <p className="mt-2 text-label text-fg-muted">
-                Claude Code
-                使用默认入口的窗口和共同输出上限。启用自动路由后，网关按输入大小和预留输出选择模型。手动指定模型时使用该模型的上限。请保持思考选项关闭。
-              </p>
-            </details>
+            <p className="text-label text-fg-muted">
+              Claude Code
+              使用默认入口的上下文窗口与输出上限，请保持思考选项关闭。
+            </p>
           )}
         </>
       )}

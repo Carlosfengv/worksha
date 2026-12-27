@@ -46,21 +46,15 @@ function SettingsForm({ data }: { data: Snapshot }) {
         <h2 className="text-title font-medium">本地数据</h2>
         <DetailList>
           <DetailListItem>
-            <DetailListLabel>受控本地 Sidecar 服务</DetailListLabel>
-            <DetailListValue>本地服务版本 v{data.version}</DetailListValue>
+            <DetailListLabel>本地服务版本</DetailListLabel>
+            <DetailListValue>v{data.version}</DetailListValue>
           </DetailListItem>
           <DetailListItem>
-            <DetailListLabel>本机数据存储位置</DetailListLabel>
+            <DetailListLabel>数据存储位置</DetailListLabel>
             <DetailListValue>{data.databasePath}</DetailListValue>
           </DetailListItem>
           <DetailListItem>
-            <DetailListLabel>安全访问边界</DetailListLabel>
-            <DetailListValue>
-              Tauri IPC + Host / Origin / 令牌校验
-            </DetailListValue>
-          </DetailListItem>
-          <DetailListItem>
-            <DetailListLabel>常驻局域网网关监听 (lan-gateway)</DetailListLabel>
+            <DetailListLabel>局域网网关监听</DetailListLabel>
             <DetailListValue>
               {gateway.error
                 ? "待核查"
@@ -105,9 +99,6 @@ function SqliteStorage({ storage }: { storage: Snapshot["sqliteStorage"] }) {
           value: item.value == null ? "未知" : bytes(item.value),
         }))}
       />
-      <p className="text-label text-fg-muted">
-        统计本机配置与观测数据库及其 WAL、SHM 文件。
-      </p>
     </section>
   );
 }
@@ -209,15 +200,9 @@ export function SettingsPage({
               className="space-y-3 rounded-xl border border-border bg-card p-4"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="space-y-0.5">
-                  <h2 className="text-title font-medium text-fg-default">
-                    OpenTelemetry (OTel) 本机遥测采集
-                  </h2>
-                  <p className="text-label text-fg-muted">
-                    统一管理各本机 Agent 的 OTLP
-                    入站遥测与事件流授权；所有采集均为本机回环只读观测，随时可一键撤权。
-                  </p>
-                </div>
+                <h2 className="text-title font-medium text-fg-default">
+                  OpenTelemetry 本机遥测采集
+                </h2>
                 <Badge variant="dot" status="success" size="sm">
                   本机 OTLP Receiver
                 </Badge>
@@ -233,26 +218,6 @@ export function SettingsPage({
                   <NativeTelemetry agent="opencode" />
                 </div>
               </div>
-            </section>
-
-            <section
-              aria-label="外部 OTLP 导出规划"
-              className="space-y-2 rounded-xl border border-border bg-surface-base p-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-body font-medium text-fg-default">
-                  外部 OTLP 存储导出 (Exporter)
-                </h3>
-                <Badge status="info" size="sm">
-                  Phase 2 规划 · 未接入
-                </Badge>
-              </div>
-              <p className="text-label text-fg-muted">
-                后续将支持按 OTel GenAI 语义规范将本地脱敏 Trace / Span
-                批量推送至自建 Jaeger、Grafana Tempo、Langfuse 或 ClickHouse
-                做长期回溯。原生会话用量的 ClickHouse
-                同步可在「存储与留存预览」中单独设置。
-              </p>
             </section>
           </div>
         )}

@@ -278,7 +278,7 @@ export function ProviderSwitchDialog({
             {!draft.error && (
               <details className="rounded-lg border border-border-subtle px-3 py-2">
                 <summary className="cursor-pointer text-label font-medium text-fg-muted">
-                  查看当前配置与影响详情
+                  当前配置与影响
                 </summary>
                 <div className="mt-2.5 space-y-2.5 text-label text-fg-muted">
                   <ConfigDetails config={draft} />

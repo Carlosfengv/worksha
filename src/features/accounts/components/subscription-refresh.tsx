@@ -137,43 +137,36 @@ export function SubscriptionRefresh({
 export function GoogleQuotaHelp({ connected }: { connected: boolean }) {
   const [error, setError] = useState("");
   return (
-    <details className="text-label text-fg-muted">
-      <summary className="cursor-pointer">
-        Google · Gemini 与 Antigravity 额度
-      </summary>
-      <div className="mt-2 space-y-2">
-        <p>
-          {connected
-            ? "选择 Google · Antigravity CLI 可读取分组余量和重置时间。"
-            : "在 Antigravity CLI 的「连接与观测」中启用随附来源并授权桥接快照。仅授权原生历史时不读取 CLI 额度。"}{" "}
-          需使用账号登录，Gemini API Key 不适用。
-        </p>
-        <p>
-          若希望随会话采集，可同步桥接后按桥接 README 在状态栏命令中使用{" "}
-          <code>--status-line --quota</code>。保留已有的自定义状态栏。
-        </p>
-        <p>Gemini 网页和手机应用的个人额度请在「设置 → 用量限制」查看。</p>
-        <div className="flex flex-wrap gap-2">
-          <Button asChild variant="neutral" size="sm">
-            <a href="#/agents/net.worksha.antigravity.source%3Acli?tab=connection">
-              Antigravity 连接与观测
-            </a>
-          </Button>
-          <Button
-            size="sm"
-            variant="tertiary"
-            onClick={() => {
-              setError("");
-              void accountsApi
-                .openAccountConsole("gemini-apps")
-                .catch((reason) => setError(String(reason)));
-            }}
-          >
-            打开 Gemini
-          </Button>
-        </div>
-        {error && <p role="alert">{error}</p>}
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle px-3 py-2 text-label text-fg-muted">
+      <p>
+        {connected
+          ? "Antigravity CLI 账号登录可读取分组余量与重置时间。"
+          : "需在 Antigravity CLI 中授权桥接快照并登录账号后才可读取 CLI 额度。"}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button asChild variant="neutral" size="sm">
+          <a href="#/agents/net.worksha.antigravity.source%3Acli?tab=connection">
+            Antigravity 连接
+          </a>
+        </Button>
+        <Button
+          size="sm"
+          variant="tertiary"
+          onClick={() => {
+            setError("");
+            void accountsApi
+              .openAccountConsole("gemini-apps")
+              .catch((reason) => setError(String(reason)));
+          }}
+        >
+          打开 Gemini
+        </Button>
       </div>
-    </details>
+      {error && (
+        <p role="alert" className="w-full">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }

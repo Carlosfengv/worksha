@@ -120,12 +120,10 @@ export function PluginViewContent(props: ViewContentProps) {
           {props.status.manifest.displayName}
         </h1>
         <p role="status" className="text-body text-fg-muted">
-          请从
-          Agent、Provider、账户、项目、会话或请求详情中打开此扩展，并逐项确认摘要字段与用途。
+          请从对应对象详情页打开此扩展。
         </p>
         <p className="text-label text-fg-muted">
-          当前安装版本 {props.status.manifest.version}
-          。打开此页面不读取对象摘要或刷新来源。
+          版本 {props.status.manifest.version}
         </p>
         <PluginControls
           status={props.status}

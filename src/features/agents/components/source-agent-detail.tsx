@@ -344,13 +344,11 @@ export function SourceAgentDetail({
                 </>
               )}
               {(bundledDsh || bundledAntigravity) && (
-                <details className="space-y-2 text-label text-fg-muted">
-                  <summary className="cursor-pointer">
+                <div className="space-y-2 rounded-lg border border-border-subtle p-3 text-label text-fg-muted">
+                  <p className="font-medium text-fg-default">
                     可选桥接与实时状态
-                  </summary>
-                  <p>
-                    如需实时任务状态，可配置桥接并改用快照。切换将替换当前历史来源。模型控制需要单独授权。
                   </p>
+                  <p>切换桥接快照会替换当前历史来源，模型控制需单独授权。</p>
                   <div className="flex flex-wrap gap-2">
                     {current && (
                       <Button
@@ -377,7 +375,7 @@ export function SourceAgentDetail({
                       打开桥接文件夹
                     </Button>
                   </div>
-                </details>
+                </div>
               )}
               <Button asChild variant="tertiary" size="sm">
                 <a href="#/plugins?scene=agents">管理来源插件</a>

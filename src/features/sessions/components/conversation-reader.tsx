@@ -1244,8 +1244,8 @@ export function ConversationReader({
                           }
                         />
                         {session && <SessionCacheSummary session={session} />}
-                        <Accordion className="w-full">
-                          {/^(codex|claude|opencode):/.test(id) && (
+                        {/^(codex|claude|opencode):/.test(id) && (
+                          <Accordion className="w-full">
                             <AccordionItem value="native-telemetry">
                               <AccordionTrigger>
                                 {id.startsWith("opencode:")
@@ -1258,39 +1258,8 @@ export function ConversationReader({
                                 <NativeTelemetrySamples id={id} />
                               </AccordionContent>
                             </AccordionItem>
-                          )}
-                          <AccordionItem value="cost">
-                            <AccordionTrigger>已核实关联费用</AccordionTrigger>
-                            <AccordionContent>
-                              <CostDetails key={id} scope="session" id={id} />
-                            </AccordionContent>
-                          </AccordionItem>
-                          {session && (
-                            <AccordionItem value="files">
-                              <AccordionTrigger>项目与文件</AccordionTrigger>
-                              <AccordionContent>
-                                <DetailList>
-                                  <DetailListItem>
-                                    <DetailListLabel>项目</DetailListLabel>
-                                    <DetailListValue>
-                                      {session.projectHidden
-                                        ? "项目已隐藏"
-                                        : (session.projectName ?? "项目未知")}
-                                    </DetailListValue>
-                                  </DetailListItem>
-                                  <DetailListItem>
-                                    <DetailListLabel>
-                                      实际磁盘占用
-                                    </DetailListLabel>
-                                    <DetailListValue>
-                                      {bytes(session.diskAllocatedBytes)}
-                                    </DetailListValue>
-                                  </DetailListItem>
-                                </DetailList>
-                              </AccordionContent>
-                            </AccordionItem>
-                          )}
-                        </Accordion>
+                          </Accordion>
+                        )}
                         <ExtensionSlot
                           points={[
                             "session.inspector.card",
@@ -1336,25 +1305,21 @@ export function ConversationReader({
                     }}
                   />
                 )}
-                <div className="rounded-xl border border-border bg-surface-floating px-4 py-1">
-                  <Accordion type="multiple" className="w-full">
-                    <AccordionItem value="cost" className="border-none">
-                      <AccordionTrigger>费用</AccordionTrigger>
-                      <AccordionContent className="space-y-3 pb-3">
-                        <CostDetails key={id} scope="session" id={id} />
-                        <div>
-                          <Button variant="tertiary" size="sm" asChild>
-                            <a
-                              href={`#/requests?source=gateway&range=all&session=${encodeURIComponent(id)}`}
-                            >
-                              查看网关调用
-                            </a>
-                          </Button>
-                        </div>
-                      </AccordionContent>
-                    </AccordionItem>
-                  </Accordion>
-                </div>
+                <section
+                  aria-label="会话费用"
+                  className="space-y-3 rounded-xl border border-border bg-surface-floating p-4"
+                >
+                  <CostDetails key={id} scope="session" id={id} />
+                  <div>
+                    <Button variant="tertiary" size="sm" asChild>
+                      <a
+                        href={`#/requests?source=gateway&range=all&session=${encodeURIComponent(id)}`}
+                      >
+                        查看网关调用
+                      </a>
+                    </Button>
+                  </div>
+                </section>
               </div>
             </TabPanel>
           </>
