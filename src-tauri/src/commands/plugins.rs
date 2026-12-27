@@ -533,37 +533,63 @@ async fn open_journal_delivery(
 async fn export_journal_report(
     app: tauri::AppHandle,
     backend: &Backend,
-    JournalExport { date_key, body }: JournalExport,
-) -> Result<bool, String> {
+    report: JournalExport,
+) -> Result<Option<String>, String> {
     let context = backend.context()?;
-    let html = journal_document(&date_key, &body)?;
     let window = app.get_webview_window("main").ok_or("应用窗口不可用")?;
     tokio::task::spawn_blocking(move || {
-        let selected = app
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("导出离线图文报告")
-            .set_file_name(format!("活动洞察-{date_key}.html"))
-            .add_filter("HTML 报告", &["html"])
-            .blocking_save_file();
-        let Some(selected) = selected else {
-            return Ok(false);
-        };
-        let path = selected.into_path().map_err(|_| "请选择本机保存位置")?;
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
-        {
-            return Err("请将报告保存为 .html 文件。".into());
-        }
-        context.ensure_current()?;
-        local_agent_core::providers::files::atomic_write(&path, html.as_bytes(), 0o600)
-            .map_err(|_| "报告保存失败，请选择有写入权限的个人目录。")?;
-        Ok(true)
+        save_journal_report(
+            report,
+            |name| {
+                app.dialog()
+                    .file()
+                    .set_parent(&window)
+                    .set_title(format!("选择文件夹以保存 {name}，同名文件将自动编号"))
+                    .blocking_pick_folder()
+                    .map(|folder| {
+                        folder
+                            .into_path()
+                            .map_err(|_| "请选择本机文件夹".to_owned())
+                    })
+                    .transpose()
+            },
+            || context.ensure_current(),
+        )
     })
     .await
     .map_err(|_| "未完成报告导出")?
+}
+
+// The native picker selects only a directory. No renderer-supplied path or
+// overwrite confirmation is needed, even when exporting a note repeatedly.
+fn save_journal_report(
+    JournalExport { date_key, body }: JournalExport,
+    choose_folder: impl FnOnce(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ensure_current: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let html = journal_document(&date_key, &body)?;
+    let stem = format!("活动洞察-{date_key}");
+    let mut name = format!("{stem}.html");
+    let Some(folder) = choose_folder(&name)? else {
+        return Ok(None);
+    };
+    ensure_current()?;
+    if !folder.is_absolute() || !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("保存位置已变化，请重新选择本机文件夹。".into());
+    }
+    for index in 1..=1000 {
+        if index > 1 {
+            name = format!("{stem} ({index}).html");
+        }
+        let path = folder.join(&name);
+        if path.symlink_metadata().is_ok() {
+            continue;
+        }
+        local_agent_core::providers::files::atomic_write_new_private(&path, html.as_bytes())
+            .map_err(|_| "报告保存失败，请选择有写入权限的个人文件夹。")?;
+        return Ok(Some(name));
+    }
+    Err("此文件夹中的同名报告过多，请选择其他文件夹。".into())
 }
 
 #[cfg(test)]
@@ -585,6 +611,69 @@ fn journal_report_has_a_restricted_offline_document() {
     assert!(html.contains("<p>活动 &amp; 笔记</p>"));
     assert!(journal_document("<script>xx", "x").is_err());
     assert!(journal_document("2026-12-12", &"x".repeat(8 * 1024 * 1024 + 1)).is_err());
+}
+
+#[test]
+fn journal_export_writes_private_numbered_files_without_overwriting() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().canonicalize().unwrap();
+    let export = |text: &str| {
+        save_journal_report(
+            JournalExport {
+                date_key: "2026-12-12".into(),
+                body: text.into(),
+            },
+            |name| {
+                assert_eq!(name, "活动洞察-2026-12-12.html");
+                Ok(Some(folder.clone()))
+            },
+            || Ok(()),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let original = folder.join(export("<p>第一版</p>"));
+    assert_eq!(original, folder.join("活动洞察-2026-12-12.html"));
+    symlink(&original, folder.join("活动洞察-2026-12-12 (2).html")).unwrap();
+    let next = export("<p>重新整理</p>");
+    assert_eq!(next, "活动洞察-2026-12-12 (3).html");
+    for (file, body) in [
+        (original, "<p>第一版</p>"),
+        (folder.join(next), "<p>重新整理</p>"),
+    ] {
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            journal_document("2026-12-12", body).unwrap()
+        );
+    }
+}
+
+#[test]
+fn journal_export_cancel_invalid_input_and_stale_selection_do_not_write() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().canonicalize().unwrap();
+    let report = |date: &str| JournalExport {
+        date_key: date.into(),
+        body: "<p>笔记</p>".into(),
+    };
+    let valid = || report("2026-12-12");
+    assert_eq!(
+        save_journal_report(valid(), |_| Ok(None), || unreachable!()).unwrap(),
+        None
+    );
+    assert!(save_journal_report(report("../invalid"), |_| unreachable!(), || Ok(())).is_err());
+    assert!(
+        save_journal_report(
+            valid(),
+            |_| Ok(Some(folder.clone())),
+            || Err("已换源".into())
+        )
+        .is_err()
+    );
+    assert!(save_journal_report(valid(), |_| Ok(Some(folder.join("removed"))), || Ok(())).is_err());
+    assert_eq!(folder.read_dir().unwrap().count(), 0);
 }
 
 #[tauri::command]
@@ -771,7 +860,7 @@ pub(crate) async fn manage_plugin_platform(
         DesktopPlatformRequest::Export { report } => {
             return export_journal_report(app, &backend, report)
                 .await
-                .map(serde_json::Value::Bool);
+                .map(serde_json::Value::from);
         }
     };
     backend

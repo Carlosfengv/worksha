@@ -93,10 +93,29 @@ export function installPlatformFixture() {
       (window.openedDeliveries ??= []).push(request.id);
       if (request.id === "c".repeat(64)) throw Error("文件已移动。");
     };
-    platformPluginsApi.exportJournalReport = async (dateKey, body) => {
-      window.savedReport = { dateKey, body };
-      return true;
-    };
+    (globalThis as { isTauri?: boolean }).isTauri = true;
+    let exports = 0;
+    mockIPC(async (command, args) => {
+      if (command !== "manage_plugin_platform")
+        throw Error("Unexpected fixture command " + command);
+      const { exportJournalReport } = (
+        args as {
+          request: { exportJournalReport: { dateKey: string; body: string } };
+        }
+      ).request;
+      if (new URLSearchParams(location.search).has("exportRetry")) {
+        switch (++exports) {
+          case 1:
+            return null;
+          case 2:
+            throw Error("报告保存失败，请选择有写入权限的个人文件夹。");
+          case 3:
+            return "/private/report.html";
+        }
+      }
+      window.savedReport = exportJournalReport;
+      return `活动洞察-${exportJournalReport.dateKey}${exports ? " (2)" : ""}.html`;
+    });
   }
   let imageDirectory: string | undefined;
   let additionalImageDirectories: string[] = [];

@@ -205,13 +205,13 @@ export function JournalDocument({
     setError(undefined);
     try {
       if (file) setImage(await illustration(file));
-      else if (
-        await platformPluginsApi.exportJournalReport(
+      else {
+        const saved = await platformPluginsApi.exportJournalReport(
           note.dateKey,
           offlineDocument(report.current.shadowRoot),
-        )
-      )
-        setMessage("已保存离线 HTML 报告。");
+        );
+        if (saved) setMessage(`已保存离线 HTML 报告「${saved}」。`);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -274,6 +274,7 @@ export function JournalDocument({
             <Button
               size="sm"
               leadingIcon={Save}
+              title="选择保存文件夹，同名报告将自动编号"
               disabled={!data || busy}
               onClick={() => void perform()}
             >
@@ -282,21 +283,20 @@ export function JournalDocument({
           </div>
         </div>
       )}
-      {onBack && !!data?.sessionImageCount && (
-        <p className="text-label text-fg-muted">
-          导出的 HTML 会包含下方 {data.sessionImageCount} 张会话配图。
-        </p>
-      )}
-      {onBack && !!data?.deliveryCount && (
-        <p className="text-label text-fg-muted">
-          导出会保留文件名和 Git 提交网址，文件本身和本机路径不会写入报告。
-        </p>
-      )}
-      {image && (
-        <p className="text-label text-fg-muted">
-          配图只用于本次报告，切换笔记或退出报告后清除。请在离开前导出。
-        </p>
-      )}
+      {onBack &&
+        (!!data?.sessionImageCount || !!data?.deliveryCount || !!image) && (
+          <p className="text-label text-fg-muted">
+            {[
+              data?.sessionImageCount
+                ? `导出含 ${data.sessionImageCount} 张会话配图`
+                : null,
+              data?.deliveryCount ? "交付物仅保留文件名与 Git 提交链接" : null,
+              image ? "临时配图仅本次有效" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
       {message && (
         <p role="status" className="text-label text-fg-success">
           {message}

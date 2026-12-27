@@ -54,6 +54,29 @@ test("日周月回顾分开阅读，修改自动周期与手动补上月互不�
   await expect(page.getByText(/自动整理\s*日报 · 周报 · 月报/)).toBeVisible();
 });
 
+test("导出取消和保存失败不报成功，重试后显示实际编号文件名", async ({
+  page,
+}) => {
+  await page.goto(
+    notes.replace("&reportJournal", "&reportJournal&exportRetry"),
+  );
+  await page.getByRole("button", { name: "图文报告" }).click();
+  const save = page.getByRole("button", { name: "导出 HTML" });
+  await save.click();
+  await expect(save).toBeEnabled();
+  await expect(page.getByText(/已保存离线 HTML|报告保存失败/)).toHaveCount(0);
+  await save.click();
+  await expect(page.getByText(/报告保存失败/)).toBeVisible();
+  await save.click();
+  await expect(page.getByText("未能确认报告是否已保存。")).toBeVisible();
+  await expect(page.getByText(/\/private\/|已保存离线 HTML/)).toHaveCount(0);
+  await save.click();
+  await expect(
+    page.getByText("已保存离线 HTML 报告「活动洞察-2026-12-12 (2).html」。"),
+  ).toBeVisible();
+  await expect(page.getByText(/未能确认报告|报告保存失败/)).toHaveCount(0);
+});
+
 test("只重试排版读取，按原时段重整须由用户发起且只发一次", async ({ page }) => {
   await page.goto(
     notes.replace(
@@ -92,7 +115,7 @@ test("交付项只用本机标签和操作，导出无操作标识，换篇不�
   const report = page.getByRole("region", { name: "活动洞察报告" });
   await expect(report.getByRole("button", { name: url })).toBeVisible();
   await page.getByRole("button", { name: "导出 HTML" }).click();
-  await expect(page.getByText("已保存离线 HTML 报告。")).toBeVisible();
+  await expect(page.getByText(/已保存离线 HTML 报告/)).toBeVisible();
   const body = await page.evaluate(() => window.savedReport?.body);
   expect(body).toContain("排序预览.html");
   expect(body).toContain(url);
@@ -127,7 +150,9 @@ test("报告展示插件布局，预览与离线导出均隔离不受信任的�
   await expect(report.locator(".jr-projects b")).toHaveText(["6", "3", "1"]);
   await expect(report.locator("img,script,a,iframe")).toHaveCount(0);
   await page.getByRole("button", { name: "导出 HTML" }).click();
-  await expect(page.getByText("已保存离线 HTML 报告。")).toBeVisible();
+  await expect(
+    page.getByText("已保存离线 HTML 报告「活动洞察-2026-12-12.html」。"),
+  ).toBeVisible();
   const saved = await page.evaluate(() => window.savedReport);
   expect(saved?.dateKey).toBe("2026-12-12");
   expect(saved?.body).toContain("<strong>没有日期的放在最后</strong>");
@@ -177,7 +202,7 @@ test("本地图片随本次导出内嵌，切换笔记清除配图，旧记录�
   await add();
   await expect(report.locator("img")).toHaveCount(1);
   await page.getByRole("button", { name: "导出 HTML" }).click();
-  await expect(page.getByText("已保存离线 HTML 报告。")).toBeVisible();
+  await expect(page.getByText(/已保存离线 HTML 报告/)).toBeVisible();
   const html = await page.evaluate(() => window.savedReport?.body);
   expect(html).toContain("data:image/jpeg;base64,");
   expect(html).not.toContain("secret-source");
@@ -240,7 +265,7 @@ test("会话配图单独授权，笔记和离线报告共用，切换和撤权�
   ).toHaveJSProperty("naturalWidth", 300);
   await page.getByRole("button", { name: "图文报告" }).click();
   await expect(
-    page.getByText("导出的 HTML 会包含下方 1 张会话配图。"),
+    page.getByText("导出含 1 张会话配图", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "导出 HTML" }).click();
   const saved = await page.evaluate(() => window.savedReport?.body);

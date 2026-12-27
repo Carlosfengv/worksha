@@ -579,7 +579,12 @@ export const platformPluginsApi = {
     const saved = await managePlatform({
       exportJournalReport: { dateKey, body },
     });
-    if (typeof saved !== "boolean") throw Error("未能确认报告是否已保存。");
+    if (saved === null) return null;
+    if (
+      typeof saved !== "string" ||
+      !/^活动洞察-\d{4}-\d{2}-\d{2}(?: \(\d+\))?\.html$/.test(saved)
+    )
+      throw Error("未能确认报告是否已保存。");
     return saved;
   },
   async list() {
