@@ -1,4 +1,6 @@
 {
+  "prepare_agent_conversation": ["agent", "choice", "handoff", "sessionId"],
+  "operate_agent_conversation": ["action"],
   "find_workbench_session": ["sessionId"],
   "control_workbench_live": ["action"],
   "read_workbench_live": [],

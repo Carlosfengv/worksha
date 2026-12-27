@@ -24,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SegmentedBar } from "@/components/ui/chart-primitives";
 import { PageActions, PageHeader } from "@/components/ui/page-layout";
+import { AgentConversation } from "@/features/workbench/conversation-dialog";
 import {
   DetailList,
   DetailListItem,
@@ -53,7 +54,7 @@ import { NativeTelemetrySamples } from "./native-telemetry-samples";
 import { SessionContextPanel } from "./session-context";
 import { SessionRequests } from "./session-requests";
 import { TurnReplayPanel, TurnSwitcherStrip } from "./turn-replay-panel";
-import { buildSessionTurns } from "../turn-model";
+import { buildSessionTurns, handoffExcerpt } from "../turn-model";
 import {
   invocationLogReturnPath,
   sessionInvocationHref,
@@ -299,6 +300,7 @@ function SessionFilesCard({ session }: { session: NativeSession }) {
 }
 
 export function ConversationReader({
+  conversationAvailable,
   memoryAvailable,
   id,
   summary,
@@ -313,6 +315,7 @@ export function ConversationReader({
   initialView,
   embedded = false,
 }: {
+  conversationAvailable?: boolean;
   memoryAvailable?: boolean;
   id: string;
   summary?: NativeSession | null;
@@ -918,6 +921,30 @@ export function ConversationReader({
                 {session.primaryModel ?? "模型未知"}
               </span>
             </div>
+            {conversationAvailable &&
+              !requestsActive &&
+              !session.projectHidden &&
+              !session.externalSourceId &&
+              session.status === "imported" &&
+              !session.partial &&
+              (session.agentId === "claude" ||
+                session.agentId === "opencode") &&
+              !session.agentProducts?.includes("claude-code-desktop") && (
+                <AgentConversation
+                  agent={session.agentId}
+                  key={id}
+                  sessionId={id}
+                  excerpt={
+                    session.agentId === "claude" && data?.session.id === id
+                      ? handoffExcerpt(data.items)
+                      : undefined
+                  }
+                  onOpen={(next) => {
+                    window.location.hash = sessionLink(next);
+                  }}
+                  onFinished={() => setRequest((n) => n + 1)}
+                />
+              )}
             {memoryAvailable &&
               session.projectId &&
               !session.projectHidden &&

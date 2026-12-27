@@ -16,6 +16,8 @@ use tauri_plugin_shell::{
     process::{CommandChild, CommandEvent},
 };
 
+// Never exposed to the webview or persisted with the local management token.
+static DESKTOP_RUN: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
 pub(crate) struct Backend {
     client: reqwest::Client,
     lifecycle: Arc<Mutex<Lifecycle>>,
@@ -245,11 +247,8 @@ impl Backend {
         let mut request = client
             .request(method, format!("{}{path}", connection.endpoint))
             .bearer_auth(&connection.token);
-        if path.starts_with("/api/accounts") {
-            // A persistent service can outlive the native desktop session.
-            static RUN: std::sync::LazyLock<uuid::Uuid> =
-                std::sync::LazyLock::new(uuid::Uuid::new_v4);
-            request = request.header("x-worksha-run", RUN.to_string());
+        if path.starts_with("/api/accounts") || path == "/api/workbench/conversation" {
+            request = request.header("x-worksha-run", DESKTOP_RUN.to_string());
         }
         if let Some(token) = &connection.iam_session {
             request = request.header("x-local-agent-session", token.as_str());
@@ -261,6 +260,7 @@ impl Backend {
             request = request.timeout(Duration::from_secs(45));
         }
         if path.starts_with("/api/task-memory")
+            || path == "/api/workbench/conversation"
             || path.starts_with("/api/provider-")
             || path.ends_with("/verify")
             || path.ends_with("/cli")
@@ -823,6 +823,7 @@ fn connect_or_start(
         .map_err(|_| "应用包缺少本地服务，请重新安装完整应用")?
         .args(["--data-dir", &directory.to_string_lossy()])
         .env("LOCAL_AGENT_SERVICE_TOKEN", &token)
+        .env("WORKSHA_DESKTOP_RUN", DESKTOP_RUN.to_string())
         .spawn()
         .map_err(|_| "无法启动应用包内的本地服务")?;
     let ready = tauri::async_runtime::block_on(async {

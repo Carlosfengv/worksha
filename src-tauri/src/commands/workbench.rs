@@ -2,7 +2,137 @@ use crate::backend::{Backend, ConnectionContext, query_path};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tauri::Manager;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+const CONVERSATION: &str = "/api/workbench/conversation";
+
+#[tauri::command]
+pub(crate) async fn prepare_agent_conversation(
+    app: tauri::AppHandle,
+    agent: String,
+    session_id: Option<String>,
+    choice: Option<String>,
+    handoff: Option<bool>,
+) -> Result<Value, String> {
+    let handoff = handoff.unwrap_or(false);
+    if handoff
+        && (agent != "opencode"
+            || !session_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("claude:"))
+            || choice.is_none())
+    {
+        return Err("请在 Claude Code 会话中选择 OpenCode 网关模型".into());
+    }
+    let name = match agent.as_str() {
+        "opencode" => "OpenCode",
+        "claude" => "Claude Code",
+        _ => return Err("不支持的对话 Agent".into()),
+    };
+    let context = app.state::<Backend>().context()?;
+    if context.persistent() {
+        return Err("对话需要桌面应用自带的本地服务".into());
+    }
+    let directory = if session_id.is_none() {
+        let Some(path) = pick_directory(
+            app.clone(),
+            &context,
+            None,
+            format!("为 {name} 选择可信的项目目录"),
+        )
+        .await?
+        else {
+            return Ok(Value::Null);
+        };
+        Some(path)
+    } else {
+        None
+    };
+    context.ensure_current()?;
+    let preview = context
+        .request(
+            Method::POST,
+            CONVERSATION,
+            Some(json!({
+                "kind":"prepare", "agent":agent, "sessionId":session_id, "directory":directory, "choice":choice,"handoff":handoff
+            })),
+        )
+        .await?;
+    // Only release the opaque, session-specific permit to the webview after
+    // the user has seen the actual backend-resolved destination and scope.
+    let window = app.get_webview_window("main").ok_or("应用窗口不可用")?;
+    let scope = if handoff {
+        "接续并新建会话"
+    } else if session_id.is_some() {
+        "继续原会话"
+    } else {
+        "新建对话"
+    };
+    let connection = if preview["gateway"].as_bool() == Some(true) {
+        "经当前 Worksha 网关"
+    } else {
+        "由官方客户端连接"
+    };
+    let note = if handoff {
+        "仅发送你确认的文本并写入新 OpenCode 会话，原 Claude Code 记录保持不变。"
+    } else {
+        "消息和相关上下文会发送给上述接收方，并写入原生历史。"
+    };
+    let message = format!(
+        "模型　{}\n接收方　{}\n{}\n项目　{}\n\n{}仅支持文本，禁用工具，可能产生费用。请确认你有权使用该连接。\n\n确认后仍需手动发送。关闭或空闲 15 分钟后需重新授权。",
+        preview["model"].as_str().ok_or("模型不可用")?,
+        preview["destination"].as_str().ok_or("接收方不可用")?,
+        connection,
+        preview["project"].as_str().ok_or("项目不可用")?,
+        note,
+    );
+    context.ensure_current()?;
+    let confirmed = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .message(message)
+            .title(format!("允许 {name} {scope}？"))
+            .parent(&window)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "允许本次对话".into(),
+                "取消".into(),
+            ))
+            .blocking_show()
+    })
+    .await
+    .map_err(|_| "未完成对话授权")?;
+    context.ensure_current()?;
+    if !confirmed {
+        context
+            .request(
+                Method::POST,
+                CONVERSATION,
+                Some(json!({"kind":"close","permit":preview["permit"]})),
+            )
+            .await?;
+        return Ok(Value::Null);
+    }
+    Ok(preview)
+}
+
+#[tauri::command]
+pub(crate) async fn operate_agent_conversation(
+    backend: tauri::State<'_, Backend>,
+    action: Value,
+) -> Result<Value, String> {
+    if !matches!(
+        action["kind"].as_str(),
+        Some("models" | "send" | "read" | "stop" | "close")
+    ) {
+        return Err("不支持的对话操作".into());
+    }
+    let context = backend.context()?;
+    if context.persistent() {
+        return Err("需要本次桌面服务".into());
+    }
+    context
+        .request(Method::POST, CONVERSATION, Some(action))
+        .await
+}
 
 #[tauri::command]
 pub(crate) async fn find_workbench_session(
@@ -98,6 +228,21 @@ async fn select_task_directory(
     } else {
         None
     };
+    pick_directory(
+        app,
+        context,
+        expected,
+        format!("选择目录并允许 {agent_name} 在此执行任务"),
+    )
+    .await
+}
+
+async fn pick_directory(
+    app: tauri::AppHandle,
+    context: &ConnectionContext,
+    expected: Option<std::path::PathBuf>,
+    title: String,
+) -> Result<Option<std::path::PathBuf>, String> {
     let window = app.get_webview_window("main").ok_or("应用窗口不可用")?;
     let _ = window.set_focus();
     let start = expected.clone();
@@ -105,7 +250,7 @@ async fn select_task_directory(
         let dialog = app
             .dialog()
             .file()
-            .set_title(format!("选择目录并允许 {agent_name} 在此执行任务"))
+            .set_title(title)
             .set_parent(&window)
             .set_can_create_directories(false);
         match start {

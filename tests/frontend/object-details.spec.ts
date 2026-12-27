@@ -3,9 +3,9 @@ import type {} from "./object-details-harness";
 
 test("摘要包独立入口只说明使用范围，不走旧报表查询与刷新", async ({ page }) => {
   await page.goto("/tests/frontend/object-details.html?mode=standalone");
-  await expect(
-    page.getByRole("region", { name: "对象摘要扩展使用范围" }),
-  ).toContainText("逐项确认摘要字段与用途");
+  const scope = page.getByRole("region", { name: "对象摘要扩展使用范围" });
+  await expect(scope).toContainText("单独授权的元数据摘要");
+  await expect(scope).toContainText("具体字段、用途与版本须逐项确认");
   await expect(page.getByRole("button", { name: "手动刷新报表" })).toHaveCount(
     0,
   );

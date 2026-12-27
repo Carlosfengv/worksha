@@ -28,6 +28,7 @@ import {
   PageTitle,
 } from "@/components/ui/page-layout";
 import { useIcon } from "@/lib/icon-context";
+import { AgentConversation } from "@/features/workbench/conversation-dialog";
 import {
   Popover,
   PopoverContent,
@@ -75,6 +76,7 @@ import { SessionRequests } from "./components/session-requests";
 import { UnifiedWorkspace } from "@/features/domain/session-workspace";
 
 interface SessionProps {
+  conversationAvailable?: boolean;
   memoryAvailable?: boolean;
   initialUnified?: boolean;
   initialDomainSource?: string;
@@ -146,6 +148,7 @@ function SessionWorkspace({
   returnTo,
   initialView,
   projectsAvailable,
+  conversationAvailable,
   memoryAvailable,
   resumeKey,
 }: SessionProps & { resumeKey?: string }) {
@@ -452,19 +455,30 @@ function SessionWorkspace({
             {number(sessions.scopeInvalid ? undefined : sessions.data?.total)}
           </Badge>
         </div>
-        {wide && items.length > 0 && (
+        {(conversationAvailable || (wide && items.length > 0)) && (
           <PageActions>
-            <Button
-              variant="tertiary"
-              size="sm"
-              leadingIcon={Panel}
-              aria-expanded={readerOpen}
-              onClick={() =>
-                setListView((view) => ({ ...view, splitOpen: !view.splitOpen }))
-              }
-            >
-              {readerOpen ? "收起阅读器" : "展开阅读器"}
-            </Button>
+            {wide && items.length > 0 && (
+              <Button
+                variant="tertiary"
+                size="sm"
+                leadingIcon={Panel}
+                aria-expanded={readerOpen}
+                onClick={() =>
+                  setListView((view) => ({
+                    ...view,
+                    splitOpen: !view.splitOpen,
+                  }))
+                }
+              >
+                {readerOpen ? "收起阅读器" : "展开阅读器"}
+              </Button>
+            )}
+            {conversationAvailable && (
+              <AgentConversation
+                onFinished={() => void refresh()}
+                onOpen={openSession}
+              />
+            )}
           </PageActions>
         )}
       </PageContentHeader>
@@ -833,6 +847,7 @@ function SessionWorkspace({
               />
             ) : activeSplitId && splitCanRead ? (
               <ConversationReader
+                conversationAvailable={conversationAvailable}
                 memoryAvailable={memoryAvailable}
                 key={activeSplitId}
                 embedded
@@ -877,6 +892,7 @@ function SessionWorkspace({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {effectiveId && canReadConversation ? (
         <ConversationReader
+          conversationAvailable={conversationAvailable}
           memoryAvailable={memoryAvailable}
           key={effectiveId}
           id={effectiveId}

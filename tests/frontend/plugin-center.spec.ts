@@ -5,7 +5,7 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
   const table = page
     .getByLabel("插件中心列表", { exact: true })
     .getByRole("table");
-  await expect(table.getByRole("row")).toHaveCount(9);
+  await expect(table.getByRole("row")).toHaveCount(11);
   await expect(table).toContainText("系统自带");
   await expect(table).toContainText("用户上传");
   await expect(table).toContainText("Antigravity");
@@ -25,7 +25,7 @@ test("一个列表支持按插件类别、安装来源和名称筛选", async ({
     "true",
   );
   await categories.getByRole("tab", { name: "系统模块" }).click();
-  await expect(table.getByRole("row")).toHaveCount(6);
+  await expect(table.getByRole("row")).toHaveCount(8);
   await expect(detail).toHaveCount(0);
   await expect(table).not.toContainText("用户上传");
   await categories.getByRole("tab", { name: "路由策略" }).click();
@@ -404,7 +404,7 @@ test("安装与启用之间后台变化时停止后续写入，保留安装事�
   ]);
 });
 
-test("可用业务插件展示真实入口，待接入功能没有安装和启用入口", async ({
+test("可用业务插件展示真实入口，Agent 对话默认关闭且没有旧看板入口", async ({
   page,
 }) => {
   await page.goto("/tests/frontend/plugin-center.html");
@@ -419,7 +419,9 @@ test("可用业务插件展示真实入口，待接入功能没有安装和启�
   await expect(
     detail.getByRole("link", { name: "打开模型服务", exact: true }),
   ).toHaveAttribute("href", "#/model-services");
-  await expect(page.getByText("任务普通插件待接入")).toBeVisible();
+  await expect(
+    page.getByRole("switch", { name: "启用 Agent 对话", exact: true }),
+  ).not.toBeChecked();
   await expect(page.locator('a[href="#/tasks"]')).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "启用 任务" })).toHaveCount(0);
   const projects = page.getByRole("switch", {
@@ -450,10 +452,10 @@ test("恢复模式可从插件中心取消原操作，恢复功能保留 Provide
   await expect(recovery.getByText("原操作已确认取消。")).toBeVisible();
   await page.getByRole("button", { name: "恢复应用功能" }).click();
   await page.getByRole("button", { name: "确认变更", exact: true }).click();
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
   await expect(
     page.getByRole("switch", { name: "启用 Providers", exact: true }),
   ).not.toBeChecked();
-  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
   await expect(
     page.getByRole("switch", { name: "启用 Sessions", exact: true }),
   ).toBeChecked();
@@ -557,6 +559,7 @@ test("从恢复模式单独启用项目时一同恢复其目录支撑", async ({
   await expect(dialog).not.toContainText("卸载后该功能将不可用");
   await dialog.getByRole("button", { name: "确认变更", exact: true }).click();
   await expect(projects).toBeChecked();
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
   await expect(
     page.getByRole("switch", { name: "启用 Providers", exact: true }),
   ).not.toBeChecked();
@@ -578,11 +581,19 @@ test("按功能场景筛选业务插件与上传扩展，同一数据插件可�
   ).not.toBeChecked();
   await page
     .getByRole("group", { name: "功能场景", exact: true })
-    .getByRole("button", { name: "任务执行", exact: true })
+    .getByRole("button", { name: "Agent 对话", exact: true })
     .click();
+  const dialogue = table.getByRole("switch", {
+    name: "启用 Agent 对话",
+    exact: true,
+  });
+  await expect(dialogue).not.toBeChecked();
+  await dialogue.click();
+  await page.getByRole("button", { name: "确认变更", exact: true }).click();
+  await expect(dialogue).toBeChecked();
   await expect(
-    page.getByText("任务普通插件待接入", { exact: true }),
-  ).toBeVisible();
+    page.getByRole("link", { name: "打开会话", exact: true }).first(),
+  ).toHaveAttribute("href", "#/sessions");
   await expect(table).not.toContainText("完整只读历史");
 });
 
@@ -608,6 +619,7 @@ test("启用项目记忆前说明模型来源和下载量，取消不启用", as
 
 test("系统插件停用前展示连带功能和真实服务，取消不变更", async ({ page }) => {
   await page.goto("/tests/frontend/plugin-center.html?mode=dependencies");
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
   await page
     .getByRole("switch", { name: "启用 Providers", exact: true })
     .click();
@@ -628,6 +640,7 @@ test("系统插件停用前展示连带功能和真实服务，取消不变更",
 });
 test("依赖停用需明确确认，重新启用消费者只恢复必需依赖", async ({ page }) => {
   await page.goto("/tests/frontend/plugin-center.html?mode=dependencies");
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
   await page
     .getByRole("switch", { name: "启用 Providers", exact: true })
     .click();
@@ -683,11 +696,14 @@ test("系统插件可卸载和重新安装，卸载后没有可用入口或假�
 });
 test("运行中任务阻止提交系统插件变更，不自动终止任务", async ({ page }) => {
   await page.goto("/tests/frontend/plugin-center.html?mode=active-task");
+  await page.getByRole("tab", { name: "系统模块", exact: true }).click();
   await page
     .getByRole("switch", { name: "启用 Providers", exact: true })
     .click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("alert")).toContainText("请先返回任务页处理");
+  await expect(dialog.getByRole("alert")).toContainText(
+    "请先返回会话页面停止本轮",
+  );
   await expect(
     dialog.getByRole("button", { name: "确认变更", exact: true }),
   ).toBeDisabled();

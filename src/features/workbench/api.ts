@@ -1,6 +1,9 @@
 import { command } from "@/shared/lib/desktop-command";
 import type {
   Agent,
+  Conversation,
+  ConversationAction,
+  ConversationModel,
   LiveAction,
   LiveBoard,
   LiveConnection,
@@ -12,6 +15,34 @@ import type {
   TurnAction,
   WorkspaceSnapshot,
 } from "./types";
+
+function operate<T>(
+  action:
+    | ConversationAction
+    | { kind: "close"; permit: string }
+    | { kind: "models"; agent: Agent },
+) {
+  return command<T>("operate_agent_conversation", { action });
+}
+
+export const conversationApi = {
+  models: (agent: Agent) =>
+    operate<ConversationModel[]>({ kind: "models", agent }),
+  prepare: (
+    agent: Agent,
+    sessionId: string | null,
+    choice: string | null,
+    handoff: boolean,
+  ) =>
+    command<Conversation | null>("prepare_agent_conversation", {
+      agent,
+      sessionId,
+      choice,
+      handoff,
+    }),
+  operate: (action: ConversationAction) => operate<Conversation>(action),
+  close: (permit: string) => operate<null>({ kind: "close", permit }),
+};
 
 export const workbenchApi = {
   sharedRoutes: () => command<ModelRoutes>("get_workbench_shared_routes"),

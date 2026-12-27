@@ -130,10 +130,15 @@ Hermes Agent 基础只读观测默认开启，用户显式关闭或撤权后保�
 
 `builtin.workbench` 以「Agent 对话」注册为默认关闭的内置插件，依赖 `builtin.sessions`。入口位于会话列表、分栏阅读器和会话详情。来源插件继续只读。桌面端只在本次启动的本地服务上使用 `POST /api/workbench/conversation`。旧任务 API 即使插件启用也返回 `plugin_disabled`。常驻服务不实例化工作台。
 
+- `prepare_agent_conversation` 新建时打开系统目录选择器，续聊时由 service 按来源与原生 ID 解析项目，拒绝外部导入、隐藏、残缺或不匹配的记录。桌面展示 service 核验的模型与目的地，系统弹窗确认后才把临时授权交给页面。页面只提交服务端生成的模型选项标识，不能指定路径、可执行文件、上游地址、令牌或命令参数。
+- `operate_agent_conversation` 限定查询可选模型、发送、查询轮次、停止和关闭。发送检查本次桌面身份、插件代次、来源授权修订、目录设备与 inode、签名、模型路由和历史版本。每次只执行一轮，持久化操作编号、摘要和结果回执。消息正文保留在 Agent 的原生历史，工作台不另存一份对话。失联只查询原操作，无法确认结果时须核对原会话。关闭或空闲 15 分钟后旧授权不可发送。撤权后不再发布结果，已提交的文本无法撤回。
 - [OpenCode API](https://opencode.ai/docs/build/api) 为实验性 V2 接口。支持签名有效的 2.0.8 及以上 2.x 共享服务。检查本机连接记录权限、回环地址、监听 PID、认证、进程签名与版本。用原生 session ID 和 message ID 关联回复。创建时明确设置会话权限为全拒绝。只有同一项目、空闲、无待审批或排队消息、保留相同模型与全拒绝权限的主会话可续聊。工具权限无法确认时保留原设置，拒绝发送。停止前核对最新用户消息归属。
 - [OpenCode 模型列表](https://opencode.ai/docs/build/api#model)可能在项目插件加载完成前返回。通过 Worksha 网关新建时从核验过的目录选择供应商和模型别名，续聊时以原生会话绑定为准。只有未指定模型的直连新会话才查询 `/api/model/default`。在同一项目中读取 `/api/model` 和对应供应商，元数据缺失时最多读取 5 轮，总时限 4 秒。每轮检查来源和目录授权，返回后复核网关版本及上游。模型禁用、重复、目录或接收方不符时立即拒绝。此等待只重读元数据，不重试建会话或发消息。
 - [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 使用已签名的 2.1.259 及以上 2.x 版本。通过标准输入传文本，固定使用 `-p`、`--bare`、`--restricted`、`--tools ""`、`--strict-mcp-config` 与 `--permission-prompts none`。新建指定 `--session-id`，续聊用 `--resume` 指定原 UUID。核对占用、历史文件身份、初始化工具列表、结果与实际写入。仅接入本人直接计费的 Anthropic API Key。保持官方程序完整，不读取订阅令牌，不接管登录，不转售或代付。发行与使用仍须满足[官方认证与商业条款](https://code.claude.com/docs/en/legal-and-compliance)。
 - 网关目录由 `workbench/recipient.rs` 从当前 Agent 配置、本实例绑定、已安装目录和在用服务版本交叉核对。界面显示具体模型和上游来源（协议、主机、非默认端口）。仅支持明确指定的单层模型，排除动态默认、嵌套服务和账户改派。发送前重查配置和授权，网关在实际发送时再次比对会话、模型、服务版本、供应商修订和接收方。换源后需重新核对。Claude Code 只允许 Anthropic 官方 Messages 端点的 Claude 模型，凭据助手仅用于识别本次绑定，子进程只接收本机网关凭据。
+- 遵循 [Claude Code 网关支持范围](https://code.claude.com/docs/en/llm-gateway)，非 Claude 模型可通过 OpenCode 接续讨论。交接需两端来源授权及原项目可见。使用全新 OpenCode 会话 ID，须在系统弹窗单独确认。仅在用户点击时将已加载的近期问答文本填入输入框，排除工具与思考内容，用户编辑后手动发送。原 Claude 会话不变。
+
+离线回归使用 `pnpm test:agent-conversations` 和 `pnpm test:frontend agent-conversations.spec.ts`。原生验收必须另用隔离目录和经授权的真实 Agent 核对历史与轮次。
 
 ### 保留的旧任务实现
 

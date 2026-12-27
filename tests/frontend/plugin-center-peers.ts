@@ -52,14 +52,17 @@ export function builtinBusinessPlugins(
     ["builtin.overview", "总览", ["builtin.sessions", "builtin.requests"]],
     ["builtin.mcp", "MCP", ["builtin.sessions"]],
     [optional.id, optional.name, ["builtin.sessions"]],
+    ["builtin.workbench", "Agent 对话", ["builtin.sessions"]],
   ].map(([id, displayName, deps]) => ({
     id: id as string,
     displayName: displayName as string,
     version: "1.0.0",
     executionKind: "builtin",
-    desiredEnabled: id !== optional.id,
-    runtimeActive: id !== optional.id,
-    ...(id === optional.id ? { optIn: true } : {}),
+    desiredEnabled: id !== optional.id && id !== "builtin.workbench",
+    runtimeActive: id !== optional.id && id !== "builtin.workbench",
+    ...(id === optional.id || id === "builtin.workbench"
+      ? { optIn: true }
+      : {}),
     activationEpoch: "1",
     capabilities: [
       {

@@ -24,6 +24,8 @@ export const businessDisableEffects: Record<string, string> = {
     "Agent 连接管理及经过本机 Agent 入口的模型调用不可用；外部 Agent 自身继续运行。",
   "builtin.sessions":
     "会话读取与后台扫描停止，原生来源读取授权撤销。依赖它的 MCP、总览、项目记忆和项目同时停用。",
+  "builtin.workbench":
+    "停止接收新消息，撤销本次会话授权。已送达的消息与原生历史保留。",
   "builtin.task-memory":
     "任务整理、模型下载与只读交接停止，已导出的连接失效。保存的记忆和已下载的模型文件保留在本机。",
   "builtin.requests":
@@ -115,7 +117,7 @@ export function systemFeatureCatalog(
   }[],
   version?: string,
 ): SystemFeature[] {
-  return pages.flatMap((page) => {
+  const catalog = pages.flatMap((page) => {
     const details = page.details ?? definitions[page.page];
     return details
       ? [
@@ -129,6 +131,21 @@ export function systemFeatureCatalog(
         ]
       : [];
   });
+  if (pages.some((page) => page.id === "builtin.sessions")) {
+    catalog.push({
+      id: "builtin.workbench",
+      name: "Agent 对话",
+      href: "#/sessions",
+      version,
+      purpose: "在会话中使用 OpenCode 和 Claude Code 进行文本对话",
+      scenes: ["tasks", "activity"],
+      operations: ["新建对话", "继续原会话", "停止本轮"],
+      conditions:
+        "默认关闭。需授权读取对应原生会话，并在发送前单独确认项目与模型。仅支持受限文本模式。",
+      supportScenes: [],
+    });
+  }
+  return catalog;
 }
 
 export function systemAgentPlugins(

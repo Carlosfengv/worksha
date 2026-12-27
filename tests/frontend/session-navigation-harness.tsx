@@ -254,8 +254,89 @@ function conversation(id: string, cursor: unknown): Conversation {
     }),
   };
 }
+let prepared: Record<string, unknown> = {};
+const sends: string[] = [];
 mockIPC(async (name, args) => {
   const input = (args ?? {}) as Record<string, unknown>;
+  if (name === "prepare_agent_conversation" && params.has("dialogue")) {
+    if ("directory" in input || "command" in input)
+      throw Error("unsafe arguments");
+    prepared = {
+      agent: input.agent,
+      project: "/fixture/demo",
+      gateway: !!input.choice,
+      model: input.choice ? "deepseek-flash" : "local-demo",
+      destination: input.choice ? "https://api.deepseek.com" : "offline",
+      version: "2.4.5",
+      sessionId: input.handoff
+        ? "opencode:ses_handoff"
+        : (input.sessionId ?? "opencode:ses_demo"),
+      revision: 0,
+      permit: "fixture",
+      phase: "ready",
+      operationId: "",
+      error: null,
+      answer: "",
+    };
+    return prepared;
+  }
+  if (name === "operate_agent_conversation" && params.has("dialogue")) {
+    const action = input.action as {
+      kind: string;
+      operationId: string;
+      permit: string;
+      revision: number;
+      text: string;
+    };
+    if (action.kind === "models") {
+      if (!params.has("gateway")) return [];
+      if ((input.action as { agent: string }).agent === "claude")
+        throw Error("Claude Code 仅支持通过网关使用 Claude 模型。");
+      return [
+        {
+          key: "local",
+          model: "fixture-local",
+          destination: "http://127.0.0.1:1001",
+          selected: false,
+        },
+        {
+          key: "cloud",
+          model: "deepseek-flash",
+          destination: "https://api.deepseek.com",
+          selected: false,
+        },
+      ];
+    }
+    if (action.permit !== "fixture") throw Error("invalid permit");
+    if (action.kind === "close") return null;
+    if (action.kind === "send") {
+      if (
+        prepared.revision !== action.revision ||
+        sends.includes(action.operationId)
+      )
+        throw Error("duplicate send");
+      sends.push(action.operationId);
+      prepared = {
+        ...prepared,
+        operationId: action.operationId,
+        phase: "running",
+        answer: "",
+      };
+      if (params.has("lost")) throw Error("回执丢失");
+      return prepared;
+    }
+    if (action.operationId !== prepared.operationId)
+      throw Error("unmatched message");
+    const stopped = action.kind === "stop";
+    prepared = {
+      ...prepared,
+      phase: stopped ? "stopped" : "completed",
+      revision: sends.length,
+      error: stopped ? "已停止本轮对话" : null,
+      answer: stopped ? "" : `${prepared.sessionId} 第 ${sends.length} 轮`,
+    };
+    return prepared;
+  }
   if (name === "query_session_projects")
     return sessionProjects(input.query as SessionProjectQuery);
   if (name === "query_sessions") {
@@ -388,6 +469,7 @@ function Harness() {
             />
           ) : (
             <SessionsPage
+              conversationAvailable={params.has("dialogue")}
               data={snapshot}
               navigate={() => {}}
               selectedId={sessionRoute.objectId}

@@ -698,7 +698,7 @@ export function BuiltinPluginManager({
               )}
               {catalog?.impact?.activeTasks && (
                 <p role="alert">
-                  仍有运行中或等待审批的任务，请先返回任务页处理，当前不能提交插件变更。
+                  仍有对话正在执行，请先返回会话页面停止本轮或等待结束，再提交插件变更。
                 </p>
               )}
               {removing && (

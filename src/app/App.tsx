@@ -180,7 +180,9 @@ function Workspace() {
       return (
         !builtin.error &&
         !!builtin.data?.host.plugins.find(
-          (plugin) => plugin.id === pageRegistry.owner(page),
+          (plugin) =>
+            plugin.id ===
+            (page === "tasks" ? "builtin.workbench" : pageRegistry.owner(page)),
         )?.runtimeActive
       );
     },

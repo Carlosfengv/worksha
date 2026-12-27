@@ -1,7 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   pluginScenarios,
   isPluginScenario,
@@ -459,12 +458,6 @@ export function PluginCenterCatalog({
               </Button>
             ))}
         </div>
-        {scene === "tasks" && (
-          <Alert>
-            <AlertTitle>任务普通插件待接入</AlertTitle>
-            <AlertDescription>现有任务记录和配置保留。</AlertDescription>
-          </Alert>
-        )}
         {scene !== "all" && (
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-label text-fg-muted">
@@ -523,11 +516,6 @@ export function PluginCenterCatalog({
               ? `${rows.length} 项`
               : `${filtered.length} / ${rows.length} 项`}
           </p>
-          {scene === "all" && ["all", "system"].includes(category) && (
-            <span className="text-label text-fg-subtle">
-              任务普通插件待接入
-            </span>
-          )}
         </div>
       </div>
       <div className="overflow-hidden">

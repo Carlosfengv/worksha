@@ -3,6 +3,7 @@ import type { Page, Snapshot } from "@/app/types";
 import type { ComponentType } from "react";
 
 export interface SessionsPageProps {
+  conversationAvailable?: boolean;
   memoryAvailable?: boolean;
   projectsAvailable?: boolean;
   initialUnified?: boolean;
@@ -37,6 +38,7 @@ export function createSessionsPlugin(
         resetScrollOnObject: false,
         render: ({ data, navigate, route, featureAvailable }) => (
           <SessionsPage
+            conversationAvailable={featureAvailable("tasks")}
             memoryAvailable={featureAvailable("task-memory")}
             projectsAvailable={featureAvailable("projects")}
             initialUnified={route.scope === "unified"}

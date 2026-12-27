@@ -652,6 +652,7 @@ createRoot(document.getElementById("root")!).render(
                 page: "model-services",
                 name: "模型服务",
               },
+              { id: "builtin.sessions", page: "sessions", name: "Sessions" },
               ...(mode === "dependencies" ||
               mode === "active-task" ||
               mode === "recovery"
@@ -662,11 +663,6 @@ createRoot(document.getElementById("root")!).render(
                       name: "Providers",
                     },
                     { id: "builtin.agents", page: "agents", name: "Agents" },
-                    {
-                      id: "builtin.sessions",
-                      page: "sessions",
-                      name: "Sessions",
-                    },
                   ]
                 : []),
             ],

@@ -1,4 +1,41 @@
 export type Agent = "opencode" | "claude";
+export type ConversationModel = {
+  key: string;
+  model: string;
+  destination: string;
+  selected: boolean;
+};
+export type Conversation = {
+  gateway: boolean;
+  permit: string;
+  agent: Agent;
+  project: string;
+  sessionId: string;
+  model: string;
+  version: string;
+  destination: string;
+  revision: number;
+  operationId: string;
+  phase:
+    | "ready"
+    | "running"
+    | "stopping"
+    | "completed"
+    | "stopped"
+    | "failed"
+    | "unknown";
+  answer: string;
+  error: string | null;
+};
+export type ConversationAction =
+  | {
+      kind: "send";
+      permit: string;
+      operationId: string;
+      text: string;
+      revision: number;
+    }
+  | { kind: "read" | "stop"; permit: string; operationId: string };
 export type RequestScope = "current" | "other" | "external" | "unknown";
 export type OperationScope = {
   storeId: string;

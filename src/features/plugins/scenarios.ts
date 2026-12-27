@@ -8,10 +8,10 @@ export const pluginScenarios = {
     action: "打开 Agents",
   },
   tasks: {
-    title: "任务执行",
-    description: "创建任务、继续对话并处理任务执行。",
-    href: null,
-    action: null,
+    title: "Agent 对话",
+    description: "在会话页面发起文本对话，或继续符合条件的原生会话。",
+    href: "#/sessions",
+    action: "打开会话",
   },
   activity: {
     title: "会话与观测",

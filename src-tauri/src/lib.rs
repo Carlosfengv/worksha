@@ -222,6 +222,8 @@ pub fn run() {
             commands::task_memory::manage_task_memory,
             commands::task_memory::export_task_memory,
             commands::projects::query_projects,
+            commands::workbench::prepare_agent_conversation,
+            commands::workbench::operate_agent_conversation,
             commands::workbench::get_workbench_routes,
             commands::workbench::get_workbench_shared_routes,
             commands::workbench::create_workbench_shared,

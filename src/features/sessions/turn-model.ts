@@ -7,6 +7,36 @@ import type {
 import type { ConversationEvent } from "./types";
 import { isConversationCall } from "./components/conversation-entry";
 
+// The user may explicitly copy this editable excerpt, never a tool trace or reasoning event.
+export function handoffExcerpt(items: ConversationEvent[]) {
+  const lines: string[] = [];
+  let remaining = 12_000;
+  for (let i = items.length - 1; i >= 0 && lines.length < 4; i--) {
+    const item = items[i];
+    if (
+      !item.text?.trim() ||
+      item.truncated ||
+      item.failure ||
+      !(
+        (item.role === "user" && item.kind === "message") ||
+        (item.role === "assistant" &&
+          (item.kind === "message" || item.kind === "model"))
+      )
+    )
+      continue;
+    const line =
+      (item.role === "user" ? "用户" : "助手") + "\n" + item.text.trim();
+    remaining -= new TextEncoder().encode(line).length;
+    if (remaining < 0) break;
+    lines.unshift(line);
+  }
+  return lines.length
+    ? "以下是原会话摘录，仅供参考。\n\n" +
+        lines.join("\n\n") +
+        "\n\n我的新问题\n"
+    : "";
+}
+
 export type TurnTimingMode = "measured" | "sequential";
 
 export interface TurnSpan {
