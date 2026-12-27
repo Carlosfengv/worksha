@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { buildMacComponent } from "./lib/macos-component.mjs";
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
   throw new Error("请在 Apple 芯片 Mac 上构建安装包");
@@ -10,7 +12,11 @@ if (process.platform !== "darwin" || process.arch !== "arm64") {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { values } = parseArgs({
-  options: { debug: { type: "boolean" }, app: { type: "string" } },
+  options: {
+    debug: { type: "boolean" },
+    app: { type: "string" },
+    "keep-app": { type: "boolean" },
+  },
 });
 const profile = values.debug ? "debug" : "release";
 const identifier = "app.localagent.desktop";
@@ -81,7 +87,7 @@ for (const binary of ["local-agent-desktop", "local-agent-service"]) {
 
 const output = path.join(root, "target", profile, "bundle", "pkg");
 fs.mkdirSync(output, { recursive: true });
-const working = fs.mkdtempSync(path.join(output, ".local-agent-"));
+const working = fs.mkdtempSync(path.join(os.tmpdir(), "worksha-pkg-"));
 try {
   const payload = path.join(working, "payload");
   fs.mkdirSync(payload);
@@ -186,21 +192,23 @@ fi
     { mode: 0o755 },
   );
   const component = path.join(working, "WorkshaComponent.pkg");
-  run("/usr/bin/pkgbuild", [
-    "--root",
-    payload,
-    "--install-location",
-    "/Applications",
-    "--identifier",
-    identifier,
-    "--version",
-    version,
-    "--component-plist",
-    components,
-    "--scripts",
-    scripts,
+  buildMacComponent(
+    [
+      "--root",
+      payload,
+      "--install-location",
+      "/Applications",
+      "--identifier",
+      identifier,
+      "--version",
+      version,
+      "--component-plist",
+      components,
+      "--scripts",
+      scripts,
+    ],
     component,
-  ]);
+  );
 
   const resources = path.join(working, "resources");
   fs.mkdirSync(resources);
@@ -239,8 +247,34 @@ fi
     product,
   ]);
   const destination = path.join(output, filename);
-  fs.renameSync(product, destination);
+  try {
+    fs.renameSync(product, destination);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "EXDEV") {
+      fs.copyFileSync(product, destination);
+      fs.unlinkSync(product);
+    } else {
+      throw error;
+    }
+  }
   console.log(destination);
 } finally {
   fs.rmSync(working, { recursive: true, force: true });
+  if (!values.app && !values["keep-app"] && fs.existsSync(app)) {
+    try {
+      run("python3", [
+        path.join(root, "scripts/cleanup-test-apps.py"),
+        "--apply",
+        "--min-age-minutes",
+        "0",
+        "--app",
+        app,
+      ]);
+    } catch (cleanupError) {
+      console.warn(
+        `警告：未能自动回收构建产物 App（${app}），请手动运行 pnpm clean:test-apps --apply --min-age-minutes 0 --app ${app}:`,
+        cleanupError instanceof Error ? cleanupError.message : cleanupError,
+      );
+    }
+  }
 }

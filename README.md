@@ -133,6 +133,8 @@ pnpm tauri dev
 
 给其他 Apple 芯片 Mac 安装时，在仓库根目录运行 `pnpm package:macos`。安装包位于 `target/release/bundle/pkg/`。macOS 安装器会要求先退出应用，再安装或更新 `/Applications/Worksha.app`。可用 `pnpm package:macos --debug` 构建测试安装包。
 
+打包时使用普通用户权限。脚本在生成最终安装包前将组件载荷和安装清单中的属主统一为 `root:wheel`，不更改本地 App 文件的归属。可运行 `pnpm test:package:macos` 验证打包工具的权限提示、文件归属、安装脚本和解包内容。
+
 版本格式为 `主版本.次版本.YYMMDDHHmm`。打包前按构建机当地时间更新版本，同一前缀下末段至少递增 1。构建命令同步前端、桌面配置、Rust 工作区和锁文件。可运行 `pnpm bump:version` 单独生成版本，或通过 `pnpm package:macos --app <应用路径>` 为已构建的应用生成安装包。
 
 Worksha 沿用原应用标识 `app.localagent.desktop`、数据目录和钥匙串服务。确认新版已安装后，安装器先归档已识别的 `Local Agent.app` 和 `Local Agent Test dd10794.app`，校验各自的归档后移除旧 App。安装日志会记录 `/Applications/.local-agent-rollback.*/` 下的具体归档路径。若需恢复旧 App，请先退出新版，再用管理员权限将该归档解压到 `/Applications`。

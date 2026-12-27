@@ -11,6 +11,7 @@
     "sign:desktop": "node scripts/sign-desktop.mjs",
     "bump:version": "node scripts/bump-version.mjs",
     "package:macos": "node scripts/package-macos.mjs",
+    "test:package:macos": "node --test scripts/lib/macos-component.test.mjs",
     "clean:test-apps": "python3 scripts/cleanup-test-apps.py",
     "clean:cache": "python3 scripts/build_cache.py",
     "cache:run": "python3 scripts/build_cache.py --run",
