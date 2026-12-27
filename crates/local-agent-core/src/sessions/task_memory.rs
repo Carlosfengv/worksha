@@ -11,9 +11,22 @@ pub const MAX_SESSIONS: usize = 8;
 pub(super) const MAX_PAGES: usize = 16;
 const MAX_PER_SESSION: usize = 40;
 
+/// Native provenance is read from session metadata, never from message text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MemoryOrigin {
+    #[default]
+    Main,
+    Delegated,
+    Approval,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Source {
+    #[serde(skip)]
+    pub origin: MemoryOrigin,
+    #[serde(skip)]
+    pub snapshot: String,
     pub id: String,
     pub agent: String,
     pub title: String,
@@ -179,7 +192,7 @@ fn intent(text: &str) -> Kind {
     }
 }
 
-fn candidate(source: &Source, event: &Event) -> Option<Candidate> {
+fn candidate(source: &Source, event: &Event, history: bool) -> Option<Candidate> {
     if event.commentary {
         return None;
     }
@@ -194,7 +207,25 @@ fn candidate(source: &Source, event: &Event) -> Option<Candidate> {
             {
                 return None;
             }
-            let (text, truncated) = clean(&journal_text(raw), 480);
+            let plain = journal_text(raw);
+            // Retain the end of long reports, where agents state outstanding
+            // checks. Reports are read locally and never promoted to decisions.
+            let (text, truncated) = if history && role == "assistant" && plain.chars().count() > 480
+            {
+                let head: String = plain.chars().take(135).collect();
+                let mut tail: Vec<_> = plain.chars().rev().take(330).collect();
+                tail.reverse();
+                (
+                    clean(
+                        &format!("{head} … {}", tail.into_iter().collect::<String>()),
+                        480,
+                    )
+                    .0,
+                    true,
+                )
+            } else {
+                clean(&plain, 480)
+            };
             if text.is_empty() {
                 return None;
             }
@@ -243,7 +274,84 @@ fn candidate(source: &Source, event: &Event) -> Option<Candidate> {
     })
 }
 
+/// Local-only turn boundaries for checking an injected calculation. Never
+/// serialize message bodies into a receipt or the session activity response.
+pub struct ReviewMessage {
+    pub turn: String,
+    pub event: String,
+    pub at: Option<String>,
+    pub user: bool,
+    pub text: Option<String>,
+}
+
+fn provenance<'a>(s: &'a super::SessionSummary, project_id: &str) -> (String, &'a str) {
+    // Compression changes storage and invalidates the snapshot, but
+    // the same rollout at the same logical path owns its prior quotes.
+    let source_path = if s.agent_id == "codex" && s.source_path.ends_with(".jsonl.zst") {
+        s.source_path.trim_end_matches(".zst")
+    } else {
+        &s.source_path
+    };
+    let identity = format!(
+        "{:x}",
+        Sha256::digest(format!(
+            "{}\0{}\0{}\0{}",
+            s.agent_id, s.id, source_path, project_id
+        ))
+    );
+    let project = s
+        .project_root
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_name()?.to_str())
+        .or(s.project_name.as_deref())
+        .unwrap_or("未命名项目");
+    (identity, project)
+}
+
 impl NativeSessions {
+    /// Only for a read-only display of already saved memory. Never insert
+    /// provisional sources into the catalog used for routing or injection.
+    pub fn saved_memory_sources(
+        &self,
+        project: &str,
+        ids: &HashSet<&str>,
+        hidden: &[HiddenProject],
+    ) -> NativeResult<HashMap<String, (String, String)>> {
+        let mut result = HashMap::new();
+        if ids.is_empty() || hidden.iter().any(|p| p.id == project) {
+            return Ok(result);
+        }
+        let mut ambiguous = HashSet::new();
+        for source in self.active_sources()? {
+            let agent = source.agent_id.as_str();
+            if !source.enabled
+                || source.last_scan.is_some()
+                || !matches!(agent, "claude" | "codex")
+                || !ids
+                    .iter()
+                    .any(|id| id.split_once(':').is_some_and(|(a, _)| a == agent))
+            {
+                continue;
+            }
+            let files = self.with_source_context(
+                agent,
+                Some(source.authorization_revision),
+                true,
+                |_, ctx| super::jsonl::saved_files(ctx, agent, ids),
+            )?;
+            for file in files {
+                if file.project_id.as_deref() != Some(project) || result.contains_key(&file.id) {
+                    ambiguous.insert(file.id);
+                    continue;
+                }
+                let (identity, name) = provenance(&file, project);
+                result.insert(file.id.clone(), (identity, clean(name, 100).0));
+            }
+        }
+        result.retain(|id, _| !ambiguous.contains(id));
+        Ok(result)
+    }
+
     /// No call lists, raw paths or transcript bodies cross this catalog boundary.
     pub fn memory_sources(
         &self,
@@ -277,22 +385,18 @@ impl NativeSessions {
             {
                 continue;
             }
-            let identity = format!(
-                "{:x}",
-                Sha256::digest(format!(
-                    "{}\0{}\0{}\0{}",
-                    s.agent_id, s.id, s.source_path, project_id
-                ))
-            );
-            let project = s
-                .project_root
-                .as_deref()
-                .and_then(|p| std::path::Path::new(p).file_name()?.to_str())
-                .or(s.project_name.as_deref())
-                .unwrap_or("未命名项目");
+            let (identity, project) = provenance(s, project_id);
             result.insert(
                 s.id.clone(),
                 Source {
+                    origin: s.memory_origin,
+                    snapshot: format!(
+                        "{:x}",
+                        Sha256::digest(format!(
+                            "{:?}:{:?}:{}",
+                            file.stamp, file.database_revision, s.disk_bytes
+                        ))
+                    ),
                     id: s.id.clone(),
                     agent: s.agent_id.clone(),
                     title: clean(&s.title, 120).0,
@@ -313,13 +417,22 @@ impl NativeSessions {
     }
 
     pub fn memory_preview(&self, sources: &[&Source]) -> NativeResult<Preview> {
-        self.memory_window(sources, true, None)
+        self.memory_window(sources, true, None, false, None)
     }
 
     /// Local verification can use all events on the same bounded native pages.
     /// Keep the smaller excerpt budget for selection and model organization.
     pub fn memory_review(&self, source: &Source) -> NativeResult<Preview> {
-        self.memory_window(&[source], false, None)
+        self.memory_window(&[source], false, None, false, None)
+    }
+
+    pub fn memory_activity(&self, source: &Source) -> NativeResult<(Preview, Vec<ReviewMessage>)> {
+        let mut messages = Vec::new();
+        let preview = self.memory_window(&[source], false, None, false, Some(&mut messages))?;
+        if !preview.temporary.is_empty() {
+            messages.clear();
+        }
+        Ok((preview, messages))
     }
 
     pub fn memory_handoff(
@@ -327,7 +440,15 @@ impl NativeSessions {
         sources: &[&Source],
         keys: &HashSet<&str>,
     ) -> NativeResult<Preview> {
-        self.memory_window(sources, true, Some(keys))
+        self.memory_window(sources, true, Some(keys), false, None)
+    }
+
+    /// Used for explicitly authorized history and for verifying its saved citations.
+    pub fn memory_history(&self, sources: &[&Source]) -> NativeResult<Preview> {
+        if sources.iter().any(|s| s.origin != MemoryOrigin::Main) {
+            return Err(NativeError::new("invalid_input", "只整理主会话"));
+        }
+        self.memory_window(sources, false, None, true, None)
     }
 
     fn memory_window(
@@ -335,6 +456,8 @@ impl NativeSessions {
         sources: &[&Source],
         compact: bool,
         evidence: Option<&HashSet<&str>>,
+        history: bool,
+        mut review: Option<&mut Vec<ReviewMessage>>,
     ) -> NativeResult<Preview> {
         if sources.is_empty()
             || sources.len() > MAX_SESSIONS
@@ -361,11 +484,19 @@ impl NativeSessions {
             let mut entries = Vec::new();
             let mut turns = HashSet::new();
             let mut tools = Vec::new();
-            for remaining in (0..MAX_PAGES).rev() {
+            let pages = if history { 128 } else { MAX_PAGES };
+            for remaining in (0..pages).rev() {
                 // The first page fixes the snapshot and the exact tail offset.
                 // Read the same remaining Codex events in one bounded pass.
                 let tail = source.agent == "codex" && cursor.is_some();
-                let page = if tail {
+                let page = if history {
+                    self.read_conversation(
+                        &source.id,
+                        cursor.as_deref(),
+                        None,
+                        super::source_plugins::ConversationWindow::MemoryHistory,
+                    )?
+                } else if tail {
                     self.read_conversation(
                         &source.id,
                         cursor.as_deref(),
@@ -375,7 +506,8 @@ impl NativeSessions {
                 } else {
                     self.conversation(&source.id, cursor.as_deref(), None)?
                 };
-                if page.session.project_id.as_ref() != Some(&source.project_id)
+                if (history && page.session.memory_origin != MemoryOrigin::Main)
+                    || page.session.project_id.as_ref() != Some(&source.project_id)
                     || page.session.agent_id != source.agent
                 {
                     return Err(NativeError::new(
@@ -407,7 +539,40 @@ impl NativeSessions {
                         entries.clear();
                         break;
                     }
-                    if let Some(c) = candidate(source, event)
+                    let item = candidate(source, event, history);
+                    if let Some(messages) = review.as_deref_mut()
+                        && !event.commentary
+                        && matches!(event.kind.as_str(), "message" | "model")
+                        && let Some(role @ ("user" | "assistant")) = event.role.as_deref()
+                        && (role == "user" || event.text.as_ref().is_some_and(|s| !s.is_empty()))
+                    {
+                        // Even an excluded question must end the preceding turn.
+                        let text = event
+                            .text
+                            .as_deref()
+                            .filter(|_| {
+                                item.is_some()
+                                    && !event.truncated
+                                    && event.failure.is_none()
+                                    && !matches!(
+                                        event.status.as_str(),
+                                        "failed" | "error" | "cancelled" | "running" | "streaming"
+                                    )
+                            })
+                            .and_then(|s| {
+                                let (text, truncated) =
+                                    safe_text(s, if role == "user" { 900 } else { 4096 });
+                                (!truncated).then_some(text)
+                            });
+                        messages.push(ReviewMessage {
+                            turn: event.turn_id.clone(),
+                            event: event.id.clone(),
+                            at: event.timestamp.clone(),
+                            user: role == "user",
+                            text,
+                        });
+                    }
+                    if let Some(c) = item
                         && seen.insert(c.key.clone())
                     {
                         partial |= c.truncated;
@@ -422,7 +587,17 @@ impl NativeSessions {
                 if temporary.contains(&source.id) {
                     break;
                 }
-                cursor = page.next_cursor_for_tail(if tail { 0 } else { remaining });
+                cursor = if history {
+                    if remaining == 0 && page.next_cursor.is_some() {
+                        return Err(NativeError::new(
+                            "unsupported",
+                            "会话超出历史整理安全范围，已跳过",
+                        ));
+                    }
+                    page.next_cursor.clone()
+                } else {
+                    page.next_cursor_for_tail(if tail { 0 } else { remaining })
+                };
                 partial |= cursor != page.next_cursor;
                 if cursor.is_none() {
                     break;

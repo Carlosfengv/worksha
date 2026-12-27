@@ -14,7 +14,9 @@ pub use crate::usage::Usage;
 #[cfg(test)]
 pub use index::parse;
 pub use index::parse_snapshot;
-pub(super) use index::{IndexCache, open_transcript, parse_journal, parse_memory_tail};
+pub(super) use index::{
+    IndexCache, open_transcript, parse_journal, parse_memory_history, parse_memory_tail,
+};
 pub(super) use opencode::{opencode, opencode_index};
 pub(super) use segments::parse_segments;
 pub(super) use text::{content_text, is_context, normalize_time, safe_text, str_at};
@@ -26,6 +28,8 @@ const MAX_TEXT: usize = 64 * 1024;
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
+    #[serde(skip)]
+    pub memory_origin: super::task_memory::MemoryOrigin,
     pub project_hidden: bool,
     pub id: String,
     pub native_id: String,
@@ -185,6 +189,8 @@ struct Builder {
     seen_rows: HashSet<String>,
     window: Option<usize>,
     page_size: usize,
+    memory_origin: super::task_memory::MemoryOrigin,
+    memory_messages: Option<usize>,
     // Only present during an authorized journal read, never in the index cache.
     journal: Option<JournalRead>,
     total_usage: Option<Usage>,

@@ -447,6 +447,7 @@ impl SessionRow {
             "unknown"
         };
         let summary = SessionSummary {
+            memory_origin: Default::default(),
             id,
             native_id: self.id,
             agent_id: AGENT.into(),

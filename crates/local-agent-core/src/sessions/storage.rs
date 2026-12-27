@@ -15,7 +15,7 @@ pub(in crate::sessions) mod snapshot;
 #[cfg(test)]
 mod tests;
 mod warehouse;
-pub(super) use index::{Lookup, search_text};
+pub(super) use index::{Lookup, key as path_key, search_text};
 pub use warehouse::Batch;
 
 const MIB: u64 = 1024 * 1024;

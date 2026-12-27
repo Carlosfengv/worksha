@@ -30,7 +30,7 @@ pub(in crate::sessions) enum Lookup {
     Evicted,
     Miss,
 }
-fn key(path: &Path) -> String {
+pub(in crate::sessions) fn key(path: &Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 fn version(
@@ -58,10 +58,13 @@ fn generation(file: &IndexedFile) -> String {
         generation = format!(
             "{:x}",
             Sha256::new()
-                .chain_update(b"codex-segments-v1")
+                .chain_update(b"codex-segments-v2")
                 .chain_update(serde_json::to_vec(file.segments.as_ref()).unwrap_or_default())
                 .finalize()
         );
+        // Keep the first 64 bytes as the content digest; a single-file
+        // lookup must never return a merged conversation.
+        generation.push('+');
     }
     if let Some(title) = file.title_stamp {
         generation.push(':');
@@ -102,6 +105,98 @@ pub(in crate::sessions) fn search_text(s: &SessionSummary) -> String {
 }
 
 impl Cache {
+    /// Restore only the merged entries. The caller checks every constituent
+    /// against the newly discovered paths before retaining any of them.
+    pub(in crate::sessions) fn merged_files(
+        &self,
+        paths: &[PathBuf],
+    ) -> HashMap<PathBuf, IndexedFile> {
+        let mut files = HashMap::new();
+        let Ok(state) = self.inner.lock() else {
+            return files;
+        };
+        let Some(db) = state.db.as_ref() else {
+            return files;
+        };
+        let Ok(mut stmt) = db.prepare(
+            "SELECT key,generation,payload,checksum FROM entries
+            WHERE agent='codex' AND substr(generation,65,1)='+' AND length(payload)<=67108864",
+        ) else {
+            return files;
+        };
+        let by_key: HashMap<_, _> = paths.iter().map(|p| (key(p), p)).collect();
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        }) else {
+            return files;
+        };
+        let mut taken = HashSet::new();
+        for (key, version, bytes, hash) in rows.flatten() {
+            let Some(&path) = by_key.get(&key) else {
+                continue;
+            };
+            let Some(stamp) = stamp(path) else { continue };
+            if checksum(&key, &version, &bytes) != hash {
+                continue;
+            }
+            let Some(file) =
+                snapshot::unpack(&bytes, "codex", path, stamp, Default::default(), None)
+            else {
+                continue;
+            };
+            if file.segments.len() < 2
+                || generation(&file) != version
+                || file
+                    .segments
+                    .last()
+                    .is_none_or(|s| s.path != *path || s.stamp != stamp)
+                || file.segments.iter().any(|s| !taken.insert(s.path.clone()))
+            {
+                continue;
+            }
+            files.insert(path.clone(), file);
+        }
+        files
+    }
+
+    pub(in crate::sessions) fn record_merged_restore(&self, count: usize) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.restored += count as u64;
+        }
+    }
+
+    pub(in crate::sessions) fn saved_keys(
+        &self,
+        agent: &str,
+        ids: &HashSet<&str>,
+    ) -> HashMap<String, String> {
+        let read = || -> rusqlite::Result<HashMap<String, String>> {
+            // No catalog lock is held here. Contention is not an empty index.
+            let Ok(state) = self.inner.lock() else {
+                return Ok(HashMap::new());
+            };
+            let Some(db) = state.db.as_ref() else {
+                return Ok(HashMap::new());
+            };
+            let mut query = db.prepare("SELECT key,session FROM entries WHERE agent=?1 AND session IS NOT NULL AND payload IS NOT NULL")?;
+            let mut rows = query.query([agent])?;
+            let mut keys = HashMap::new();
+            while let Some(row) = rows.next()? {
+                let session: String = row.get(1)?;
+                if ids.contains(session.as_str()) {
+                    keys.insert(row.get(0)?, session);
+                }
+            }
+            Ok(keys)
+        };
+        read().unwrap_or_default()
+    }
+
     pub(in crate::sessions) fn search(&self, needle: &str) -> Option<Hits> {
         if needle.is_empty() {
             return None;
@@ -144,13 +239,40 @@ impl Cache {
         subs: &jsonl::SubagentFiles,
         revision: Option<&str>,
     ) -> Lookup {
-        let Ok(mut state) = self.inner.lock() else {
+        self.read_entry(agent, Some(index_path), file, stamp, subs, revision)
+    }
+
+    pub(in crate::sessions) fn saved_summary(
+        &self,
+        agent: &str,
+        path: &Path,
+        stamp: FileStamp,
+        subs: &jsonl::SubagentFiles,
+    ) -> Option<SessionSummary> {
+        match self.read_entry(agent, None, path, stamp, subs, None) {
+            Lookup::Hit(saved) => Some(saved.summary),
+            _ => None,
+        }
+    }
+
+    // Only a scanner with an index destination can count a restore or
+    // mark damaged data for replacement. A startup preview is read-only.
+    fn read_entry(
+        &self,
+        agent: &str,
+        index_path: Option<&Path>,
+        file: &Path,
+        stamp: FileStamp,
+        subs: &jsonl::SubagentFiles,
+        revision: Option<&str>,
+    ) -> Lookup {
+        let Ok(state) = self.inner.lock() else {
             return Lookup::Miss;
         };
         let Some(db) = state.db.as_ref() else {
             return Lookup::Miss;
         };
-        let key = key(index_path);
+        let key = key(index_path.unwrap_or(file));
         let content = version(agent, stamp, subs, revision);
         // The first digest covers transcript content. The second covers an
         // optional title index, so renaming only needs a metadata refresh.
@@ -176,16 +298,35 @@ impl Cache {
                 Lookup::Evicted
             };
         };
+        // The compressed row is owned. A long inflate or JSON decode must not
+        // block startup memory previews or another independent cache reader.
+        let revision_at_read = state.config.revision;
+        drop(state);
         let index = (hash.as_deref() == Some(checksum(&key, &generation, &bytes).as_slice()))
             .then(|| snapshot::unpack(&bytes, agent, file, stamp, subs.clone(), revision))
             .flatten();
-        let Some(index) = index else {
-            // Ensure publication replaces a damaged row even when the native
-            // generation itself hasn't changed.
-            let _ = db.execute("UPDATE entries SET generation='' WHERE key=?1", [key]);
+        let Ok(mut state) = self.inner.lock() else {
             return Lookup::Miss;
         };
-        state.restored += 1;
+        if state.config.revision != revision_at_read || state.db.is_none() {
+            return Lookup::Miss;
+        }
+        let Some(index) = index.filter(|f| f.segments.is_empty()) else {
+            // Ensure publication replaces a damaged row even when the native
+            // generation itself hasn't changed.
+            if index_path.is_some()
+                && let Some(db) = state.db.as_ref()
+            {
+                let _ = db.execute(
+                    "UPDATE entries SET generation='' WHERE agent=?1 AND key=?2 AND generation=?3 AND payload=?4",
+                    params![agent, key, generation, bytes],
+                );
+            }
+            return Lookup::Miss;
+        };
+        if index_path.is_some() {
+            state.restored += 1;
+        }
         Lookup::Hit(Box::new(index))
     }
 

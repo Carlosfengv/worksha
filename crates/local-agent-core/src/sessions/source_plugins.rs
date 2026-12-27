@@ -24,6 +24,7 @@ pub(super) enum ConversationWindow {
     Page,
     Journal(super::journal::TimeWindow),
     MemoryTail,
+    MemoryHistory,
 }
 
 pub(super) struct SourceContext<'a> {

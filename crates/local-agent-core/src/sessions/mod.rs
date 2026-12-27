@@ -1858,6 +1858,7 @@ fn stamp(path: &Path) -> Option<FileStamp> {
 }
 fn collect(
     root: &Path,
+    archives: bool,
     depth: u8,
     paths: &mut Vec<PathBuf>,
     skipped: &mut usize,
@@ -1882,9 +1883,10 @@ fn collect(
         }
         let path = entry.path();
         if kind.is_dir() && depth > 0 && entry.file_name() != "subagents" {
-            collect(&path, depth - 1, paths, skipped, error);
+            collect(&path, archives, depth - 1, paths, skipped, error);
         } else if kind.is_file()
-            && path.extension().is_some_and(|s| s == "jsonl")
+            && (path.extension().is_some_and(|s| s == "jsonl")
+                || archives && jsonl::compressed(&path))
             && !entry.file_name().to_string_lossy().starts_with("agent-")
         {
             if paths.len() < 10_000 {

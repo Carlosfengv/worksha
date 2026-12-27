@@ -79,6 +79,7 @@ pub(in crate::sessions) fn parse_segments(
         // replayed rows with only a line number must not create new messages.
         let mut current = HashSet::new();
         records.read(
+            &part.path,
             &mut file,
             size,
             &mut fingerprint,

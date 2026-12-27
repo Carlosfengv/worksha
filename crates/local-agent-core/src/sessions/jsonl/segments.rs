@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(in crate::sessions) struct Segment {
     pub path: PathBuf,
     pub stamp: FileStamp,
@@ -22,9 +22,12 @@ pub(super) fn retain_unchanged(
         }
         if file.title_stamp != stamp(&ctx.home.join(".codex/session_index.jsonl"))
             || file.segments.iter().any(|part| {
-                paths.binary_search(&part.path).is_err()
-                    || stamp(&part.path) != Some(part.stamp)
-                    || !safe_path(ctx.home, &part.path)
+                let Ok(i) = paths.binary_search(&part.path) else {
+                    return true;
+                };
+                paths[i].as_os_str() != part.path.as_os_str()
+                    || stamp(&paths[i]) != Some(part.stamp)
+                    || parser::open_transcript(ctx.home, &paths[i]).is_err()
             })
         {
             return false;

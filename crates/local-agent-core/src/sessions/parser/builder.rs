@@ -49,6 +49,8 @@ impl Builder {
             seen_rows: HashSet::new(),
             window,
             page_size: PAGE,
+            memory_origin: Default::default(),
+            memory_messages: None,
             journal: None,
             total_usage: None,
             usage_priority: 0,
@@ -161,7 +163,23 @@ impl Builder {
         if text.is_empty() {
             return;
         }
-        let limit = if let Some(read) = &mut self.journal {
+        let limit = if let Some(remaining) = &mut self.memory_messages {
+            let event = &self.events[index];
+            if field != "text"
+                || event.commentary
+                || !matches!(event.kind.as_str(), "message" | "model")
+                || !matches!(event.role.as_deref(), Some("user" | "assistant"))
+            {
+                return;
+            }
+            if event.text.is_none() {
+                if *remaining == 0 {
+                    return;
+                }
+                *remaining -= 1;
+            }
+            2048
+        } else if let Some(read) = &mut self.journal {
             // Keep only dated message text. Neither tool bodies nor later pages
             // are needed to reconstruct an older hour from a long conversation.
             let event = &self.events[index];
@@ -528,6 +546,7 @@ impl Builder {
             .any(|event| event.agent_product_id.is_none())
             || products.is_empty();
         let mut summary = SessionSummary {
+            memory_origin: self.memory_origin,
             project_hidden: false,
             agent_product_id: (!has_unknown_client && products.len() == 1)
                 .then(|| products[0].clone()),

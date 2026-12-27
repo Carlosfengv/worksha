@@ -77,6 +77,10 @@ struct PrivateCall {
 }
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    segments: Vec<jsonl::Segment>,
+    #[serde(default)]
+    memory_origin: Option<super::super::task_memory::MemoryOrigin>,
     title_stamp: Option<FileStamp>,
     summary: SessionSummary,
     calls: Vec<CallSummary>,
@@ -126,6 +130,8 @@ pub(super) fn pack(f: &IndexedFile) -> Option<Vec<u8>> {
         .filter_map(|(i, f)| Some((i, f.previous_path.clone()?)))
         .collect();
     let snapshot = Snapshot {
+        segments: f.segments.to_vec(),
+        memory_origin: Some(f.summary.memory_origin),
         title_stamp: f.title_stamp,
         summary: f.summary.clone(),
         calls,
@@ -142,8 +148,13 @@ pub(super) fn pack(f: &IndexedFile) -> Option<Vec<u8>> {
         previous_paths,
     };
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-    serde_json::to_writer(&mut encoder, &snapshot).ok()?;
-    encoder.flush().ok()?;
+    // A single updated conversation may have many thousands of tiny JSON
+    // fields. Feed the deflater in blocks while the cache is being published.
+    {
+        let mut writer = std::io::BufWriter::with_capacity(32 * 1024, &mut encoder);
+        serde_json::to_writer(&mut writer, &snapshot).ok()?;
+        writer.flush().ok()?;
+    }
     if encoder.total_in() > MAX_DECODED {
         return None;
     }
@@ -167,6 +178,12 @@ pub(super) fn unpack(
         return None;
     }
     let mut v: Snapshot = serde_json::from_slice(&data).ok()?;
+    // Re-index old Codex snapshots once. Missing provenance must not promote a worker to a user.
+    v.summary.memory_origin = if agent == "codex" {
+        v.memory_origin?
+    } else {
+        v.memory_origin.unwrap_or_default()
+    };
     if v.summary.agent_id != agent
         || v.summary.source_path != path.to_string_lossy()
         || v.summary.external_source_id.is_some()
@@ -207,7 +224,7 @@ pub(super) fn unpack(
         title_stamp: v.title_stamp,
         subagents,
         database_revision: revision.map(str::to_owned),
-        segments: Default::default(),
+        segments: v.segments.into(),
         model_usage: None,
         fact_calls: domain_facts::CallIndex::new(&v.calls),
         calls: v.calls.into(),

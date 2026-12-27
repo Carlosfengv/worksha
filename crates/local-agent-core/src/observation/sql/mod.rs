@@ -818,6 +818,7 @@ impl History {
                 |title| (title, "first_user_message"),
             );
             sessions.push(SessionSummary {
+                memory_origin: Default::default(),
                 project_hidden: false,
                 native_id: native_id.to_owned(),
                 id,

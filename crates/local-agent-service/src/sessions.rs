@@ -465,6 +465,7 @@ fn external_sessions(
                 };
 
                 items.push(SessionSummary {
+                    memory_origin: Default::default(),
                     project_hidden,
                     id: record.id.clone(),
                     native_id: session.native_id.clone(),
@@ -546,6 +547,7 @@ fn external_sessions(
                     "unknown"
                 };
                 items.push(SessionSummary {
+                    memory_origin: Default::default(),
                     project_hidden: false,
                     id: record.id,
                     native_id: record.native_id,

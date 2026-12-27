@@ -87,7 +87,25 @@ fn parse_inner(
 enum Selection {
     Page(usize),
     MemoryTail(usize),
+    MemoryHistory,
     Journal(crate::sessions::journal::TimeWindow),
+}
+
+pub(in crate::sessions) fn parse_memory_history(
+    home: &Path,
+    path: &Path,
+    agent: &str,
+    bytes: u64,
+) -> NativeResult<Parsed> {
+    parse_indexed(
+        home,
+        path,
+        agent,
+        Some(Selection::MemoryHistory),
+        Some(bytes),
+        None,
+        None,
+    )
 }
 
 pub(in crate::sessions) fn parse_memory_tail(
@@ -157,7 +175,7 @@ impl IndexCache {
             agent,
             None,
             None,
-            retain.then_some(&mut continuation),
+            (retain && !super::super::jsonl::compressed(path)).then_some(&mut continuation),
             Some(projects),
         )?;
         #[cfg(test)]
@@ -268,6 +286,10 @@ fn parse_indexed(
         _ => None,
     };
     let mut builder = Builder::new(agent, &fallback, page);
+    let memory_history = matches!(read, Some(Selection::MemoryHistory));
+    if memory_history {
+        builder.memory_messages = Some(4097);
+    }
     if matches!(read, Some(Selection::MemoryTail(_))) {
         builder.page_size = PAGE * (crate::sessions::task_memory::MAX_PAGES - 1);
     }
@@ -328,6 +350,7 @@ fn parse_indexed(
         warnings: vec![],
     };
     records.read(
+        path,
         &mut file,
         snapshot_bytes - bytes_read,
         &mut fingerprint,
@@ -366,6 +389,17 @@ fn parse_indexed(
         page.is_some(),
         projects,
     )?;
+    if memory_history {
+        parsed.events.retain(|e| e.text.is_some());
+        if parsed.events.len() > 4096 {
+            return Err(NativeError::new(
+                "unsupported",
+                "历史对话过长，未处理该会话",
+            ));
+        }
+        parsed.total = parsed.events.len();
+        parsed.end = parsed.total;
+    }
     parsed.snapshot_bytes = snapshot_bytes;
     parsed.fingerprint = format!("{:x}", fingerprint.finalize());
     Ok(parsed)
@@ -379,26 +413,99 @@ pub(super) struct Records {
     pub warnings: Vec<String>,
 }
 
+// Codex can embed a second copy of the conversation in a compaction. Validate
+// the whole record, but never materialize or replay replacement_history as calls.
+const MAX_COMPACTION_LINE: u64 = 32 * 1024 * 1024;
+
+fn large_compaction(line: &[u8]) -> Option<Value> {
+    #[derive(serde::Deserialize)]
+    struct Compaction<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        timestamp: Option<String>,
+        originator: Option<String>,
+        payload: Payload,
+    }
+    #[derive(serde::Deserialize)]
+    struct Payload {
+        message: Option<String>,
+    }
+    let text = std::str::from_utf8(line).ok()?;
+    if !text.trim_start().starts_with('{') {
+        return None;
+    }
+    let row: Compaction<'_> = serde_json::from_str(text).ok()?;
+    if row.kind != "compacted"
+        || row.timestamp.as_ref().is_some_and(|s| s.len() > 128)
+        || row.originator.as_ref().is_some_and(|s| s.len() > 256)
+        || row
+            .payload
+            .message
+            .as_ref()
+            .is_some_and(|s| s.len() as u64 > MAX_LINE)
+    {
+        return None;
+    }
+    Some(serde_json::json!({
+        "type": row.kind, "timestamp": row.timestamp, "originator": row.originator,
+        "payload": {"message": row.payload.message}
+    }))
+}
+
 impl Records {
     pub fn read(
         &mut self,
+        path: &Path,
         file: &mut File,
         bytes: u64,
         fingerprint: &mut Sha256,
         builder: &mut Builder,
+        replayed: impl FnMut(&[u8], &Value) -> bool,
+    ) -> NativeResult<()> {
+        // Snapshot offsets are physical bytes. Hash and parse the decoded
+        // records, checking the window, expanded size and end of every frame.
+        let compressed = super::super::jsonl::compressed(path);
+        let mut input = file.take(bytes);
+        if compressed {
+            let invalid = |_| NativeError::new("unsupported", "压缩会话无法读取");
+            let mut decoder = zstd::stream::read::Decoder::new(&mut input).map_err(invalid)?;
+            decoder.window_log_max(26).map_err(invalid)?;
+            self.read_lines(decoder, fingerprint, builder, replayed)?;
+        } else {
+            self.read_lines(&mut input, fingerprint, builder, replayed)?;
+        }
+        if input.limit() != 0 {
+            return Err(NativeError::new(
+                "stale_snapshot",
+                "读取期间会话历史内容已变化，请刷新后重试",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_lines(
+        &mut self,
+        stream: impl Read,
+        fingerprint: &mut Sha256,
+        builder: &mut Builder,
         mut replayed: impl FnMut(&[u8], &Value) -> bool,
     ) -> NativeResult<()> {
-        let mut reader = BufReader::new(file.take(bytes));
+        let mut reader = BufReader::new(stream.take(MAX_FILE + 1));
         let mut line = Vec::new();
         let mut consumed = 0;
         let foreign_before = builder.foreign_records;
         let mut malformed = 0;
         let mut oversized = 0;
         let mut incomplete = false;
+        let line_limit = if builder.agent == "codex" {
+            MAX_COMPACTION_LINE
+        } else {
+            MAX_LINE
+        };
         loop {
             line.clear();
             let n = std::io::Read::by_ref(&mut reader)
-                .take(MAX_LINE + 1)
+                .take(line_limit + 1)
                 .read_until(b'\n', &mut line)
                 .map_err(|_| NativeError::new("unavailable", "读取会话内容失败"))?;
             if n == 0 {
@@ -412,13 +519,22 @@ impl Records {
                 break;
             }
             if line.len() as u64 > MAX_LINE {
+                if line.len() as u64 <= line_limit
+                    && line.ends_with(b"\n")
+                    && let Some(row) = large_compaction(&line)
+                {
+                    if !replayed(&line, &row) {
+                        builder.consume(row, self.lines);
+                    }
+                    continue;
+                }
                 oversized += 1;
                 while !line.ends_with(b"\n") {
                     line.clear();
                     if std::io::Read::by_ref(&mut reader)
                         .take(MAX_LINE)
                         .read_until(b'\n', &mut line)
-                        .unwrap_or(0)
+                        .map_err(|_| NativeError::new("unavailable", "会话记录不完整"))?
                         == 0
                     {
                         break;
@@ -466,10 +582,10 @@ impl Records {
             ));
         }
 
-        if consumed != bytes {
+        if consumed > MAX_FILE {
             return Err(NativeError::new(
-                "stale_snapshot",
-                "读取期间会话历史内容已变化，请刷新后重试",
+                "unsupported",
+                "会话解压后超出 512 MiB 读取限制",
             ));
         }
         Ok(())

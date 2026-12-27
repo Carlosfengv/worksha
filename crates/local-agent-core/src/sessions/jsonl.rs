@@ -7,6 +7,11 @@ mod subagents;
 pub(super) use segments::Segment;
 pub(super) use subagents::SubagentFiles;
 
+pub(super) fn compressed(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.as_encoded_bytes().ends_with(b".jsonl.zst"))
+}
+
 fn indexed_jsonl(
     agent: &str,
     path: &Path,
@@ -56,6 +61,132 @@ impl BuiltinPlugin for JsonlSource {
     }
 }
 
+fn discover(context: &SourceContext<'_>, agent: &str) -> NativeResult<(Vec<PathBuf>, usize, bool)> {
+    let mut paths = vec![];
+    let mut skipped = 0;
+    let mut read_error = false;
+    let mut found_roots = 0;
+    for root in roots(context.home, agent) {
+        context.check()?;
+        match fs::symlink_metadata(&root) {
+            Ok(_) => found_roots += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                read_error = true;
+                continue;
+            }
+        }
+        if !safe_path(context.home, &root) {
+            skipped += 1;
+            read_error = true;
+            continue;
+        }
+        collect(
+            &root,
+            agent == "codex",
+            if agent == "claude" { 1 } else { 3 },
+            &mut paths,
+            &mut skipped,
+            &mut read_error,
+        );
+    }
+    read_error |= found_roots == 0;
+    // A compressor can leave both names visible while writing the archive.
+    // Never replay the two representations as separate rollout segments.
+    if agent == "codex" {
+        paths.retain(|p| {
+            !compressed(p)
+                || fs::symlink_metadata(p.with_extension(""))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        });
+    }
+    paths.sort();
+    Ok((paths, skipped, read_error))
+}
+
+// Only use paths rediscovered under the active adapter's registered roots.
+// No saved path or session id is ever opened as a filename.
+pub(super) fn saved_files(
+    ctx: &SourceContext<'_>,
+    agent: &str,
+    ids: &HashSet<&str>,
+) -> NativeResult<Vec<SessionSummary>> {
+    let Some(cache) = ctx.storage else {
+        return Ok(vec![]);
+    };
+    let keys = cache.saved_keys(agent, ids);
+    if keys.is_empty() {
+        return Ok(vec![]);
+    }
+    let (paths, _, _) = discover(ctx, agent)?;
+    let mut budget = 10_000;
+    let mut rows = Vec::new();
+    for path in paths {
+        let Some(id) = keys.get(&storage::path_key(&path)) else {
+            continue;
+        };
+        ctx.check()?;
+        let Some(stamp) = stamp(&path) else { continue };
+        let subs = if agent == "claude" {
+            SubagentFiles::discover(ctx.home, &path, &mut budget)
+        } else {
+            SubagentFiles::default()
+        };
+        if let Some(saved) = cache.saved_summary(agent, &path, stamp, &subs)
+            && saved.id == *id
+            && !saved.project_hidden
+            && parser::open_transcript(ctx.home, &path).is_ok()
+            && subs.readable(ctx.home)
+        {
+            rows.push(saved);
+        }
+    }
+    Ok(rows)
+}
+
+// Only decode the local cache in parallel. Discovery, consent, native file
+// access, ordering and publication remain on the scan thread. A changed stamp
+// invalidates the prefetched row before the normal readability check.
+fn cold_page(
+    cache: &storage::Cache,
+    paths: &[PathBuf],
+    retained: &HashSet<PathBuf>,
+) -> HashMap<PathBuf, (FileStamp, storage::Lookup)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for chunk in paths.chunks(paths.len().div_ceil(workers).max(1)) {
+            let job = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut rows = Vec::new();
+                for path in chunk {
+                    if !retained.contains(path)
+                        && let Some(stamp) = stamp(path)
+                    {
+                        let row = cache.lookup(
+                            "codex",
+                            path,
+                            path,
+                            stamp,
+                            &SubagentFiles::default(),
+                            None,
+                        );
+                        rows.push((path.clone(), (stamp, row)));
+                    }
+                }
+                rows
+            });
+            if let Ok(job) = job {
+                jobs.push(job);
+            }
+        }
+        jobs.into_iter()
+            .flat_map(|job| job.join().unwrap_or_default())
+            .collect()
+    })
+}
+
 impl ReadOnlySessionSource for JsonlSource {
     fn agent(&self) -> &'static str {
         self.0
@@ -100,35 +231,7 @@ impl ReadOnlySessionSource for JsonlSource {
     ) -> NativeResult<SourceScan> {
         let agent = self.0;
         context.check()?;
-        let mut paths = vec![];
-        let mut skipped = 0;
-        let mut read_error = false;
-        let mut found_roots = 0;
-        for root in roots(context.home, agent) {
-            context.check()?;
-            match fs::symlink_metadata(&root) {
-                Ok(_) => found_roots += 1,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    read_error = true;
-                    continue;
-                }
-            }
-            if !safe_path(context.home, &root) {
-                skipped += 1;
-                read_error = true;
-                continue;
-            }
-            collect(
-                &root,
-                if agent == "claude" { 1 } else { 3 },
-                &mut paths,
-                &mut skipped,
-                &mut read_error,
-            );
-        }
-        read_error |= found_roots == 0;
-        paths.sort();
+        let (paths, mut skipped, mut read_error) = discover(context, agent)?;
         // Each project shares a small title index. Consult it lazily when
         // a new transcript or a changed title file needs the mapping.
         let mut title_files = HashMap::new();
@@ -142,16 +245,44 @@ impl ReadOnlySessionSource for JsonlSource {
             newest.sort_unstable();
             newest.into_iter().rev().take(8).map(|(_, p)| p).collect()
         });
-        let mut files = previous.clone();
+        let mut files = if agent == "codex"
+            && previous.is_empty()
+            && let Some(cache) = context.storage
+        {
+            cache.merged_files(&paths)
+        } else {
+            previous.clone()
+        };
         let mut projects = parser::ProjectCache::default();
         let mut seen = HashSet::new();
         let mut revision_delta = 0;
         let mut scanned = 0;
         let mut subagent_budget = 10_000;
         let retained = segments::retain_unchanged(context, &paths, &mut files);
+        if previous.is_empty()
+            && !files.is_empty()
+            && let Some(cache) = context.storage
+        {
+            cache.record_merged_restore(files.len());
+        }
         revision_delta += u64::from(previous.len() != files.len());
-        for path in &paths {
+        const PAGE: usize = 64;
+        let cold = context
+            .storage
+            .filter(|_| agent == "codex" && previous.is_empty() && paths.len() >= PAGE);
+        let mut page = HashMap::new();
+        for (offset, path) in paths.iter().enumerate() {
             context.check()?;
+            if let Some(cache) = cold
+                && offset % PAGE == 0
+            {
+                page = cold_page(
+                    cache,
+                    &paths[offset..paths.len().min(offset + PAGE)],
+                    &retained,
+                );
+                context.check()?;
+            }
             seen.insert(path.clone());
             if retained.contains(path) {
                 scanned += 1;
@@ -170,7 +301,12 @@ impl ReadOnlySessionSource for JsonlSource {
             if !files.contains_key(path)
                 && let Some(cache) = context.storage
             {
-                match cache.lookup(agent, path, path, stamp, &subagents, None) {
+                let cached = page
+                    .remove(path)
+                    .filter(|(prior, _)| *prior == stamp)
+                    .map(|(_, row)| row)
+                    .unwrap_or_else(|| cache.lookup(agent, path, path, stamp, &subagents, None));
+                match cached {
                     storage::Lookup::Hit(old)
                         if parser::open_transcript(context.home, path).is_ok()
                             && subagents.readable(context.home) =>
@@ -270,7 +406,7 @@ impl ReadOnlySessionSource for JsonlSource {
                                     meta.is_file()
                                 }
                             });
-                        if safe && error.code != "unauthorized" {
+                        if safe && !compressed(path) && error.code != "unauthorized" {
                             if let Some(old) = files.get_mut(path)
                                 && !old.summary.partial
                             {
@@ -394,6 +530,13 @@ fn read_conversation(
     } else {
         (current_stamp.0, None, 0)
     };
+    let history = matches!(context.window, ConversationWindow::MemoryHistory);
+    if history && indexed.segments.is_empty() && indexed.stamp != current_stamp {
+        return Err(NativeError::new(
+            "stale_snapshot",
+            "历史来源已变化，请重新索引",
+        ));
+    }
     let mut parsed = if !indexed.segments.is_empty() {
         parser::parse_segments(
             context,
@@ -402,6 +545,19 @@ fn read_conversation(
             Some(parser::Window { offset, anchor }),
             expected_hash.map(|_| snapshot_bytes),
         )?
+    } else if matches!(context.window, ConversationWindow::MemoryHistory) {
+        let parsed = parser::parse_memory_history(
+            context.home,
+            &indexed.path,
+            &indexed.agent,
+            snapshot_bytes,
+        )?;
+        if parsed.summary.id != indexed.summary.id
+            || parsed.summary.project_path != indexed.summary.project_path
+        {
+            return Err(NativeError::new("stale_snapshot", "会话身份或项目已变化"));
+        }
+        parsed
     } else if let ConversationWindow::Journal(range) = &context.window {
         let mut parsed = parser::parse_journal(
             context.home,
@@ -440,7 +596,10 @@ fn read_conversation(
             "会话历史内容已改写，请刷新后继续阅读",
         ));
     }
-    if indexed.agent == "codex" && !matches!(context.window, ConversationWindow::Journal(_)) {
+    if indexed.agent == "codex"
+        && !history
+        && !matches!(context.window, ConversationWindow::Journal(_))
+    {
         codex_attribution::conversation(&mut parsed, indexed);
     }
     if !indexed.subagents.is_empty()
@@ -464,6 +623,9 @@ fn read_conversation(
     let changed = stamp(&indexed.path)
         .is_none_or(|after| after != current_stamp || after.0 > snapshot_bytes)
         || (!indexed.segments.is_empty() && parsed.snapshot_bytes < indexed.summary.disk_bytes);
+    if history && changed && indexed.segments.is_empty() {
+        return Err(NativeError::new("stale_snapshot", "读取时历史来源已变化"));
+    }
     let mut warnings = parsed.warnings;
     if changed {
         warnings.push("原文件仍在更新，分页保持当前快照；刷新对话后查看新增记录。".into());

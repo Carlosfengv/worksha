@@ -18,6 +18,16 @@ impl Builder {
         let row_kind = str_at(v, "type").unwrap_or("");
         match row_kind {
             "session_meta" => {
+                use crate::sessions::task_memory::MemoryOrigin;
+                if p["source"]["subagent"]["other"].as_str() == Some("guardian") {
+                    self.memory_origin = MemoryOrigin::Approval;
+                } else if self.memory_origin == MemoryOrigin::Main
+                    && (p["source"].get("subagent").is_some()
+                        || p["agent_role"].is_string()
+                        || p["agent_nickname"].is_string())
+                {
+                    self.memory_origin = MemoryOrigin::Delegated;
+                }
                 self.native_id = str_at(p, "id")
                     .or_else(|| str_at(p, "session_id"))
                     .map(str::to_owned);

@@ -33,6 +33,7 @@ pub(super) fn scan_file_tails(
             if root.exists() && safe_path(&sessions.home, &root) {
                 collect(
                     &root,
+                    false, // Immutable archives have no live tail.
                     if source.agent_id == "claude" { 1 } else { 3 },
                     &mut paths,
                     &mut skipped,

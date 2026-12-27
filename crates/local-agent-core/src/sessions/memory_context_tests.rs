@@ -30,6 +30,63 @@ fn parse_context(home: &Path, path: &Path, family: &str) -> SessionContext {
     .context
 }
 #[test]
+fn oversized_codex_compactions_preserve_context_without_replaying_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let ts = now();
+    let path = transcript(
+        home,
+        "codex",
+        &[
+            json!({"type":"session_meta","timestamp":ts,"payload":{"id":"large"}}),
+            json!({"type":"compacted","timestamp":ts,"originator":"codex_desktop","payload":{
+                "message":"retained summary",
+                "replacement_history":[
+                    {"type":"function_call","name":"mcp__duplicate__call","call_id":"duplicate"},
+                    {"type":"additional_tools","data":"x".repeat(parser::MAX_LINE as usize)}
+                ]
+            }}),
+            json!({"type":"response_item","timestamp":ts,"payload":{
+                "type":"function_call","name":"mcp__real__call","call_id":"real","arguments":"{}"
+            }}),
+        ],
+    );
+    let bytes = fs::read(&path).unwrap();
+    let compressed = path.with_extension("jsonl.zst");
+    fs::write(&compressed, zstd::encode_all(&bytes[..], 1).unwrap()).unwrap();
+    for file in [&path, &compressed] {
+        let index = parser::parse(home, file, "codex", None).unwrap();
+        assert!(!index.summary.partial);
+        assert_eq!(index.summary.mcp_calls, 1);
+        assert_eq!(index.calls[0].server.as_deref(), Some("real"));
+        let context = parse_context(home, file, "codex");
+        assert_eq!(context.compaction_count, 1);
+        assert_eq!(
+            context.compactions[0].text.as_deref(),
+            Some("retained summary")
+        );
+        assert_eq!(context.compactions[0].source_line, 2);
+    }
+    let mut out = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let large = "x".repeat(parser::MAX_LINE as usize);
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"response_item","payload":{"text":large}})
+    )
+    .unwrap();
+    writeln!(
+        out,
+        r#"{{"type":"compacted","payload":{{"replacement_history":["{large}",]}}}}"#
+    )
+    .unwrap();
+    let partial = parser::parse(home, &path, "codex", None).unwrap();
+    assert!(partial.summary.partial);
+    assert_eq!(partial.summary.mcp_calls, 1);
+    assert!(partial.warnings.iter().any(|s| s.contains("跳过 2 条")));
+}
+
+#[test]
 fn live_context_reuses_index_and_tail_deduplicates_and_invalidates_after_compaction() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();

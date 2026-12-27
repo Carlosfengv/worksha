@@ -863,6 +863,129 @@ fn history_projects_survive_a_partial_codex_source_without_affecting_routing() {
 }
 
 #[test]
+fn task_memory_codex_archive_is_read_only_and_keeps_rollout_identity() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
+    let ts = now();
+    let mut rows = vec![json!({"type":"session_meta","timestamp":ts,
+        "payload":{"id":"archive","cwd":"/projects/example","source":"vscode"}})];
+    rows.extend((0..45).map(|i| {
+        json!({"type":"response_item","timestamp":ts,
+        "payload":{"type":"message","id":format!("m{i}"),"role":"user",
+            "content":[{"type":"input_text","text":format!("archive {i}")}]}})
+    }));
+    let path = write_rows(home.path(), "codex", "archive", &rows);
+    let archive = path.with_extension("jsonl.zst");
+    let bytes = fs::read(&path).unwrap();
+    let packed = zstd::stream::encode_all(bytes.as_slice(), 1).unwrap();
+    sessions.refresh().unwrap();
+    let plain = sessions
+        .memory_sources(&[])
+        .unwrap()
+        .remove("codex:archive")
+        .unwrap();
+    let before = sessions.memory_history(&[&plain]).unwrap();
+    fs::write(&archive, &packed).unwrap();
+    sessions.refresh().unwrap();
+    assert_eq!(sessions.memory_sources(&[]).unwrap().len(), 1);
+    assert_eq!(
+        sessions.memory_history(&[&plain]).unwrap().candidates.len(),
+        45
+    );
+    fs::remove_file(&path).unwrap();
+    sessions.refresh().unwrap();
+    let compressed = sessions
+        .memory_sources(&[])
+        .unwrap()
+        .remove(&plain.id)
+        .unwrap();
+    assert_eq!(plain.identity, compressed.identity);
+    assert_ne!(plain.snapshot, compressed.snapshot);
+    let read = sessions.memory_history(&[&compressed]).unwrap();
+    assert_eq!(read.candidates.len(), 45);
+    assert_eq!(read.candidates[44].key, before.candidates[44].key);
+    let first = sessions.conversation(&plain.id, None, None).unwrap();
+    let second = sessions
+        .conversation(&plain.id, first.next_cursor.as_deref(), None)
+        .unwrap();
+    assert_eq!(second.items.len(), 5);
+    assert_eq!(fs::read(&archive).unwrap(), packed);
+    assert!(!path.exists());
+    fs::write(&archive, &packed[..packed.len() - 1]).unwrap();
+    assert!(sessions.memory_history(&[&compressed]).is_err());
+    sessions.refresh().unwrap();
+    assert!(sessions.memory_sources(&[]).unwrap().is_empty());
+    fs::write(&archive, b"invalid").unwrap();
+    sessions.refresh().unwrap();
+    assert!(sessions.memory_sources(&[]).unwrap().is_empty());
+    fs::write(&archive, &packed).unwrap();
+    sessions.refresh().unwrap();
+    sessions.stop_source_plugin("codex").unwrap();
+    assert!(sessions.memory_sources(&[]).unwrap().is_empty());
+    assert!(sessions.memory_history(&[&compressed]).is_err());
+}
+
+#[test]
+fn task_memory_activity_preserves_native_turns_and_filters_non_answers() {
+    use super::opencode_tests::{fixture, message, part};
+    let home = tempfile::tempdir().unwrap();
+    let db = fixture(home.path());
+    message(&db, "q", 1000, json!({"role":"user"}));
+    part(
+        &db,
+        "question",
+        "q",
+        1001,
+        json!({"type":"text","text":"Which component?"}),
+    );
+    message(
+        &db,
+        "a",
+        2000,
+        json!({"role":"assistant","parentID":"q","modelID":"fixture","time":{"completed":3000}}),
+    );
+    part(
+        &db,
+        "why",
+        "a",
+        2001,
+        json!({"type":"reasoning","text":"not a final claim"}),
+    );
+    let answer = format!("{}\n3. Chip.value=0", "context ".repeat(90));
+    part(
+        &db,
+        "answer",
+        "a",
+        2002,
+        json!({"type":"text","text":answer}),
+    );
+    let mut rows = claude_rows();
+    rows.truncate(2);
+    rows[1]["message"]["content"] = json!([{"type":"text","text":answer}]);
+    write_rows(home.path(), "claude", "review", &rows);
+    let sessions = NativeSessions::new(home.path().into(), &["claude".into(), "opencode".into()]);
+    sessions.refresh().unwrap();
+    let sources = sessions.memory_sources(&[]).unwrap();
+    for agent in ["claude", "opencode"] {
+        let mut source = sources.values().find(|s| s.agent == agent).unwrap().clone();
+        let (preview, messages) = sessions.memory_activity(&source).unwrap();
+        assert_eq!(messages.len(), 2, "{agent}");
+        assert!(messages[0].user && !messages[1].user);
+        assert!(!messages[0].turn.is_empty());
+        assert_eq!(messages[0].turn, messages[1].turn);
+        assert_eq!(messages[1].text.as_deref(), Some(answer.as_str()));
+        assert_eq!(messages[1].event, preview.candidates[1].event_id);
+        assert!(
+            !serde_json::to_string(&preview)
+                .unwrap()
+                .contains("Chip.value=0")
+        );
+        source.temporary = true;
+        assert!(sessions.memory_activity(&source).unwrap().1.is_empty());
+    }
+}
+
+#[test]
 fn task_memory_codex_tail_matches_the_original_page_bound_and_snapshot() {
     let home = tempfile::tempdir().unwrap();
     let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
@@ -886,6 +1009,10 @@ fn task_memory_codex_tail_matches_the_original_page_bound_and_snapshot() {
     assert_eq!(full.candidates.len(), 640);
     assert_eq!(full.candidates[39].text, "subject 39");
     assert_eq!(full.candidates[40].text, "subject 125");
+    let history = sessions.memory_history(&[source]).unwrap();
+    assert_eq!(history.candidates.len(), 725);
+    assert_eq!(history.candidates[89].text, "subject 89");
+    assert_eq!(history.candidates[125].key, full.candidates[40].key);
     let compact = sessions.memory_preview(&[source]).unwrap();
     assert_eq!(compact.candidates.len(), 40);
     assert_eq!(compact.candidates[0].key, full.candidates[0].key);
@@ -899,6 +1026,7 @@ fn task_memory_codex_tail_matches_the_original_page_bound_and_snapshot() {
         .unwrap()
         .replace("subject 724", "subject 725");
     fs::write(&path, changed).unwrap();
+    assert!(sessions.memory_history(&[source]).is_err());
     let stale = sessions.read_conversation(
         &source.id,
         Some(&cursor),
@@ -908,6 +1036,44 @@ fn task_memory_codex_tail_matches_the_original_page_bound_and_snapshot() {
     assert!(matches!(stale, Err(e) if e.code=="stale_snapshot"));
     sessions.set_enabled("codex", false).unwrap();
     assert!(sessions.memory_preview(&[source]).is_err());
+}
+
+#[test]
+fn task_memory_history_uses_native_provenance() {
+    use crate::sessions::task_memory::MemoryOrigin;
+    let home = tempfile::tempdir().unwrap();
+    let sessions = NativeSessions::new(home.path().into(), &["codex".into()]);
+    for (id, source) in [
+        ("guardian", json!({"subagent":{"other":"guardian"}})),
+        ("worker", json!({"subagent":{"thread_spawn":{}}})),
+        ("main", json!("vscode")),
+    ] {
+        let ts = now();
+        write_rows(
+            home.path(),
+            "codex",
+            id,
+            &[
+                json!({"type":"session_meta","timestamp":ts,"payload":{"id":id,"cwd":"/projects/test","source":source}}),
+                json!({"type":"response_item","timestamp":ts,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"This is the main user"}]}}),
+            ],
+        );
+    }
+    sessions.refresh().unwrap();
+    let sources = sessions.memory_sources(&[]).unwrap();
+    assert_eq!(sources.len(), 3);
+    for (id, role) in [
+        ("guardian", MemoryOrigin::Approval),
+        ("worker", MemoryOrigin::Delegated),
+        ("main", MemoryOrigin::Main),
+    ] {
+        let s = &sources[&format!("codex:{id}")];
+        assert_eq!(s.origin, role);
+        assert_eq!(
+            sessions.memory_history(&[s]).is_ok(),
+            role == MemoryOrigin::Main
+        );
+    }
 }
 
 #[test]
